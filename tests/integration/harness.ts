@@ -28,6 +28,7 @@ const ACTIONS: Record<OperationName, CedarAction> = {
   CreateBoard: "apply",
   CreateFrame: "apply",
   AppendStrokeChunk: "apply",
+  SealStroke: "apply",
   ApplyProposal: "apply",
 };
 

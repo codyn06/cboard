@@ -323,6 +323,15 @@ export class Tx {
     return rows.flatMap((r) => r.points);
   }
 
+  /** Stored digest of one chunk, or null when that chunk index does not exist. */
+  async strokeChunkDigest(workspace: Uuid, strokeId: Uuid, idx: number): Promise<string | null> {
+    const rows = await this.rows<{ digest: string }>(
+      `SELECT digest FROM stroke_chunks WHERE workspace_id = $1 AND stroke_id = $2 AND idx = $3`,
+      [workspace, strokeId, idx],
+    );
+    return rows[0]?.digest ?? null;
+  }
+
   async insertStrokeChunk(input: StrokeChunkInput): Promise<void> {
     await this.client.query(
       `INSERT INTO stroke_chunks

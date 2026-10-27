@@ -3,6 +3,7 @@ import {
   type AcceptedReceipt,
   type AuthorizationEvaluator,
   type CurrentRevision,
+  type HumanSession,
   type OperationEnvelope,
   type OperationName,
   type Receipt,
@@ -20,7 +21,14 @@ import { digestOf } from "./canonical.js";
 import { checkTargets, makeCtx } from "./ctx.js";
 import { operationIdOf, parseEnvelope } from "./envelope.js";
 import { OpFailure, reject, type Failure } from "./errors.js";
-import { appendStrokeChunk, createBoard, createCard, createFrame, moveCard } from "./ops/board.js";
+import {
+  appendStrokeChunk,
+  createBoard,
+  createCard,
+  createFrame,
+  moveCard,
+  sealStroke,
+} from "./ops/board.js";
 import {
   addSource,
   createClaim,
@@ -48,6 +56,7 @@ const REGISTRY: Record<OperationName, OpDef> = {
   CreateBoard: createBoard,
   CreateFrame: createFrame,
   AppendStrokeChunk: appendStrokeChunk,
+  SealStroke: sealStroke,
   ApplyProposal: applyProposal,
 };
 
@@ -82,6 +91,31 @@ export class OperationService {
         lookup(name).prepare(payload);
       }),
     };
+  }
+
+  /**
+   * Interactive human ingress: the envelope must be the session principal acting for
+   * themselves. Rejected before any transaction so no idempotency key is consumed.
+   */
+  async submitAsHuman(raw: unknown, session: HumanSession): Promise<Receipt> {
+    let env: OperationEnvelope;
+    try {
+      env = parseEnvelope(raw);
+    } catch {
+      return this.submit(raw);
+    }
+    if (
+      env.actor.kind !== "human" ||
+      env.actor.id !== session.principal_id ||
+      env.actor.job_id !== null ||
+      env.on_behalf_of !== session.principal_id
+    ) {
+      return rejection(
+        env,
+        reject("UNAUTHENTICATED", "envelope actor does not match the human session"),
+      );
+    }
+    return this.submit(raw);
   }
 
   async submit(raw: unknown): Promise<Receipt> {
