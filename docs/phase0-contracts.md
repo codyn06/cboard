@@ -47,6 +47,10 @@ Verified 2026-10-26 using read-only `npm view` and upstream source:
 - The Cedar adapter must expose evaluation diagnostics. A nominal allow with any
   evaluation error is an error for incorporation. Verify this behavior against
   the installed wrapper before accepting the authorization implementation.
+- The evaluator sits behind a narrow `AuthorizationEvaluator` interface in
+  `packages/authorization` (request in; decision plus error diagnostics out). The
+  operation service imports only that interface, so the underlying package can be
+  swapped for `@cedar-policy/cedar-wasm` without touching it.
 
 ## Common record and revision rules
 
@@ -76,27 +80,28 @@ presentation data governed separately by INV-2.
 | --- | --- | --- |
 | Source | `locator {kind: url|file|text, value}`, `identifiers {doi?, arxiv?}`, `rights`, `retention_notes`, `latest_snapshot_id` | Revisioned metadata/head; adding content creates a snapshot |
 | SourceSnapshot | `source_id`, `retrieved_at`, `content_hash` (SHA-256), `parser_version`, `rights`, `retention_notes`, `content {media_type, text}` | Immutable ID; new snapshot for any content/parser change (INV-1) |
-| Excerpt | `snapshot_id`, `exact_quote`, `prefix`, `suffix`, `page?`, `region?`, `anchor_state: resolved|unresolved` | Immutable anchor assertion; new ID for corrected anchor; never match a nearby quote silently |
+| Excerpt | `snapshot_id`, `exact_quote`, `prefix`, `suffix`, `page?`, `region?`, `start_offset?`, `end_offset?`, `anchor_state: resolved|unresolved` | Immutable anchor assertion; new ID for corrected anchor; never match a nearby quote silently. Offsets are matched character offsets into snapshot text, set only when `resolved` |
 | Claim | `current_revision` | Stable identity/head; text lives only in ClaimRevision |
 | ClaimRevision | `claim_id`, `revision`, `text`, `scope`, `author`, `supersedes_revision?` | Immutable row, unique `(claim_id, revision)` plus its own UUIDv7 |
 | EvidenceRelationship | `evidence_ref`, `claim_ref {id, revision}`, `type`, `scope?`, `explanation`, `extraction_method`, `review_status`, `review_ids` | Append-only revisions; reassessment creates a new version (INV-27) |
 | Finding | `statement`, `scope`, `evidence_relationship_refs`, `assumptions`, `limitations`, `owner_id`, `review_status`, `review_ids` | Append-only revisions (COL-02); relationship required before human review |
 | Decision | `question`, `options`, `criteria`, `evidence_refs`, `assumptions`, `owner_id`, `chosen_option?`, `pinned_versions`, `revisit_conditions`, `review_status`, `review_ids` | Append-only revisions; every cited version pinned (EV-12) |
 | Job | `question`, `scope`, `budget`, `deadline`, `subquestions`, `stopping_rule`, `context_policy`, `status`, `grant`, `lease` | Revisioned lifecycle; no scheduler/executor this phase |
-| Proposal | `generated_by`, `job_id?`, `operations`, `dependencies`, `patch_revision`, `patch_digest`, `state`, `reason_codes`, `validation_report`, `applied_operation_ids` | Revisioned lifecycle; immutable patches identified separately by patch_revision/digest |
+| Proposal | `generated_by`, `job_id?`, `operations`, `dependencies`, `patch_revision`, `patch_digest`, `supersedes_proposal_id?`, `state`, `reason_codes`, `validation_report`, `applied_operation_ids` | Revisioned lifecycle; immutable patches identified separately by patch_revision/digest |
 | Approval | `proposal_id`, `patch_revision`, `patch_digest`, `selected_operation_ids`, `target_revisions`, `authorized_by`, `authorized_at` | Immutable authorization; validity derived against current patch/targets, never rewritten as review |
 | AutoPolicy | `granted_by`, `scope {board_id, frame_ids}`, `allowed_operations`, `protected`, `limits`, `expires_at`, `revoked_at?` | Append-only revisions; exact current revision rechecked at commit |
-| Review | `target {id, revision}`, `reviewer_id`, `reviewed_at`, `judgment: reviewed|rejected`, `comment?` | Immutable human assertion (INV-9, INV-18) |
+| Review | `target {id, revision}`, `reviewer_id`, `reviewed_at`, `judgment: reviewed|rejected|changes_requested`, `comment?` | Immutable human assertion (INV-9, INV-18) |
 | Operation | `name`, full envelope, payload digest, outcome, resulting refs, `commit_id?`, `parent_operation_id?`, `generation_actor?` | Immutable receipt; rejected/conflicted receipts have no domain commit |
-| Commit | `sequence`, `operation_ids`, `actor`, `on_behalf_of`, `job_id?`, `authority_ref?`, `effect: active_graph|governance|presentation`, `outbox_event_ids` | Immutable; unique server sequence per workspace |
+| Commit | `sequence`, `operation_ids`, `actor`, `on_behalf_of`, `job_id?`, `authority_ref?`, `effect: active_graph|governance|presentation`, `outbox_event_ids` | Immutable; unique server sequence per workspace. AppendStrokeChunk commits use `effect: presentation` |
 | Board | `title`, `owner_id`, `default_mode: Manual` | Revisioned presentation metadata; no embedded graph copy |
 | Frame | `board_id`, `title`, `bounds`, `mode: Manual|Auto`, `locked`, `auto_policy_ref?` | Revisioned; newly created frames Manual in Phase 0 |
 | Stroke | `board_id`, `frame_id?`, `pointer_type`, `coordinate_space`, `chunk_refs`, `end_state: open|completed|interrupted|abandoned` | Append-only confirmed chunks and terminal marker; original chunks immutable |
 | Card | `board_id`, `frame_id?`, `view_of`, `position`, `size`, `locked` | Revisioned layout; canonical target required (INV-21, WB-10) |
 
 Evidence types: `supports|challenges|qualifies|contextualizes`; review states:
-`unreviewed|reviewed|rejected|needs_reassessment`. Only human `RecordReview`
-can create a Review or set reviewed/rejected review status. `ReviseClaim` may
+`unreviewed|reviewed|rejected|changes_requested|needs_reassessment`. Only human
+`RecordReview` can create a Review or set reviewed/rejected/changes_requested
+review status. `ReviseClaim` may
 set `needs_reassessment`, retaining past review history against its original version.
 `extraction_method` is tagged `manual|rule|model|imported`, with rule/model identifier
 where applicable. Evidence ref in Phase 0 resolves only Excerpt. TableCell and
@@ -199,19 +204,19 @@ All payloads also obey the common precondition/visibility/authorization checks.
 | Operation / Cedar action | Payload and checks | Atomic effects |
 | --- | --- | --- |
 | AddSource / apply | `source_id`, `snapshot_id`, source metadata, snapshot content/hash/parser fields; both IDs absent or explicit existing-source expected revision | Create source plus immutable snapshot, or append snapshot to the explicitly identified existing source |
-| CreateExcerpt / apply | `excerpt_id`, immutable snapshot ID and quote anchors; snapshot active/visible | Insert anchor assertion; unresolved anchors cannot support an applied relationship |
+| CreateExcerpt / apply | `excerpt_id`, immutable snapshot ID and quote anchors; snapshot active/visible | Server verifies `exact_quote` (with `prefix`/`suffix` where given) against snapshot text. Exactly one exact match: insert `resolved` with `start_offset`/`end_offset`. Zero or multiple matches: insert `unresolved`, no offsets; never choose a nearest candidate. Unresolved anchors cannot support an applied relationship |
 | CreateClaim / apply | `claim_id`, `claim_revision_id`, `text`, `scope`; IDs absent | Create claim/head and revision 1 |
 | ReviseClaim / apply | `claim_id`, `claim_revision_id`, `text`, `scope`; expected claim head required | Append revision n+1; append needs_reassessment versions for all relationships on n; advance heads in same transaction (T6) |
 | CreateEvidenceRelationship / apply | `relationship_id`, evidence/claim refs, type/scope/explanation/method; refs active and revision-compatible | Insert relationship revision 1 as unreviewed |
 | RecordReview / review | `review_id`, exact target revision, judgment/comment; human only; target current and reviewable | Append Review and new review-state target revision; no approval or endorsement implied |
 | CreateCard / apply | `card_id`, board/frame, `view_of`, position/size; target applied and visible, destination writable | Insert card; reject missing/unapplied target (INV-21) |
 | MoveCard / apply | `card_id`, destination frame/position; expected card/destination heads, neither locked | Append layout revision; preserve view_of |
-| SubmitProposal / propose | `proposal_id`, generated operation envelopes, dependency DAG, job attribution; ID absent | Persist immutable patch revision 1/digest and validation report, never graph rows; initial SUBMITTED, invalid patches BLOCKED |
-| ApproveProposal / approve | `approval_id`, proposal ID/current revision, patch revision/digest, selected operation IDs and all relied-on target revisions | Check dependency closure; append bound Approval, set APPROVED; never review or apply graph |
+| SubmitProposal / propose | `proposal_id`, generated operation envelopes, dependency DAG, job attribution; ID absent | Persist immutable patch revision 1/digest and validation report, never graph rows; initial SUBMITTED, invalid patches BLOCKED. If `supersedes_proposal_id` is set, the old proposal (same workspace, non-terminal) moves to SUPERSEDED in the same transaction |
+| ApproveProposal / approve | `approval_id`, proposal ID/current revision, patch revision/digest, selected operation IDs and all relied-on target revisions | Check dependency closure; append bound Approval, set APPROVED; never review or apply graph. Proposal must not be SUPERSEDED |
 | RejectProposal / approve | Proposal ID/current revision, reason | Set REJECTED without deleting patch/history or graph objects |
 | CreateBoard / apply | `board_id`, title; ID absent | Create Manual-default board |
 | CreateFrame / apply | `frame_id`, board ID, title/bounds; board head checked | Create unlocked Manual frame; no Auto-mode administration shortcut |
-| AppendStrokeChunk / apply | `stroke_id`, board/frame, chunk ID/index, confirmed points, pointer metadata, optional terminal state; expected stroke head or absence | First chunk creates stroke; later chunks append only; unique ordered chunk indexes; terminal marker seals stroke |
+| AppendStrokeChunk / apply | `stroke_id`, board/frame, chunk ID/index, confirmed points, pointer metadata, optional terminal state; expected stroke head or absence | First chunk creates stroke; later chunks append only; unique ordered chunk indexes; terminal marker seals stroke. Commit `effect: presentation`; conditional head update only, never inside a Serializable transaction. Phase 1 will batch chunks and may skip per-chunk outbox events; Phase 0 keeps the per-chunk path |
 | ApplyProposal / apply | Proposal ID/current revision, patch revision/digest, selected operation IDs, `authority: {kind: Manual,approval_id}|{kind: Auto,policy_id,policy_revision}` | Only path from proposal patch to active graph: recheck authority/dependencies/targets, execute child handlers, update proposal, write one composite commit/outbox |
 
 Root direct human edits use the same authorized handlers and transactions.
@@ -232,8 +237,12 @@ Endorsement is not implemented or conflated with approval/review.
 ## Proposal state and Manual handoff
 
 Lifecycle states: SUBMITTED, BLOCKED, NEEDS_REVIEW, APPROVED, PARTIALLY_APPLIED,
-APPLIED, REJECTED. Patches are immutable in Phase 0: revising one submits a new
-proposal; no unapproved UpdateProposal operation is introduced.
+APPLIED, REJECTED, SUPERSEDED. Patches are immutable in Phase 0: revising one
+submits a new proposal with `supersedes_proposal_id`; no unapproved UpdateProposal
+operation is introduced. The old proposal becomes SUPERSEDED in the same
+transaction. Approvals bind a proposal ID and patch digest, so an approval on the
+old proposal can never authorize the new one, and a SUPERSEDED proposal cannot be
+approved or applied (REJECTED / `PROPOSAL_SUPERSEDED`).
 
 Manual path: SubmitProposal -> ApproveProposal -> ApplyProposal(Manual). Approval
 is independently authorized and its patch/target bindings are checked again at
@@ -255,6 +264,8 @@ Reason codes: `POLICY_EVALUATION_ERROR`, `POLICY_DENIED`, `POLICY_EXPIRED`,
 `POLICY_REVISION_CHANGED`, `PROTECTED_TARGET`, `GRANT_MISSING`, `GRANT_REVOKED`,
 `GRANT_EXPIRED`, `GRANT_EXHAUSTED`, `LEASE_STALE`, `PERMISSION_REVOKED`,
 `LIMIT_EXCEEDED`, `CHECK_ERROR`, `STRUCTURAL_WARNING`.
+`PROPOSAL_SUPERSEDED` is a REJECTED reason for approve/apply against a superseded
+proposal; it is not a handoff reason.
 Return all applicable codes in stable order; do not include sensitive policy data.
 
 This handoff is an internal, narrowly scoped service transition: it cannot create
@@ -299,6 +310,9 @@ UPDATE/DELETE. Fresh-install migrations cannot mark objects reviewed.
 Cedar actions are `propose`, `apply`, `review`, `approve`, with trusted human/agent
 principals and workspace-scoped resources. Default deny; explicit forbid overrides
 permit. Forbid agent review and agent self-approval even under broad permit.
+ApplyProposal passes `authority_kind` (Manual|Auto) in the Cedar context: forbid
+`apply` with Manual authority unless the principal is human (the approver or
+another human holding apply permission). Agents may apply only with Auto authority.
 Do not categorically grant agents approval of other proposals; no such permit is
 provided in the Phase 0 policy set. Relational visibility remains a separate check.
 Grant/policy/approval authority cannot be supplied through source text or proposal
@@ -333,6 +347,10 @@ in this phase; no automatic recognizer thresholds settle D12.
 | EV03_claim_revision_append_only | Revision n remains identical after n+1 |
 | T14_INV9_INV18_human_review_only | Agent denied even with on_behalf_of human and broad permit; only RecordReview writes a Review or reviewed state |
 | T15_INV9_agent_self_approval_denied | Generating identity denied approval despite permit; no authorization/review record created |
+| T15b_manual_apply_human_only | Agent ApplyProposal with Manual authority denied despite permit; agent with Auto authority and human with Manual authority evaluated normally |
+| EV_excerpt_absent_quote_unresolved | Quote absent from snapshot stored `unresolved`, no offsets |
+| EV_excerpt_ambiguous_quote_unresolved | Quote occurring twice without disambiguating prefix/suffix stored `unresolved`; with a disambiguating prefix it resolves with correct offsets |
+| T9b_superseded_approval_unusable | Submitting a revision marks old SUPERSEDED in one transaction; old approval cannot approve/apply the new proposal |
 | INV21_card_target_must_be_applied | Missing target or target only in unapplied proposal rejected; same-transaction dependency succeeds |
 | COL02_stale_precondition_conflicted | CONFLICTED reports current visible revisions and leaves graph/outbox unchanged |
 | idempotency_one_commit | Sequential/concurrent duplicate requests return one commit/outbox set; altered payload rejected |

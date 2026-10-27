@@ -28,6 +28,13 @@ Gate: invariant tests pass and the user chooses the canvas framework.
 - Passed: whitespace check, shell syntax, 8 exact-ID lookups, invariant range and TOC checks. No application tests exist yet.
 - DatasetVersion remains outside the requested 19-record scope; its INV-1 persistence tests are explicitly deferred in the review proposal.
 
+## Checkpoint 1 approved (2026-10-26) with changes
+- Applied to docs/phase0-contracts.md: SUPERSEDED proposals, verified excerpt anchors with offsets, changes_requested judgment, AppendStrokeChunk as presentation effect outside Serializable, Manual apply human-only, Cedar evaluator behind AuthorizationEvaluator interface.
+- Deferred: DatasetVersion persistence tests until ImportDataset exists.
+- Early Phase 1 item (MVP must): source deduplication / identifier normalization (SRC-05, D2, T4).
+- Phase 1 note: batch stroke chunks; per-chunk outbox events may be skipped.
+- Next: scaffold + contracts, then persistence/authorization/operation-service; stop at checkpoint 2.
+
 ## Next step
 1. Obtain checkpoint 1 approval for docs/phase0-contracts.md fields/signatures and behavior.
 2. Scaffold and land shared contracts first, then dispatch independent implementation slices in parallel.
