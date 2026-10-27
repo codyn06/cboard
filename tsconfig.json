@@ -21,6 +21,9 @@
     },
     {
       "path": "tests/unit"
+    },
+    {
+      "path": "tests/browser"
     }
   ]
 }

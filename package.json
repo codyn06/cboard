@@ -13,17 +13,22 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
-    "typecheck": "tsc -b",
-    "test": "tsc -b && vitest run"
+    "typecheck": "tsc -b && tsc -p prototypes/tldraw && tsc -p prototypes/excalidraw",
+    "test": "tsc -b && vitest run",
+    "test:browser": "tsc -b && playwright test -c tests/browser/playwright.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.64.1",
     "@types/node": "26.6.5",
     "@types/pg": "8.23.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
     "eslint": "10.13.0",
     "prettier": "3.9.10",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.1",
+    "vite": "8.3.5",
     "vitest": "5.0.5"
   }
 }

@@ -1,0 +1,16 @@
+{
+  "name": "@cboard/proto-tldraw",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173 --strictPort",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@cboard/ink-core": "0.0.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tldraw": "5.5.2"
+  }
+}
