@@ -1,4 +1,4 @@
-import { newId } from "@cboard/contracts";
+import { newId, type Uuid } from "@cboard/contracts";
 import { matchQuote } from "@cboard/operation-service";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { World, creating, mutating } from "./harness.js";
@@ -335,8 +335,23 @@ describe("review", () => {
     expect(await w.revisions("Review")).toBe(reviews + 1);
   });
 
-  it("T6_EV05_relationship_reassessment: three relationships flagged, history intact", async () => {
+  it("T6_EV05_relationship_reassessment: three relationships flagged, review_status untouched", async () => {
     const graph = await w.seedGraph(3);
+    const reviewedId = graph.relationshipIds[0] as Uuid;
+    const reviewId = newId();
+    await w.ok(
+      w.envelope(
+        "RecordReview",
+        {
+          review_id: reviewId,
+          target: { kind: "EvidenceRelationship", id: reviewedId, revision: 1 },
+          judgment: "reviewed",
+        },
+        {
+          targets: [creating(reviewId, "Review"), mutating(reviewedId, "EvidenceRelationship", 1)],
+        },
+      ),
+    );
     const next = newId();
     await w.ok(
       w.envelope(
@@ -346,11 +361,14 @@ describe("review", () => {
       ),
     );
     for (const id of graph.relationshipIds) {
+      const reviewed = id === reviewedId;
       const head = await w.head("EvidenceRelationship", id);
-      expect(head.revision).toBe(2);
-      expect(head.content["review_status"]).toBe("needs_reassessment");
+      expect(head.revision).toBe(reviewed ? 3 : 2);
+      expect(head.content["assessment_state"]).toBe("needs_reassessment");
+      expect(head.content["review_status"]).toBe(reviewed ? "reviewed" : "unreviewed");
       const original = await w.revision("EvidenceRelationship", id, 1);
       expect(original["review_status"]).toBe("unreviewed");
+      expect(original["assessment_state"]).toBe("current");
       expect(original["claim_ref"]).toEqual({ id: graph.claimId, revision: 1 });
     }
     expect((await w.head("Claim", graph.claimId)).content["current_revision"]).toBe(2);

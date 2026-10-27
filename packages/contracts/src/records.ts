@@ -49,8 +49,10 @@ export type CanonicalRef =
   | { kind: RecordKind; id: Uuid; mode: "pinned"; revision?: number };
 
 export type EvidenceType = "supports" | "challenges" | "qualifies" | "contextualizes";
-export type ReviewStatus =
-  "unreviewed" | "reviewed" | "rejected" | "changes_requested" | "needs_reassessment";
+/** Human-written only (INV-18): RecordReview is the sole writer of anything but unreviewed. */
+export type ReviewStatus = "unreviewed" | "reviewed" | "rejected" | "changes_requested";
+/** System-written: ReviseClaim flags relationships on the old claim revision (INV-27, T6). */
+export type AssessmentState = "current" | "needs_reassessment";
 export type ReviewJudgment = "reviewed" | "rejected" | "changes_requested";
 export type AnchorState = "resolved" | "unresolved";
 export type ExtractionMethod = "manual" | "rule" | "model" | "imported";

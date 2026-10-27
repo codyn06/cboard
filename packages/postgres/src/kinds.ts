@@ -129,6 +129,7 @@ export const KINDS: Record<RecordKind, KindSpec | null> = {
       col("explanation"),
       json("extraction_method"),
       col("review_status"),
+      col("assessment_state"),
       col("review_ids"),
     ],
     flatten(c) {

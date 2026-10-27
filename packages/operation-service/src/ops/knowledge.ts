@@ -220,12 +220,13 @@ export const reviseClaim: OpDef = {
           supersedes_revision: n,
         });
         await ctx.revise("Claim", claimId, claim.revision, { current_revision: n + 1 });
-        // INV-27 / T6: relationships on the old revision are flagged, history untouched.
+        // INV-27 / T6: relationships on the old revision are flagged for reassessment by the
+        // system; review_status stays human-written and untouched (INV-18).
         const stale = await ctx.tx.relationshipsOnClaimRevision(ctx.env.workspace_id, claimId, n);
         for (const rel of stale) {
           await ctx.revise("EvidenceRelationship", rel.id, rel.revision, {
             ...rel.content,
-            review_status: "needs_reassessment",
+            assessment_state: "needs_reassessment",
           });
         }
         return undefined;
@@ -294,6 +295,7 @@ export const createEvidenceRelationship: OpDef = {
           explanation,
           extraction_method: extraction,
           review_status: "unreviewed",
+          assessment_state: "current",
           review_ids: [],
         });
         return undefined;

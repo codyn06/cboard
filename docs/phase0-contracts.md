@@ -106,7 +106,7 @@ presentation data governed separately by INV-2.
 | Excerpt | `snapshot_id`, `exact_quote`, `prefix`, `suffix`, `page?`, `region?`, `start_offset?`, `end_offset?`, `anchor_state: resolved|unresolved` | Immutable anchor assertion; new ID for corrected anchor; never match a nearby quote silently. Offsets are matched character offsets into snapshot text, set only when `resolved` |
 | Claim | `current_revision` | Stable identity/head; text lives only in ClaimRevision |
 | ClaimRevision | `claim_id`, `revision`, `text`, `scope`, `author`, `supersedes_revision?` | Immutable row, unique `(claim_id, revision)` plus its own UUIDv7 |
-| EvidenceRelationship | `evidence_ref`, `claim_ref {id, revision}`, `type`, `scope?`, `explanation`, `extraction_method`, `review_status`, `review_ids` | Append-only revisions; reassessment creates a new version (INV-27) |
+| EvidenceRelationship | `evidence_ref`, `claim_ref {id, revision}`, `type`, `scope?`, `explanation`, `extraction_method`, `review_status`, `assessment_state`, `review_ids` | Append-only revisions; reassessment creates a new version (INV-27) |
 | Finding | `statement`, `scope`, `evidence_relationship_refs`, `assumptions`, `limitations`, `owner_id`, `review_status`, `review_ids` | Append-only revisions (COL-02); relationship required before human review |
 | Decision | `question`, `options`, `criteria`, `evidence_refs`, `assumptions`, `owner_id`, `chosen_option?`, `pinned_versions`, `revisit_conditions`, `review_status`, `review_ids` | Append-only revisions; every cited version pinned (EV-12) |
 | Job | `question`, `scope`, `budget`, `deadline`, `subquestions`, `stopping_rule`, `context_policy`, `status`, `grant`, `lease` | Revisioned lifecycle; no scheduler/executor this phase |
@@ -122,10 +122,13 @@ presentation data governed separately by INV-2.
 | Card | `board_id`, `frame_id?`, `view_of`, `position`, `size`, `locked` | Revisioned layout; canonical target required (INV-21, WB-10) |
 
 Evidence types: `supports|challenges|qualifies|contextualizes`; review states:
-`unreviewed|reviewed|rejected|changes_requested|needs_reassessment`. Only human
-`RecordReview` can create a Review or set reviewed/rejected/changes_requested
-review status. `ReviseClaim` may
-set `needs_reassessment`, retaining past review history against its original version.
+`unreviewed|reviewed|rejected|changes_requested`. `review_status` is human-written
+only: only human `RecordReview` can create a Review or set reviewed/rejected/
+changes_requested. A separate system-written `assessment_state: current|needs_reassessment`
+on EvidenceRelationship (checkpoint 2 review, Q3) is set to `current` on creation and to
+`needs_reassessment` by `ReviseClaim`, which leaves `review_status` and past review
+history untouched. RecordReview never writes `assessment_state`; the UI combines the
+two fields later.
 `extraction_method` is tagged `manual|rule|model|imported`, with rule/model identifier
 where applicable. Evidence ref in Phase 0 resolves only Excerpt. TableCell and
 ResultReference remain reserved future variants, rejected as unsupported on apply.
@@ -235,7 +238,7 @@ All payloads also obey the common precondition/visibility/authorization checks.
 | AddSource / apply | `source_id`, `snapshot_id`, source metadata, snapshot content/hash/parser fields; both IDs absent or explicit existing-source expected revision | Create source plus immutable snapshot, or append snapshot to the explicitly identified existing source |
 | CreateExcerpt / apply | `excerpt_id`, immutable snapshot ID and quote anchors; snapshot active/visible | Server verifies `exact_quote` (with `prefix`/`suffix` where given) against snapshot text. Exactly one exact match: insert `resolved` with `start_offset`/`end_offset`. Zero or multiple matches: insert `unresolved`, no offsets; never choose a nearest candidate. Unresolved anchors cannot support an applied relationship |
 | CreateClaim / apply | `claim_id`, `claim_revision_id`, `text`, `scope`; IDs absent | Create claim/head and revision 1 |
-| ReviseClaim / apply | `claim_id`, `claim_revision_id`, `text`, `scope`; expected claim head required | Append revision n+1; append needs_reassessment versions for all relationships on n; advance heads in same transaction (T6) |
+| ReviseClaim / apply | `claim_id`, `claim_revision_id`, `text`, `scope`; expected claim head required | Append revision n+1; append versions with `assessment_state: needs_reassessment` (review_status unchanged) for all relationships on n; advance heads in same transaction (T6) |
 | CreateEvidenceRelationship / apply | `relationship_id`, evidence/claim refs, type/scope/explanation/method; refs active and revision-compatible | Insert relationship revision 1 as unreviewed |
 | RecordReview / review | `review_id`, exact target revision, judgment/comment; human only; target current and reviewable | Append Review and new review-state target revision; no approval or endorsement implied |
 | CreateCard / apply | `card_id`, board/frame, `view_of`, position/size; target applied and visible, destination writable | Insert card; reject missing/unapplied target (INV-21) |
@@ -388,7 +391,7 @@ in this phase; no automatic recognizer thresholds settle D12.
 | T12_INV26_policy_error_manual_handoff | Throw/diagnostic error, including allow-plus-error, yields ACCEPTED NEEDS_REVIEW; exactly one governance commit, zero graph writes |
 | INV16_auto_authority_at_commit | Revoke/expire grant or policy at commit barrier; no incorporation; governance handoff |
 | INV18_auto_no_human_review | Successful Auto application creates no Review; all added content unreviewed |
-| T6_EV05_relationship_reassessment | Three relationships get new needs_reassessment versions; old claim/relationship/review history intact |
+| T6_EV05_relationship_reassessment | Three relationships get new versions with `assessment_state: needs_reassessment` and `review_status` untouched (a reviewed one stays reviewed); old claim/relationship/review history intact |
 | T9_T10_approval_bindings_and_dependencies | Stale approval unusable; card selection missing dependencies cannot apply |
 | T1_T2_INV2_ink_recovery_original | Kill/reload retains confirmed chunks within 100 ms; interrupted state; predictions absent; cleanup restoration exact |
 

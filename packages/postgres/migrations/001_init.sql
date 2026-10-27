@@ -206,8 +206,9 @@ CREATE TABLE evidence_relationships (
   explanation text NOT NULL,
   extraction_method jsonb NOT NULL,
   review_status text NOT NULL
-    CHECK (review_status IN ('unreviewed', 'reviewed', 'rejected', 'changes_requested',
-                             'needs_reassessment')),
+    CHECK (review_status IN ('unreviewed', 'reviewed', 'rejected', 'changes_requested')),
+  -- System-written by ReviseClaim; never a review state (INV-18, INV-27).
+  assessment_state text NOT NULL CHECK (assessment_state IN ('current', 'needs_reassessment')),
   review_ids uuid[] NOT NULL,
   created_by jsonb NOT NULL,
   created_operation_id uuid NOT NULL,
