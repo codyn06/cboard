@@ -201,6 +201,9 @@ export const moveCard: OpDef = {
           if (frame.content["locked"] === true) {
             throw reject("AUTHORIZATION_DENIED", "destination frame is locked");
           }
+          if (frame.content["board_id"] !== card.content["board_id"]) {
+            throw reject("STRUCTURAL_VIOLATION", "frame does not belong to the card's board");
+          }
         }
         await ctx.revise("Card", cardId, card.revision, {
           ...card.content,
