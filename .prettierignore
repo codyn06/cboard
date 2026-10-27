@@ -1,0 +1,11 @@
+node_modules/
+dist/
+docs/
+graphify-out/
+plan
+.agents/
+.claude/
+.cursor/
+.github/
+package-lock.json
+*.md
