@@ -6,26 +6,28 @@ export interface Principal {
   id: Uuid;
 }
 
-export type RecordKind =
-  | "Source"
-  | "SourceSnapshot"
-  | "Excerpt"
-  | "Claim"
-  | "ClaimRevision"
-  | "EvidenceRelationship"
-  | "Finding"
-  | "Decision"
-  | "Job"
-  | "Proposal"
-  | "Approval"
-  | "AutoPolicy"
-  | "Review"
-  | "Operation"
-  | "Commit"
-  | "Board"
-  | "Frame"
-  | "Stroke"
-  | "Card";
+export const RECORD_KINDS = [
+  "Source",
+  "SourceSnapshot",
+  "Excerpt",
+  "Claim",
+  "ClaimRevision",
+  "EvidenceRelationship",
+  "Finding",
+  "Decision",
+  "Job",
+  "Proposal",
+  "Approval",
+  "AutoPolicy",
+  "Review",
+  "Operation",
+  "Commit",
+  "Board",
+  "Frame",
+  "Stroke",
+  "Card",
+] as const;
+export type RecordKind = (typeof RECORD_KINDS)[number];
 
 export interface RecordMeta {
   id: Uuid;

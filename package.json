@@ -13,7 +13,7 @@
     "format:check": "prettier --check .",
     "lint": "eslint .",
     "typecheck": "tsc -b",
-    "test": "vitest run"
+    "test": "tsc -b && vitest run"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
