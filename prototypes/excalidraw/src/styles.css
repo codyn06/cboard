@@ -6,17 +6,11 @@ body,
   overflow: hidden;
 }
 
-/* Excalidraw, the capture surface and the live overlay share one top-left (scene origin). */
+/* Excalidraw (the ink surface) and the live overlay share one top-left (scene origin). */
 .board,
-.capture,
 .overlay {
   position: fixed;
   inset: 0;
-}
-
-.capture {
-  z-index: 10;
-  touch-action: none;
 }
 
 .overlay {
@@ -48,4 +42,11 @@ body,
 .status {
   flex-basis: 100%;
   color: #374151;
+}
+
+.ink-save-status {
+  display: flex;
+  flex-basis: 100%;
+  gap: 6px;
+  align-items: center;
 }
