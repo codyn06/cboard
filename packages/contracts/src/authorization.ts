@@ -3,7 +3,8 @@ import type { PrincipalKind } from "./records.js";
 import type { Uuid } from "./ids.js";
 
 export interface AuthorizationRequest {
-  principal: { kind: PrincipalKind; id: Uuid };
+  /** workspace_id comes from trusted membership, never the payload. */
+  principal: { kind: PrincipalKind; id: Uuid; workspace_id: Uuid };
   action: CedarAction;
   resource: { kind: string; id: Uuid; workspace_id: Uuid };
   context: {
