@@ -6,6 +6,11 @@ export const APPS = {
   excalidraw: { port: 5174, workspace: "@cboard/proto-excalidraw" },
 } as const;
 
+/** INK_APPS=tldraw (comma list) limits which dev servers start; default is all apps. */
+const selected = Object.entries(APPS).filter(
+  ([name]) => !process.env["INK_APPS"] || process.env["INK_APPS"].split(",").includes(name),
+);
+
 export default defineConfig({
   testDir: ".",
   testMatch: "*.spec.ts",
@@ -14,12 +19,12 @@ export default defineConfig({
   timeout: 60_000,
   reporter: [["list"]],
   use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } },
-  projects: Object.entries(APPS).map(([name, app]) => ({
+  projects: selected.map(([name, app]) => ({
     name,
     testMatch: `${name}.spec.ts`,
     use: { baseURL: `http://localhost:${String(app.port)}` },
   })),
-  webServer: Object.values(APPS).map((app) => ({
+  webServer: selected.map(([, app]) => ({
     command: `npm run dev -w ${app.workspace}`,
     port: app.port,
     reuseExistingServer: false,
