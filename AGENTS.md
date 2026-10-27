@@ -47,6 +47,13 @@ Cite these IDs in code comments, tests, and commits. Violating one is a bug, not
   `session-handoff` skill when asked to hand off.
 - Fetch spec text with `.agents/skills/spec-navigator/scripts/spec-slice.sh <ID|file:range>`
   and its index `.agents/skills/spec-navigator/references/doc-index.md`.
+- At the beginning of every session, after reading AGENTS.md and STATE.md, run
+  `graphify query "<current task>" --budget 800` before investigating code. Every
+  newly spawned subagent must also begin with a query for its assigned task. If
+  Graphify is unavailable or the graph is missing, state that and continue.
+- After changing code files, run `graphify update . --no-cluster` (AST-only, local)
+  before finishing, in the main agent and every subagent. Claude Code hooks also run
+  it on Stop and SubagentStop. Never use `--force` to override the node-loss safeguard.
 - Load the matching skill from `.agents/skills/` before working in its area (table below).
 - Route every semantic write through a named domain operation with the full
   precondition envelope.
@@ -88,6 +95,8 @@ For every build task, split the work into independent slices and dispatch
 general-purpose subagents in parallel, one per slice. If your agent has no
 subagents, build the slices one after another.
 - Give each subagent disjoint files to own, its requirement IDs, and the skill to load.
+- Each subagent prompt starts with `graphify query "<its task>" --budget 800` and the
+  subagent opens its reply with a one-line Graphify receipt.
 - Land shared contracts (types, schemas, op signatures) before fanning out.
 - The parent integrates, runs tests and an invariant review, then updates `.agents/STATE.md`.
 
