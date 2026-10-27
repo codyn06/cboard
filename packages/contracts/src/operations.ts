@@ -82,6 +82,13 @@ export type RejectReasonCode =
 export type ConflictReasonCode =
   "STALE_PRECONDITION" | "ALREADY_EXISTS" | "APPROVAL_INVALID" | "SERIALIZATION_RETRY_EXHAUSTED";
 
+/**
+ * Infrastructure outcomes that write no receipt and leave the idempotency key free, so an
+ * identical retry can succeed (Q2). Database/connection errors surface as thrown errors
+ * and likewise write nothing. Every other REJECTED/CONFLICTED receipt is cached.
+ */
+export const TRANSIENT_REASON_CODES = ["SERIALIZATION_RETRY_EXHAUSTED"] as const;
+
 export interface CurrentRevision {
   kind: TargetRef["kind"];
   id: Uuid;

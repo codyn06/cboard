@@ -268,6 +268,37 @@ describe("idempotency", () => {
   });
 });
 
+describe("transient outcomes are not cached (Q2)", () => {
+  it("idempotency_transient_not_cached: retry exhaustion and infrastructure errors leave the key free", async () => {
+    const claim = w.claimEnvelope("transient");
+    const original = { ...claim.envelope, idempotency_key: `key-${newId()}` };
+    const before = await w.commits();
+
+    w.useHooks({
+      beforeRecheck: () => Promise.reject(Object.assign(new Error("forced"), { code: "40001" })),
+    });
+    expect(await w.call(original)).toMatchObject({
+      outcome: "CONFLICTED",
+      reason_code: "SERIALIZATION_RETRY_EXHAUSTED",
+    });
+    w.useHooks({ beforeRecheck: () => Promise.reject(new Error("connection terminated")) });
+    await expect(w.call({ ...original, operation_id: newId() })).rejects.toThrow(
+      "connection terminated",
+    );
+    expect(
+      await w.count(
+        `SELECT count(*) AS n FROM operations WHERE workspace_id = $1 AND idempotency_key = $2`,
+        [w.workspace, original.idempotency_key],
+      ),
+    ).toBe(0);
+
+    w.useHooks({});
+    const retried = await w.ok({ ...original, operation_id: newId() });
+    expect(retried.results.map((r) => r.kind)).toEqual(["ClaimRevision", "Claim"]);
+    expect(await w.commits()).toBe(before + 1);
+  });
+});
+
 describe("review", () => {
   it("T14_INV9_INV18_human_review_only: agents are denied; a human records changes_requested", async () => {
     const graph = await w.seedGraph(1);

@@ -112,12 +112,14 @@ export class OperationService {
       if (error instanceof Replay) return replay(error.row, env, digest);
       if (error instanceof OpFailure) return this.recordFailure(env, digest, error.failure);
       if (error instanceof SerializationRetryExhausted) {
+        // Transient (Q2): no receipt is written, so an identical retry can still succeed.
         const current = await this.deps.db.tx("READ COMMITTED", (tx) => currentOf(tx, env));
-        return this.recordFailure(env, digest, {
+        return {
           outcome: "CONFLICTED",
+          operation_id: env.operation_id,
           reason_code: "SERIALIZATION_RETRY_EXHAUSTED",
           current_revisions: current,
-        });
+        };
       }
       if (pgCode(error) === UNIQUE_VIOLATION) {
         const existing = await this.deps.db.tx("READ COMMITTED", (tx) =>
@@ -269,7 +271,10 @@ export class OperationService {
     }
   }
 
-  /** Persists a REJECTED/CONFLICTED receipt (no commit, no outbox) so retries replay it. */
+  /**
+   * Persists a deterministic REJECTED/CONFLICTED receipt (no commit, no outbox) so retries
+   * replay it. Transient outcomes never reach here (TRANSIENT_REASON_CODES).
+   */
   private async recordFailure(
     env: OperationEnvelope,
     digest: string,

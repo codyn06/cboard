@@ -214,8 +214,14 @@ Persist receipts keyed by `(workspace_id, actor_id, idempotency_key)` with a dig
 over the canonical request (excluding operation_id and the idempotency key).
 Same key/same request returns the original receipt, including commit sequence;
 same key/different request returns `REJECTED / IDEMPOTENCY_KEY_REUSED`.
-Concurrent duplicates serialize on the unique key. Retrying rejected/conflicted
-requests returns their receipt; a changed attempt uses a new key. Governance-only
+Concurrent duplicates serialize on the unique key. Retrying deterministic
+rejected/conflicted requests (validation rejections, policy denials, CONFLICTED with
+current revisions) returns their receipt; a client that re-reads sends a changed
+request with a new key anyway. Transient infrastructure outcomes are never cached
+(checkpoint 2 review, Q2): they write no receipt and leave the key free, so an identical
+retry can succeed. Transient codes: `SERIALIZATION_RETRY_EXHAUSTED` (returned as
+CONFLICTED). Database connection and other infrastructure errors surface as service
+errors, not receipts, and likewise write nothing. Governance-only
 Manual handoff also replays as one commit. A later human approval/apply uses new
 keys. A failed transaction reserves no key and writes no receipt or outbox row.
 
@@ -320,7 +326,7 @@ invariants use Serializable transactions, including proposal application,
 ReviseClaim reassessment, review and reference-sensitive card creation. Append-only
 history/outbox uses unique keys. On SQLSTATE 40001 retry the entire validation and
 commit transaction at most three attempts with bounded jitter; then CONFLICTED /
-SERIALIZATION_RETRY_EXHAUSTED with current visible revisions. Never repeat model,
+SERIALIZATION_RETRY_EXHAUSTED with current visible revisions (transient: no receipt). Never repeat model,
 network, or analysis work. No external effects occur inside the transaction.
 
 At application, recheck initiating-user permissions, policy revision/expiry,
