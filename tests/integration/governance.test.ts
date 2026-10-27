@@ -317,6 +317,13 @@ describe("INV16_auto_authority_at_commit", () => {
       },
     },
     {
+      name: "malformed grant counter fails closed",
+      code: "GRANT_EXHAUSTED",
+      seed: {
+        grant: { budget: { operations_applied: { used: 0 }, commits: { used: 0, max: 9 } } },
+      },
+    },
+    {
       name: "grant revision changed at the barrier",
       code: "GRANT_REVISION_CHANGED",
       barrier: async (c) => {
@@ -441,6 +448,19 @@ describe("INV16_auto_authority_at_commit", () => {
     expect(second.reason_codes).toEqual(["GRANT_EXHAUSTED"]);
     expect(await w.graphRevisions()).toBe(graph);
     expect((await w.head("Job", job.jobId)).revision).toBe(consumed.revision);
+  });
+
+  it("an applying worker on a different job cannot spend this job's grant (GRANT_MISSING)", async () => {
+    const { apply } = await setup();
+    const env = apply();
+    const otherJob = newId();
+    const receipt = await w.ok({
+      ...env,
+      actor: { ...env.actor, job_id: otherJob },
+      causation: { ...env.causation, job_id: otherJob },
+    });
+    expect(receipt).toMatchObject({ effect: "governance", proposal_state: "NEEDS_REVIEW" });
+    expect(receipt.reason_codes).toContain("GRANT_MISSING");
   });
 
   it("a ReviseClaim in the patch is a structural warning that routes Auto to Manual", async () => {

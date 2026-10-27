@@ -371,6 +371,12 @@ export function specOf(kind: RecordKind): KindSpec {
 /** Content object -> ordered SQL parameter values for `spec.columns`. */
 export function toParams(spec: KindSpec, content: Content): unknown[] {
   const flat = spec.flatten ? spec.flatten(content) : content;
+  // A canonical field without a column would be silently lost; refuse instead.
+  const known = new Set(spec.columns.map((c) => c.key ?? c.name));
+  const unknown = Object.keys(flat).filter((k) => !known.has(k));
+  if (unknown.length > 0) {
+    throw new Error(`${spec.table} has no column for ${unknown.join(", ")}`);
+  }
   return spec.columns.map((c) => {
     const value = flat[c.key ?? c.name] ?? null;
     return c.json && value !== null ? JSON.stringify(value) : value;

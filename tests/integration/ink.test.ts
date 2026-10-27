@@ -110,6 +110,21 @@ describe("AppendStrokeChunk (presentation effect, INV-2)", () => {
     });
   });
 
+  it("INV2_later_chunk_cannot_restate_pointer_type", async () => {
+    const strokeId = newId();
+    const flat = [{ x: 0, y: 0, t: 0, pressure: 0.5 }];
+    await w.ok(chunk(strokeId, 0, flat).envelope);
+    const relabel = chunk(strokeId, 1, [{ x: 1, y: 1, t: 1, pressure: 0.5 }], {
+      end_state: "completed",
+    });
+    (relabel.envelope.payload as { pointer_type: string }).pointer_type = "mouse";
+    expect(await w.call(relabel.envelope)).toMatchObject({
+      outcome: "REJECTED",
+      reason_code: "PAYLOAD_INVALID",
+    });
+    expect((await w.head("Stroke", strokeId)).content["end_state"]).toBe("open");
+  });
+
   it("T1_T2_INV2: original points are immutable and unchanged by later chunks", async () => {
     const strokeId = newId();
     const original = points(6);

@@ -313,7 +313,9 @@ function replay(row: OperationRow, env: OperationEnvelope, digest: string): Rece
   return row.receipt as unknown as Receipt;
 }
 
+/** Current revisions of the targets, revealed only to an actor who is a workspace member. */
 async function currentOf(tx: Tx, env: OperationEnvelope): Promise<CurrentRevision[]> {
+  if (!(await tx.isMember(env.workspace_id, env.actor.id, env.actor.kind))) return [];
   const out: CurrentRevision[] = [];
   for (const t of env.targets) {
     const row = await tx.current(env.workspace_id, t.kind, t.id);

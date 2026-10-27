@@ -591,6 +591,22 @@ BEGIN
   END LOOP;
 END $$;
 
+-- Commit sequences only move forward by one and are never removed.
+CREATE FUNCTION sequence_advance_by_one() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.workspace_id <> OLD.workspace_id OR NEW.last_sequence <> OLD.last_sequence + 1 THEN
+    RAISE EXCEPTION 'sequence for % may only advance by one', OLD.workspace_id
+      USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER workspace_sequences_advance BEFORE UPDATE ON workspace_sequences
+  FOR EACH ROW EXECUTE FUNCTION sequence_advance_by_one();
+CREATE TRIGGER workspace_sequences_no_delete BEFORE DELETE ON workspace_sequences
+  FOR EACH ROW EXECUTE FUNCTION deny_mutation();
+CREATE TRIGGER workspace_sequences_no_truncate BEFORE TRUNCATE ON workspace_sequences
+  FOR EACH STATEMENT EXECUTE FUNCTION deny_mutation();
+
 GRANT SELECT ON workspace_members TO cboard_runtime;
 GRANT SELECT, INSERT, UPDATE ON workspace_sequences TO cboard_runtime;
 

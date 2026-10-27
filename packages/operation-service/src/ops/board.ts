@@ -310,6 +310,19 @@ export const appendStrokeChunk: OpDef = {
         if (stroke.content["end_state"] !== "open") {
           throw reject("STROKE_SEALED", "later chunks after sealing are rejected");
         }
+        // Stroke metadata is fixed by the first chunk; a later chunk cannot restate it, so
+        // the sealing flag is derived from the stored pointer type, never a client claim (Q6).
+        const fixed = {
+          board_id: boardId,
+          frame_id: frameId,
+          pointer_type: pointer,
+          coordinate_space: space,
+        };
+        for (const [key, value] of Object.entries(fixed)) {
+          if (stroke.content[key] !== value) {
+            throw reject("PAYLOAD_INVALID", `${key} differs from the stroke's first chunk`);
+          }
+        }
         const refs = stroke.content["chunk_refs"] as Uuid[];
         if (index !== refs.length) {
           throw reject("PAYLOAD_INVALID", `chunk index must be ${String(refs.length)}`);

@@ -326,6 +326,15 @@ interface GrantBudget {
   commits: Counter;
 }
 
+const isCount = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
+
+/** Fail closed (AI-17): a counter that is not a well-formed {used, max} counts as exhausted. */
+function wouldExceed(counter: Counter | undefined, add: number): boolean {
+  return (
+    !counter || !isCount(counter.used) || !isCount(counter.max) || counter.used + add > counter.max
+  );
+}
+
 interface Grant {
   granted_agent: Uuid;
   allowed_operations: string[];
@@ -411,14 +420,21 @@ async function autoChecks(
     const claim = ctx.env.authz_context.grant_ref;
     if (!job || !grant || !claim || claim.job_id !== job.id) {
       codes.add("GRANT_MISSING");
-    } else if (grant.granted_agent !== ctx.env.actor.id || p.generated_by.id !== ctx.env.actor.id) {
+    } else if (
+      grant.granted_agent !== ctx.env.actor.id ||
+      p.generated_by.id !== ctx.env.actor.id ||
+      ctx.env.actor.job_id !== job.id
+    ) {
       codes.add("GRANT_MISSING");
     } else {
       if (claim.revision !== grant.revision) codes.add("GRANT_REVISION_CHANGED");
       if (grant.revoked_at) codes.add("GRANT_REVOKED");
       if (expired(grant.expires_at)) codes.add("GRANT_EXPIRED");
-      const { operations_applied: ops, commits } = grant.budget;
-      if (ops.used + selected.length > ops.max || commits.used + 1 > commits.max) {
+      const budget = grant.budget as Partial<GrantBudget> | undefined;
+      if (
+        wouldExceed(budget?.operations_applied, selected.length) ||
+        wouldExceed(budget?.commits, 1)
+      ) {
         codes.add("GRANT_EXHAUSTED");
       }
       if (selected.some((op) => !grant.allowed_operations.includes(op.name)))
