@@ -153,7 +153,16 @@ Nested field contracts for review:
   implicit unlimited defaults. `context_policy` is snapshot|refresh_selected|refresh_all.
   No retrieval-budget defaults are chosen (D3).
 - Job `grant` records issuer, initiating user, granted agent, allowed operations,
-  scope, issue/expiry/revocation times, revision and budget counters. `lease` records
+  scope, issue/expiry/revocation times, revision and budget counters
+  `{operations_applied, commits, requests, tokens, cost?}`, each `{used, max}`
+  (checkpoint 2 review, Q4). A successful Auto ApplyProposal consumes
+  `operations_applied` (by the number of applied child operations) and `commits` (by one)
+  in its own transaction by appending a Job revision; `grant.revision` is unchanged, so
+  the worker's `grant_ref` stays valid. Handoffs and Manual applies consume nothing.
+  `GRANT_EXHAUSTED` fires when an apply would exceed either maximum. A `grant_ref` whose
+  revision no longer matches the grant hands off with `GRANT_REVISION_CHANGED`.
+  Deferred: request, token and cost counters are declared but consumed only by the job
+  runner, which is deferred to Phase 2. `lease` records
   worker ID, fencing token and expiry. Neither is accepted as a client assertion.
 - AutoPolicy `protected` names protected classes; `limits` carries explicit
   `max_cards_per_batch` and `max_ops_per_commit`, never an implicit default (D15).
@@ -293,7 +302,7 @@ Auto attempt that cannot proceed performs a governance-only ACCEPTED commit:
 3. Write zero active-graph rows and zero Review/Approval records.
 
 Reason codes: `POLICY_EVALUATION_ERROR`, `POLICY_DENIED`, `POLICY_EXPIRED`,
-`POLICY_REVISION_CHANGED`, `PROTECTED_TARGET`, `GRANT_MISSING`, `GRANT_REVOKED`,
+`POLICY_REVISION_CHANGED`, `PROTECTED_TARGET`, `GRANT_MISSING`, `GRANT_REVISION_CHANGED`, `GRANT_REVOKED`,
 `GRANT_EXPIRED`, `GRANT_EXHAUSTED`, `LEASE_STALE`, `PERMISSION_REVOKED`,
 `LIMIT_EXCEEDED`, `CHECK_ERROR`, `STRUCTURAL_WARNING`.
 `PROPOSAL_SUPERSEDED` is a REJECTED reason for approve/apply against a superseded

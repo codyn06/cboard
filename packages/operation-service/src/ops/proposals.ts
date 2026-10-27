@@ -311,6 +311,49 @@ type Authority =
   | { kind: "Manual"; approval_id: Uuid }
   | { kind: "Auto"; policy_id: Uuid; policy_revision: number };
 
+interface Counter {
+  used: number;
+  max: number;
+}
+
+/**
+ * Grant budget counters (Q4). ApplyProposal consumes operations_applied and commits in its
+ * own transaction; request/token/cost counters are declared here but consumed by the job
+ * runner, deferred to Phase 2.
+ */
+interface GrantBudget {
+  operations_applied: Counter;
+  commits: Counter;
+}
+
+interface Grant {
+  granted_agent: Uuid;
+  allowed_operations: string[];
+  revision: number;
+  expires_at: string | null;
+  revoked_at: string | null;
+  budget: GrantBudget;
+}
+
+/** Q4: consume the counters ApplyProposal can measure, inside the applying transaction. */
+async function consumeGrant(ctx: OpCtx, jobId: Uuid, operations: number): Promise<void> {
+  const job = await ctx.require("Job", jobId);
+  const grant = job.content["grant"] as Grant;
+  const { operations_applied: ops, commits } = grant.budget;
+  // grant.revision is unchanged: consumption is not a new grant, so grant_ref stays valid.
+  await ctx.revise("Job", jobId, job.revision, {
+    ...job.content,
+    grant: {
+      ...grant,
+      budget: {
+        ...grant.budget,
+        operations_applied: { ...ops, used: ops.used + operations },
+        commits: { ...commits, used: commits.used + 1 },
+      },
+    },
+  });
+}
+
 /** INV-16/AI-17: everything below is re-read inside the applying transaction. */
 async function autoChecks(
   ctx: OpCtx,
@@ -364,23 +407,20 @@ async function autoChecks(
     }
 
     const job = p.job_id ? await ctx.current("Job", p.job_id) : null;
-    const grant = (job?.content["grant"] ?? null) as {
-      granted_agent: Uuid;
-      allowed_operations: string[];
-      revision: number;
-      expires_at: string | null;
-      revoked_at: string | null;
-      budget: { used: number; max: number };
-    } | null;
+    const grant = (job?.content["grant"] ?? null) as Grant | null;
     const claim = ctx.env.authz_context.grant_ref;
-    if (!job || !grant || !claim || claim.job_id !== job.id || claim.revision !== grant.revision) {
+    if (!job || !grant || !claim || claim.job_id !== job.id) {
       codes.add("GRANT_MISSING");
     } else if (grant.granted_agent !== ctx.env.actor.id || p.generated_by.id !== ctx.env.actor.id) {
       codes.add("GRANT_MISSING");
     } else {
+      if (claim.revision !== grant.revision) codes.add("GRANT_REVISION_CHANGED");
       if (grant.revoked_at) codes.add("GRANT_REVOKED");
       if (expired(grant.expires_at)) codes.add("GRANT_EXPIRED");
-      if (grant.budget.used >= grant.budget.max) codes.add("GRANT_EXHAUSTED");
+      const { operations_applied: ops, commits } = grant.budget;
+      if (ops.used + selected.length > ops.max || commits.used + 1 > commits.max) {
+        codes.add("GRANT_EXHAUSTED");
+      }
       if (selected.some((op) => !grant.allowed_operations.includes(op.name)))
         codes.add("POLICY_DENIED");
       const lease = job.content["lease"] as {
@@ -547,6 +587,7 @@ export const applyProposal: OpDef = {
           ctx.deps.hooks.afterChild?.(index);
           children.push({ env: childEnv, results: childCtx.results });
         }
+        if (authority.kind === "Auto" && p.job_id) await consumeGrant(ctx, p.job_id, order.length);
         const applied = [...p.applied_operation_ids, ...order];
         const state: ProposalState =
           applied.length === p.operations.length ? "APPLIED" : "PARTIALLY_APPLIED";

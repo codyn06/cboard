@@ -310,7 +310,22 @@ describe("INV16_auto_authority_at_commit", () => {
     {
       name: "grant exhausted",
       code: "GRANT_EXHAUSTED",
-      seed: { grant: { budget: { used: 10, max: 10 } } },
+      seed: {
+        grant: {
+          budget: { operations_applied: { used: 10, max: 10 }, commits: { used: 0, max: 10 } },
+        },
+      },
+    },
+    {
+      name: "grant revision changed at the barrier",
+      code: "GRANT_REVISION_CHANGED",
+      barrier: async (c) => {
+        const grant = c.jobContent["grant"] as Record<string, unknown>;
+        await w.reviseFixture("Job", c.jobId, 2, {
+          ...c.jobContent,
+          grant: { ...grant, revision: 2 },
+        });
+      },
     },
     {
       name: "lease expired",
@@ -391,6 +406,42 @@ describe("INV16_auto_authority_at_commit", () => {
       expect(before.commits).toBeGreaterThan(0);
     });
   }
+
+  it("T11b_grant_exhausted_through_use: applies consume operations and commits until GRANT_EXHAUSTED", async () => {
+    const job = await w.seedJob({
+      grant: {
+        budget: { operations_applied: { used: 0, max: 4 }, commits: { used: 0, max: 10 } },
+      },
+    });
+    const policy = await w.seedAutoPolicy();
+    const apply = async () => {
+      const proposal = await submitGraphProposal();
+      return w.ok(
+        w.autoApplyEnvelope(
+          proposal.proposalId,
+          1,
+          proposal.digest,
+          proposal.ids,
+          { id: policy.id, revision: 1 },
+          job,
+        ),
+      );
+    };
+
+    expect(await apply()).toMatchObject({ effect: "active_graph", proposal_state: "APPLIED" });
+    const consumed = await w.head("Job", job.jobId);
+    expect(consumed.content["grant"]).toMatchObject({
+      revision: 1,
+      budget: { operations_applied: { used: 4, max: 4 }, commits: { used: 1, max: 10 } },
+    });
+
+    const graph = await w.graphRevisions();
+    const second = await apply();
+    expect(second).toMatchObject({ effect: "governance", proposal_state: "NEEDS_REVIEW" });
+    expect(second.reason_codes).toEqual(["GRANT_EXHAUSTED"]);
+    expect(await w.graphRevisions()).toBe(graph);
+    expect((await w.head("Job", job.jobId)).revision).toBe(consumed.revision);
+  });
 
   it("a ReviseClaim in the patch is a structural warning that routes Auto to Manual", async () => {
     const graph = await w.seedGraph(1);

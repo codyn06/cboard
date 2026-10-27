@@ -281,7 +281,12 @@ export class World {
       revision: 1,
       expires_at: null,
       revoked_at: null,
-      budget: { used: 0, max: 10 },
+      budget: {
+        operations_applied: { used: 0, max: 100 },
+        commits: { used: 0, max: 100 },
+        requests: { used: 0, max: 100 },
+        tokens: { used: 0, max: 100000 },
+      },
       ...overrides.grant,
     };
     const content = {
