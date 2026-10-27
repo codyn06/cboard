@@ -14,7 +14,7 @@ import { parseEnvelope } from "../envelope.js";
 import { OpFailure, conflict, reject } from "../errors.js";
 import { Obj } from "../payload.js";
 import type { ChildRecord, OpCtx, OpDef, RunResult } from "../types.js";
-import { topoOrder, type PatchInput } from "../validator.js";
+import { PROPOSAL_CHILD_OPERATIONS, topoOrder, type PatchInput } from "../validator.js";
 
 interface ReliedTarget {
   kind: RecordKind;
@@ -375,7 +375,7 @@ async function autoChecks(
     const claim = ctx.env.authz_context.grant_ref;
     if (!job || !grant || !claim || claim.job_id !== job.id || claim.revision !== grant.revision) {
       codes.add("GRANT_MISSING");
-    } else if (grant.granted_agent !== ctx.env.actor.id) {
+    } else if (grant.granted_agent !== ctx.env.actor.id || p.generated_by.id !== ctx.env.actor.id) {
       codes.add("GRANT_MISSING");
     } else {
       if (grant.revoked_at) codes.add("GRANT_REVOKED");
@@ -423,6 +423,9 @@ async function checkManual(
 ) {
   if (ctx.env.actor.kind !== "human") {
     throw reject("AUTHORIZATION_DENIED", "Manual apply is human-only");
+  }
+  if (!(await ctx.tx.isMember(ctx.env.workspace_id, ctx.env.on_behalf_of, "human"))) {
+    throw reject("NOT_VISIBLE", "on_behalf_of is not a human member of the workspace");
   }
   const authz = ctx.authz;
   if (!authz || authz.threw || authz.errors.length > 0) {
@@ -522,11 +525,21 @@ export const applyProposal: OpDef = {
           }
         }
 
-        const order = topoOrder(selected, new Map(depMap(p))) ?? [];
+        const order = topoOrder(selected, new Map(depMap(p)));
+        if (!order) throw reject("PAYLOAD_INVALID", "dependency graph has a cycle");
         const children: ChildRecord[] = [];
         for (const [index, id] of order.entries()) {
           const childEnv = ops.find((op) => op.operation_id === id);
           if (!childEnv) throw reject("PAYLOAD_INVALID", `operation ${id} is not in the patch`);
+          if (
+            !PROPOSAL_CHILD_OPERATIONS.includes(childEnv.name) ||
+            childEnv.actor.id !== p.generated_by.id
+          ) {
+            throw reject(
+              "PAYLOAD_INVALID",
+              `operation ${id} is not an allowed child of this proposal`,
+            );
+          }
           const childCtx = makeCtx(ctx.tx, childEnv, ctx.deps);
           const prepared = ctx.deps.lookup(childEnv.name).prepare(childEnv.payload);
           await checkTargets(ctx.tx, childEnv, prepared.writes);

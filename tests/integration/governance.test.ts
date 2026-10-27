@@ -461,3 +461,27 @@ describe("INV16_auto_authority_at_commit", () => {
     expect((await w.head("Proposal", proposalId)).content["state"]).toBe("SUBMITTED");
   });
 });
+
+describe("Auto apply attribution", () => {
+  it("INV9_auto_apply_only_own_proposals: another agent cannot Auto-apply a proposal it did not generate", async () => {
+    const { proposal, policy, job } = await setup();
+    const other = { kind: "agent" as const, id: newId(), job_id: newId() };
+    await w.addMember(other);
+    const env = w.autoApplyEnvelope(
+      proposal.proposalId,
+      1,
+      proposal.digest,
+      proposal.ids,
+      { id: policy.id, revision: 1 },
+      job,
+    );
+    const graph = await w.graphRevisions();
+    const receipt = await w.call({ ...env, actor: other });
+    expect(receipt).toMatchObject({
+      outcome: "ACCEPTED",
+      effect: "governance",
+      proposal_state: "NEEDS_REVIEW",
+    });
+    expect(await w.graphRevisions()).toBe(graph);
+  });
+});
