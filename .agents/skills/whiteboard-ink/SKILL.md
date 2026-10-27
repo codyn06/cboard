@@ -8,7 +8,7 @@ description: cboard canvas, ink, and board sync rules. Use when working on the c
 Input capture comes first and owns the main thread. Recognition and cleanup are
 optional, reversible layers on top of ink that is never altered.
 
-D5 (canvas framework: tldraw, Excalidraw, or custom) is **open**. Keep ink
+D5 (canvas framework: Excalidraw or custom; tldraw excluded by the user) is **open**. Keep ink
 capture, stroke storage, and cleanup layers framework-agnostic behind a thin
 adapter until D5 is settled. Ask before committing to one.
 

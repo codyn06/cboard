@@ -22,7 +22,7 @@ DuckDB-Wasm, model API, hosted service, or product UI in this phase.
 | `packages/postgres/` | Private migrations/repositories/transaction adapter; contracts only |
 | `packages/operation-service/` | Only runtime semantic writer; contracts, authorization, private PostgreSQL adapter |
 | `prototypes/ink-core/` | Framework-independent capture, local chunk persistence, separate cleanup layers |
-| `prototypes/tldraw/` | Thin adapter, pen canvas and rectangle cleanup controls |
+| `prototypes/custom-board/` | Custom hybrid renderer spike (Canvas 2D ink, DOM cards/text, SVG connectors) over ink-core |
 | `prototypes/excalidraw/` | Same exercise and fixtures with a separate adapter |
 | `tests/integration/`, `tests/browser/` | PostgreSQL and browser invariant/fault tests |
 
@@ -38,7 +38,7 @@ tenancy (D9) stays open.
 
 Approved dependency set: `pg`, `uuid`, `@cedar-policy/cedar-wasm` (replaces
 `@cedar-policy/cedar-authorization`, see below),
-`react`, `react-dom`, `tldraw`, `@excalidraw/excalidraw`; tooling: TypeScript,
+`react`, `react-dom`, `@excalidraw/excalidraw` (tldraw removed, user scope decision 2026-10-26); tooling: TypeScript,
 Vite, Vitest, Playwright, ESLint, typescript-eslint, Prettier, necessary type
 packages. Exact remaining versions will be recorded before installation and
 pinned, with the lockfile; additions require approval.

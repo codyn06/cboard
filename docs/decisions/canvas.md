@@ -3,6 +3,11 @@
 Status: **D5 is open. The user chooses.** This page records what the two throwaway
 prototypes showed. It gives trade-offs, not a decision.
 
+**Scope (user decision, 2026-10-26): tldraw is excluded.** D5 options are now
+A. Excalidraw with ink-core providing all ink, and B. a custom board on a minimal
+renderer with ink-core providing all ink. The tldraw findings below are kept for
+history and will move to an "Excluded" section with the A-vs-B rewrite.
+
 ## What was built
 
 Both prototypes share `prototypes/ink-core`, which owns everything in the ink

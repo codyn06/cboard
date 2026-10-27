@@ -560,7 +560,7 @@ Sixteen decisions remain open or leaning, four of them new in v5.0; each needs a
 | D2 | Entity resolution engine (new) | Identifier policy only; Splink for people and organizations | Precision and recall on labeled workspace pairs | Identifiers first, Splink for people | Leaning |
 | D3 | Retrieval budget defaults (new) | Per-route token and depth limits | Answer quality versus budget on the workspace question set | — | Open |
 | D4 | Isolation per invariant (new) | Conditional updates; Serializable; explicit locks | Contention and 40001 retry rates under realistic load | Conditional updates plus Serializable for multi-object rules | Leaning |
-| D5 | Canvas framework | tldraw (licensed); Excalidraw; custom | License cost, ink preservation, sync fit | — | Open |
+| D5 | Canvas framework | Excalidraw; custom (tldraw excluded by the user, 2026-10-26) | License cost, ink preservation, sync fit | — | Open |
 | D6 | Notebook integration | marimo; custom over kernels | Dependency coverage, embedding fit, licensing | marimo | Leaning |
 | D7 | Default local model | Gemma 4 E2B or E4B; others | Grounding, abstention, latency, memory on target devices | — | Open |
 | D8 | Execution isolation | Containers; gVisor; microVMs; browser Wasm | Escape tests, latency, cost | — | Open |

@@ -13,7 +13,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
-    "typecheck": "tsc -b && tsc -p prototypes/tldraw && tsc -p prototypes/excalidraw",
+    "typecheck": "tsc -b && tsc -p prototypes/excalidraw",
     "test": "tsc -b && vitest run",
     "test:browser": "tsc -b && playwright test -c tests/browser/playwright.config.ts"
   },

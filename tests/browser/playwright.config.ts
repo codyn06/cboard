@@ -1,12 +1,11 @@
 import { defineConfig, devices } from "@playwright/test";
 
-/** Both prototypes run the same ink contract (ink-contract.ts) against their own dev server. */
+/** Every prototype runs the same shared contracts against its own dev server. */
 export const APPS = {
-  tldraw: { port: 5173, workspace: "@cboard/proto-tldraw" },
   excalidraw: { port: 5174, workspace: "@cboard/proto-excalidraw" },
 } as const;
 
-/** INK_APPS=tldraw (comma list) limits which dev servers start; default is all apps. */
+/** INK_APPS=excalidraw (comma list) limits which dev servers start; default is all apps. */
 const selected = Object.entries(APPS).filter(
   ([name]) => !process.env["INK_APPS"] || process.env["INK_APPS"].split(",").includes(name),
 );
