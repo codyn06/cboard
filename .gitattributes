@@ -1,0 +1,9 @@
+# Normalize text to LF so POSIX scripts and hooks run on every OS.
+* text=auto eol=lf
+*.sh text eol=lf
+.githooks/* text eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
+*.wasm binary
+*.parquet binary
