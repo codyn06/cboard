@@ -1,59 +1,92 @@
 import { randomBytes } from "node:crypto";
 import { migrate } from "@cboard/postgres";
 import pg from "pg";
+import { validateRole, type RoleConfiguration } from "./role-config.js";
 
-const DATABASE = "cboard_test";
-const MIGRATOR = "cboard_migrator";
-const RUNTIME = "cboard_runtime";
+function required(name: string): string {
+  const value = process.env[name];
+  if (value) return value;
+  const error = new Error(
+    `${name} is required; use pre-provisioned direct login credentials or npm run test:isolated`,
+  );
+  error.stack = error.message;
+  throw error;
+}
 
-function withDatabase(url: string, database: string, user?: string, password?: string): string {
+function withDatabase(url: string, database: string): string {
   const parsed = new URL(url);
   parsed.pathname = `/${database}`;
-  if (user) parsed.username = user;
-  if (password) parsed.password = password;
   return parsed.toString();
 }
 
-/** Creates or resets a non-superuser login role with a fresh per-run password. */
-async function loginRole(admin: pg.Pool, role: string, attributes: string): Promise<string> {
-  const password = randomBytes(18).toString("base64url");
-  const exists = await admin.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [role]);
-  const verb = exists.rowCount === 0 ? "CREATE" : "ALTER";
-  await admin.query(`${verb} ROLE ${role} LOGIN ${attributes} PASSWORD '${password}'`);
-  return password;
+function sameServer(a: string, b: string): boolean {
+  const left = new URL(a);
+  const right = new URL(b);
+  return left.hostname === right.hostname && (left.port || "5432") === (right.port || "5432");
 }
 
-/**
- * Recreates a throwaway database owned by the migration role, applies migrations as that
- * role, and hands tests a separate least-privilege runtime login (Q1: no SET ROLE).
- */
-export default async function setup(): Promise<void> {
-  const adminUrl = process.env["CBOARD_PG_ADMIN_URL"];
-  if (!adminUrl) {
-    throw new Error("CBOARD_PG_ADMIN_URL is required (postgres://user@host:5432/postgres)");
+/** Normal tests validate pre-provisioned direct logins; they never mutate roles. */
+export default async function setup(): Promise<() => Promise<void>> {
+  const adminUrl = required("CBOARD_PG_ADMIN_URL");
+  const ownerBase = required("CBOARD_PG_OWNER_URL");
+  const runtimeBase = required("CBOARD_PG_RUNTIME_URL");
+  if (!sameServer(adminUrl, ownerBase) || !sameServer(adminUrl, runtimeBase)) {
+    throw new Error("test admin, owner and runtime URLs must use the same PostgreSQL endpoint");
   }
   const admin = new pg.Pool({ connectionString: adminUrl, max: 1 });
-  const migratorPassword = await loginRole(
-    admin,
-    MIGRATOR,
-    "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS",
-  );
-  const runtimePassword = await loginRole(
-    admin,
-    RUNTIME,
-    "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT",
-  );
-  await admin.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`);
-  await admin.query(`CREATE DATABASE ${DATABASE} OWNER ${MIGRATOR}`);
-  await admin.query(`REVOKE ALL ON DATABASE ${DATABASE} FROM PUBLIC`);
-  await admin.query(`GRANT CONNECT ON DATABASE ${DATABASE} TO ${RUNTIME}`);
-  await admin.end();
-
-  const ownerUrl = withDatabase(adminUrl, DATABASE, MIGRATOR, migratorPassword);
-  const owner = new pg.Pool({ connectionString: ownerUrl, max: 1 });
-  await migrate(owner);
-  await owner.end();
-
-  process.env["CBOARD_PG_OWNER_URL"] = ownerUrl;
-  process.env["CBOARD_PG_RUNTIME_URL"] = withDatabase(adminUrl, DATABASE, RUNTIME, runtimePassword);
+  const database = `cboard_test_${randomBytes(8).toString("hex")}`;
+  let created = false;
+  const cleanup = async () => {
+    try {
+      if (created) await admin.query(`DROP DATABASE ${database} WITH (FORCE)`);
+    } finally {
+      await admin.end();
+    }
+  };
+  try {
+    for (const [role, url] of [
+      ["cboard_migrator", ownerBase],
+      ["cboard_runtime", runtimeBase],
+    ] as const) {
+      const result = await admin.query<RoleConfiguration>(
+        `SELECT r.rolname, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication,
+                r.rolbypassrls, r.rolcanlogin, r.rolinherit,
+                ARRAY(SELECT parent.rolname::text FROM pg_auth_members m
+                      JOIN pg_roles parent ON parent.oid=m.roleid WHERE m.member=r.oid) AS memberships
+           FROM pg_roles r WHERE r.rolname=$1`,
+        [role],
+      );
+      validateRole(role, result.rows[0]);
+      const login = new pg.Pool({ connectionString: url, max: 1 });
+      try {
+        const identity = await login.query<{ current: string; session: string }>(
+          `SELECT current_user::text AS current, session_user::text AS session`,
+        );
+        if (identity.rows[0]?.current !== role || identity.rows[0].session !== role) {
+          throw new Error(
+            `${role} requires its own direct login, without SET ROLE or session override`,
+          );
+        }
+      } finally {
+        await login.end();
+      }
+    }
+    await admin.query(`CREATE DATABASE ${database} OWNER cboard_migrator`);
+    created = true;
+    await admin.query(`REVOKE ALL ON DATABASE ${database} FROM PUBLIC`);
+    await admin.query(`GRANT CONNECT ON DATABASE ${database} TO cboard_runtime`);
+    const ownerUrl = withDatabase(ownerBase, database);
+    const owner = new pg.Pool({ connectionString: ownerUrl, max: 1 });
+    try {
+      await migrate(owner);
+    } finally {
+      await owner.end();
+    }
+    process.env["CBOARD_PG_OWNER_URL"] = ownerUrl;
+    process.env["CBOARD_PG_RUNTIME_URL"] = withDatabase(runtimeBase, database);
+    return cleanup;
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }

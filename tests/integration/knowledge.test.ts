@@ -1,5 +1,6 @@
 import { newId, type Uuid } from "@cboard/contracts";
 import { matchQuote } from "@cboard/operation-service";
+import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { World, creating, mutating } from "./harness.js";
 
@@ -372,5 +373,269 @@ describe("review", () => {
       expect(original["claim_ref"]).toEqual({ id: graph.claimId, revision: 1 });
     }
     expect((await w.head("Claim", graph.claimId)).content["current_revision"]).toBe(2);
+  });
+});
+
+/**
+ * Review-state guard (002, INV-18, INV-9, T14). These tests write audit rows with the runtime
+ * credentials on purpose: the guard is consistency enforcement behind the operation service,
+ * not authentication, so a mutually consistent forged trail passes (see the first test).
+ */
+describe("review-state guard (INV-18)", () => {
+  type Who = { kind: "human" | "agent"; id: Uuid };
+  interface Forgery {
+    status?: string;
+    judgment?: string;
+    reviewTargetRevision?: number;
+    reviewer?: Uuid;
+    operationActor?: Who;
+    envelopeActor?: Who;
+    commitActor?: Who;
+    workspace?: Uuid;
+    omitReview?: boolean;
+    inSavepoint?: boolean;
+    operationName?: string;
+    reviewIds?: Uuid[];
+    /** Point the new revision at an operation that already exists instead of writing a trail. */
+    reuse?: { operationId: Uuid; reviewId: Uuid };
+  }
+
+  const REVISE_SQL = `INSERT INTO evidence_relationships (workspace_id, id, revision, evidence_kind,
+      evidence_id, claim_id, claim_revision, type, scope, explanation, extraction_method,
+      review_status, assessment_state, review_ids, created_by, created_operation_id)
+    SELECT workspace_id, id, 2, evidence_kind, evidence_id, claim_id, claim_revision, type, scope,
+           explanation, extraction_method, $3, assessment_state, $4::uuid[], created_by, $5
+      FROM evidence_relationships WHERE workspace_id = $1 AND id = $2 AND revision = 1`;
+
+  /** Inserts revision 2 of a relationship with the runtime role, after an optional audit trail. */
+  async function reviseWithTrail(relId: Uuid, f: Forgery = {}): Promise<void> {
+    const operationId = f.reuse?.operationId ?? newId();
+    const commitId = newId();
+    const reviewId = f.reuse?.reviewId ?? newId();
+    const workspace = f.workspace ?? w.workspace;
+    const human: Who = { kind: "human", id: w.human.id };
+    const opActor = f.operationActor ?? human;
+    const client = await w.runtimePool.connect();
+    try {
+      await client.query("BEGIN");
+      if (!f.reuse) {
+        // Consume a real sequence number so later operations in this workspace stay unique.
+        const sequence = await client.query<{ last_sequence: string }>(
+          `INSERT INTO workspace_sequences (workspace_id, last_sequence) VALUES ($1, 1)
+           ON CONFLICT (workspace_id) DO UPDATE SET last_sequence = workspace_sequences.last_sequence + 1
+           RETURNING last_sequence`,
+          [workspace],
+        );
+        await client.query(
+          `INSERT INTO commits (id, workspace_id, sequence, operation_ids, actor, on_behalf_of, effect)
+           VALUES ($1, $2, $3, ARRAY[$4]::uuid[], $5, $6, 'governance')`,
+          [
+            commitId,
+            workspace,
+            sequence.rows[0]?.last_sequence,
+            operationId,
+            f.commitActor ?? opActor,
+            w.human.id,
+          ],
+        );
+        await client.query(
+          `INSERT INTO operations (operation_id, workspace_id, actor_id, name, outcome, receipt,
+                                   commit_id, envelope)
+           VALUES ($1, $2, $3, $6, 'ACCEPTED', '{}', $4, $5)`,
+          [
+            operationId,
+            workspace,
+            opActor.id,
+            commitId,
+            {
+              name: f.operationName ?? "RecordReview",
+              operation_id: operationId,
+              workspace_id: workspace,
+              actor: { ...(f.envelopeActor ?? opActor), job_id: null },
+            },
+            f.operationName ?? "RecordReview",
+          ],
+        );
+        if (!f.omitReview) {
+          if (f.inSavepoint) await client.query("SAVEPOINT review");
+          await client.query(
+            `INSERT INTO reviews (workspace_id, id, target_kind, target_relationship_id,
+                                  target_revision, reviewer_id, reviewed_at, judgment,
+                                  created_by, created_operation_id)
+             VALUES ($1, $2, 'EvidenceRelationship', $3, $4, $5, now(), $6, $7, $8)`,
+            [
+              workspace,
+              reviewId,
+              relId,
+              f.reviewTargetRevision ?? 1,
+              f.reviewer ?? w.human.id,
+              f.judgment ?? "reviewed",
+              human,
+              operationId,
+            ],
+          );
+          if (f.inSavepoint) await client.query("ROLLBACK TO SAVEPOINT review");
+        }
+      }
+      await client.query(REVISE_SQL, [
+        w.workspace,
+        relId,
+        f.status ?? "reviewed",
+        f.reviewIds ?? [reviewId],
+        operationId,
+      ]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  const versions = (relId: Uuid) =>
+    w.count(
+      `SELECT count(*) AS n FROM evidence_relationships WHERE workspace_id = $1 AND id = $2`,
+      [w.workspace, relId],
+    );
+
+  async function refused(
+    relId: Uuid,
+    f: Forgery,
+    message: RegExp,
+    code: "23000" | "23503" = "23000",
+  ): Promise<void> {
+    await expect(reviseWithTrail(relId, f)).rejects.toMatchObject({
+      code,
+      message: expect.stringMatching(message) as unknown,
+    });
+    expect(await versions(relId)).toBe(1);
+  }
+
+  async function relationship(): Promise<Uuid> {
+    return (await w.seedGraph(1)).relationshipIds[0] as Uuid;
+  }
+
+  it("INV18_guard_limit_consistent_forged_trail_passes: runtime SQL can forge audit rows", async () => {
+    const relId = await relationship();
+    await reviseWithTrail(relId);
+    expect(await versions(relId)).toBe(2);
+  });
+
+  it("INV18_guard_wrong_operation: the creating operation must be an accepted RecordReview", async () => {
+    await refused(await relationship(), { operationName: "CreateClaim" }, /accepted RecordReview/);
+  });
+
+  it("INV18_guard_missing_review_row", async () => {
+    await refused(await relationship(), { omitReview: true }, /exactly one Review/);
+  });
+
+  it("INV18_guard_reused_review_row: another target's review cannot be reused", async () => {
+    const graph = await w.seedGraph(2);
+    const [first, second] = graph.relationshipIds as [Uuid, Uuid];
+    const reviewId = newId();
+    const receipt = await w.ok(
+      w.envelope(
+        "RecordReview",
+        {
+          review_id: reviewId,
+          target: { kind: "EvidenceRelationship", id: first, revision: 1 },
+          judgment: "reviewed",
+        },
+        { targets: [creating(reviewId, "Review"), mutating(first, "EvidenceRelationship", 1)] },
+      ),
+    );
+    await refused(
+      second,
+      { reuse: { operationId: receipt.operation_id, reviewId } },
+      /needs a Review of revision/,
+    );
+  });
+
+  it("INV18_guard_mismatched_judgment", async () => {
+    await refused(await relationship(), { judgment: "rejected" }, /with that judgment/);
+  });
+
+  it("INV18_guard_mismatched_revision: the review must bind revision N-1", async () => {
+    await refused(await relationship(), { reviewTargetRevision: 2 }, /needs a Review of revision/);
+  });
+
+  it("INV18_guard_mismatched_reviewer: reviewer is not the operation actor", async () => {
+    const other = await w.newHuman();
+    await refused(await relationship(), { reviewer: other.id }, /reviewer is not the RecordReview/);
+  });
+
+  it("INV18_guard_wrong_workspace: an operation from another workspace is refused (composite FK first)", async () => {
+    await refused(await relationship(), { workspace: newId() }, /./, "23503");
+  });
+
+  it("INV18_guard_agent_authored: an agent-authored RecordReview is refused", async () => {
+    const agent: Who = { kind: "agent", id: w.agent.id };
+    await refused(await relationship(), { operationActor: agent, reviewer: agent.id }, /one human/);
+  });
+
+  it("INV18_guard_inside_savepoint: a review rolled back with its savepoint is gone at commit", async () => {
+    await refused(await relationship(), { inSavepoint: true }, /exactly one Review/);
+  });
+
+  it("INV18_guard_envelope_actor_mismatch", async () => {
+    const other = await w.newHuman();
+    await refused(
+      await relationship(),
+      { envelopeActor: { kind: "human", id: other.id } },
+      /one human actor/,
+    );
+  });
+
+  it("INV18_guard_commit_actor_mismatch", async () => {
+    const other = await w.newHuman();
+    await refused(
+      await relationship(),
+      { commitActor: { kind: "human", id: other.id } },
+      /one human actor/,
+    );
+  });
+
+  it("INV18_guard_review_ids_missing_review", async () => {
+    await refused(await relationship(), { reviewIds: [] }, /review_ids omit Review/);
+  });
+
+  it("INV18_guard_initial_revision_must_be_unreviewed", async () => {
+    const relId = await relationship();
+    const error: unknown = await w.runtimePool
+      .query(
+        `INSERT INTO evidence_relationships (workspace_id, id, revision, evidence_kind, evidence_id,
+           claim_id, claim_revision, type, scope, explanation, extraction_method, review_status,
+           assessment_state, review_ids, created_by, created_operation_id)
+         SELECT workspace_id, $3, 1, evidence_kind, evidence_id, claim_id, claim_revision, type,
+                scope, explanation, extraction_method, 'reviewed', assessment_state, review_ids,
+                created_by, created_operation_id
+           FROM evidence_relationships WHERE workspace_id = $1 AND id = $2 AND revision = 1`,
+        [w.workspace, relId, newId()],
+      )
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as pg.DatabaseError).code).toBe("23000");
+    expect((error as Error).message).toMatch(/revision 1 must be/);
+  });
+
+  it("INV18_guard_legitimate_record_review_passes", async () => {
+    const relId = await relationship();
+    const reviewId = newId();
+    await w.ok(
+      w.envelope(
+        "RecordReview",
+        {
+          review_id: reviewId,
+          target: { kind: "EvidenceRelationship", id: relId, revision: 1 },
+          judgment: "rejected",
+        },
+        { targets: [creating(reviewId, "Review"), mutating(relId, "EvidenceRelationship", 1)] },
+      ),
+    );
+    const head = await w.head("EvidenceRelationship", relId);
+    expect(head.revision).toBe(2);
+    expect(head.content["review_status"]).toBe("rejected");
+    expect(head.content["review_ids"]).toEqual([reviewId]);
   });
 });

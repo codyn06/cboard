@@ -107,3 +107,4 @@ subagents, build the slices one after another.
 - Strict TypeScript; no unexplained `any`. Handle errors explicitly and never swallow them.
 - Leave no dead or commented-out code, ownerless TODOs, or stray debug logging.
 - Pin dependencies and commit the lockfile. Update the README when setup or behavior changes.
+- After Phase 0 merges, migrations are append-only: never edit an applied migration; add a new numbered file.

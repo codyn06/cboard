@@ -71,17 +71,24 @@ function required(name: string): string {
   return value;
 }
 
+/** Owner and runtime connection strings; the global-setup database unless overridden. */
+export interface DatabaseUrls {
+  owner: string;
+  runtime: string;
+}
+
+export function setupUrls(): DatabaseUrls {
+  return { owner: required("CBOARD_PG_OWNER_URL"), runtime: required("CBOARD_PG_RUNTIME_URL") };
+}
+
 /** One workspace with trusted membership fixtures written as the migration owner. */
 export class World {
   readonly workspace = newId();
-  readonly owner = new pg.Pool({ connectionString: required("CBOARD_PG_OWNER_URL"), max: 2 });
-  readonly runtimePool = new pg.Pool({
-    connectionString: required("CBOARD_PG_RUNTIME_URL"),
-    max: 12,
-  });
-  readonly db = new Db(this.runtimePool);
+  readonly owner: pg.Pool;
+  readonly runtimePool: pg.Pool;
+  readonly db: Db;
   /** Trusted fixture/read access as the migration owner; closed with `owner`. */
-  private readonly ownerDb = new Db(this.owner);
+  private readonly ownerDb: Db;
   readonly human: Actor;
   readonly agent: Actor;
   private service: OperationService;
@@ -89,7 +96,12 @@ export class World {
   private constructor(
     private evaluator: AuthorizationEvaluator,
     private hooks: Hooks,
+    urls: DatabaseUrls,
   ) {
+    this.owner = new pg.Pool({ connectionString: urls.owner, max: 2 });
+    this.runtimePool = new pg.Pool({ connectionString: urls.runtime, max: 12 });
+    this.db = new Db(this.runtimePool);
+    this.ownerDb = new Db(this.owner);
     this.human = { kind: "human", id: newId(), job_id: null };
     this.agent = { kind: "agent", id: newId(), job_id: newId() };
     this.service = this.makeService();
@@ -98,8 +110,9 @@ export class World {
   static async create(
     evaluator: AuthorizationEvaluator = new CedarAuthorizationEvaluator(),
     hooks: Hooks = {},
+    urls: DatabaseUrls = setupUrls(),
   ): Promise<World> {
-    const world = new World(evaluator, hooks);
+    const world = new World(evaluator, hooks, urls);
     await world.addMember(world.human);
     await world.addMember(world.agent);
     return world;
