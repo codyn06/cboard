@@ -11,6 +11,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../../.." && pwd)
 PRD="docs/cboard_prd.md"
 RES="docs/cboard.research.md"
+INV="docs/invariants.md"
 MAX=80
 cd "$ROOT"
 
@@ -21,22 +22,23 @@ docfile() {
   case "$1" in
     prd) echo "$PRD" ;;
     research|res) echo "$RES" ;;
-    *) echo "unknown doc '$1' (use prd or research)" >&2; exit 2 ;;
+    invariants|inv) echo "$INV" ;;
+    *) echo "unknown doc '$1' (use prd, research, or invariants)" >&2; exit 2 ;;
   esac
 }
 
 case "$1" in
   -h|--help) usage ;;
   --toc)
-    for f in "$PRD" "$RES"; do echo "== $f"; grep -n '^#' "$f"; done
+    for f in "$PRD" "$RES" "$INV"; do echo "== $f"; grep -n '^#' "$f"; done
     exit 0 ;;
   -g)
     [ $# -ge 2 ] || usage
-    grep -n -- "$2" "$PRD" "$RES" | cut -c1-220 || echo "no match: $2"
+    grep -n -- "$2" "$PRD" "$RES" "$INV" | cut -c1-220 || echo "no match: $2"
     exit 0 ;;
   -s)
     [ $# -ge 2 ] || usage
-    for f in "$PRD" "$RES"; do
+    for f in "$PRD" "$RES" "$INV"; do
       awk -v want="$2" -v f="$f" -v max="$MAX" '
         /^#/ { lvl = index($0, " ") - 1
                if (on && lvl <= onlvl) exit
@@ -68,7 +70,7 @@ case "$id" in
 esac
 
 found=0
-for f in "$PRD" "$RES"; do
+for f in "$PRD" "$RES" "$INV"; do
   out=$(awk -v id="$id" -v f="$f" '
     function cell1(s,  c) { c = s; sub(/^\| */, "", c); sub(/ *\|.*/, "", c); return c }
     /^#/ { sect = $0 }
@@ -96,7 +98,7 @@ refs=$(awk -v id="$id" '
     if ($0 ~ /^\|/ && (c == id || index(c, id " ") == 1)) next
     label = ($0 ~ /^\|/) ? c : substr($0, 1, 60)
     printf "%s:%d [%s]\n", FILENAME, FNR, label
-  }' "$PRD" "$RES")
+  }' "$PRD" "$RES" "$INV")
 
 if [ "$found" -eq 0 ]; then
   case "$id" in

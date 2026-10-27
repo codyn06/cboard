@@ -31,7 +31,7 @@ session start. Keep it accurate, short, and free of anything derivable from git.
 Updated: YYYY-MM-DD by <agent name> · Branch: <branch> · Last commit: <sha short>
 
 ## Phase
-<Phase n: name> (see release plan, docs/cboard_prd.md 445-452)
+<Phase n: name> (see release plan, docs/cboard_prd.md 445-454)
 
 ## Active work
 - Goal: <one line>

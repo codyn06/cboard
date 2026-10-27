@@ -1,6 +1,6 @@
 # MVP acceptance tests T1-T24
 
-Source: `docs/cboard_prd.md` 499-527. For exact wording, run
+Source: `docs/cboard_prd.md` 501-529. For exact wording, run
 `.agents/skills/spec-navigator/scripts/spec-slice.sh T<n>`.
 
 Skill key: **ink** = whiteboard-ink, **dom** = domain-contracts, **pipe** = agent-pipeline.
@@ -46,7 +46,7 @@ Skill key: **ink** = whiteboard-ink, **dom** = domain-contracts, **pipe** = agen
 - **T13** cap value is unsettled (D15). Read it from AutoPolicy limits
   (`max_cards_per_batch`); never hardcode 8.
 
-## Journey and usability gates (prd 493-532)
+## Journey and usability gates (prd 495-534)
 
 - Pilot team completes all 12 journey steps unassisted. Every decision claim
   opens to its excerpt or result in one click. The export reopens with all

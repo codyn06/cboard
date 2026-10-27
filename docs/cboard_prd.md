@@ -448,6 +448,8 @@ The proposed plan reaches a pilot in about 24 weeks, building Manual approval be
 
 &#91;embedded content: release plan · 6 phases, each with a gate (proposed weeks)\]
 
+**Phase 0 — Foundations (weeks 1–4): Operations, revisions, Cedar, canvas prototypes.** Gate: invariant tests pass and the canvas framework is chosen.
+
 **After the pilot (v1).** Full notebook with Python or SQL cells, verification re-runs and charts, local model through a desktop companion, external agents through MCP with the Tasks extension, offline queue, evidence table, entity merges, retraction monitoring, and RO-Crate export.
 
 ## Risks, open questions, and decisions

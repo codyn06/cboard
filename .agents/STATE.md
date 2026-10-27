@@ -1,29 +1,38 @@
 # cboard shared state
-Updated: 2026-10-26 by Claude Code · Branch: main · Last commit: 37a02d5
+Updated: 2026-10-26 by Codex · Branch: feat/phase0-contract-review
 
 ## Phase
-Phase 0: specs indexed, multi-agent harness ready, 0 app code written.
+Phase 0, weeks 1–4: Operations, revisions, Cedar, canvas prototypes.
+Gate: invariant tests pass and the user chooses the canvas framework.
 
 ## Active work
-- Goal: cross-agent harness (AGENTS.md, 5 skills, bridges, guards). Done.
-- Requirement IDs in play: none yet
-- Files touched: AGENTS.md, CLAUDE.md, GEMINI.md, .agents/, .claude/, .cursor/, .github/, .githooks/, scripts/
+- Checkpoint 1 contract proposal complete; awaiting user review before application code.
+- Review artifact: docs/phase0-contracts.md (19 records, 15 operations).
+- Requested spec edits: Phase 0 text in PRD; explicit definitions in docs/invariants.md.
+- INV-1, INV-9, INV-16, INV-18, INV-21, INV-26 now have owner-supplied definitions.
+- No application code, migrations, package manifests, or dependencies installed.
 
-## Status
-- Done this session: indexed docs/ (spec-navigator/references/doc-index.md); spec-slice.sh verified
-- Tests: no app tests yet; spec-slice.sh smoke-tested on INV-27, T21, D5
-- Blockers: none
+## Approvals and open decisions
+- Approved: npm workspaces and dependency set in checkpoint plan; TypeScript, local PostgreSQL, Cedar; Yjs deferred.
+- D1: application validators behind an interface with structured repair reports approved.
+- D4: conditional single-object updates, Serializable multi-object invariants, bounded 40001 retries approved.
+- D5: two throwaway prototypes authorized; final framework selection remains open.
+- D9: local PostgreSQL authorized; production deployment/tenancy unresolved.
+- Other Decision Register items remain as recorded in research; no new choices made.
+- Auto failures: ACCEPTED governance commit -> NEEDS_REVIEW with stable reasons, zero active-graph writes.
+- Extra operations approved: CreateBoard, CreateFrame, AppendStrokeChunk, ApplyProposal.
 
-## Decision Register (research 553-575)
-- Settled: none
-- Leaning: D1 D2 D4 D6 D11 D12 D14 D16
-- Open: D3 D5 D7 D8 D9 D10 D13 D15
-- Needs user input now: D5 canvas framework (tldraw vs Excalidraw vs custom) before any canvas code
+## Verification
+- npm registry confirms @cedar-policy/cedar-authorization@0.2.0 from official cedar-policy repository.
+- npm registry confirms uuid@14.0.3; versioned upstream README documents v7().
+- Passed: whitespace check, shell syntax, 8 exact-ID lookups, invariant range and TOC checks. No application tests exist yet.
+- DatasetVersion remains outside the requested 19-record scope; its INV-1 persistence tests are explicitly deferred in the review proposal.
 
 ## Next step
-1. With the user, pick the Phase 0 scope: a two-framework ink prototype (D5) against T1-T3, or a domain-ops skeleton.
-2. Before scaffolding, get approval for the stack and package manager (AGENTS.md: Ask first).
+1. Obtain checkpoint 1 approval for docs/phase0-contracts.md fields/signatures and behavior.
+2. Scaffold and land shared contracts first, then dispatch independent implementation slices in parallel.
+3. Demonstrate domain/Cedar invariant tests at next checkpoint; finish prototype comparison and request user's D5 choice at the final phase gate.
 
-## Notes for the next agent
-- Only INV-4 and INV-27..30 are defined in docs/. Other INV numbers are inferred from citations.
-- On a fresh clone run `sh scripts/install-git-hooks.sh` (git hooks and the .claude/skills link).
+## Lookup
+- Use spec-slice.sh for requirement IDs and invariant definitions, including docs/invariants.md.
+- PRD line index refreshed after the two-line Phase 0 insertion.
