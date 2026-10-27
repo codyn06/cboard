@@ -47,6 +47,8 @@ interface Options {
   tilt?: { tiltX: number; tiltY: number };
   cancel?: boolean;
   protectedClass?: boolean;
+  /** The pointerup lands this far from the last move: its own position must be stored. */
+  finalUpOffset?: { dx: number; dy: number };
 }
 
 const round = (n: number): number => Math.round(n * 100) / 100;
@@ -68,16 +70,17 @@ function build(o: Options): InkFixture {
     const ahead = (k: number) => sample((m * o.perMove + o.perMove + k) / total);
     events.push({ type: "pointermove", sample: last, coalesced, predicted: [ahead(1), ahead(2)] });
   }
-  const end = events.at(-1)?.sample ?? sample(1);
+  const last = events.at(-1)?.sample ?? sample(1);
+  const end = o.finalUpOffset
+    ? { ...last, x: round(last.x + o.finalUpOffset.dx), y: round(last.y + o.finalUpOffset.dy) }
+    : last;
   events.push({
     type: o.cancel ? "pointercancel" : "pointerup",
     sample: end,
     coalesced: [],
     predicted: [],
   });
-  const pressures = events.flatMap((e) =>
-    e.type === "pointerdown" ? [e.sample.pressure] : e.coalesced.map((c) => c.pressure),
-  );
+  const pressures = confirmedSamples({ events }).map((c) => c.pressure);
   return {
     name: o.name,
     pointerType: o.pointerType,
@@ -85,7 +88,7 @@ function build(o: Options): InkFixture {
     events,
     expected: {
       endState: o.cancel ? "interrupted" : "completed",
-      confirmedPoints: 1 + total,
+      confirmedPoints: 1 + total + (o.finalUpOffset ? 1 : 0),
       pressureReported: o.pointerType !== "mouse" && pressures.some((p) => p !== 0.5),
       protectedClass: o.protectedClass ?? false,
     },
@@ -152,8 +155,38 @@ export const FIXTURES: readonly InkFixture[] = [
   }),
 ];
 
+/** Not in FIXTURES (the shared contract loops over those); used by the input contract. */
+export const FINAL_UP_FIXTURE: InkFixture = build({
+  name: "pen-final-up",
+  pointerType: "pen",
+  pointerId: 13,
+  path: (u) => ({ x: 200 + 200 * u, y: 520 }),
+  moves: 10,
+  perMove: 2,
+  pressure: (u) => 0.3 + 0.3 * u,
+  tilt: { tiltX: 10, tiltY: 10 },
+  finalUpOffset: { dx: 37, dy: -11 },
+});
+
+/**
+ * The samples a correct capture stores, in order: the pointerdown point, every coalesced
+ * move sample, and the pointerup point when it differs from the last move.
+ */
+export function confirmedSamples(f: Pick<InkFixture, "events">): FixtureSample[] {
+  const out: FixtureSample[] = [];
+  for (const e of f.events) {
+    if (e.type === "pointerdown") out.push(e.sample);
+    else if (e.type === "pointermove") out.push(...e.coalesced);
+    else if (e.type === "pointerup") {
+      const prev = out.at(-1);
+      if (!prev || prev.x !== e.sample.x || prev.y !== e.sample.y) out.push(e.sample);
+    }
+  }
+  return out;
+}
+
 export function fixture(name: string): InkFixture {
-  const found = FIXTURES.find((f) => f.name === name);
+  const found = [...FIXTURES, FINAL_UP_FIXTURE].find((f) => f.name === name);
   if (!found) throw new Error(`no fixture ${name}`);
   return found;
 }

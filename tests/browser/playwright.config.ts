@@ -3,6 +3,7 @@ import { defineConfig, devices } from "@playwright/test";
 /** Every prototype runs the same shared contracts against its own dev server. */
 export const APPS = {
   excalidraw: { port: 5174, workspace: "@cboard/proto-excalidraw" },
+  "custom-board": { port: 5175, workspace: "@cboard/proto-custom-board" },
 } as const;
 
 /** INK_APPS=excalidraw (comma list) limits which dev servers start; default is all apps. */
@@ -17,7 +18,14 @@ export default defineConfig({
   workers: 1,
   timeout: 60_000,
   reporter: [["list"]],
-  use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } },
+  // Identical viewport and devicePixelRatio for every prototype (correction 10).
+  use: {
+    ...devices["Desktop Chrome"],
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  },
+  // Each project runs only its own spec; shared contracts (ink, input, IndexedDB, perf) are
+  // registered from inside each spec so they run under every project. Check with --list.
   projects: selected.map(([name, app]) => ({
     name,
     testMatch: `${name}.spec.ts`,

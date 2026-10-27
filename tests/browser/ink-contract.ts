@@ -1,4 +1,10 @@
-import { FIXTURES, chunkDigest, type InkFixture, type StoredStroke } from "@cboard/ink-core";
+import {
+  FIXTURES,
+  chunkDigest,
+  confirmedSamples,
+  type InkFixture,
+  type StoredStroke,
+} from "@cboard/ink-core";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
@@ -7,12 +13,13 @@ import { expect, test, type Page } from "@playwright/test";
  * PointerEvents prove the code path, not hardware pen fidelity.
  */
 
-async function ready(page: Page): Promise<void> {
-  await page.goto("/");
+export async function ready(page: Page, path = "/"): Promise<void> {
+  await page.goto(path);
   await page.waitForFunction(() => window.__ink !== undefined);
+  await page.evaluate(() => window.__ink?.ready());
 }
 
-async function replay(page: Page, name: string, stopAfter?: number): Promise<void> {
+export async function replay(page: Page, name: string, stopAfter?: number): Promise<void> {
   await page.evaluate(
     async ([n, s]) => {
       const ink = window.__ink;
@@ -24,21 +31,15 @@ async function replay(page: Page, name: string, stopAfter?: number): Promise<voi
   );
 }
 
-const strokes = (page: Page): Promise<StoredStroke[]> =>
+export const strokes = (page: Page): Promise<StoredStroke[]> =>
   page.evaluate(() => window.__ink?.strokes() ?? Promise.resolve([]));
 
 function rawPressures(f: InkFixture): number[] {
-  return f.events.flatMap((e) =>
-    e.type === "pointerdown" ? [e.sample.pressure] : e.coalesced.map((c) => c.pressure),
-  );
+  return confirmedSamples(f).map((c) => c.pressure);
 }
 
 function rawPositions(f: InkFixture): { x: number; y: number }[] {
-  return f.events.flatMap((e) =>
-    e.type === "pointerdown"
-      ? [{ x: e.sample.x, y: e.sample.y }]
-      : e.coalesced.map((c) => ({ x: c.x, y: c.y })),
-  );
+  return confirmedSamples(f).map((c) => ({ x: c.x, y: c.y }));
 }
 
 export function inkContract(framework: string): void {
@@ -108,6 +109,7 @@ export function inkContract(framework: string): void {
       expect(open?.head.end_state).toBe("open");
       await page.reload();
       await page.waitForFunction(() => window.__ink !== undefined);
+      await page.evaluate(() => window.__ink?.ready());
       expect(await page.evaluate(() => window.__ink?.recovered)).toEqual([open?.head.stroke_id]);
       const [after] = await strokes(page);
       expect(after?.head.end_state).toBe("interrupted");
