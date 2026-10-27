@@ -403,11 +403,14 @@ async function autoChecks(
           codes.add("PROTECTED_TARGET");
         }
         if (op.name === "CreateCard") {
-          const card = op.payload as { board_id: Uuid; frame_id?: Uuid | null };
-          const frame = card.frame_id ?? null;
+          // Placement comes from the prepared operation, not the raw payload. An absent
+          // or null frame, or an empty frame_ids list, authorizes no placement.
+          const board = prepared.writes.find((w) => w.kind === "Board" && w.mode === "rely")?.id;
+          const frame = prepared.writes.find((w) => w.kind === "Frame" && w.mode === "rely")?.id;
           if (
-            card.board_id !== policy.scope.board_id ||
-            (frame && !policy.scope.frame_ids.includes(frame))
+            board !== policy.scope.board_id ||
+            !frame ||
+            !policy.scope.frame_ids.includes(frame)
           ) {
             codes.add("POLICY_DENIED");
           }

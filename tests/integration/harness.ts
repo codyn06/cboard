@@ -490,6 +490,70 @@ export class World {
     return { snapshotId, excerptId: excerpt.excerptId, claimId: claim.claimId, relationshipIds };
   }
 
+  async seedBoard(): Promise<Uuid> {
+    const boardId = newId();
+    await this.ok(
+      this.envelope(
+        "CreateBoard",
+        { board_id: boardId, title: "board" },
+        { targets: [creating(boardId, "Board")] },
+      ),
+    );
+    return boardId;
+  }
+
+  async seedFrame(boardId: Uuid): Promise<Uuid> {
+    const frameId = newId();
+    await this.ok(
+      this.envelope(
+        "CreateFrame",
+        {
+          frame_id: frameId,
+          board_id: boardId,
+          title: "frame",
+          bounds: { x: 0, y: 0, width: 100, height: 100 },
+        },
+        { targets: [creating(frameId, "Frame"), mutating(boardId, "Board", 1)] },
+      ),
+    );
+    return frameId;
+  }
+
+  /** CreateCard following `claimId`; `frame` is omitted from the payload when undefined. */
+  cardEnvelope(boardId: Uuid, claimId: Uuid, frame?: Uuid | null, actor: Actor = this.human) {
+    const cardId = newId();
+    return {
+      cardId,
+      envelope: this.envelope(
+        "CreateCard",
+        {
+          card_id: cardId,
+          board_id: boardId,
+          ...(frame === undefined ? {} : { frame_id: frame }),
+          view_of: { kind: "Claim", id: claimId, mode: "follow" },
+          position: { x: 0, y: 0 },
+          size: { width: 10, height: 10 },
+        },
+        {
+          actor,
+          targets: [
+            creating(cardId, "Card"),
+            mutating(boardId, "Board", 1),
+            ...(frame ? [mutating(frame, "Frame", 1)] : []),
+          ],
+        },
+      ),
+    };
+  }
+
+  async seedCard(boardId: Uuid, frame?: Uuid | null): Promise<Uuid> {
+    const claim = this.claimEnvelope("card target");
+    await this.ok(claim.envelope);
+    const card = this.cardEnvelope(boardId, claim.claimId, frame);
+    await this.ok(card.envelope);
+    return card.cardId;
+  }
+
   proposalEnvelope(
     proposalId: Uuid,
     children: { envelope: ReturnType<World["envelope"]>; depends_on?: Uuid[] }[],
