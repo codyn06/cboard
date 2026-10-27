@@ -76,6 +76,23 @@ function sealed(
   };
 }
 
+/**
+ * Seals each open stroke; one already sealed elsewhere (another tab, a double mount) is
+ * skipped rather than aborting recovery. Multi-tab capture is out of Phase 0 scope.
+ */
+async function recoverEach(open: string[], seal: (id: string) => Promise<void>): Promise<string[]> {
+  const sealed: string[] = [];
+  for (const id of open) {
+    try {
+      await seal(id);
+      sealed.push(id);
+    } catch (error) {
+      if (!(error instanceof StrokeSealedError)) throw error;
+    }
+  }
+  return sealed;
+}
+
 function freeze<T>(value: T): T {
   if (typeof value === "object" && value !== null) {
     for (const inner of Object.values(value)) freeze(inner);
@@ -115,10 +132,11 @@ export class MemoryChunkStore implements ChunkStore {
     return Promise.resolve();
   }
 
-  async recover(): Promise<string[]> {
-    const open = [...this.heads.values()].filter((h) => h.end_state === "open");
-    for (const head of open) await this.seal(head.stroke_id, "interrupted");
-    return open.map((h) => h.stroke_id);
+  recover(): Promise<string[]> {
+    return recoverEach(
+      [...this.heads.values()].filter((h) => h.end_state === "open").map((h) => h.stroke_id),
+      (id) => this.seal(id, "interrupted"),
+    );
   }
 
   strokes(): Promise<StoredStroke[]> {
@@ -225,9 +243,10 @@ export class IdbChunkStore implements ChunkStore {
 
   async recover(): Promise<string[]> {
     const heads = await this.heads();
-    const open = heads.filter((h) => h.end_state === "open").map((h) => h.stroke_id);
-    for (const id of open) await this.seal(id, "interrupted");
-    return open;
+    return recoverEach(
+      heads.filter((h) => h.end_state === "open").map((h) => h.stroke_id),
+      (id) => this.seal(id, "interrupted"),
+    );
   }
 
   async strokes(): Promise<StoredStroke[]> {

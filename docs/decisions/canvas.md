@@ -107,6 +107,15 @@ Both apps run the same fixtures and the same Playwright contract
     capture only for pen pointers.
   - Neither prototype exercised `vite build`, bundle size, or performance at 2,000
     objects (WB-12).
+  - Navigate mode still lets the framework's own pen draw ink that bypasses ink-core and
+    is lost on reload. A product must disable or route the native draw tools.
+- **Known prototype gaps (invariant audit, no violations).**
+  - WB-02 was measured only on a near-empty board. Each commit re-reads every stroke,
+    so latency on a populated board is unmeasured.
+  - IndexedDB overwrite/post-seal rejection and reload mid-transaction are not
+    browser-tested.
+  - Excalidraw has no counterpart to the tldraw native edit/undo test.
+  - A pen reporting tilt 0/0 cannot be told from "tilt not reported".
 
 ### Licensing: questions for the user to verify
 These are observations and questions only. The license terms themselves have not

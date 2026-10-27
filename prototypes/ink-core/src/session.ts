@@ -67,6 +67,7 @@ export class InkSession {
   private readonly capture: PointerCapture;
   private strokes: StoredStroke[] = [];
   private recovered: string[] = [];
+  private refreshing: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: InkSessionOptions) {
     this.overlay = new LiveOverlay(options.overlayCanvas, options.toScreen);
@@ -112,9 +113,13 @@ export class InkSession {
     return this.capture.attach();
   }
 
-  async refresh(): Promise<void> {
-    this.strokes = await this.options.store.strokes();
-    this.render();
+  /** Serialized so an older read can never overwrite a newer view. */
+  refresh(): Promise<void> {
+    this.refreshing = this.refreshing.then(async () => {
+      this.strokes = await this.options.store.strokes();
+      this.render();
+    });
+    return this.refreshing;
   }
 
   hook(): InkPrototypeHook {

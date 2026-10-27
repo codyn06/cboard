@@ -124,7 +124,7 @@ export class PointerCapture {
       if (t < active.lastT) this.diagnostics.outOfOrder++;
       else active.lastT = t;
     }
-    const point: InkPoint = { x, y, t: Math.max(t, 0), pressure: e.pressure };
+    const point: InkPoint = { x, y, t, pressure: e.pressure };
     if (e.pointerType === "pen") {
       point.tilt_x = e.tiltX;
       point.tilt_y = e.tiltY;

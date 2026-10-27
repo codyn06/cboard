@@ -46,6 +46,8 @@ export class StrokeRecorder implements CaptureSink {
   private current: Current | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private writes: Promise<void> = Promise.resolve();
+  /** Strokes whose write failed: later chunks are not attempted (indexes would be wrong). */
+  private readonly failed = new Set<string>();
 
   constructor(
     private readonly store: ChunkStore,
@@ -104,6 +106,7 @@ export class StrokeRecorder implements CaptureSink {
     const index = points.length > 0 ? current.nextIndex++ : -1;
     this.writes = this.writes
       .then(async () => {
+        if (this.failed.has(stroke.stroke_id)) return;
         if (index < 0) {
           // Nothing new to persist: seal the head only (terminal is non-null here).
           if (terminal !== null && current.nextIndex > 0) {
@@ -130,6 +133,8 @@ export class StrokeRecorder implements CaptureSink {
         this.events.committed?.(stroke.stroke_id);
       })
       .catch((error: unknown) => {
+        // Surfaced to the user; the stroke keeps what already committed (prototype limit).
+        this.failed.add(stroke.stroke_id);
         this.events.error(error);
       });
   }
