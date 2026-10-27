@@ -45,6 +45,11 @@ It uses trust authentication only for the disposable local instance; do not expo
 it to an untrusted local environment. Any future tests that mutate role attributes
 must use an isolated cluster, not merely a throwaway database on a shared server.
 
+Playwright-managed Vite servers disable filesystem watching and HMR to avoid reloads
+during measurements. Normal development commands retain both. Keep source edits and
+builds separate from measured runs. On Windows, the test process needs permission to
+terminate its own server process tree; a restricted sandbox can leave teardown waiting.
+
 ## Packages
 
 | Package                      | Purpose                                                          |

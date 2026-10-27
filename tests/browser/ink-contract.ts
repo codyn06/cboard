@@ -104,7 +104,9 @@ export function inkContract(framework: string): void {
     }) => {
       await replay(page, "rectangle-pen", 25);
       // Let the last scheduled flush land so "before" is everything that will ever persist.
-      await page.waitForTimeout(150);
+      await expect
+        .poll(async () => page.evaluate(() => window.__ink?.status().unsavedPoints))
+        .toBe(0);
       const [open] = await strokes(page);
       expect(open?.head.end_state).toBe("open");
       await page.reload();
