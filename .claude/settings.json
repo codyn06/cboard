@@ -1,5 +1,5 @@
 {
-  "model": "opus",
+  "model": "sonnet",
   "env": {
     "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"
   },
@@ -46,11 +46,20 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Read|Grep|Glob",
+        "matcher": "Grep|Glob",
         "hooks": [
           {
             "type": "command",
             "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/graphify-nudge.sh\""
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-docs.sh\""
           }
         ]
       }
