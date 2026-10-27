@@ -1,0 +1,96 @@
+Listing tests:
+  [excalidraw] › ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 rectangle-pen: confirmed points stored raw; predictions drawn, never stored
+  [excalidraw] › ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 letter-O-pen: confirmed points stored raw; predictions drawn, never stored
+  [excalidraw] › ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 mouse-line: confirmed points stored raw; predictions drawn, never stored
+  [excalidraw] › ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 touch-cancelled: confirmed points stored raw; predictions drawn, never stored
+  [excalidraw] › ink-contract.ts:91:5 › excalidraw: ink prototype contract › WB02 chunks persist at most 100 ms after capture
+  [excalidraw] › ink-contract.ts:102:5 › excalidraw: ink prototype contract › T1 crash mid-stroke: reload seals the stroke interrupted with identical points
+  [excalidraw] › ink-contract.ts:124:5 › excalidraw: ink prototype contract › pointercancel seals the stroke interrupted and keeps it drawn
+  [excalidraw] › ink-contract.ts:133:5 › excalidraw: ink prototype contract › T2 rectangle cleanup is a separate undoable layer; Show original restores identical points
+  [excalidraw] › ink-contract.ts:172:5 › excalidraw: ink prototype contract › T3 a handwritten O stays as drawn
+  [excalidraw] › input-contract.ts:36:5 › excalidraw: input ownership contract › INV2_pen_inks_from_first_pointerdown_in_navigate_mode
+  [excalidraw] › input-contract.ts:44:5 › excalidraw: input ownership contract › navigate mode leaves mouse input to the board, never to ink
+  [excalidraw] › input-contract.ts:50:5 › excalidraw: input ownership contract › toolbar controls keep their behaviour: a pen on a button never starts ink
+  [excalidraw] › input-contract.ts:60:5 › excalidraw: input ownership contract › WB01_final_pointerup_position_is_stored
+  [excalidraw] › input-contract.ts:69:5 › excalidraw: input ownership contract › unexpected lostpointercapture seals the stroke interrupted with its points
+  [excalidraw] › input-contract.ts:81:5 › excalidraw: input ownership contract › pointerup then lostpointercapture stays completed
+  [excalidraw] › input-contract.ts:91:5 › excalidraw: input ownership contract › camera is frozen during a pen stroke: touch pan, pinch and wheel are swallowed
+  [excalidraw] › input-contract.ts:118:5 › excalidraw: input ownership contract › touch ink then a second touch: stroke interrupted with its points, no new ink
+  [excalidraw] › input-contract.ts:141:5 › excalidraw: input ownership contract › pen with a resting palm: the touch never inks and the pen stroke is complete (synthetic)
+  [excalidraw] › idb-contract.ts:73:5 › excalidraw: IndexedDB rejection contract › IDB_write_failure: ink stays visible, warning shown, Retry saves every point
+  [excalidraw] › idb-contract.ts:97:5 › excalidraw: IndexedDB rejection contract › IDB_seal_failure: the intended seal is retried, never skipped
+  [excalidraw] › idb-contract.ts:128:5 › excalidraw: IndexedDB rejection contract › IDB_transient_failure: two failed writes recover automatically within the retry budget
+  [excalidraw] › idb-contract.ts:143:5 › excalidraw: IndexedDB rejection contract › IDB_ambiguous_completion: retried chunks are not duplicated
+  [excalidraw] › idb-contract.ts:154:5 › excalidraw: IndexedDB rejection contract › IDB_quota_exceeded (real): warning, ink kept, saved once quota returns
+  [excalidraw] › idb-contract.ts:176:5 › excalidraw: IndexedDB rejection contract › IDB_blocked_upgrade (real two-connection): capture continues, late success drains
+  [excalidraw] › idb-contract.ts:225:5 › excalidraw: IndexedDB rejection contract › IDB_versionchange: the connection closes for another tab, reopens, and saves
+  [excalidraw] › perf-cases.ts:15:7 › excalidraw: 2,000-object performance › PERF_offscreen_2000_objects
+  [excalidraw] › perf-cases.ts:15:7 › excalidraw: 2,000-object performance › PERF_dense_2000_objects
+  [excalidraw] › excalidraw.spec.ts:100:3 › excalidraw: adapter specifics › reload rebuilds the Excalidraw scene from ink-core IndexedDB alone
+  [excalidraw] › excalidraw.spec.ts:127:3 › excalidraw: adapter specifics › panning Excalidraw changes the capture transform, not stored ink
+  [excalidraw] › excalidraw.spec.ts:157:3 › excalidraw: adapter specifics › touch ink turned pinch drives Excalidraw's camera (handover), synthetic
+  [excalidraw] › excalidraw.spec.ts:196:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_freedraw_shortcut_creates_no_authoritative_ink
+  [excalidraw] › excalidraw.spec.ts:208:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_freedraw_toolbar_creates_no_authoritative_ink
+  [excalidraw] › excalidraw.spec.ts:226:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_paste_of_freedraw_json_is_blocked
+  [excalidraw] › excalidraw.spec.ts:263:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_excalidraw_file_import_cannot_add_or_replace_ink
+  [excalidraw] › excalidraw.spec.ts:297:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_undo_redo_after_cleanup_never_touches_ink
+  [excalidraw] › excalidraw.spec.ts:330:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_native_edits_of_locked_ink_are_reverted
+  [excalidraw] › excalidraw.spec.ts:370:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_interior_point_pressure_and_style_edits_are_reverted
+  [excalidraw] › excalidraw.spec.ts:403:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_native_delete_of_locked_ink_is_healed
+  [excalidraw] › excalidraw.spec.ts:442:3 › excalidraw: reference-backed cards › card follows a claim: after a bump it shows the new revision
+  [excalidraw] › excalidraw.spec.ts:451:3 › excalidraw: reference-backed cards › pinned claim card keeps its pinned revision after a bump
+  [excalidraw] › excalidraw.spec.ts:457:3 › excalidraw: reference-backed cards › pinned immutable snapshot is pinned by ID alone
+  [excalidraw] › excalidraw.spec.ts:477:3 › excalidraw: reference-backed cards › a card stores the ref only; the text is a rewritten display cache
+  [excalidraw] › excalidraw.spec.ts:492:3 › excalidraw: reference-backed cards › WB09_bound_connector_follows_card_move_and_stays_visual
+  [custom-board] › ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 rectangle-pen: confirmed points stored raw; predictions drawn, never stored
+  [custom-board] › ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 letter-O-pen: confirmed points stored raw; predictions drawn, never stored
+  [custom-board] › ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 mouse-line: confirmed points stored raw; predictions drawn, never stored
+  [custom-board] › ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 touch-cancelled: confirmed points stored raw; predictions drawn, never stored
+  [custom-board] › ink-contract.ts:91:5 › custom-board: ink prototype contract › WB02 chunks persist at most 100 ms after capture
+  [custom-board] › ink-contract.ts:102:5 › custom-board: ink prototype contract › T1 crash mid-stroke: reload seals the stroke interrupted with identical points
+  [custom-board] › ink-contract.ts:124:5 › custom-board: ink prototype contract › pointercancel seals the stroke interrupted and keeps it drawn
+  [custom-board] › ink-contract.ts:133:5 › custom-board: ink prototype contract › T2 rectangle cleanup is a separate undoable layer; Show original restores identical points
+  [custom-board] › ink-contract.ts:172:5 › custom-board: ink prototype contract › T3 a handwritten O stays as drawn
+  [custom-board] › input-contract.ts:36:5 › custom-board: input ownership contract › INV2_pen_inks_from_first_pointerdown_in_navigate_mode
+  [custom-board] › input-contract.ts:44:5 › custom-board: input ownership contract › navigate mode leaves mouse input to the board, never to ink
+  [custom-board] › input-contract.ts:50:5 › custom-board: input ownership contract › toolbar controls keep their behaviour: a pen on a button never starts ink
+  [custom-board] › input-contract.ts:60:5 › custom-board: input ownership contract › WB01_final_pointerup_position_is_stored
+  [custom-board] › input-contract.ts:69:5 › custom-board: input ownership contract › unexpected lostpointercapture seals the stroke interrupted with its points
+  [custom-board] › input-contract.ts:81:5 › custom-board: input ownership contract › pointerup then lostpointercapture stays completed
+  [custom-board] › input-contract.ts:91:5 › custom-board: input ownership contract › camera is frozen during a pen stroke: touch pan, pinch and wheel are swallowed
+  [custom-board] › input-contract.ts:118:5 › custom-board: input ownership contract › touch ink then a second touch: stroke interrupted with its points, no new ink
+  [custom-board] › input-contract.ts:141:5 › custom-board: input ownership contract › pen with a resting palm: the touch never inks and the pen stroke is complete (synthetic)
+  [custom-board] › idb-contract.ts:73:5 › custom-board: IndexedDB rejection contract › IDB_write_failure: ink stays visible, warning shown, Retry saves every point
+  [custom-board] › idb-contract.ts:97:5 › custom-board: IndexedDB rejection contract › IDB_seal_failure: the intended seal is retried, never skipped
+  [custom-board] › idb-contract.ts:128:5 › custom-board: IndexedDB rejection contract › IDB_transient_failure: two failed writes recover automatically within the retry budget
+  [custom-board] › idb-contract.ts:143:5 › custom-board: IndexedDB rejection contract › IDB_ambiguous_completion: retried chunks are not duplicated
+  [custom-board] › idb-contract.ts:154:5 › custom-board: IndexedDB rejection contract › IDB_quota_exceeded (real): warning, ink kept, saved once quota returns
+  [custom-board] › idb-contract.ts:176:5 › custom-board: IndexedDB rejection contract › IDB_blocked_upgrade (real two-connection): capture continues, late success drains
+  [custom-board] › idb-contract.ts:225:5 › custom-board: IndexedDB rejection contract › IDB_versionchange: the connection closes for another tab, reopens, and saves
+  [custom-board] › perf-cases.ts:15:7 › custom-board: 2,000-object performance › PERF_offscreen_2000_objects
+  [custom-board] › perf-cases.ts:15:7 › custom-board: 2,000-object performance › PERF_dense_2000_objects
+  [custom-board] › custom-board.spec.ts:103:3 › custom-board: layers and coordinates › layers sit in the documented fixed order
+  [custom-board] › custom-board.spec.ts:117:5 › custom-board: layers and coordinates › devicePixelRatio 2 › WB01_coordinate_roundtrip_under_zoom_and_dpr2
+  [custom-board] › custom-board.spec.ts:180:3 › custom-board: layers and coordinates › wheel zoom keeps the board point under the cursor
+  [custom-board] › custom-board.spec.ts:192:3 › custom-board: layers and coordinates › two-finger pinch in navigate mode zooms about the midpoint
+  [custom-board] › custom-board.spec.ts:207:3 › custom-board: layers and coordinates › touch ink turned pinch (handover) zooms the camera and leaves the stroke interrupted
+  [custom-board] › custom-board.spec.ts:226:3 › custom-board: layers and coordinates › keyboard camera: plus and minus zoom, arrows pan when nothing is focused or selected
+  [custom-board] › custom-board.spec.ts:246:3 › custom-board: selection, move, frames, connectors, locks › select and move by drag; shift toggles; arrows move; each is one undo step
+  [custom-board] › custom-board.spec.ts:282:3 › custom-board: selection, move, frames, connectors, locks › click on empty space clears the selection; shift-drag marquee selects enclosed nodes
+  [custom-board] › custom-board.spec.ts:300:3 › custom-board: selection, move, frames, connectors, locks › WB10_frame_move_moves_children_exactly_once
+  [custom-board] › custom-board.spec.ts:340:3 › custom-board: selection, move, frames, connectors, locks › a node dropped into a frame becomes its child
+  [custom-board] › custom-board.spec.ts:348:3 › custom-board: selection, move, frames, connectors, locks › WB09_connector_follows_endpoints_and_stays_visual
+  [custom-board] › custom-board.spec.ts:400:3 › custom-board: selection, move, frames, connectors, locks › WB11_locked_nodes_refuse_move_and_edit
+  [custom-board] › custom-board.spec.ts:440:3 › custom-board: selection, move, frames, connectors, locks › INV2_ink_is_always_locked: selecting a stroke never moves or alters it
+  [custom-board] › custom-board.spec.ts:465:3 › custom-board: selection, move, frames, connectors, locks › undo is chronological across board commands and cleanup, and never deletes chunks
+  [custom-board] › custom-board.spec.ts:515:3 › custom-board: reference cards (WB-10) › card stores only the ref; its text is a disposable display read back from the DOM
+  [custom-board] › custom-board.spec.ts:544:3 › custom-board: reference cards (WB-10) › card follows a claim: after a bump it shows the new revision
+  [custom-board] › custom-board.spec.ts:553:3 › custom-board: reference cards (WB-10) › pinned claim card keeps its pinned revision after a bump
+  [custom-board] › custom-board.spec.ts:562:3 › custom-board: reference cards (WB-10) › pinned immutable snapshot is pinned by ID with no revision
+  [custom-board] › custom-board.spec.ts:567:3 › custom-board: reference cards (WB-10) › invalid refs are rejected: pinned claim without a revision, snapshot with one
+  [custom-board] › custom-board.spec.ts:595:3 › custom-board: accessibility and editing › WB13_keyboard_navigation: Tab and arrows walk reading order, Space selects, arrows move
+  [custom-board] › custom-board.spec.ts:641:3 › custom-board: accessibility and editing › ink is exposed to assistive tech only as a labeled count per frame
+  [custom-board] › custom-board.spec.ts:653:3 › custom-board: accessibility and editing › edit commits on Enter, cancels on Escape, and is one undo step
+  [custom-board] › custom-board.spec.ts:681:3 › custom-board: accessibility and editing › IME composition: Enter and Escape during composition do not commit or cancel
+  [custom-board] › custom-board.spec.ts:722:3 › custom-board: mid-stroke backpressure (synthetic input) › BACKPRESSURE_midstroke: accepted points are all preserved, refused ones are not stored
+Total: 94 tests in 6 files

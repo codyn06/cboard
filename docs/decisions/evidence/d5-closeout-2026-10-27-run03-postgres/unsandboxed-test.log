@@ -1,0 +1,49 @@
+
+> test:isolated
+> node scripts/test-postgres-isolated.js
+
+2026-10-27 02:52:47.905 EDT [20076] LOG:  starting PostgreSQL 17.11 on x86_64-windows, compiled by msvc-19.44.35229, 64-bit
+2026-10-27 02:52:47.906 EDT [20076] LOG:  listening on IPv4 address "127.0.0.1", port 60169
+2026-10-27 02:52:47.956 EDT [8608] LOG:  database system was shut down at 2026-10-27 02:52:44 EDT
+2026-10-27 02:52:47.978 EDT [20076] LOG:  database system is ready to accept connections
+2026-10-27 02:54:34.064 EDT [20076] LOG:  received fast shutdown request
+2026-10-27 02:54:34.066 EDT [20076] LOG:  aborting any active transactions
+2026-10-27 02:54:34.070 EDT [20076] LOG:  background worker "logical replication launcher" (PID 2056) exited with exit code 1
+2026-10-27 02:54:34.071 EDT [41156] LOG:  shutting down
+2026-10-27 02:54:34.072 EDT [41156] LOG:  checkpoint starting: shutdown immediate
+2026-10-27 02:54:34.096 EDT [41156] LOG:  checkpoint complete: wrote 46 buffers (0.3%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.004 s, sync=0.008 s, total=0.026 s; sync files=11, longest=0.002 s, average=0.001 s; distance=282 kB, estimate=282 kB; lsn=0/15BABE8, redo lsn=0/15BABE8
+2026-10-27 02:54:34.151 EDT [20076] LOG:  database system is shut down
+pg_ctl: PID file "C:/Users/nguye/AppData/Local/Temp/cboard-pg-isolated-4Tph7r/data/postmaster.pid" does not exist
+Is server running?
+node:internal/errors:986
+  const err = new Error(message);
+              ^
+
+Error: Command failed: C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe -D C:\Users\nguye\AppData\Local\Temp\cboard-pg-isolated-4Tph7r\data -m fast -w stop
+pg_ctl: PID file "C:/Users/nguye/AppData/Local/Temp/cboard-pg-isolated-4Tph7r/data/postmaster.pid" does not exist
+
+Is server running?
+
+
+    at genericNodeError (node:internal/errors:986:15)
+    at wrappedFn (node:internal/errors:540:14)
+    at checkExecSyncError (node:child_process:943:11)
+    at execFileSync (node:child_process:979:15)
+    at command (file:///C:/Users/nguye/repos/cboard/scripts/test-postgres-isolated.js:27:10)
+    at file:///C:/Users/nguye/repos/cboard/scripts/test-postgres-isolated.js:91:16
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  status: 1,
+  signal: null,
+  output: [
+    null,
+    '',
+    'pg_ctl: PID file "C:/Users/nguye/AppData/Local/Temp/cboard-pg-isolated-4Tph7r/data/postmaster.pid" does not exist\r\n' +
+      'Is server running?\r\n'
+  ],
+  pid: 40492,
+  stdout: '',
+  stderr: 'pg_ctl: PID file "C:/Users/nguye/AppData/Local/Temp/cboard-pg-isolated-4Tph7r/data/postmaster.pid" does not exist\r\n' +
+    'Is server running?\r\n'
+}
+
+Node.js v24.22.1

@@ -1,1 +1,60 @@
 # cboard
+
+Collaborative AI research whiteboard backed by a research graph. Phase 0 builds the
+operation service, revisions, Cedar authorization and canvas prototypes. See
+`AGENTS.md` for conventions and `docs/phase0-contracts.md` for the contracts.
+
+## Setup
+
+Requires Node.js 24+ and a local PostgreSQL (17 used for Phase 0).
+
+```sh
+npm install
+export CBOARD_PG_ADMIN_URL=postgres://postgres@localhost:5432/postgres
+export CBOARD_PG_OWNER_URL=postgres://cboard_migrator@localhost:5432/postgres
+export CBOARD_PG_RUNTIME_URL=postgres://cboard_runtime@localhost:5432/postgres
+npm run format:check && npm run lint && npm test   # test runs tsc -b first
+```
+
+Keep the superuser password out of the repo and the URL: use a PostgreSQL pgpass file
+or `PGPASSWORD` in your environment.
+
+Normal `npm test` requires pre-provisioned direct login URLs in
+`CBOARD_PG_OWNER_URL` (cboard_migrator) and `CBOARD_PG_RUNTIME_URL` (cboard_runtime),
+as well as `CBOARD_PG_ADMIN_URL`, all on the same server. The roles must have LOGIN,
+no superuser/CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS privileges and no parent-role
+memberships; runtime also requires NOINHERIT. Setup validates these attributes and
+direct login identity without creating, altering, or dropping roles. It creates a
+uniquely named throwaway database owned by the migrator, applies migrations, runs
+the suite as runtime (no DELETE/TRUNCATE), and drops only that database on teardown.
+These URLs are never read by product code. Keep passwords out of command history.
+
+To run without touching roles on a shared PostgreSQL instance, set `CBOARD_PG_BIN`
+to an installed PostgreSQL bin directory and run `npm run test:isolated`. For example,
+in PowerShell:
+
+```powershell
+$env:CBOARD_PG_BIN = 'C:/Program Files/PostgreSQL/17/bin'
+npm run test:isolated
+```
+
+This runner initializes a fresh temporary cluster, binds it to a free loopback
+port, checks its data-directory identity before provisioning test roles, runs the
+normal suite with explicit isolated URLs, then stops and removes that instance.
+It uses trust authentication only for the disposable local instance; do not expose
+it to an untrusted local environment. Any future tests that mutate role attributes
+must use an isolated cluster, not merely a throwaway database on a shared server.
+
+Playwright-managed Vite servers disable filesystem watching and HMR to avoid reloads
+during measurements. Normal development commands retain both. Keep source edits and
+builds separate from measured runs. On Windows, the test process needs permission to
+terminate its own server process tree; a restricted sandbox can leave teardown waiting.
+
+## Packages
+
+| Package                      | Purpose                                                          |
+| ---------------------------- | ---------------------------------------------------------------- |
+| `packages/contracts`         | Records, envelope, receipts, reason codes, validator/evaluator seams |
+| `packages/authorization`     | Cedar policy set and evaluator (cedar-wasm) behind an interface   |
+| `packages/postgres`          | Migrations, append-only store, transaction adapter (private)      |
+| `packages/operation-service` | The only semantic writer: the 15 named operations                 |

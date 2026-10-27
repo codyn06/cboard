@@ -1,0 +1,11 @@
+{
+  "recorded_at": "2026-10-27T06:56:56.767812+00:00",
+  "head": "2a7ca4cbefd3d89b1c0ac399051d287c641ad93f",
+  "working_tree": "dirty, uncommitted Phase 0 closeout; no application changes by this diagnostic agent",
+  "files": {
+    "tests/browser/serve.js": "45d7b51c7335359773f7269ade84e166f140e38f174b7f1ae5ebeaa36e1237f2",
+    "tests/browser/playwright.config.ts": "cf227b4b78b8c55d9fdbb164953e2d6686b4e3bb382cdc24003d6040f7ae09f3",
+    "tests/browser/perf-cases.ts": "750dbe27eb831a629682f653315cd651b7f5d8c3d09b318f396196677eeb0ad0",
+    "prototypes/excalidraw/src/adapter.ts": "d863392c4037c75637215fdb29c2fa38118c4dc74ca91e2c65eb5210c210ae89"
+  }
+}

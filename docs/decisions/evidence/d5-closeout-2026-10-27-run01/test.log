@@ -1,0 +1,26 @@
+
+> test
+> tsc -b && vitest run
+
+
+ RUN  v5.0.5 C:/Users/nguye/repos/cboard
+
+No test files found, exiting with code 1
+
+
+|integration| 
+
+include: tests/integration/**/*.test.ts
+exclude:  **/node_modules/**, **/.git/**
+
+|unit| 
+
+include: tests/unit/**/*.test.ts
+exclude:  **/node_modules/**, **/.git/**
+
+
+⎯⎯⎯⎯⎯⎯ Unhandled Error ⎯⎯⎯⎯⎯⎯⎯
+Error: CBOARD_PG_ADMIN_URL is required (postgres://user@host:5432/postgres)
+
+
+

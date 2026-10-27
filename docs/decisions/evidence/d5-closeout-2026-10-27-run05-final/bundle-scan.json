@@ -1,0 +1,1012 @@
+{
+  "at": "2026-10-27T07:10:03.124Z",
+  "scope": "emitted assets JS/CSS; per-file gzip; excludes public assets and fonts",
+  "bundles": {
+    "excalidraw": [
+      {
+        "file": "abnfDiagram-VCTEODGH-DzpwWnyH.js",
+        "raw_bytes": 1838,
+        "gzip_bytes": 894,
+        "dev_markers": []
+      },
+      {
+        "file": "ar-SA-G6X2FPQ2-jK0LYD1V.js",
+        "raw_bytes": 25663,
+        "gzip_bytes": 9076,
+        "dev_markers": []
+      },
+      {
+        "file": "arc-Y1ARJVZ4.js",
+        "raw_bytes": 3474,
+        "gzip_bytes": 1462,
+        "dev_markers": []
+      },
+      {
+        "file": "architecture-7GRP2DOG-vBUcRyye.js",
+        "raw_bytes": 116,
+        "gzip_bytes": 127,
+        "dev_markers": []
+      },
+      {
+        "file": "architectureDiagram-5GKGNRK7-BOP0SK9H.js",
+        "raw_bytes": 148872,
+        "gzip_bytes": 40874,
+        "dev_markers": []
+      },
+      {
+        "file": "array-BifhSqXX.js",
+        "raw_bytes": 107,
+        "gzip_bytes": 112,
+        "dev_markers": []
+      },
+      {
+        "file": "az-AZ-76LH7QW2-DeV0YQYp.js",
+        "raw_bytes": 8602,
+        "gzip_bytes": 3553,
+        "dev_markers": []
+      },
+      {
+        "file": "bg-BG-XCXSNQG7-CN2p40lm.js",
+        "raw_bytes": 20759,
+        "gzip_bytes": 7347,
+        "dev_markers": []
+      },
+      {
+        "file": "blockDiagram-I7D4REHJ-IPZQQSzC.js",
+        "raw_bytes": 41407,
+        "gzip_bytes": 13333,
+        "dev_markers": []
+      },
+      {
+        "file": "bn-BD-2XOGV67Q-DqAwqRBL.js",
+        "raw_bytes": 23595,
+        "gzip_bytes": 6669,
+        "dev_markers": []
+      },
+      {
+        "file": "c4Diagram-7LVT6UL2-BuM_1fK3.js",
+        "raw_bytes": 64740,
+        "gzip_bytes": 18386,
+        "dev_markers": []
+      },
+      {
+        "file": "ca-ES-6MX7JW3Y-C1n0r-7L.js",
+        "raw_bytes": 19784,
+        "gzip_bytes": 7844,
+        "dev_markers": []
+      },
+      {
+        "file": "channel-BdbcI-hY.js",
+        "raw_bytes": 114,
+        "gzip_bytes": 124,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-2Q5K7J3B-C1jixKkw.js",
+        "raw_bytes": 191,
+        "gzip_bytes": 164,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-4HAMMTFA-CwqV2W9X.js",
+        "raw_bytes": 104855,
+        "gzip_bytes": 25559,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-5VM5RSS4-ZNzvKenW.js",
+        "raw_bytes": 362,
+        "gzip_bytes": 271,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-75Z2AOVW-D2IIA5l1.js",
+        "raw_bytes": 30373,
+        "gzip_bytes": 8409,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-DU6HZSFF-vfLHIfnR.js",
+        "raw_bytes": 237720,
+        "gzip_bytes": 36266,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-EIO257PC-CcW8Z42j.js",
+        "raw_bytes": 1820997,
+        "gzip_bytes": 735611,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-F27PBJKO-D-hgQiTx.js",
+        "raw_bytes": 1972,
+        "gzip_bytes": 886,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-FOHPRMQF-COOliuUh.js",
+        "raw_bytes": 662081,
+        "gzip_bytes": 142188,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-GMAD6QVW-C8AOQxTr.js",
+        "raw_bytes": 51206,
+        "gzip_bytes": 16592,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-GVQU2GXP-0RKBrt9q.js",
+        "raw_bytes": 1416,
+        "gzip_bytes": 795,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-IMKFNOWR-D4FxcFLm.js",
+        "raw_bytes": 37632,
+        "gzip_bytes": 12211,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-JWPE2WC7-DVXcaiue.js",
+        "raw_bytes": 223,
+        "gzip_bytes": 172,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-L3NEJ4N5-D1GEgmA8.js",
+        "raw_bytes": 9686,
+        "gzip_bytes": 2921,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-OSK3NFVY-CJHWUB1-.js",
+        "raw_bytes": 36472,
+        "gzip_bytes": 7964,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-P2QGCYS3-CJQecX9Y.js",
+        "raw_bytes": 1947,
+        "gzip_bytes": 956,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-POPQ4Y6H-CrFFa9fd.js",
+        "raw_bytes": 574,
+        "gzip_bytes": 400,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-PWAF6VOD-C5jQBrX8.js",
+        "raw_bytes": 5833,
+        "gzip_bytes": 2677,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-SHT3W25Y-Dd3xzQE9.js",
+        "raw_bytes": 61192,
+        "gzip_bytes": 19462,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-SVP7TREG-BmiSZZi-.js",
+        "raw_bytes": 15636,
+        "gzip_bytes": 4332,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-TICWLB2K-CHGwfwmW.js",
+        "raw_bytes": 48772,
+        "gzip_bytes": 15478,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-XXDRQBXY-CnbRkih_.js",
+        "raw_bytes": 262,
+        "gzip_bytes": 226,
+        "dev_markers": []
+      },
+      {
+        "file": "chunk-Y2CYZVJY-DsF7k-Jl.js",
+        "raw_bytes": 155,
+        "gzip_bytes": 143,
+        "dev_markers": []
+      },
+      {
+        "file": "classDiagram-v2-VYDZK3BY-Fg3hAyFD.js",
+        "raw_bytes": 770,
+        "gzip_bytes": 446,
+        "dev_markers": []
+      },
+      {
+        "file": "classDiagram-ZZMXUADV-Fg3hAyFD.js",
+        "raw_bytes": 770,
+        "gzip_bytes": 446,
+        "dev_markers": []
+      },
+      {
+        "file": "cose-bilkent-JH36ORCC-K3dQfwLT.js",
+        "raw_bytes": 81225,
+        "gzip_bytes": 21373,
+        "dev_markers": []
+      },
+      {
+        "file": "cs-CZ-2BRQDIVT-DpTmR4nD.js",
+        "raw_bytes": 19520,
+        "gzip_bytes": 8330,
+        "dev_markers": []
+      },
+      {
+        "file": "cynefin-OW5HDTMX-D2idJM6i.js",
+        "raw_bytes": 111,
+        "gzip_bytes": 125,
+        "dev_markers": []
+      },
+      {
+        "file": "cynefinDiagram-5FMLGOSQ-BN5vJSBK.js",
+        "raw_bytes": 9930,
+        "gzip_bytes": 3510,
+        "dev_markers": []
+      },
+      {
+        "file": "cytoscape.esm-Bn1wUjr1.js",
+        "raw_bytes": 434711,
+        "gzip_bytes": 136741,
+        "dev_markers": []
+      },
+      {
+        "file": "da-DK-5WZEPLOC-Tujpgkh-.js",
+        "raw_bytes": 14405,
+        "gzip_bytes": 6016,
+        "dev_markers": []
+      },
+      {
+        "file": "dagre-D7JM2Yhv.js",
+        "raw_bytes": 36848,
+        "gzip_bytes": 13113,
+        "dev_markers": []
+      },
+      {
+        "file": "dagre-GXQ25YYZ-CEG8Kny6.js",
+        "raw_bytes": 10969,
+        "gzip_bytes": 4146,
+        "dev_markers": []
+      },
+      {
+        "file": "de-DE-XR44H4JA-CjvlNKwA.js",
+        "raw_bytes": 23335,
+        "gzip_bytes": 8923,
+        "dev_markers": []
+      },
+      {
+        "file": "defaultLocale-BFoDCU3G.js",
+        "raw_bytes": 4634,
+        "gzip_bytes": 2118,
+        "dev_markers": []
+      },
+      {
+        "file": "diagram-S7CK7UJ4-C7AaUlGV.js",
+        "raw_bytes": 8115,
+        "gzip_bytes": 3641,
+        "dev_markers": []
+      },
+      {
+        "file": "diagram-UQ7AKVKN-Bwx-owcF.js",
+        "raw_bytes": 6061,
+        "gzip_bytes": 2556,
+        "dev_markers": []
+      },
+      {
+        "file": "diagram-VSXAHHWV-BwSa0xSF.js",
+        "raw_bytes": 10662,
+        "gzip_bytes": 4114,
+        "dev_markers": []
+      },
+      {
+        "file": "diagram-VX7I27RA-D-KzT-1Z.js",
+        "raw_bytes": 15747,
+        "gzip_bytes": 5497,
+        "dev_markers": []
+      },
+      {
+        "file": "diagram-Z3DM3KII-CoNYZaUy.js",
+        "raw_bytes": 4267,
+        "gzip_bytes": 1840,
+        "dev_markers": []
+      },
+      {
+        "file": "directory-open-01563666-D4xXyWb_.js",
+        "raw_bytes": 583,
+        "gzip_bytes": 361,
+        "dev_markers": []
+      },
+      {
+        "file": "directory-open-4ed118d0-1i309Asm.js",
+        "raw_bytes": 1515,
+        "gzip_bytes": 768,
+        "dev_markers": []
+      },
+      {
+        "file": "dist-CumnGVmJ.js",
+        "raw_bytes": 2173,
+        "gzip_bytes": 978,
+        "dev_markers": []
+      },
+      {
+        "file": "dist-sc4nrADs.js",
+        "raw_bytes": 146959,
+        "gzip_bytes": 48859,
+        "dev_markers": []
+      },
+      {
+        "file": "ebnfDiagram-PWID7BFC-DWVwp8NB.js",
+        "raw_bytes": 2051,
+        "gzip_bytes": 887,
+        "dev_markers": []
+      },
+      {
+        "file": "el-GR-BZB4AONW-CD4MkkGx.js",
+        "raw_bytes": 29668,
+        "gzip_bytes": 9564,
+        "dev_markers": []
+      },
+      {
+        "file": "en-B4ZKOASM-BqV06vTS.js",
+        "raw_bytes": 601,
+        "gzip_bytes": 338,
+        "dev_markers": []
+      },
+      {
+        "file": "erDiagram-RLTQ6QDP-CFTqUtwm.js",
+        "raw_bytes": 30682,
+        "gzip_bytes": 10500,
+        "dev_markers": []
+      },
+      {
+        "file": "es-ES-U4NZUMDT-D1OQR20k.js",
+        "raw_bytes": 21347,
+        "gzip_bytes": 8414,
+        "dev_markers": []
+      },
+      {
+        "file": "eu-ES-A7QVB2H4-Lw2MbwVd.js",
+        "raw_bytes": 21196,
+        "gzip_bytes": 8162,
+        "dev_markers": []
+      },
+      {
+        "file": "eventmodeling-NTZA5JFV-BMQNClZU.js",
+        "raw_bytes": 117,
+        "gzip_bytes": 128,
+        "dev_markers": []
+      },
+      {
+        "file": "fa-IR-HGAKTJCU-C3uyck6Q.js",
+        "raw_bytes": 24237,
+        "gzip_bytes": 8405,
+        "dev_markers": []
+      },
+      {
+        "file": "fi-FI-Z5N7JZ37-V282SqoF.js",
+        "raw_bytes": 18400,
+        "gzip_bytes": 7475,
+        "dev_markers": []
+      },
+      {
+        "file": "file-open-002ab408-BHUWm0Sh.js",
+        "raw_bytes": 526,
+        "gzip_bytes": 326,
+        "dev_markers": []
+      },
+      {
+        "file": "file-open-7c801643-DZtJT5zp.js",
+        "raw_bytes": 445,
+        "gzip_bytes": 311,
+        "dev_markers": []
+      },
+      {
+        "file": "file-save-3189631c-CO9S4HFW.js",
+        "raw_bytes": 692,
+        "gzip_bytes": 444,
+        "dev_markers": []
+      },
+      {
+        "file": "file-save-745eba88-Bwdfz6OZ.js",
+        "raw_bytes": 856,
+        "gzip_bytes": 492,
+        "dev_markers": []
+      },
+      {
+        "file": "flowDiagram-HODETNUW-DAYAutKn.js",
+        "raw_bytes": 552,
+        "gzip_bytes": 306,
+        "dev_markers": []
+      },
+      {
+        "file": "fr-FR-RHASNOE6-DL1l_V0y.js",
+        "raw_bytes": 23444,
+        "gzip_bytes": 8827,
+        "dev_markers": []
+      },
+      {
+        "file": "ganttDiagram-EL5Y4UJY-Bjzvg3ot.js",
+        "raw_bytes": 69358,
+        "gzip_bytes": 22552,
+        "dev_markers": []
+      },
+      {
+        "file": "gitGraph-4MIJSDKK-CQSZMqa2.js",
+        "raw_bytes": 112,
+        "gzip_bytes": 126,
+        "dev_markers": []
+      },
+      {
+        "file": "gitGraphDiagram-WWUBYQGX-DpFu-hHY.js",
+        "raw_bytes": 29013,
+        "gzip_bytes": 8542,
+        "dev_markers": []
+      },
+      {
+        "file": "gl-ES-HMX3MZ6V-BrSnhhB8.js",
+        "raw_bytes": 19381,
+        "gzip_bytes": 7687,
+        "dev_markers": []
+      },
+      {
+        "file": "graphlib-DS17s2tU.js",
+        "raw_bytes": 23904,
+        "gzip_bytes": 8276,
+        "dev_markers": []
+      },
+      {
+        "file": "he-IL-6SHJWFNN-DOMOU6SI.js",
+        "raw_bytes": 20318,
+        "gzip_bytes": 7508,
+        "dev_markers": []
+      },
+      {
+        "file": "hi-IN-IWLTKZ5I-DIB8zQaw.js",
+        "raw_bytes": 32347,
+        "gzip_bytes": 9109,
+        "dev_markers": []
+      },
+      {
+        "file": "hu-HU-A5ZG7DT2-BPaLtc4B.js",
+        "raw_bytes": 18079,
+        "gzip_bytes": 7538,
+        "dev_markers": []
+      },
+      {
+        "file": "id-ID-SAP4L64H-CXE26Vo9.js",
+        "raw_bytes": 19674,
+        "gzip_bytes": 7634,
+        "dev_markers": []
+      },
+      {
+        "file": "image-blob-reduce.esm-ZiL83eII.js",
+        "raw_bytes": 45385,
+        "gzip_bytes": 16216,
+        "dev_markers": []
+      },
+      {
+        "file": "image-GAAHSSAO-Dn1yOpCj.js",
+        "raw_bytes": 79,
+        "gzip_bytes": 84,
+        "dev_markers": []
+      },
+      {
+        "file": "index-CvEyLkNb.js",
+        "raw_bytes": 1361916,
+        "gzip_bytes": 427563,
+        "dev_markers": []
+      },
+      {
+        "file": "index-DkHLHIbe.css",
+        "raw_bytes": 142538,
+        "gzip_bytes": 22511,
+        "dev_markers": []
+      },
+      {
+        "file": "info-A6RAGUB7-DnkIVNK-.js",
+        "raw_bytes": 108,
+        "gzip_bytes": 120,
+        "dev_markers": []
+      },
+      {
+        "file": "infoDiagram-27XIBGKW-BUF043u3.js",
+        "raw_bytes": 648,
+        "gzip_bytes": 422,
+        "dev_markers": []
+      },
+      {
+        "file": "init-C-OQMol4.js",
+        "raw_bytes": 140,
+        "gzip_bytes": 125,
+        "dev_markers": []
+      },
+      {
+        "file": "ishikawaDiagram-5VMMS53U-Br9oQUay.js",
+        "raw_bytes": 17296,
+        "gzip_bytes": 6492,
+        "dev_markers": []
+      },
+      {
+        "file": "it-IT-JPQ66NNP-BPw4Hahk.js",
+        "raw_bytes": 22055,
+        "gzip_bytes": 8511,
+        "dev_markers": []
+      },
+      {
+        "file": "ja-JP-DBVTYXUO-BEoUsOTT.js",
+        "raw_bytes": 23399,
+        "gzip_bytes": 8768,
+        "dev_markers": []
+      },
+      {
+        "file": "journeyDiagram-3NMN7TZE-Bm_VCbEx.js",
+        "raw_bytes": 23158,
+        "gzip_bytes": 8135,
+        "dev_markers": []
+      },
+      {
+        "file": "kaa-6HZHGXH3-Co9_u1p4.js",
+        "raw_bytes": 10161,
+        "gzip_bytes": 4147,
+        "dev_markers": []
+      },
+      {
+        "file": "kab-KAB-ZGHBKWFO-Do07If4r.js",
+        "raw_bytes": 18778,
+        "gzip_bytes": 7478,
+        "dev_markers": []
+      },
+      {
+        "file": "kanban-definition-UXKFOSKX-Dp1uhRxC.js",
+        "raw_bytes": 20255,
+        "gzip_bytes": 7118,
+        "dev_markers": []
+      },
+      {
+        "file": "katex-DJhrJSbw.js",
+        "raw_bytes": 258595,
+        "gzip_bytes": 76714,
+        "dev_markers": []
+      },
+      {
+        "file": "kk-KZ-P5N5QNE5-DxnmCmLQ.js",
+        "raw_bytes": 10118,
+        "gzip_bytes": 4166,
+        "dev_markers": []
+      },
+      {
+        "file": "km-KH-HSX4SM5Z-Dv93rrsn.js",
+        "raw_bytes": 36641,
+        "gzip_bytes": 9248,
+        "dev_markers": []
+      },
+      {
+        "file": "ko-KR-MTYHY66A-C-WksKSs.js",
+        "raw_bytes": 23878,
+        "gzip_bytes": 9122,
+        "dev_markers": []
+      },
+      {
+        "file": "ku-TR-6OUDTVRD-D_VzBpWd.js",
+        "raw_bytes": 29320,
+        "gzip_bytes": 9227,
+        "dev_markers": []
+      },
+      {
+        "file": "line-e2Ur_tvD.js",
+        "raw_bytes": 943,
+        "gzip_bytes": 471,
+        "dev_markers": []
+      },
+      {
+        "file": "linear-gLkGxN9m.js",
+        "raw_bytes": 5512,
+        "gzip_bytes": 2252,
+        "dev_markers": []
+      },
+      {
+        "file": "lt-LT-XHIRWOB4-BCW7i2n9.js",
+        "raw_bytes": 12498,
+        "gzip_bytes": 5327,
+        "dev_markers": []
+      },
+      {
+        "file": "lv-LV-5QDEKY6T-C2WvkQmF.js",
+        "raw_bytes": 19133,
+        "gzip_bytes": 7729,
+        "dev_markers": []
+      },
+      {
+        "file": "mermaid-parser.core-C1pEjxdO.js",
+        "raw_bytes": 16578,
+        "gzip_bytes": 3929,
+        "dev_markers": []
+      },
+      {
+        "file": "mindmap-definition-YA3MSWOX-D0rKa6K2.js",
+        "raw_bytes": 23113,
+        "gzip_bytes": 7797,
+        "dev_markers": []
+      },
+      {
+        "file": "mr-IN-CRQNXWMA-DEHwP8tP.js",
+        "raw_bytes": 42241,
+        "gzip_bytes": 10648,
+        "dev_markers": []
+      },
+      {
+        "file": "my-MM-5M5IBNSE-D9KwuqZH.js",
+        "raw_bytes": 17569,
+        "gzip_bytes": 5291,
+        "dev_markers": []
+      },
+      {
+        "file": "nb-NO-T6EIAALU-D3VY7npf.js",
+        "raw_bytes": 20099,
+        "gzip_bytes": 8151,
+        "dev_markers": []
+      },
+      {
+        "file": "nl-NL-IS3SIHDZ-CrnFeqgZ.js",
+        "raw_bytes": 16722,
+        "gzip_bytes": 6868,
+        "dev_markers": []
+      },
+      {
+        "file": "nn-NO-6E72VCQL-CH_O92tT.js",
+        "raw_bytes": 15950,
+        "gzip_bytes": 6667,
+        "dev_markers": []
+      },
+      {
+        "file": "oc-FR-POXYY2M6-BKyHX22X.js",
+        "raw_bytes": 19834,
+        "gzip_bytes": 7771,
+        "dev_markers": []
+      },
+      {
+        "file": "ordinal-BDEzSJ7C.js",
+        "raw_bytes": 1174,
+        "gzip_bytes": 563,
+        "dev_markers": []
+      },
+      {
+        "file": "pa-IN-N4M65BXN-DAqc15ES.js",
+        "raw_bytes": 27971,
+        "gzip_bytes": 7954,
+        "dev_markers": []
+      },
+      {
+        "file": "packet-AYTQ26CC-DbO8EPN6.js",
+        "raw_bytes": 110,
+        "gzip_bytes": 123,
+        "dev_markers": []
+      },
+      {
+        "file": "path-fybaL0A-.js",
+        "raw_bytes": 2278,
+        "gzip_bytes": 977,
+        "dev_markers": []
+      },
+      {
+        "file": "pegDiagram-XKGWAZYB-Da9suRFo.js",
+        "raw_bytes": 1998,
+        "gzip_bytes": 933,
+        "dev_markers": []
+      },
+      {
+        "file": "percentages-BXMCSKIN-CCv_OE7T.js",
+        "raw_bytes": 63,
+        "gzip_bytes": 78,
+        "dev_markers": []
+      },
+      {
+        "file": "pica-CXv_OHDX.js",
+        "raw_bytes": 31766,
+        "gzip_bytes": 12397,
+        "dev_markers": []
+      },
+      {
+        "file": "pie-WAS4IAKB-CVku3wbE.js",
+        "raw_bytes": 107,
+        "gzip_bytes": 121,
+        "dev_markers": []
+      },
+      {
+        "file": "pieDiagram-E7YTZNPT-DwtHisa0.js",
+        "raw_bytes": 6208,
+        "gzip_bytes": 2588,
+        "dev_markers": []
+      },
+      {
+        "file": "pl-PL-T2D74RX3-Bk8Jg8G5.js",
+        "raw_bytes": 22499,
+        "gzip_bytes": 9157,
+        "dev_markers": []
+      },
+      {
+        "file": "pt-BR-5N22H2LF-BAK5ypz8.js",
+        "raw_bytes": 21034,
+        "gzip_bytes": 8150,
+        "dev_markers": []
+      },
+      {
+        "file": "pt-PT-UZXXM6DQ-CukogfrT.js",
+        "raw_bytes": 19646,
+        "gzip_bytes": 7732,
+        "dev_markers": []
+      },
+      {
+        "file": "quadrantDiagram-AXDQQJYC-BkCM-vSx.js",
+        "raw_bytes": 33515,
+        "gzip_bytes": 9704,
+        "dev_markers": []
+      },
+      {
+        "file": "radar-RG4KPBEZ-CG7rka7G.js",
+        "raw_bytes": 109,
+        "gzip_bytes": 122,
+        "dev_markers": []
+      },
+      {
+        "file": "railroad-74A4TZTK-D5_rNjSc.js",
+        "raw_bytes": 112,
+        "gzip_bytes": 126,
+        "dev_markers": []
+      },
+      {
+        "file": "railroad-abnf-HS5TGJTU-DthwW9v_.js",
+        "raw_bytes": 116,
+        "gzip_bytes": 129,
+        "dev_markers": []
+      },
+      {
+        "file": "railroad-ebnf-LZEXJU2U-36oEyv5A.js",
+        "raw_bytes": 116,
+        "gzip_bytes": 128,
+        "dev_markers": []
+      },
+      {
+        "file": "railroad-peg-WCYAUIDC-f9NveotT.js",
+        "raw_bytes": 115,
+        "gzip_bytes": 128,
+        "dev_markers": []
+      },
+      {
+        "file": "railroadDiagram-O6MQD6OU-qfgKEcPv.js",
+        "raw_bytes": 1651,
+        "gzip_bytes": 766,
+        "dev_markers": []
+      },
+      {
+        "file": "requirementDiagram-BXWQKSXE-CMpk0VdO.js",
+        "raw_bytes": 30992,
+        "gzip_bytes": 9702,
+        "dev_markers": []
+      },
+      {
+        "file": "ro-RO-JPDTUUEW-C0afc0rE.js",
+        "raw_bytes": 23141,
+        "gzip_bytes": 8880,
+        "dev_markers": []
+      },
+      {
+        "file": "rolldown-runtime-COiEfhsA.js",
+        "raw_bytes": 1116,
+        "gzip_bytes": 627,
+        "dev_markers": []
+      },
+      {
+        "file": "rough.esm-Dy-Kn_BL.js",
+        "raw_bytes": 27109,
+        "gzip_bytes": 8785,
+        "dev_markers": []
+      },
+      {
+        "file": "roundRect-D01gJrlt.js",
+        "raw_bytes": 2878,
+        "gzip_bytes": 996,
+        "dev_markers": []
+      },
+      {
+        "file": "ru-RU-B4JR7IUQ-CbHGKhFu.js",
+        "raw_bytes": 30739,
+        "gzip_bytes": 9852,
+        "dev_markers": []
+      },
+      {
+        "file": "sankeyDiagram-P5KCCOFB-opIm3Er7.js",
+        "raw_bytes": 22792,
+        "gzip_bytes": 8218,
+        "dev_markers": []
+      },
+      {
+        "file": "sequenceDiagram-WJ2MYXX4-D39yERWa.js",
+        "raw_bytes": 115732,
+        "gzip_bytes": 30376,
+        "dev_markers": []
+      },
+      {
+        "file": "si-LK-N5RQ5JYF-C4vzvSLu.js",
+        "raw_bytes": 8576,
+        "gzip_bytes": 3328,
+        "dev_markers": []
+      },
+      {
+        "file": "sizeCapture-INFHLROL-3uHXrFqA.js",
+        "raw_bytes": 872,
+        "gzip_bytes": 511,
+        "dev_markers": []
+      },
+      {
+        "file": "sk-SK-C5VTKIMK-BDKXzTrG.js",
+        "raw_bytes": 22309,
+        "gzip_bytes": 9043,
+        "dev_markers": []
+      },
+      {
+        "file": "sl-SI-NN7IZMDC-BiABLVLo.js",
+        "raw_bytes": 21358,
+        "gzip_bytes": 8512,
+        "dev_markers": []
+      },
+      {
+        "file": "src-BWF7jMDv.js",
+        "raw_bytes": 45669,
+        "gzip_bytes": 15902,
+        "dev_markers": []
+      },
+      {
+        "file": "stateDiagram-D77RDMKH-BbQbe3rN.js",
+        "raw_bytes": 10636,
+        "gzip_bytes": 3728,
+        "dev_markers": []
+      },
+      {
+        "file": "stateDiagram-v2-MP3YSRHH-Daozk1X4.js",
+        "raw_bytes": 773,
+        "gzip_bytes": 447,
+        "dev_markers": []
+      },
+      {
+        "file": "subset-shared.chunk-DBDIqMT_.js",
+        "raw_bytes": 138,
+        "gzip_bytes": 132,
+        "dev_markers": []
+      },
+      {
+        "file": "subset-worker.chunk-BQEAQdEw.js",
+        "raw_bytes": 350,
+        "gzip_bytes": 276,
+        "dev_markers": []
+      },
+      {
+        "file": "sv-SE-XGPEYMSR-Cxxw-CU2.js",
+        "raw_bytes": 21510,
+        "gzip_bytes": 8500,
+        "dev_markers": []
+      },
+      {
+        "file": "swimlanes-42K2YHIH-B12Y-lcV.js",
+        "raw_bytes": 111046,
+        "gzip_bytes": 37556,
+        "dev_markers": []
+      },
+      {
+        "file": "swimlanesDiagram-VR7AAH4N-Bq0bS4Xp.js",
+        "raw_bytes": 826,
+        "gzip_bytes": 480,
+        "dev_markers": []
+      },
+      {
+        "file": "ta-IN-2NMHFXQM-CZJyCRX4.js",
+        "raw_bytes": 35261,
+        "gzip_bytes": 8527,
+        "dev_markers": []
+      },
+      {
+        "file": "th-TH-HPSO5L25-BWJtDwIu.js",
+        "raw_bytes": 15515,
+        "gzip_bytes": 5156,
+        "dev_markers": []
+      },
+      {
+        "file": "timeline-definition-24CTP7MA-Cn_wcpN1.js",
+        "raw_bytes": 30361,
+        "gzip_bytes": 9917,
+        "dev_markers": []
+      },
+      {
+        "file": "tr-TR-DEFEU3FU-D4JTvJGe.js",
+        "raw_bytes": 19501,
+        "gzip_bytes": 7918,
+        "dev_markers": []
+      },
+      {
+        "file": "treemap-WGGIJYW6-BNbk5j3N.js",
+        "raw_bytes": 111,
+        "gzip_bytes": 124,
+        "dev_markers": []
+      },
+      {
+        "file": "treeView-Q6P3EWNA-HoUFaZWv.js",
+        "raw_bytes": 112,
+        "gzip_bytes": 124,
+        "dev_markers": []
+      },
+      {
+        "file": "uk-UA-QMV73CPH-DXPHo0Yg.js",
+        "raw_bytes": 31638,
+        "gzip_bytes": 10078,
+        "dev_markers": []
+      },
+      {
+        "file": "vennDiagram-4TSXK5OY-2p3ZbQxf.js",
+        "raw_bytes": 41150,
+        "gzip_bytes": 14991,
+        "dev_markers": []
+      },
+      {
+        "file": "vi-VN-M7AON7JQ-C6H76QW1.js",
+        "raw_bytes": 13854,
+        "gzip_bytes": 5745,
+        "dev_markers": []
+      },
+      {
+        "file": "wardley-WFR3VGLG-BjP32L6g.js",
+        "raw_bytes": 111,
+        "gzip_bytes": 125,
+        "dev_markers": []
+      },
+      {
+        "file": "wardleyDiagram-VM6X3IG4-CeKcLsHr.js",
+        "raw_bytes": 25194,
+        "gzip_bytes": 6532,
+        "dev_markers": []
+      },
+      {
+        "file": "xychartDiagram-S5SC5T6Z-BLFBS-OB.js",
+        "raw_bytes": 44139,
+        "gzip_bytes": 12161,
+        "dev_markers": []
+      },
+      {
+        "file": "zh-CN-LNUGB5OW-D_lIKi1E.js",
+        "raw_bytes": 19049,
+        "gzip_bytes": 8828,
+        "dev_markers": []
+      },
+      {
+        "file": "zh-HK-E62DVLB3-Dc6YXUwB.js",
+        "raw_bytes": 9076,
+        "gzip_bytes": 4057,
+        "dev_markers": []
+      },
+      {
+        "file": "zh-TW-RAJ6MFWO-DY0BwVZW.js",
+        "raw_bytes": 18985,
+        "gzip_bytes": 8809,
+        "dev_markers": []
+      }
+    ],
+    "custom-board": [
+      {
+        "file": "index-CTPscfOG.js",
+        "raw_bytes": 66298,
+        "gzip_bytes": 21898,
+        "dev_markers": []
+      },
+      {
+        "file": "index-C_A0UVXN.css",
+        "raw_bytes": 1994,
+        "gzip_bytes": 846,
+        "dev_markers": []
+      }
+    ]
+  }
+}

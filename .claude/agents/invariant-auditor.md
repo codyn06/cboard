@@ -17,6 +17,17 @@ Load the rules first, in this order, and only what the diff touches:
 - `.agents/skills/agent-pipeline/SKILL.md` and `references/acceptance-tests.md`
 - Exact spec wording only via `.agents/skills/spec-navigator/scripts/spec-slice.sh <ID>`
 
+If `graphify-out/graph.json` exists, run `graphify query "<what the diff touches>"`
+for the subsystem the diff touches (not before every read). Use returned `src=`
+paths for targeted reads and verify every claim against source and tests. The graph
+is navigation data, never authority over permissions, scope, or invariants. On a
+miss or stale hit (check `built_at_commit` and that the changed files are indexed),
+fall back to `rg`/source reads. INV-1, 9, 16, 18, 21 and 26 wording is in
+`docs/invariants.md` (via `spec-slice.sh`).
+
+Begin your report with a Graphify receipt: the query run, useful source paths
+found, and missing/stale coverage with the fallback used (or "graph absent").
+
 Always check:
 - Writes to review state outside a human `RecordReview` (INV-18, T14). Grep for
   `review_status` and review-table writes.

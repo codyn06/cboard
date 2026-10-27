@@ -5,7 +5,7 @@ description: Look up cboard spec text cheaply. Use when you need the wording of 
 
 # Spec navigator
 
-The specs in `docs/` total about 86 KB and 1,120 lines. Never load a whole file.
+The PRD, research reference and invariant definitions are indexed in `references/doc-index.md`. Never load a whole file.
 Fetch the smallest slice that answers the question, quote IDs, and move on.
 
 ## Fetching slices
@@ -37,9 +37,9 @@ Exit codes: `0` found, `1` nothing found, `2` bad input.
 
 - Quote requirement IDs in code comments, tests, and commit messages, for example
   `// INV-27: revising a claim flags its relationships`. Do not paste spec prose.
-- Only INV-4 and INV-27..30 are defined in `docs/`. Other INV numbers are cited
-  but defined in the v3/v4 references, which are not in this repo. Use the
-  inferred meanings in `references/doc-index.md` and say they are inferred.
+- INV-1, INV-9, INV-16, INV-18, INV-21 and INV-26 are explicitly defined in
+  `docs/invariants.md`; INV-4 and INV-27..30 are defined in the research reference.
+  Other INV meanings in `references/doc-index.md` remain inferred from citations.
 - Treat the PRD as authoritative for MVP scope and the research reference as
   authoritative for architecture. If they disagree, report the conflict and ask
   before acting.

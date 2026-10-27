@@ -1,0 +1,27 @@
+
+> test:isolated
+> node scripts/test-postgres-isolated.js
+
+Disposable PostgreSQL: initdb UTF8
+Disposable PostgreSQL: pg_ctl start
+node:internal/errors:986
+  const err = new Error(message);
+              ^
+
+Error: Command failed: C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe -D C:\Users\nguye\AppData\Local\Temp\cboard-pg-isolated-SQ0Ngd\data -l C:\Users\nguye\AppData\Local\Temp\cboard-pg-isolated-SQ0Ngd\postgres.log -o -h 127.0.0.1 -p 53361 -w start
+    at genericNodeError (node:internal/errors:986:15)
+    at wrappedFn (node:internal/errors:540:14)
+    at checkExecSyncError (node:child_process:943:11)
+    at execFileSync (node:child_process:979:15)
+    at command (file:///C:/Users/nguye/repos/cboard/scripts/test-postgres-isolated.js:32:5)
+    at file:///C:/Users/nguye/repos/cboard/scripts/test-postgres-isolated.js:64:3
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  status: 1,
+  signal: null,
+  output: [ null, null, null ],
+  pid: 36436,
+  stdout: null,
+  stderr: null
+}
+
+Node.js v24.22.1

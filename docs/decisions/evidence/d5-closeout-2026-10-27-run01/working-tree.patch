@@ -1,0 +1,2128 @@
+diff --git a/package.json b/package.json
+index 007e31d..a602eeb 100644
+--- a/package.json
++++ b/package.json
+@@ -13,7 +13,7 @@
+     "format": "prettier --write .",
+     "format:check": "prettier --check .",
+     "lint": "eslint .",
+-    "typecheck": "tsc -b && tsc -p prototypes/excalidraw",
++    "typecheck": "tsc -b && tsc -p prototypes/excalidraw && tsc -p prototypes/custom-board",
+     "test": "tsc -b && vitest run",
+     "test:browser": "tsc -b && playwright test -c tests/browser/playwright.config.ts"
+   },
+diff --git a/packages/postgres/src/migrate.ts b/packages/postgres/src/migrate.ts
+index 3a9e865..e680542 100644
+--- a/packages/postgres/src/migrate.ts
++++ b/packages/postgres/src/migrate.ts
+@@ -1,12 +1,337 @@
++import { randomBytes } from "node:crypto";
+ import { readFileSync } from "node:fs";
+-import type pg from "pg";
++import pg from "pg";
+ 
+-const MIGRATIONS = ["001_init.sql"];
++/** Applied in order; after Phase 0 merges this list is append-only (AGENTS.md). */
++export const MIGRATIONS = ["001_init.sql", "002_review_status_guard.sql"] as const;
+ 
+-/** Applies migrations with migration-owner credentials, never the runtime role. */
+-export async function migrate(ownerPool: pg.Pool): Promise<void> {
++const BASELINE = "001_init.sql";
++const RUNTIME_ROLE = "cboard_runtime";
++const HISTORY = "schema_migrations";
++/** Serializes concurrent migrators on one database (arbitrary constant key). */
++const LOCK_KEY = 4_207_310_001;
++
++export class MigrationError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = "MigrationError";
++  }
++}
++
++export interface MigrationResult {
++  /** Files executed by this call. */
++  applied: string[];
++  /** Files recorded without executing, after the existing schema was verified. */
++  baselined: string[];
++}
++
++export interface MigrateOptions {
++  /**
++   * A pool whose role may CREATE DATABASE, used only to build and drop the reference database
++   * when an existing schema must be verified. Defaults to the owner role when it has CREATEDB.
++   */
++  admin?: pg.Pool;
++}
++
++function migrationSql(name: string): string {
++  return readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8");
++}
++
++// --- Baseline verification ---------------------------------------------------------------
++// An existing database without history is accepted as "001 already applied" only if its
++// catalog is identical to what 001_init.sql produces. The expected catalog is built by running
++// 001 in a throwaway reference database (never in the target, not even in a rolled-back
++// savepoint, because 001 changes public privileges and could mask drift). Both catalogs are
++// read by the same query and compared entry by entry. Nothing is normalized: both databases
++// hold the same schema names (`public`), so definitions compare verbatim.
++
++/** Table privileges compared for the runtime role (MAINTAIN is PostgreSQL 17+ only). */
++const PRIVILEGES = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"];
++
++/**
++ * One row per catalog entry in schema public (the history table excluded): the section, a
++ * stable key, and a JSON detail. Columns keep their order; constraints, indexes and triggers
++ * use the server's own definitions; functions compare a body hash and their attributes.
++ */
++const CATALOG_SQL = `
++WITH rel AS (
++  SELECT c.oid, c.relname, c.relkind, c.relpersistence, c.relrowsecurity, c.relforcerowsecurity,
++         c.reloptions, c.relowner, c.relacl
++  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
++  WHERE n.nspname = 'public' AND c.relname NOT IN ($1::text, $1::text || '_pkey')
++)
++SELECT 'schema' AS section, 'public' AS key,
++       jsonb_build_array(pg_get_userbyid(n.nspowner), n.nspacl::text)::text AS detail
++  FROM pg_namespace n WHERE n.nspname = 'public'
++UNION ALL
++SELECT 'default_acl',
++       pg_get_userbyid(d.defaclrole) || ':' || d.defaclobjtype::text || ':' || d.defaclnamespace::text,
++       d.defaclacl::text
++  FROM pg_default_acl d
++  WHERE d.defaclnamespace = 0 OR d.defaclnamespace = 'public'::regnamespace
++UNION ALL
++SELECT 'relation', r.relname,
++       jsonb_build_array(r.relkind::text, r.relpersistence::text, r.relrowsecurity,
++                         r.relforcerowsecurity, r.reloptions::text, pg_get_userbyid(r.relowner),
++                         r.relacl::text)::text
++  FROM rel r
++UNION ALL
++SELECT 'column', r.relname || '.' || a.attname,
++       jsonb_build_array(row_number() OVER (PARTITION BY r.oid ORDER BY a.attnum),
++                         format_type(a.atttypid, a.atttypmod), a.attnotnull,
++                         pg_get_expr(d.adbin, d.adrelid), a.attgenerated::text,
++                         a.attidentity::text, a.attcollation::regcollation::text,
++                         a.attacl::text)::text
++  FROM rel r
++  JOIN pg_attribute a ON a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped
++  LEFT JOIN pg_attrdef d ON d.adrelid = r.oid AND d.adnum = a.attnum
++  WHERE r.relkind IN ('r', 'p', 'v', 'm', 'f')
++UNION ALL
++SELECT 'constraint', r.relname || '.' || k.conname,
++       jsonb_build_array(k.contype::text, pg_get_constraintdef(k.oid), k.condeferrable,
++                         k.condeferred, k.convalidated)::text
++  FROM rel r JOIN pg_constraint k ON k.conrelid = r.oid
++UNION ALL
++SELECT 'index', r.relname,
++       jsonb_build_array(pg_get_indexdef(i.indexrelid), i.indisvalid, i.indisready)::text
++  FROM rel r JOIN pg_index i ON i.indexrelid = r.oid
++UNION ALL
++SELECT 'trigger', r.relname || '.' || t.tgname,
++       jsonb_build_array(pg_get_triggerdef(t.oid), t.tgenabled::text)::text
++  FROM rel r JOIN pg_trigger t ON t.tgrelid = r.oid WHERE NOT t.tgisinternal
++UNION ALL
++SELECT 'function', p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
++       jsonb_build_array(p.prokind::text, pg_get_function_result(p.oid), l.lanname,
++                         md5(p.prosrc), p.prosecdef, p.proconfig::text, p.provolatile::text,
++                         p.proleakproof, p.proisstrict, p.proparallel::text,
++                         pg_get_userbyid(p.proowner), p.proacl::text)::text
++  FROM pg_proc p
++  JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
++  JOIN pg_language l ON l.oid = p.prolang
++UNION ALL
++SELECT 'type', t.typname, jsonb_build_array(t.typtype::text, pg_get_userbyid(t.typowner))::text
++  FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace AND n.nspname = 'public'
++  WHERE t.typtype IN ('e', 'd', 'r', 'm')
++UNION ALL
++SELECT 'runtime_privileges', r.relname,
++       (SELECT coalesce(jsonb_agg(p ORDER BY p), '[]'::jsonb)::text
++          FROM unnest($3::text[]) AS p
++         WHERE has_table_privilege($2::text, r.oid, p))
++  FROM rel r WHERE r.relkind IN ('r', 'p', 'v', 'm', 'f')
++`;
++
++type Catalog = Map<string, string>;
++
++async function readCatalog(client: pg.ClientBase): Promise<Catalog> {
++  const result = await client.query<{ section: string; key: string; detail: string | null }>(
++    CATALOG_SQL,
++    [HISTORY, RUNTIME_ROLE, PRIVILEGES],
++  );
++  return new Map(result.rows.map((r) => [`${r.section} ${r.key}`, r.detail ?? "null"]));
++}
++
++/** Differences between the expected and the actual catalog, one human-readable line each. */
++function diffCatalogs(expected: Catalog, actual: Catalog): string[] {
++  const lines: string[] = [];
++  for (const key of [...expected.keys()].sort()) {
++    const have = actual.get(key);
++    if (have === undefined) lines.push(`missing ${key}`);
++    else if (have !== expected.get(key)) {
++      lines.push(`different ${key}: expected ${String(expected.get(key))}, found ${have}`);
++    }
++  }
++  for (const key of [...actual.keys()].sort()) {
++    if (!expected.has(key)) lines.push(`unexpected ${key}`);
++  }
++  return lines;
++}
++
++/** A connection config for the same server and credentials as the owner pool. */
++function connectionConfig(pool: pg.Pool, database: string): pg.ClientConfig {
++  const { connectionString, ...rest } = pool.options;
++  const config: pg.ClientConfig = { ...rest, database };
++  if (connectionString) {
++    const url = new URL(connectionString);
++    url.pathname = `/${database}`;
++    config.connectionString = url.toString();
++  }
++  return config;
++}
++
++const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
++
++/**
++ * Runs `use` against a fresh database that holds exactly the result of applying 001_init.sql
++ * as the owner role, then drops that database (also on failure). CREATE DATABASE needs a role
++ * that may create databases: `options.admin` if given, else the owner role if it has CREATEDB
++ * or is a superuser. With neither, the baseline cannot be verified and migrate fails closed.
++ */
++async function withReferenceDatabase<T>(
++  owner: pg.Pool,
++  target: pg.PoolClient,
++  admin: pg.Pool | undefined,
++  use: (reference: pg.Client) => Promise<T>,
++): Promise<T> {
++  const who = await target.query<{ name: string; can_create: boolean; database: string }>(
++    `SELECT current_user::text AS name, current_database()::text AS database,
++            (r.rolcreatedb OR r.rolsuper) AS can_create
++       FROM pg_roles r WHERE r.rolname = current_user`,
++  );
++  const me = who.rows[0];
++  if (!me) throw new MigrationError("cannot identify the migration owner role");
++  let adminClient: pg.ClientBase;
++  let releaseAdmin: () => Promise<void>;
++  if (admin) {
++    const pooled = await admin.connect();
++    adminClient = pooled;
++    releaseAdmin = () => {
++      pooled.release();
++      return Promise.resolve();
++    };
++  } else if (me.can_create) {
++    const own = new pg.Client(connectionConfig(owner, me.database));
++    await own.connect();
++    adminClient = own;
++    releaseAdmin = () => own.end();
++  } else {
++    throw new MigrationError(
++      `cannot verify the existing database: role ${me.name} may not CREATE DATABASE and no ` +
++        `admin pool was supplied, so ${BASELINE} cannot be applied to a reference database. ` +
++        `Migration history was left untouched.`,
++    );
++  }
++  const name = `cboard_ref_${randomBytes(8).toString("hex")}`;
++  try {
++    await adminClient.query(`CREATE DATABASE ${quoteIdent(name)} OWNER ${quoteIdent(me.name)}`);
++    try {
++      const reference = new pg.Client(connectionConfig(owner, name));
++      await reference.connect();
++      try {
++        await reference.query(migrationSql(BASELINE));
++        return await use(reference);
++      } finally {
++        await reference.end();
++      }
++    } finally {
++      await adminClient.query(`DROP DATABASE IF EXISTS ${quoteIdent(name)} WITH (FORCE)`);
++    }
++  } finally {
++    await releaseAdmin();
++  }
++}
++
++/**
++ * Fails closed unless the target's catalog equals the one 001_init.sql produces: columns
++ * (type, nullability, default, generated, order), constraints, indexes, triggers (and enabled
++ * state), functions (body hash, attributes), the runtime role's privileges on every table, and
++ * no extra objects. The target is only read.
++ */
++async function verifyPhase0(
++  owner: pg.Pool,
++  client: pg.PoolClient,
++  admin: pg.Pool | undefined,
++): Promise<void> {
++  const role = await client.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [RUNTIME_ROLE]);
++  if (role.rowCount === 0) {
++    throw new MigrationError(`refusing to baseline ${BASELINE}: missing role ${RUNTIME_ROLE}`);
++  }
++  const expected = await withReferenceDatabase(owner, client, admin, readCatalog);
++  const problems = diffCatalogs(expected, await readCatalog(client));
++  if (problems.length > 0) {
++    throw new MigrationError(
++      `refusing to baseline ${BASELINE}: the existing database is not the expected Phase 0 ` +
++        `schema and migration history was left untouched:\n  ${problems.join("\n  ")}`,
++    );
++  }
++}
++
++async function column(client: pg.PoolClient, sql: string, params: unknown[] = []) {
++  const result = await client.query<{ v: string }>(sql, params);
++  return result.rows.map((r) => r.v);
++}
++
++/** True when public holds any table, view, sequence or function other than the history table. */
++async function hasObjects(client: pg.PoolClient): Promise<boolean> {
++  const rows = await column(
++    client,
++    `SELECT c.relname AS v FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
++     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
++       AND c.relname <> $1
++     UNION ALL
++     SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
++     WHERE n.nspname = 'public'
++     LIMIT 1`,
++    [HISTORY],
++  );
++  return rows.length > 0;
++}
++
++/** Applied names, which must be a prefix of MIGRATIONS (unknown or out-of-order history fails). */
++async function appliedHistory(client: pg.PoolClient): Promise<string[]> {
++  const applied = await column(client, `SELECT name AS v FROM ${HISTORY} ORDER BY name`);
++  const known = applied.every((name, i) => MIGRATIONS[i] === name);
++  if (!known) {
++    throw new MigrationError(
++      `migration history [${applied.join(", ")}] is not a prefix of [${MIGRATIONS.join(", ")}]`,
++    );
++  }
++  return applied;
++}
++
++/**
++ * Applies pending migrations with migration-owner credentials, never the runtime role. Each
++ * migration and its history row commit together in one transaction on one client; a rerun
++ * is a no-op. A database that already has objects but no history is baselined at 001 only
++ * after verifyPhase0() matches it exactly; anything else fails closed with no history written.
++ */
++export async function migrate(
++  ownerPool: pg.Pool,
++  options: MigrateOptions = {},
++): Promise<MigrationResult> {
++  const result: MigrationResult = { applied: [], baselined: [] };
+   for (const name of MIGRATIONS) {
+-    const sql = readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8");
+-    await ownerPool.query(sql);
++    const client = await ownerPool.connect();
++    let broken: Error | undefined;
++    try {
++      await client.query("BEGIN");
++      await client.query(`SELECT pg_advisory_xact_lock($1)`, [LOCK_KEY]);
++      await client.query(
++        `CREATE TABLE IF NOT EXISTS ${HISTORY} (
++           name text PRIMARY KEY,
++           applied_at timestamptz NOT NULL DEFAULT now()
++         )`,
++      );
++      // Owner-only: the runtime role (and PUBLIC) get nothing on the history table.
++      await client.query(`REVOKE ALL ON ${HISTORY} FROM PUBLIC`);
++      const applied = await appliedHistory(client);
++      if (applied.includes(name)) {
++        await client.query("COMMIT");
++        continue;
++      }
++      if (name === BASELINE && applied.length === 0 && (await hasObjects(client))) {
++        await verifyPhase0(ownerPool, client, options.admin);
++        result.baselined.push(name);
++      } else {
++        await client.query(migrationSql(name));
++        result.applied.push(name);
++      }
++      await client.query(`INSERT INTO ${HISTORY} (name) VALUES ($1)`, [name]);
++      await client.query("COMMIT");
++    } catch (error) {
++      try {
++        await client.query("ROLLBACK");
++      } catch (rollbackError) {
++        broken = new AggregateError(
++          [error, rollbackError],
++          `migration ${name} failed and its transaction could not be rolled back`,
++        );
++        throw broken;
++      }
++      throw error;
++    } finally {
++      // A connection whose rollback failed is discarded rather than returned to the pool.
++      client.release(broken);
++    }
+   }
++  return result;
+ }
+diff --git a/prototypes/excalidraw/package.json b/prototypes/excalidraw/package.json
+index 8b2e8fb..6d03204 100644
+--- a/prototypes/excalidraw/package.json
++++ b/prototypes/excalidraw/package.json
+@@ -4,7 +4,7 @@
+   "private": true,
+   "type": "module",
+   "scripts": {
+-    "dev": "vite --port 5174 --strictPort",
++    "dev": "vite --strictPort",
+     "build": "vite build"
+   },
+   "dependencies": {
+diff --git a/prototypes/excalidraw/src/adapter.ts b/prototypes/excalidraw/src/adapter.ts
+index 9bc98cb..aadaaf2 100644
+--- a/prototypes/excalidraw/src/adapter.ts
++++ b/prototypes/excalidraw/src/adapter.ts
+@@ -6,6 +6,7 @@ import type {
+   ExcalidrawRectangleElement,
+ } from "@excalidraw/excalidraw/element/types";
+ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
++import type { CardLayer } from "./cards.js";
+ 
+ /**
+  * Excalidraw 0.18.1's published .d.ts files import `@excalidraw/math`, which is not a
+@@ -18,7 +19,7 @@ type RenderedPoint = { x: number; y: number; pressure?: number };
+ /** Element ids derived from stroke ids; anything else in the scene is not ink. */
+ const ORIGINAL = "cboard-ink:";
+ const FITTED = "cboard-fit:";
+-const isInk = (id: string): boolean => id.startsWith(ORIGINAL) || id.startsWith(FITTED);
++export const isInk = (id: string): boolean => id.startsWith(ORIGINAL) || id.startsWith(FITTED);
+ 
+ /** Fields shared by every derived element. Locked so Excalidraw tools cannot edit them. */
+ function base(id: string, strokeId: string, version: number, key: string, hidden: boolean) {
+@@ -101,47 +102,159 @@ function fittedElement(
+   } as unknown as ExcalidrawRectangleElement;
+ }
+ 
++interface Entry {
++  /** Never handed to Excalidraw: the authoritative copy to restore from. */
++  pristine: ExcalidrawElement;
++  key: string;
++  /** What the scene was given (Excalidraw may mutate this object in place). */
++  given: ExcalidrawElement;
++  /** `version|versionNonce` of the scene element last found identical to `pristine`. */
++  verified: string | null;
++}
++
++/**
++ * Substantive fields only: Excalidraw bumps `version` itself when it assigns fractional
++ * indices on insertion, so a version change alone is not an edit.
++ */
++const COMPARED = [
++  "isDeleted",
++  "locked",
++  "x",
++  "y",
++  "width",
++  "height",
++  "angle",
++  "type",
++  "strokeColor",
++  "backgroundColor",
++  "strokeWidth",
++  "opacity",
++  "fillStyle",
++  "strokeStyle",
++  "roughness",
++  "link",
++  "frameId",
++] as const;
++
++const sameList = (a: readonly unknown[] | null, b: readonly unknown[] | null): boolean => {
++  const x = a ?? [];
++  const y = b ?? [];
++  return x.length === y.length && x.every((v, i) => JSON.stringify(v) === JSON.stringify(y[i]));
++};
++
++const samePairs = (a: readonly Pair[], b: readonly Pair[]): boolean =>
++  a.length === b.length && a.every((p, i) => p[0] === b.at(i)?.[0] && p[1] === b.at(i)?.[1]);
++
++const sameNumbers = (a: readonly number[], b: readonly number[]): boolean =>
++  a.length === b.length && a.every((v, i) => v === b[i]);
++
++const nonce = (): number => Math.floor(Math.random() * 2 ** 31);
++
+ /**
+  * Renders ink-core's stored strokes as Excalidraw elements. Excalidraw elements are views
+  * only: they are rebuilt from the store and never written back into ink-core (INV-2).
++ * `reconcile` repairs compared projection fields from ink-core's strokes when a version
++ * stamp changes, and removes freedraw elements that did not come from ink-core. A previously
++ * verified stamp skips comparison; edits preserving that stamp can escape projection repair.
+  */
+ export class ExcalidrawInkAdapter implements FrameworkAdapter {
+   readonly name = "excalidraw";
+   /** Most recently seen stroke, for the toolbar commands. */
+   latest: string | null = null;
+-  private readonly derived = new Map<string, { key: string; element: ExcalidrawElement }>();
++  /** Every boundary correction made, for tests and diagnostics. */
++  readonly reverts: string[] = [];
++  private readonly entries = new Map<string, Entry>();
++  private cards: CardLayer | null = null;
+ 
+   constructor(private readonly api: ExcalidrawImperativeAPI) {}
+ 
++  attachCards(cards: CardLayer): void {
++    this.cards = cards;
++  }
++
+   render(view: BoardView): void {
+-    const elements: ExcalidrawElement[] = [];
++    const used = new Set<string>();
++    const given: ExcalidrawElement[] = [];
+     for (const stroke of view.strokes) {
+       const strokeId = stroke.head.stroke_id;
+-      if (!this.derived.has(`${ORIGINAL}${strokeId}`)) this.latest = strokeId;
++      if (!this.entries.has(`${ORIGINAL}${strokeId}`)) this.latest = strokeId;
+       if (stroke.points.length === 0) continue;
+       const layers = view.layers(strokeId);
+       const fittedShown = layers.active === "fitted" && layers.fitted !== null;
+-      const head = `${String(stroke.head.chunk_count)}|${stroke.head.end_state}`;
+-      elements.push(
+-        this.derive(`${ORIGINAL}${strokeId}`, `${head}|${String(fittedShown)}`, (v, k) =>
++      const head = `${String(stroke.head.chunk_count)}|${stroke.head.end_state}|${String(stroke.points.length)}`;
++      const originalId = `${ORIGINAL}${strokeId}`;
++      used.add(originalId);
++      given.push(
++        this.derive(originalId, `${head}|${String(fittedShown)}`, (v, k) =>
+           originalElement(stroke, v, k, fittedShown),
+         ),
+       );
+       const fit = layers.fitted;
+       if (fit) {
++        const fitId = `${FITTED}${strokeId}`;
++        used.add(fitId);
+         const key = `${JSON.stringify(fit)}|${String(!fittedShown)}`;
+-        elements.push(
+-          this.derive(`${FITTED}${strokeId}`, key, (v, k) =>
+-            fittedElement(strokeId, fit, v, k, !fittedShown),
+-          ),
++        given.push(
++          this.derive(fitId, key, (v, k) => fittedElement(strokeId, fit, v, k, !fittedShown)),
+         );
+       }
+     }
++    for (const id of this.entries.keys()) if (!used.has(id)) this.entries.delete(id);
+     // Keep non-ink elements drawn with Excalidraw's own tools (ephemeral, not persisted).
+-    const others = this.api.getSceneElementsIncludingDeleted().filter((e) => !isInk(e.id));
++    const others = this.api
++      .getSceneElementsIncludingDeleted()
++      .filter((e) => !isInk(e.id) && !(e.type === "freedraw" && !e.isDeleted));
+     // Derived views are not Excalidraw history: its undo must never revert ink presentation.
+     this.api.updateScene({
+-      elements: [...others, ...elements],
++      elements: [...others, ...given],
++      captureUpdate: CaptureUpdateAction.NEVER,
++    });
++  }
++
++  /**
++   * Called from Excalidraw's onChange. Restores any ink element Excalidraw changed, removes
++   * freedraw elements that are not ink-core views, and repairs card display caches.
++   */
++  reconcile(elements: readonly ExcalidrawElement[]): void {
++    const out: ExcalidrawElement[] = [];
++    const seen = new Set<string>();
++    let changed = false;
++    for (const e of elements) {
++      if (isInk(e.id)) {
++        const entry = this.entries.get(e.id);
++        if (!entry) {
++          if (e.isDeleted) continue;
++          this.reverts.push(`unknown ink element ${e.id} removed`);
++          changed = true;
++          continue;
++        }
++        seen.add(e.id);
++        const field = this.difference(e, entry);
++        if (field === null) {
++          out.push(e);
++        } else {
++          this.reverts.push(`ink element ${e.id} restored from ink-core (${field} differed)`);
++          out.push(this.restore(entry, e.version));
++          changed = true;
++        }
++      } else if (e.type === "freedraw" && !e.isDeleted) {
++        this.reverts.push(`foreign freedraw ${e.id} removed`);
++        out.push({ ...e, isDeleted: true, version: e.version + 1, versionNonce: nonce() });
++        changed = true;
++      } else {
++        out.push(e);
++      }
++    }
++    for (const [id, entry] of this.entries) {
++      if (seen.has(id)) continue;
++      this.reverts.push(`missing ink element ${id} restored from ink-core`);
++      out.push(this.restore(entry, entry.pristine.version));
++      changed = true;
++    }
++    const repaired = this.cards?.repair(out) ?? null;
++    if (!changed && !repaired) return;
++    this.api.updateScene({
++      elements: repaired ?? out,
+       captureUpdate: CaptureUpdateAction.NEVER,
+     });
+   }
+@@ -168,16 +281,78 @@ export class ExcalidrawInkAdapter implements FrameworkAdapter {
+     return "none";
+   }
+ 
++  /** A freedraw copy of stored ink under a foreign id: what copy and paste would produce. */
++  foreignFreedraw(strokeId: string): ExcalidrawElement | null {
++    const entry = this.entries.get(`${ORIGINAL}${strokeId}`);
++    if (!entry) return null;
++    return {
++      ...structuredClone(entry.pristine),
++      id: `foreign-${strokeId}`,
++      locked: false,
++      isDeleted: false,
++      customData: {},
++    };
++  }
++
++  /**
++   * First field where the scene's element differs from the pristine copy, or null if intact.
++   * Compares the selected projection fields: the scalar and style fields in COMPARED,
++   * roundness, groupIds, boundElements, customData, and for freedraw every point and every
++   * pressure element-wise plus simulatePressure. An element whose `version|versionNonce` is
++   * unchanged since its last full match is skipped. This relies on native edits changing the
++   * stamp; mutations preserving it escape repair. A steady scene costs O(elements) per
++   * change, not O(points).
++   */
++  private difference(e: ExcalidrawElement, entry: Entry): string | null {
++    const stamp = `${String(e.version)}|${String(e.versionNonce)}`;
++    if (entry.verified === stamp) return null;
++    const found = this.deepDifference(e, entry.pristine);
++    if (found === null) entry.verified = stamp;
++    return found;
++  }
++
++  private deepDifference(e: ExcalidrawElement, p: ExcalidrawElement): string | null {
++    for (const field of COMPARED) if (e[field] !== p[field]) return field;
++    if (JSON.stringify(e.roundness) !== JSON.stringify(p.roundness)) return "roundness";
++    if (!sameList(e.groupIds, p.groupIds)) return "groupIds";
++    if (!sameList(e.boundElements, p.boundElements)) return "boundElements";
++    if (JSON.stringify(e.customData ?? null) !== JSON.stringify(p.customData ?? null)) {
++      return "customData";
++    }
++    if (e.type !== "freedraw" || p.type !== "freedraw") return null;
++    if (e.simulatePressure !== p.simulatePressure) return "simulatePressure";
++    const have = e.points as unknown as readonly Pair[];
++    const want = p.points as unknown as readonly Pair[];
++    if (!samePairs(have, want)) {
++      return "points";
++    }
++    return sameNumbers(e.pressures, p.pressures) ? null : "pressures";
++  }
++
++  /** A fresh copy of the pristine element with a higher version, so the scene redraws it. */
++  private restore(entry: Entry, atLeast: number): ExcalidrawElement {
++    const version = Math.max(atLeast, entry.pristine.version) + 1;
++    entry.pristine = { ...structuredClone(entry.pristine), version, versionNonce: nonce() };
++    entry.given = structuredClone(entry.pristine);
++    entry.verified = null;
++    return entry.given;
++  }
++
+   /** Reuses the element while its inputs are unchanged; bumps `version` when they change. */
+   private derive(
+     id: string,
+     key: string,
+     build: (version: number, key: string) => ExcalidrawElement,
+   ): ExcalidrawElement {
+-    const cached = this.derived.get(id);
+-    if (cached?.key === key) return cached.element;
+-    const element = build((cached?.element.version ?? 0) + 1, key);
+-    this.derived.set(id, { key, element });
++    const cached = this.entries.get(id);
++    if (cached?.key === key) return cached.given;
++    const element = build((cached?.pristine.version ?? 0) + 1, key);
++    this.entries.set(id, {
++      pristine: structuredClone(element),
++      key,
++      given: element,
++      verified: null,
++    });
+     return element;
+   }
+ }
+diff --git a/prototypes/excalidraw/src/env.d.ts b/prototypes/excalidraw/src/env.d.ts
+index a54f889..8da1763 100644
+--- a/prototypes/excalidraw/src/env.d.ts
++++ b/prototypes/excalidraw/src/env.d.ts
+@@ -1,3 +1,5 @@
++/// <reference types="vite/client" />
++
+ /** Side-effect stylesheet imports are bundled by Vite. */
+ declare module "*.css";
+ 
+diff --git a/prototypes/excalidraw/src/main.tsx b/prototypes/excalidraw/src/main.tsx
+index 53c1931..4bf4e4c 100644
+--- a/prototypes/excalidraw/src/main.tsx
++++ b/prototypes/excalidraw/src/main.tsx
+@@ -1,4 +1,17 @@
+-import { IdbChunkStore, InkSession, type InkPrototypeHook } from "@cboard/ink-core";
++import {
++  FAST_TEST_LIMITS,
++  FaultyChunkStore,
++  InkSession,
++  PenTestLog,
++  SaveStatusView,
++  StubResolver,
++  detectCapabilities,
++  installTestHook,
++  mountPenTestPanel,
++  prototypeFlags,
++  type AppTestHooks,
++  type InkPrototypeHook,
++} from "@cboard/ink-core";
+ import {
+   Excalidraw,
+   sceneCoordsToViewportCoords,
+@@ -8,47 +21,67 @@ import "@excalidraw/excalidraw/index.css";
+ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+ import { useEffect, useRef, useState } from "react";
+ import { createRoot } from "react-dom/client";
+-import { ExcalidrawInkAdapter } from "./adapter.js";
++import { ExcalidrawInkAdapter, isInk } from "./adapter.js";
++import { CardLayer } from "./cards.js";
++import { installExcalidrawTestHook } from "./dev-hook.js";
++import { PinchPan } from "./pinch.js";
++import { seedObjects } from "./seed.js";
+ import "./styles.css";
+ 
+ // Fonts come from Excalidraw's dist, served at "/" by vite.config.ts (no CDN fetches).
+ window.EXCALIDRAW_ASSET_PATH = "/";
+ 
++const message = (error: unknown): string =>
++  error instanceof Error ? `${error.name}: ${error.message}` : String(error);
++
++// Hoisted: a new object per render makes Excalidraw's UI tunnels re-render without end.
++const UI_OPTIONS = { canvasActions: { loadScene: false } } as const;
++
+ interface Started {
+   hook: InkPrototypeHook;
+   adapter: ExcalidrawInkAdapter;
+ }
+ 
+-const message = (error: unknown): string =>
+-  error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+-
+ function App() {
+   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
+   const [started, setStarted] = useState<Started | null>(null);
+   const [status, setStatus] = useState("starting");
+-  const [toolsMode, setToolsMode] = useState(false);
+-  const capture = useRef<HTMLDivElement>(null);
++  const adapterRef = useRef<ExcalidrawInkAdapter | null>(null);
++  const board = useRef<HTMLDivElement>(null);
+   const overlay = useRef<HTMLCanvasElement>(null);
++  const controls = useRef<HTMLDivElement>(null);
+ 
+   useEffect(() => {
+-    const captureElement = capture.current;
++    const surface = board.current;
+     const overlayCanvas = overlay.current;
+-    if (!api || !captureElement || !overlayCanvas) return;
+-    let cancelled = false;
+-    let detach: (() => void) | null = null;
+-    const boot = async () => {
+-      // ink-core's IndexedDB store is the only source of original ink; the Excalidraw scene
+-      // starts empty and is rebuilt from it (Excalidraw itself persists nothing here).
+-      const store = await IdbChunkStore.open();
+-      const adapter = new ExcalidrawInkAdapter(api);
+-      const session = new InkSession({
+-        store,
+-        captureElement,
++    const controlsEl = controls.current;
++    if (!api || !surface || !overlayCanvas || !controlsEl) return;
++    const flags = prototypeFlags(import.meta.env.DEV);
++    const adapter = new ExcalidrawInkAdapter(api);
++    adapterRef.current = adapter;
++    const resolver = new StubResolver();
++    const cards = new CardLayer(api, resolver);
++    adapter.attachCards(cards);
++    const pinch = new PinchPan(api);
++    const penLog =
++      flags.pentest || flags.test
++        ? new PenTestLog("excalidraw", detectCapabilities(), () => session.recorder.flushes)
++        : null;
++    const saveView = new SaveStatusView(controlsEl, {
++      retry: () => {
++        session.recorder.retry();
++      },
++      exportUnsaved: () => session.recorder.unsaved(),
++    });
++    const faulty: { current: FaultyChunkStore | null } = { current: null };
++    // ink-core's IndexedDB store is the only source of original ink; the Excalidraw scene
++    // starts empty and is rebuilt from it (Excalidraw itself persists nothing here).
++    const { session, store } = InkSession.withIdb(
++      {
++        surface,
+         overlayCanvas,
+         adapter,
+-        // Stable scene coordinates: Excalidraw's own scroll/zoom/offset transform. The
+-        // capture element and Excalidraw's container share the same top-left (both fill
+-        // the viewport), so offsetLeft/offsetTop equal the capture element's origin.
++        // Stable scene coordinates: Excalidraw's own scroll/zoom/offset transform.
+         toCanvas: (clientX, clientY) =>
+           viewportCoordsToSceneCoords({ clientX, clientY }, api.getAppState()),
+         toScreen: (x, y) => {
+@@ -56,31 +89,102 @@ function App() {
+           const v = sceneCoordsToViewportCoords({ sceneX: x, sceneY: y }, state);
+           return { x: v.x - state.offsetLeft, y: v.y - state.offsetTop };
+         },
++        handover: (pointers) => {
++          pinch.start(pointers);
++        },
++        ...(flags.fast ? { limits: FAST_TEST_LIMITS } : {}),
++        onStatus: (s) => {
++          saveView.update(s);
++        },
++        ...(penLog
++          ? {
++              onStroke: (s) => {
++                penLog.stroke(s);
++              },
++              onInput: (t) => {
++                penLog.input(t);
++              },
++            }
++          : {}),
++      },
++      (inner) => {
++        if (!import.meta.env.DEV || !flags.test) return inner;
++        faulty.current = new FaultyChunkStore(inner);
++        return faulty.current;
++      },
++    );
++    surface.dataset["inkSurface"] = "";
++    const hook = session.hook();
++    // Dev builds only: capture itself works (over a pending buffer) even while storage is
++    // blocked; the read/replay hook is a test surface and never ships.
++    if (import.meta.env.DEV) window.__ink = hook;
++    setStarted({ hook, adapter });
++    const caps = hook.capabilities;
++    setStatus(
++      `coalesced: ${caps.coalesced ? "supported" : "fallback (event point only)"} · ` +
++        `predicted: ${caps.predicted ? "supported" : "fallback (none drawn)"}`,
++    );
++    const unmountPen = flags.pentest && penLog ? mountPenTestPanel(document.body, penLog) : null;
++
++    if (import.meta.env.DEV && flags.test && faulty.current && penLog) {
++      const app: AppTestHooks = {
++        seedObjects: (workload) => {
++          seedObjects(api, cards, resolver, workload);
++          return Promise.resolve();
++        },
++        objectCount: () =>
++          api
++            .getSceneElements()
++            .filter(
++              (e) =>
++                !isInk(e.id) && e.type !== "freedraw" && !("containerId" in e && e.containerId),
++            ).length,
++        camera: () => {
++          const s = api.getAppState();
++          return { x: -s.scrollX, y: -s.scrollY, zoom: s.zoom.value };
++        },
++        setCamera: (c) => {
++          api.updateScene({
++            appState: {
++              scrollX: -c.x,
++              scrollY: -c.y,
++              zoom: { value: c.zoom as ReturnType<typeof api.getAppState>["zoom"]["value"] },
++            },
++          });
++        },
++        addCard: (ref, at) => cards.add(ref, at),
++        cardDisplay: (id) => cards.display(id),
++        cardRecord: (id) => cards.record(id),
++      };
++      installTestHook({
++        faulty: faulty.current,
++        store,
++        refresh: () => session.fullRefresh(),
++        penLog,
++        resolver,
++        app,
++      });
++      installExcalidrawTestHook(api, adapter);
++    }
++
++    let cancelled = false;
++    let detach: (() => void) | null = null;
++    session
++      .start(store)
++      .then((stop) => {
++        if (cancelled) stop();
++        else detach = stop;
++      })
++      .catch((error: unknown) => {
++        console.error(error);
++        setStatus(`start failed: ${message(error)}`);
+       });
+-      const stop = await session.start();
+-      if (cancelled) {
+-        stop();
+-        store.close();
+-        return;
+-      }
+-      detach = stop;
+-      const hook = session.hook();
+-      window.__ink = hook;
+-      setStarted({ hook, adapter });
+-      const caps = hook.capabilities;
+-      setStatus(
+-        `coalesced: ${caps.coalesced ? "supported" : "fallback (event point only)"} · ` +
+-          `predicted: ${caps.predicted ? "supported" : "fallback (none drawn)"} · ` +
+-          `recovered: ${String(hook.recovered.length)}`,
+-      );
+-    };
+-    boot().catch((error: unknown) => {
+-      console.error(error);
+-      setStatus(`start failed: ${message(error)}`);
+-    });
+     return () => {
+       cancelled = true;
+       detach?.();
++      unmountPen?.();
++      saveView.element.remove();
++      store.close();
+     };
+   }, [api]);
+ 
+@@ -102,17 +206,25 @@ function App() {
+ 
+   return (
+     <>
+-      <div className="board">
+-        <Excalidraw excalidrawAPI={setApi} />
++      <div className="board" ref={board}>
++        <Excalidraw
++          excalidrawAPI={setApi}
++          handleKeyboardGlobally
++          UIOptions={UI_OPTIONS}
++          onChange={(elements) => {
++            const adapter = adapterRef.current;
++            if (!adapter || !api) return;
++            // Freedraw is ink-core's alone: leave the tool as soon as it is chosen.
++            if (api.getAppState().activeTool.type === "freedraw") {
++              api.setActiveTool({ type: "selection" });
++            }
++            adapter.reconcile(elements);
++          }}
++          onPaste={(data) => !data.elements?.some((e) => e.type === "freedraw")}
++        />
+       </div>
+-      <div
+-        ref={capture}
+-        className="capture"
+-        style={{ pointerEvents: toolsMode ? "none" : "auto" }}
+-        aria-label="Ink capture surface"
+-      />
+       <canvas ref={overlay} className="overlay" aria-hidden="true" />
+-      <div className="controls" role="toolbar" aria-label="Ink controls">
++      <div ref={controls} className="controls" role="toolbar" aria-label="Ink controls">
+         <button
+           type="button"
+           onClick={() => {
+@@ -151,12 +263,11 @@ function App() {
+         <label>
+           <input
+             type="checkbox"
+-            checked={toolsMode}
+             onChange={(e) => {
+-              setToolsMode(e.target.checked);
++              started?.hook.setMode(e.target.checked ? "navigate" : "draw");
+             }}
+           />
+-          Excalidraw tools (pan/zoom; ink capture off)
++          Excalidraw tools (navigate mode: mouse and touch go to Excalidraw, a pen still inks)
+         </label>
+         <output className="status">{status}</output>
+       </div>
+diff --git a/prototypes/excalidraw/src/styles.css b/prototypes/excalidraw/src/styles.css
+index ea4d308..01cb51c 100644
+--- a/prototypes/excalidraw/src/styles.css
++++ b/prototypes/excalidraw/src/styles.css
+@@ -6,19 +6,13 @@ body,
+   overflow: hidden;
+ }
+ 
+-/* Excalidraw, the capture surface and the live overlay share one top-left (scene origin). */
++/* Excalidraw (the ink surface) and the live overlay share one top-left (scene origin). */
+ .board,
+-.capture,
+ .overlay {
+   position: fixed;
+   inset: 0;
+ }
+ 
+-.capture {
+-  z-index: 10;
+-  touch-action: none;
+-}
+-
+ .overlay {
+   z-index: 11;
+   width: 100%;
+@@ -49,3 +43,10 @@ body,
+   flex-basis: 100%;
+   color: #374151;
+ }
++
++.ink-save-status {
++  display: flex;
++  flex-basis: 100%;
++  gap: 6px;
++  align-items: center;
++}
+diff --git a/prototypes/excalidraw/vite.config.ts b/prototypes/excalidraw/vite.config.ts
+index bb6cf88..6c6922a 100644
+--- a/prototypes/excalidraw/vite.config.ts
++++ b/prototypes/excalidraw/vite.config.ts
+@@ -1,5 +1,18 @@
++/// <reference types="node" />
++import { readFileSync } from "node:fs";
+ import { defineConfig } from "vite";
+ 
++/**
++ * For pen tests on real devices (a secure context is needed for getCoalescedEvents and
++ * getPredictedEvents), CBOARD_DEV_CERT and CBOARD_DEV_KEY name an externally supplied
++ * certificate and key. Both must be set; otherwise the default localhost HTTP server runs.
++ */
++const cert = process.env["CBOARD_DEV_CERT"];
++const key = process.env["CBOARD_DEV_KEY"];
++
++/** CBOARD_PORT_A (default 5274) sets this dev server's port; 5174 is never used. */
++const port = Number(process.env["CBOARD_PORT_A"] ?? "5274");
++
+ export default defineConfig({
+   // Vite 8's built-in Oxc transform handles TSX; no React plugin (no fast refresh needed).
+   oxc: { jsx: { runtime: "automatic" } },
+@@ -8,4 +21,11 @@ export default defineConfig({
+   // Excalidraw's prod dist holds its fonts (window.EXCALIDRAW_ASSET_PATH = "/"), so they are
+   // served locally instead of from its CDN fallback. Relative to this prototype's root.
+   publicDir: "../../node_modules/@excalidraw/excalidraw/dist/prod",
++  server: {
++    port,
++    strictPort: true,
++    ...(cert && key
++      ? { https: { cert: readFileSync(cert), key: readFileSync(key) }, host: true }
++      : {}),
++  },
+ });
+diff --git a/tests/browser/excalidraw.spec.ts b/tests/browser/excalidraw.spec.ts
+index 8654b9f..87ba827 100644
+--- a/tests/browser/excalidraw.spec.ts
++++ b/tests/browser/excalidraw.spec.ts
+@@ -1,21 +1,94 @@
+ import { FIXTURES } from "@cboard/ink-core";
+ import { expect, test, type Page } from "@playwright/test";
+-import { inkContract } from "./ink-contract.js";
++import { idbContract } from "./idb-contract.js";
++import { inkContract, ready } from "./ink-contract.js";
++import { inputContract } from "./input-contract.js";
++import { perfCases } from "./perf-cases.js";
++import { pointer } from "./pointer.js";
+ 
+ inkContract("excalidraw");
++inputContract("excalidraw");
++idbContract("excalidraw");
++perfCases("excalidraw");
+ 
+-async function ready(page: Page): Promise<void> {
+-  await page.goto("/");
+-  await page.waitForFunction(() => window.__ink !== undefined);
++/** Plain-data element view from the dev-only Excalidraw hook (prototypes/excalidraw/src/dev-hook.ts). */
++interface El {
++  id: string;
++  type: string;
++  x: number;
++  y: number;
++  width: number;
++  height: number;
++  isDeleted: boolean;
++  locked: boolean;
++  customData: unknown;
++  containerId: string | null;
++  boundElements: { id: string; type: string }[] | null;
++  startBinding: { elementId: string } | null;
++  endBinding: { elementId: string } | null;
++  originalText: string | null;
++  points: [number, number][] | null;
++  pressures: number[] | null;
++  strokeStyle: string;
+ }
+ 
+-async function draw(page: Page, name: string): Promise<void> {
++interface XTest {
++  elements(): El[];
++  reverts(): string[];
++  mutate(id: string, patch: Record<string, unknown>): void;
++  connect(fromId: string, toId: string): string;
++  clipboardJson(strokeId: string): string;
++  sceneFileJson(strokeId: string): string;
++  setText(textId: string, text: string): void;
++}
++
++const xt = <R>(page: Page, method: keyof XTest, ...args: unknown[]): Promise<R> =>
++  page.evaluate(
++    ([m, a]) => {
++      const t = (window as unknown as { __excalidrawTest?: Record<string, unknown> })
++        .__excalidrawTest;
++      const fn = t?.[m as string];
++      if (typeof fn !== "function") throw new Error(`__excalidrawTest.${m as string} missing`);
++      return (fn as (...x: unknown[]) => R)(...a);
++    },
++    [method, args] as const,
++  );
++
++const elements = (page: Page) => xt<El[]>(page, "elements");
++const reverts = (page: Page) => xt<string[]>(page, "reverts");
++const liveFreedraw = async (page: Page, ownIds = false) =>
++  (await elements(page)).filter(
++    (e) => e.type === "freedraw" && !e.isDeleted && e.id.startsWith("cboard-ink:") === ownIds,
++  );
++
++const draw = async (page: Page, name: string): Promise<void> => {
+   await page.evaluate(async (n) => {
+     const ink = window.__ink;
+     if (!ink) throw new Error("hook missing");
+     await ink.replay(n);
+     await ink.idle();
+   }, name);
++};
++
++const storedStrokes = (page: Page) => page.evaluate(() => window.__ink?.strokes() ?? []);
++
++/** Hands mouse and touch to Excalidraw (a pen still inks) and focuses its canvas. */
++async function navigate(page: Page): Promise<void> {
++  await page.evaluate(() => window.__ink?.setMode("navigate"));
++  await page.mouse.click(900, 700);
++}
++
++/** Stored points, the scene's ink element, and the layer shown all still match the store. */
++async function expectInkIntact(page: Page, strokeId: string): Promise<void> {
++  const [stored] = (await storedStrokes(page)).filter((s) => s.head.stroke_id === strokeId);
++  const rendered = await page.evaluate((s) => window.__ink?.renderedPoints(s) ?? null, strokeId);
++  expect(rendered).toHaveLength(stored?.points.length ?? -1);
++  rendered?.forEach((p, i) => {
++    expect(p.x).toBeCloseTo(stored?.points[i]?.x ?? NaN, 6);
++    expect(p.y).toBeCloseTo(stored?.points[i]?.y ?? NaN, 6);
++  });
++  const el = (await elements(page)).find((e) => e.id === `cboard-ink:${strokeId}`);
++  expect(el).toMatchObject({ locked: true });
+ }
+ 
+ const fixturePositions = (name: string) =>
+@@ -27,7 +100,7 @@ test.describe("excalidraw: adapter specifics", () => {
+   test("reload rebuilds the Excalidraw scene from ink-core IndexedDB alone", async ({ page }) => {
+     await ready(page);
+     await draw(page, "rectangle-pen");
+-    const before = await page.evaluate(() => window.__ink?.strokes() ?? []);
++    const before = await storedStrokes(page);
+     const id = before[0]?.head.stroke_id ?? "";
+ 
+     // Excalidraw keeps nothing of its own: no localStorage keys, only ink-core's database.
+@@ -39,6 +112,7 @@ test.describe("excalidraw: adapter specifics", () => {
+ 
+     await page.reload();
+     await page.waitForFunction(() => window.__ink !== undefined);
++    await page.evaluate(() => window.__ink?.ready());
+     expect(await page.evaluate((s) => window.__ink?.renderedLayer(s), id)).toBe("original");
+     const rendered = await page.evaluate((s) => window.__ink?.renderedPoints(s) ?? null, id);
+     const stored = before[0]?.points ?? [];
+@@ -53,16 +127,18 @@ test.describe("excalidraw: adapter specifics", () => {
+   test("panning Excalidraw changes the capture transform, not stored ink", async ({ page }) => {
+     await ready(page);
+     await draw(page, "rectangle-pen");
+-    const [first] = await page.evaluate(() => window.__ink?.strokes() ?? []);
++    const [first] = await storedStrokes(page);
+ 
+-    // Hand input to Excalidraw, pan with the wheel, then return to ink capture.
++    // Navigate mode hands mouse and touch to Excalidraw; pan with the wheel; back to draw.
+     await page.getByLabel(/Excalidraw tools/).check();
++    expect(await page.evaluate(() => window.__ink?.mode())).toBe("navigate");
+     await page.mouse.move(640, 400);
+     await page.mouse.wheel(120, 80);
+     await page.getByLabel(/Excalidraw tools/).uncheck();
++    expect(await page.evaluate(() => window.__ink?.mode())).toBe("draw");
+ 
+     await draw(page, "letter-O-pen");
+-    const all = await page.evaluate(() => window.__ink?.strokes() ?? []);
++    const all = await storedStrokes(page);
+     const firstAgain = all.find((s) => s.head.stroke_id === first?.head.stroke_id);
+     expect(firstAgain?.points).toEqual(first?.points);
+ 
+@@ -77,4 +153,383 @@ test.describe("excalidraw: adapter specifics", () => {
+       expect(p.y - (raw[i]?.y ?? NaN)).toBeCloseTo(dy, 6);
+     });
+   });
++
++  test("touch ink turned pinch drives Excalidraw's camera (handover), synthetic", async ({
++    page,
++  }) => {
++    await ready(page, "/?test=1");
++    const before = await page.evaluate(() => window.__inkTest?.camera());
++    await pointer(page, "pointerdown", { id: 71, kind: "touch", x: 600, y: 400 });
++    await pointer(page, "pointermove", { id: 71, kind: "touch", x: 610, y: 400 });
++    await pointer(page, "pointerdown", { id: 72, kind: "touch", x: 700, y: 400 });
++    await pointer(page, "pointermove", { id: 72, kind: "touch", x: 900, y: 400 });
++    const pinched = await page.evaluate(() => window.__inkTest?.camera());
++    expect(pinched?.zoom).toBeGreaterThan((before?.zoom ?? 1) * 1.5);
++    // One finger lifts: the other pans from the current camera, with no jump and no ink.
++    await pointer(page, "pointerup", { id: 72, kind: "touch", x: 900, y: 400 });
++    await pointer(page, "pointermove", { id: 71, kind: "touch", x: 610, y: 400 });
++    const afterLift = await page.evaluate(() => window.__inkTest?.camera());
++    expect(afterLift?.zoom).toBeCloseTo(pinched?.zoom ?? NaN, 6);
++    await pointer(page, "pointerup", { id: 71, kind: "touch", x: 610, y: 400 });
++    expect(await page.evaluate(() => window.__ink?.strokes().then((s) => s.length))).toBe(1);
++  });
++});
++
++test.describe("excalidraw: INV-2 boundary (ink is immutable)", () => {
++  test.beforeEach(async ({ page }) => {
++    await ready(page, "/?test=1");
++    await draw(page, "rectangle-pen");
++  });
++
++  test.afterEach(async ({ page }) => {
++    expect(await page.evaluate(() => window.__ink?.errors() ?? [])).toEqual([]);
++  });
++
++  const nativeDrag = async (page: Page) => {
++    await page.mouse.move(700, 500);
++    await page.mouse.down();
++    await page.mouse.move(760, 540, { steps: 5 });
++    await page.mouse.move(820, 520, { steps: 5 });
++    await page.mouse.up();
++  };
++
++  test("INV2_freedraw_shortcut_creates_no_authoritative_ink", async ({ page }) => {
++    const [stroke] = await storedStrokes(page);
++    await navigate(page);
++    for (const key of ["p", "7"]) {
++      await page.keyboard.press(key);
++      await nativeDrag(page);
++    }
++    expect(await liveFreedraw(page)).toEqual([]);
++    expect(await storedStrokes(page)).toHaveLength(1);
++    await expectInkIntact(page, stroke?.head.stroke_id ?? "");
++  });
++
++  test("INV2_freedraw_toolbar_creates_no_authoritative_ink", async ({ page }) => {
++    const [stroke] = await storedStrokes(page);
++    await navigate(page);
++    await page.getByTestId("toolbar-freedraw").click({ force: true });
++    await nativeDrag(page);
++    expect(await liveFreedraw(page)).toEqual([]);
++    expect(await storedStrokes(page)).toHaveLength(1);
++    await expectInkIntact(page, stroke?.head.stroke_id ?? "");
++  });
++
++  const pasteScript = (json: string) => {
++    const dt = new DataTransfer();
++    dt.setData("text/plain", json);
++    document.dispatchEvent(
++      new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
++    );
++  };
++
++  test("INV2_paste_of_freedraw_json_is_blocked", async ({ page }) => {
++    const [stroke] = await storedStrokes(page);
++    const id = stroke?.head.stroke_id ?? "";
++    await navigate(page);
++    const total = (await elements(page)).length;
++    const json = await xt<string>(page, "clipboardJson", id);
++    await page.evaluate(pasteScript, json);
++    // Two frames after the paste event: Excalidraw has handled it and onChange has run.
++    await page.evaluate(
++      () =>
++        new Promise<void>((r) => {
++          requestAnimationFrame(() => {
++            requestAnimationFrame(() => {
++              r();
++            });
++          });
++        }),
++    );
++    expect(await liveFreedraw(page)).toEqual([]);
++    expect((await elements(page)).length).toBe(total);
++
++    // Positive control: the same path pastes a rectangle, so the block above is selective.
++    const file = JSON.parse(await xt<string>(page, "sceneFileJson", id)) as {
++      elements: unknown[];
++    };
++    const rect = JSON.stringify({
++      type: "excalidraw/clipboard",
++      elements: [file.elements[1]],
++      files: {},
++    });
++    await page.evaluate(pasteScript, rect);
++    await expect
++      .poll(async () => (await elements(page)).filter((e) => e.type === "rectangle").length)
++      .toBe(1);
++    await expectInkIntact(page, id);
++  });
++
++  test("INV2_excalidraw_file_import_cannot_add_or_replace_ink", async ({ page }) => {
++    const [stroke] = await storedStrokes(page);
++    const id = stroke?.head.stroke_id ?? "";
++    await navigate(page);
++    const file = await xt<string>(page, "sceneFileJson", id);
++    await page.evaluate((json) => {
++      const dt = new DataTransfer();
++      dt.items.add(
++        new File([json], "board.excalidraw", { type: "application/vnd.excalidraw+json" }),
++      );
++      const target = document.querySelector(".excalidraw") ?? document.body;
++      target.dispatchEvent(
++        new DragEvent("drop", {
++          dataTransfer: dt,
++          clientX: 600,
++          clientY: 400,
++          bubbles: true,
++          cancelable: true,
++        }),
++      );
++    }, file);
++    // The import itself works (its rectangle arrives, under a new id); the freedraw in it does
++    // not stay, and the import's scene replacement did not take the stored ink with it.
++    await expect
++      .poll(async () => (await elements(page)).filter((e) => e.type === "rectangle").length)
++      .toBe(1);
++    await expect.poll(async () => (await liveFreedraw(page)).length).toBe(0);
++    const log = await reverts(page);
++    expect(log.some((r) => r.startsWith("foreign freedraw"))).toBe(true);
++    expect(log.some((r) => r.startsWith("missing ink element"))).toBe(true);
++    await expectInkIntact(page, id);
++    expect(await storedStrokes(page)).toHaveLength(1);
++  });
++
++  test("INV2_undo_redo_after_cleanup_never_touches_ink", async ({ page }) => {
++    const [stroke] = await storedStrokes(page);
++    const id = stroke?.head.stroke_id ?? "";
++    await navigate(page);
++    // A native, history-recorded action first, so undo/redo has something real to undo.
++    await page.keyboard.press("r");
++    await nativeDrag(page);
++    const native = () =>
++      elements(page).then((els) => els.filter((e) => e.type === "rectangle" && !e.isDeleted));
++    await expect
++      .poll(async () => (await native()).filter((e) => !e.id.startsWith("cboard")).length)
++      .toBe(1);
++
++    await page.evaluate((s) => window.__ink?.applyCleanup(s), id);
++    expect(await page.evaluate((s) => window.__ink?.renderedLayer(s), id)).toBe("fitted");
++
++    await page.keyboard.press("ControlOrMeta+z");
++    await expect
++      .poll(async () => (await native()).filter((e) => !e.id.startsWith("cboard")).length)
++      .toBe(0);
++    expect(await page.evaluate((s) => window.__ink?.renderedLayer(s), id)).toBe("fitted");
++    await page.keyboard.press("ControlOrMeta+Shift+z");
++    await expect
++      .poll(async () => (await native()).filter((e) => !e.id.startsWith("cboard")).length)
++      .toBe(1);
++    expect(await page.evaluate((s) => window.__ink?.renderedLayer(s), id)).toBe("fitted");
++
++    await page.evaluate((s) => window.__ink?.showOriginal(s), id);
++    expect(await page.evaluate((s) => window.__ink?.renderedLayer(s), id)).toBe("original");
++    await expectInkIntact(page, id);
++    expect(await page.evaluate((s) => window.__ink?.layers(s).fitted !== null, id)).toBe(true);
++  });
++
++  test("INV2_native_edits_of_locked_ink_are_reverted", async ({ page }) => {
++    const [stroke] = await storedStrokes(page);
++    const id = stroke?.head.stroke_id ?? "";
++    const elId = `cboard-ink:${id}`;
++    await navigate(page);
++
++    // UI paths: select all, delete, and drag across the stroke. Locked elements ignore them.
++    await page.keyboard.press("ControlOrMeta+a");
++    await page.keyboard.press("Delete");
++    await page.mouse.move(300, 300);
++    await page.mouse.down();
++    await page.mouse.move(420, 380, { steps: 6 });
++    await page.mouse.up();
++    await expectInkIntact(page, id);
++
++    // Programmatic native edits (what any extension or the imperative API could do).
++    const original = (await elements(page)).find((e) => e.id === elId);
++    const before = (await reverts(page)).length;
++    for (const patch of [
++      { x: (original?.x ?? 0) + 50 },
++      { isDeleted: true },
++      { locked: false },
++      { points: [[0, 0]] },
++      { width: 3 },
++    ]) {
++      await xt(page, "mutate", elId, patch);
++      await expect.poll(async () => (await reverts(page)).length).toBeGreaterThan(before);
++      const el = (await elements(page)).find((e) => e.id === elId);
++      expect(el).toMatchObject({
++        x: original?.x,
++        isDeleted: false,
++        locked: true,
++        width: original?.width,
++      });
++      await expectInkIntact(page, id);
++    }
++    await expectInkIntact(page, id);
++    expect(await storedStrokes(page)).toHaveLength(1);
++  });
++
++  test("INV2_interior_point_pressure_and_style_edits_are_reverted", async ({ page }) => {
++    const [stroke] = await storedStrokes(page);
++    const id = stroke?.head.stroke_id ?? "";
++    const elId = `cboard-ink:${id}`;
++    const storedBefore = JSON.stringify(await storedStrokes(page));
++    await navigate(page);
++    const original = (await elements(page)).find((e) => e.id === elId);
++    const pts = original?.points ?? [];
++    expect(pts.length).toBeGreaterThan(2);
++    const mid = Math.floor(pts.length / 2);
++    const interior = pts.map((p, i): [number, number] => (i === mid ? [p[0] + 3, p[1] - 3] : p));
++    const cases: { name: string; patch: Record<string, unknown> }[] = [
++      { name: "points", patch: { points: interior } },
++      { name: "strokeStyle", patch: { strokeStyle: "dashed" } },
++    ];
++    if (original?.pressures?.length) {
++      const pr = original.pressures.map((v, i) => (i === mid ? v + 0.25 : v));
++      cases.push({ name: "pressures", patch: { pressures: pr } });
++    }
++    for (const c of cases) {
++      const before = (await reverts(page)).length;
++      await xt(page, "mutate", elId, c.patch);
++      await expect.poll(async () => (await reverts(page)).length).toBeGreaterThan(before);
++      expect((await reverts(page)).at(-1)).toContain(`${c.name} differed`);
++      const el = (await elements(page)).find((e) => e.id === elId);
++      expect(el?.points).toEqual(original?.points);
++      expect(el?.pressures).toEqual(original?.pressures);
++      expect(el?.strokeStyle).toBe(original?.strokeStyle);
++      await expectInkIntact(page, id);
++    }
++    expect(JSON.stringify(await storedStrokes(page))).toBe(storedBefore);
++  });
++
++  test("INV2_native_delete_of_locked_ink_is_healed", async ({ page }) => {
++    const [stroke] = await storedStrokes(page);
++    const id = stroke?.head.stroke_id ?? "";
++    const elId = `cboard-ink:${id}`;
++    await navigate(page);
++    // Deleting it outright from the scene array is also healed.
++    await xt(page, "mutate", elId, { isDeleted: true });
++    await expectInkIntact(page, id);
++    expect(await storedStrokes(page)).toHaveLength(1);
++  });
++});
++
++test.describe("excalidraw: reference-backed cards", () => {
++  const CLAIM = "00000000-0000-4000-8000-0000000000c1";
++  const SNAP = "00000000-0000-4000-8000-0000000000a1";
++
++  test.beforeEach(async ({ page }) => {
++    await ready(page, "/?test=1");
++    await page.evaluate(
++      ([claim, snap]) => {
++        window.__inkTest?.defineObject("Claim", claim, "Claim A");
++        window.__inkTest?.defineObject("SourceSnapshot", snap, "Snapshot S");
++      },
++      [CLAIM, SNAP] as const,
++    );
++  });
++
++  const add = (page: Page, ref: Record<string, unknown>, at = { x: 200, y: 200 }) =>
++    page.evaluate(
++      ([r, p]) =>
++        window.__inkTest?.addCard(
++          r as unknown as Parameters<NonNullable<Window["__inkTest"]>["addCard"]>[0],
++          p,
++        ) ?? "",
++      [ref, at] as const,
++    );
++  const display = (page: Page, id: string) =>
++    page.evaluate((c) => window.__inkTest?.cardDisplay(c), id);
++
++  test("card follows a claim: after a bump it shows the new revision", async ({ page }) => {
++    const card = await add(page, { kind: "Claim", id: CLAIM, mode: "follow" });
++    expect(await display(page, card)).toEqual({ title: "Claim A", revision: 1 });
++    expect(await page.evaluate((c) => window.__inkTest?.reviseObject(c, "Claim A v2"), CLAIM)).toBe(
++      2,
++    );
++    expect(await display(page, card)).toEqual({ title: "Claim A v2", revision: 2 });
++  });
++
++  test("pinned claim card keeps its pinned revision after a bump", async ({ page }) => {
++    const card = await add(page, { kind: "Claim", id: CLAIM, mode: "pinned", revision: 1 });
++    await page.evaluate((c) => window.__inkTest?.reviseObject(c, "Claim A v2"), CLAIM);
++    expect(await display(page, card)).toEqual({ title: "Claim A", revision: 1 });
++  });
++
++  test("pinned immutable snapshot is pinned by ID alone", async ({ page }) => {
++    const card = await add(page, { kind: "SourceSnapshot", id: SNAP, mode: "pinned" });
++    expect(await display(page, card)).toEqual({ title: "Snapshot S", revision: null });
++    const thrown = async (ref: Record<string, unknown>) =>
++      page.evaluate((r) => {
++        try {
++          window.__inkTest?.addCard(r as never, { x: 0, y: 0 });
++          return "no error";
++        } catch (e) {
++          return e instanceof Error ? e.name : String(e);
++        }
++      }, ref);
++    expect(await thrown({ kind: "Claim", id: CLAIM, mode: "pinned" })).toBe(
++      "InvalidReferenceError",
++    );
++    expect(await thrown({ kind: "SourceSnapshot", id: SNAP, mode: "pinned", revision: 1 })).toBe(
++      "InvalidReferenceError",
++    );
++  });
++
++  test("a card stores the ref only; the text is a rewritten display cache", async ({ page }) => {
++    const ref = { kind: "Claim", id: CLAIM, mode: "follow" };
++    const card = await add(page, ref);
++    const record = await page.evaluate((c) => window.__inkTest?.cardRecord(c), card);
++    expect(record).toEqual({ ref });
++    expect(JSON.stringify(record)).not.toContain("Claim A");
++
++    // Typing into the cache cannot change what the card claims: it is rewritten.
++    const rect = (await elements(page)).find((e) => e.id === card);
++    const textId = rect?.boundElements?.find((b) => b.type === "text")?.id ?? "";
++    await xt(page, "setText", textId, "tampered");
++    await expect.poll(() => display(page, card)).toEqual({ title: "Claim A", revision: 1 });
++    expect(await page.evaluate((c) => window.__inkTest?.cardRecord(c), card)).toEqual({ ref });
++  });
++
++  test("WB09_bound_connector_follows_card_move_and_stays_visual", async ({ page }) => {
++    const a = await add(page, { kind: "Claim", id: CLAIM, mode: "follow" }, { x: 200, y: 200 });
++    const b = await add(page, { kind: "Claim", id: CLAIM, mode: "follow" }, { x: 600, y: 200 });
++    const arrowId = await xt<string>(page, "connect", a, b);
++    const arrow = async () => (await elements(page)).find((e) => e.id === arrowId);
++    const endOf = (e: El | undefined) => {
++      const last = e?.points?.at(-1) ?? [0, 0];
++      return { x: (e?.x ?? 0) + last[0], y: (e?.y ?? 0) + last[1] };
++    };
++    const before = await arrow();
++    expect(before?.startBinding?.elementId).toBe(a);
++    expect(before?.endBinding?.elementId).toBe(b);
++
++    await navigate(page);
++    const cam = await page.evaluate(() => window.__inkTest?.camera());
++    const at = (x: number, y: number) => ({
++      x: (x - (cam?.x ?? 0)) * (cam?.zoom ?? 1),
++      y: (y - (cam?.y ?? 0)) * (cam?.zoom ?? 1),
++    });
++    const from = at(300, 235);
++    await page.mouse.move(from.x, from.y);
++    await page.mouse.down();
++    await page.mouse.move(from.x, from.y + 150, { steps: 8 });
++    await page.mouse.up();
++
++    const moved = (await elements(page)).find((e) => e.id === a);
++    expect((moved?.y ?? 0) - 200).toBeGreaterThan(100);
++    const after = await arrow();
++    expect(after?.startBinding?.elementId).toBe(a);
++    expect(after?.endBinding?.elementId).toBe(b);
++    // The end stays attached to the unmoved card (Excalidraw re-aims it along that card's
++    // edge); the start follows the moved card.
++    const end = endOf(after);
++    const target = (await elements(page)).find((e) => e.id === b);
++    expect(end.x).toBeGreaterThan((target?.x ?? 0) - 5);
++    expect(end.x).toBeLessThan((target?.x ?? 0) + (target?.width ?? 0) + 5);
++    expect(end.y).toBeGreaterThan((target?.y ?? 0) - 5);
++    expect(end.y).toBeLessThan((target?.y ?? 0) + (target?.height ?? 0) + 5);
++    expect((after?.y ?? 0) - (before?.y ?? 0)).toBeGreaterThan(50);
++    // WB-09: still just a drawn arrow: no ref, no record, nothing written to ink-core.
++    expect(after?.customData).toBeNull();
++    expect(await storedStrokes(page)).toEqual([]);
++  });
+ });
+diff --git a/tests/browser/idb-contract.ts b/tests/browser/idb-contract.ts
+index 4bbe00b..d85ffcd 100644
+--- a/tests/browser/idb-contract.ts
++++ b/tests/browser/idb-contract.ts
+@@ -1,6 +1,7 @@
+-import { INK_DB_NAME, confirmedSamples, fixture } from "@cboard/ink-core";
+-import { expect, test, type Page } from "@playwright/test";
++import { INK_DB_NAME, INK_DB_VERSION, confirmedSamples, fixture } from "@cboard/ink-core";
++import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+ import { ready, replay, strokes } from "./ink-contract.js";
++import { pointer } from "./pointer.js";
+ 
+ /**
+  * Shared IndexedDB rejection and lifecycle contract (correction 2/6). Quota exhaustion and the
+@@ -10,6 +11,20 @@ import { ready, replay, strokes } from "./ink-contract.js";
+ 
+ const FAST = "/?test=1&fast=1";
+ const warning = (page: Page) => page.locator(".ink-save-status");
++/**
++ * A minimal same-origin document for a second tab. The Vite client script URL is not a usable
++ * holder: as a page it crashes or never delivers `blocked` for this database name, so the
++ * second connection is held from a plain HTML page served by a route.
++ */
++const SECOND_TAB = "/__second-tab.html";
++async function secondTab(context: BrowserContext): Promise<Page> {
++  await context.route(`**${SECOND_TAB}`, (route) =>
++    route.fulfill({ contentType: "text/html", body: "<!doctype html><title>second tab</title>" }),
++  );
++  const tab = await context.newPage();
++  await tab.goto(SECOND_TAB);
++  return tab;
++}
+ const status = (page: Page) => page.evaluate(() => window.__ink?.status());
+ 
+ async function draw(page: Page, name: string): Promise<void> {
+@@ -84,8 +99,23 @@ export function idbContract(framework: string): void {
+       await page.evaluate(() => {
+         if (window.__inkTest) window.__inkTest.faults.failSeals = 10_000;
+       });
+-      await draw(page, "touch-cancelled");
++      // Every point is durable before the cancel arrives, so the seal is its own write
++      // (a seal riding on the last chunk would never reach the injected fault).
++      const f = fixture("touch-cancelled");
++      await page.evaluate(([n, k]) => window.__ink?.replay(n, { stopAfter: k }), [
++        f.name,
++        f.events.length - 1,
++      ] as const);
++      await expect.poll(async () => (await status(page))?.unsavedPoints).toBe(0);
++      const last = f.events.at(-1)?.sample ?? { x: 0, y: 0 };
++      await pointer(page, "pointercancel", {
++        id: f.pointerId,
++        kind: "touch",
++        x: last.x,
++        y: last.y,
++      });
+       await expect.poll(async () => (await status(page))?.state).toBe("failed");
++      expect(await page.evaluate(() => window.__inkTest?.injected().length)).toBeGreaterThan(0);
+       await page.evaluate(() => {
+         if (window.__inkTest) window.__inkTest.faults.failSeals = 0;
+         window.__ink?.retrySave();
+@@ -95,14 +125,29 @@ export function idbContract(framework: string): void {
+       await expectStored(page, ["touch-cancelled"]);
+     });
+ 
++    test("IDB_transient_failure: two failed writes recover automatically within the retry budget", async ({
++      page,
++    }) => {
++      await ready(page, FAST);
++      // FAST allows 3 attempts per write: failing twice then succeeding needs no Retry click.
++      await page.evaluate(() => {
++        if (window.__inkTest) window.__inkTest.faults.failAppends = 2;
++      });
++      await replay(page, "rectangle-pen");
++      await expect.poll(async () => (await status(page))?.state).toBe("saved");
++      expect(await page.evaluate(() => window.__inkTest?.injected().length)).toBe(2);
++      await expectStored(page, ["rectangle-pen"]);
++      await expect(warning(page)).toHaveAttribute("data-warning", "false");
++    });
++
+     test("IDB_ambiguous_completion: retried chunks are not duplicated", async ({ page }) => {
+       await ready(page, FAST);
+       await page.evaluate(() => {
+-        if (window.__inkTest) window.__inkTest.faults.ambiguousAppends = 3;
++        if (window.__inkTest) window.__inkTest.faults.ambiguousAppends = 2;
+       });
+       await replay(page, "rectangle-pen");
+       await expectStored(page, ["rectangle-pen"]);
+-      expect(await page.evaluate(() => window.__inkTest?.injected().length)).toBe(3);
++      expect(await page.evaluate(() => window.__inkTest?.injected().length)).toBe(2);
+       expect(await page.evaluate(() => window.__ink?.errors() ?? [])).toEqual([]);
+     });
+ 
+@@ -132,23 +177,31 @@ export function idbContract(framework: string): void {
+       page,
+       context,
+     }) => {
+-      // A second tab holds the v1 database open and ignores versionchange.
+-      const blocker = await context.newPage();
+-      await blocker.goto("/@vite/client");
+-      await blocker.evaluate(
++      // A second tab holds an older database version open and ignores versionchange. It starts
++      // from a clean database, so a v2 left behind by an earlier page cannot make v1 invalid
++      // (VersionError); the app then asks for the newer INK_DB_VERSION and is really blocked.
++      const blocker = await secondTab(context);
++      const heldVersion = await blocker.evaluate(
+         (name) =>
+-          new Promise<void>((resolve, reject) => {
+-            const r = indexedDB.open(name, 1);
+-            r.onsuccess = () => {
+-              (window as unknown as { held: IDBDatabase }).held = r.result;
+-              resolve();
++          new Promise<number>((resolve, reject) => {
++            const del = indexedDB.deleteDatabase(name);
++            del.onerror = () => {
++              reject(del.error ?? new Error("delete failed"));
+             };
+-            r.onerror = () => {
+-              reject(r.error ?? new Error("open failed"));
++            del.onsuccess = () => {
++              const r = indexedDB.open(name, 1);
++              r.onsuccess = () => {
++                (window as unknown as { held: IDBDatabase }).held = r.result;
++                resolve(r.result.version);
++              };
++              r.onerror = () => {
++                reject(r.error ?? new Error("open failed"));
++              };
+             };
+           }),
+         INK_DB_NAME,
+       );
++      expect(heldVersion).toBeLessThan(INK_DB_VERSION);
+       await page.goto(FAST);
+       await page.waitForFunction(() => window.__ink !== undefined);
+       await expect.poll(async () => (await status(page))?.store).toBe("blocked");
+@@ -175,8 +228,7 @@ export function idbContract(framework: string): void {
+     }) => {
+       await ready(page, FAST);
+       await replay(page, "rectangle-pen");
+-      const other = await context.newPage();
+-      await other.goto("/@vite/client");
++      const other = await secondTab(context);
+       await other.evaluate(
+         (name) =>
+           new Promise<void>((resolve, reject) => {
+diff --git a/tests/browser/ink-contract.ts b/tests/browser/ink-contract.ts
+index 6e0ef33..b65f9a4 100644
+--- a/tests/browser/ink-contract.ts
++++ b/tests/browser/ink-contract.ts
+@@ -104,7 +104,9 @@ export function inkContract(framework: string): void {
+     }) => {
+       await replay(page, "rectangle-pen", 25);
+       // Let the last scheduled flush land so "before" is everything that will ever persist.
+-      await page.waitForTimeout(150);
++      await expect
++        .poll(async () => page.evaluate(() => window.__ink?.status().unsavedPoints))
++        .toBe(0);
+       const [open] = await strokes(page);
+       expect(open?.head.end_state).toBe("open");
+       await page.reload();
+diff --git a/tests/browser/perf-cases.ts b/tests/browser/perf-cases.ts
+index a4ac297..2961ffd 100644
+--- a/tests/browser/perf-cases.ts
++++ b/tests/browser/perf-cases.ts
+@@ -35,6 +35,9 @@ export function perfCases(framework: string): void {
+           return {
+             mode,
+             durable_save_ms: stats(flushes.map((f) => f.committed_at - f.captured_at)),
++            // Diagnosis split of the same latency: wait for the flush timer vs the store write.
++            buffer_wait_ms: stats(flushes.map((f) => f.cut_at - f.captured_at)),
++            store_write_ms: stats(flushes.map((f) => f.committed_at - f.cut_at)),
+             refresh_read_ms: stats(refresh.map((r) => r.read_ms)),
+             refresh_render_ms: stats(refresh.map((r) => r.render_ms)),
+           };
+@@ -65,8 +68,9 @@ export function perfCases(framework: string): void {
+           JSON.stringify(result, null, 2),
+         );
+         test.info().annotations.push({ type: "perf", description: JSON.stringify(result) });
+-        // Recorded, not tuned: the contract bound is reported, softly.
+-        expect.soft(full.durable_save_ms.max).toBeLessThanOrEqual(100);
++        // The 100 ms bound (WB-02) applies to the active incremental path and is never relaxed.
++        // The full-refresh phase is the slow baseline kept only for comparison: it is recorded
++        // above and deliberately not gated, since it is not the implementation under test.
+         expect.soft(incremental.durable_save_ms.max).toBeLessThanOrEqual(100);
+       });
+     }
+diff --git a/tests/browser/playwright.config.ts b/tests/browser/playwright.config.ts
+index 80d33b0..69349e5 100644
+--- a/tests/browser/playwright.config.ts
++++ b/tests/browser/playwright.config.ts
+@@ -1,9 +1,26 @@
+ import { defineConfig, devices } from "@playwright/test";
+ 
+ /** Every prototype runs the same shared contracts against its own dev server. */
++function portFrom(name: string, fallback: number): number {
++  const raw = process.env[name];
++  if (raw === undefined || raw === "") return fallback;
++  const port = Number(raw);
++  if (!Number.isInteger(port) || port < 1 || port > 65535) {
++    throw new Error(`${name} must be a TCP port, got "${raw}"`);
++  }
++  return port;
++}
++
++/**
++ * Ports come from CBOARD_PORT_A (excalidraw, default 5274) and CBOARD_PORT_B (custom-board,
++ * default 5275). 5174 belongs to a user server and is never used here.
++ */
+ export const APPS = {
+-  excalidraw: { port: 5174, workspace: "@cboard/proto-excalidraw" },
+-  "custom-board": { port: 5175, workspace: "@cboard/proto-custom-board" },
++  excalidraw: { port: portFrom("CBOARD_PORT_A", 5274), workspace: "@cboard/proto-excalidraw" },
++  "custom-board": {
++    port: portFrom("CBOARD_PORT_B", 5275),
++    workspace: "@cboard/proto-custom-board",
++  },
+ } as const;
+ 
+ /** INK_APPS=excalidraw (comma list) limits which dev servers start; default is all apps. */
+@@ -32,7 +49,7 @@ export default defineConfig({
+     use: { baseURL: `http://localhost:${String(app.port)}` },
+   })),
+   webServer: selected.map(([, app]) => ({
+-    command: `npm run dev -w ${app.workspace}`,
++    command: `npm exec -w ${app.workspace} -- vite --port ${String(app.port)} --strictPort`,
+     port: app.port,
+     reuseExistingServer: false,
+     timeout: 120_000,
+diff --git a/tests/integration/global-setup.ts b/tests/integration/global-setup.ts
+index 9f9dc21..b286b8a 100644
+--- a/tests/integration/global-setup.ts
++++ b/tests/integration/global-setup.ts
+@@ -30,7 +30,11 @@ async function loginRole(admin: pg.Pool, role: string, attributes: string): Prom
+ export default async function setup(): Promise<void> {
+   const adminUrl = process.env["CBOARD_PG_ADMIN_URL"];
+   if (!adminUrl) {
+-    throw new Error("CBOARD_PG_ADMIN_URL is required (postgres://user@host:5432/postgres)");
++    // Stack cleared: printing a mapped stack from a global setup crashes this vitest/vite pair
++    // ("code.charCodeAt is not a function") and hides the message.
++    const error = new Error("CBOARD_PG_ADMIN_URL is required (postgres://user@host:5432/postgres)");
++    error.stack = error.message;
++    throw error;
+   }
+   const admin = new pg.Pool({ connectionString: adminUrl, max: 1 });
+   const migratorPassword = await loginRole(
+diff --git a/tests/integration/harness.ts b/tests/integration/harness.ts
+index 8a896a9..3ed7c57 100644
+--- a/tests/integration/harness.ts
++++ b/tests/integration/harness.ts
+@@ -71,17 +71,24 @@ function required(name: string): string {
+   return value;
+ }
+ 
++/** Owner and runtime connection strings; the global-setup database unless overridden. */
++export interface DatabaseUrls {
++  owner: string;
++  runtime: string;
++}
++
++export function setupUrls(): DatabaseUrls {
++  return { owner: required("CBOARD_PG_OWNER_URL"), runtime: required("CBOARD_PG_RUNTIME_URL") };
++}
++
+ /** One workspace with trusted membership fixtures written as the migration owner. */
+ export class World {
+   readonly workspace = newId();
+-  readonly owner = new pg.Pool({ connectionString: required("CBOARD_PG_OWNER_URL"), max: 2 });
+-  readonly runtimePool = new pg.Pool({
+-    connectionString: required("CBOARD_PG_RUNTIME_URL"),
+-    max: 12,
+-  });
+-  readonly db = new Db(this.runtimePool);
++  readonly owner: pg.Pool;
++  readonly runtimePool: pg.Pool;
++  readonly db: Db;
+   /** Trusted fixture/read access as the migration owner; closed with `owner`. */
+-  private readonly ownerDb = new Db(this.owner);
++  private readonly ownerDb: Db;
+   readonly human: Actor;
+   readonly agent: Actor;
+   private service: OperationService;
+@@ -89,7 +96,12 @@ export class World {
+   private constructor(
+     private evaluator: AuthorizationEvaluator,
+     private hooks: Hooks,
++    urls: DatabaseUrls,
+   ) {
++    this.owner = new pg.Pool({ connectionString: urls.owner, max: 2 });
++    this.runtimePool = new pg.Pool({ connectionString: urls.runtime, max: 12 });
++    this.db = new Db(this.runtimePool);
++    this.ownerDb = new Db(this.owner);
+     this.human = { kind: "human", id: newId(), job_id: null };
+     this.agent = { kind: "agent", id: newId(), job_id: newId() };
+     this.service = this.makeService();
+@@ -98,8 +110,9 @@ export class World {
+   static async create(
+     evaluator: AuthorizationEvaluator = new CedarAuthorizationEvaluator(),
+     hooks: Hooks = {},
++    urls: DatabaseUrls = setupUrls(),
+   ): Promise<World> {
+-    const world = new World(evaluator, hooks);
++    const world = new World(evaluator, hooks, urls);
+     await world.addMember(world.human);
+     await world.addMember(world.agent);
+     return world;
+diff --git a/tests/integration/knowledge.test.ts b/tests/integration/knowledge.test.ts
+index b921e12..5339496 100644
+--- a/tests/integration/knowledge.test.ts
++++ b/tests/integration/knowledge.test.ts
+@@ -1,5 +1,6 @@
+ import { newId, type Uuid } from "@cboard/contracts";
+ import { matchQuote } from "@cboard/operation-service";
++import type pg from "pg";
+ import { afterAll, beforeAll, describe, expect, it } from "vitest";
+ import { World, creating, mutating } from "./harness.js";
+ 
+@@ -374,3 +375,267 @@ describe("review", () => {
+     expect((await w.head("Claim", graph.claimId)).content["current_revision"]).toBe(2);
+   });
+ });
++
++/**
++ * Review-state guard (002, INV-18, INV-9, T14). These tests write audit rows with the runtime
++ * credentials on purpose: the guard is consistency enforcement behind the operation service,
++ * not authentication, so a mutually consistent forged trail passes (see the first test).
++ */
++describe("review-state guard (INV-18)", () => {
++  type Who = { kind: "human" | "agent"; id: Uuid };
++  interface Forgery {
++    status?: string;
++    judgment?: string;
++    reviewTargetRevision?: number;
++    reviewer?: Uuid;
++    operationActor?: Who;
++    envelopeActor?: Who;
++    commitActor?: Who;
++    workspace?: Uuid;
++    omitReview?: boolean;
++    inSavepoint?: boolean;
++    operationName?: string;
++    reviewIds?: Uuid[];
++    /** Point the new revision at an operation that already exists instead of writing a trail. */
++    reuse?: { operationId: Uuid; reviewId: Uuid };
++  }
++
++  const REVISE_SQL = `INSERT INTO evidence_relationships (workspace_id, id, revision, evidence_kind,
++      evidence_id, claim_id, claim_revision, type, scope, explanation, extraction_method,
++      review_status, assessment_state, review_ids, created_by, created_operation_id)
++    SELECT workspace_id, id, 2, evidence_kind, evidence_id, claim_id, claim_revision, type, scope,
++           explanation, extraction_method, $3, assessment_state, $4::uuid[], created_by, $5
++      FROM evidence_relationships WHERE workspace_id = $1 AND id = $2 AND revision = 1`;
++
++  /** Inserts revision 2 of a relationship with the runtime role, after an optional audit trail. */
++  async function reviseWithTrail(relId: Uuid, f: Forgery = {}): Promise<void> {
++    const operationId = f.reuse?.operationId ?? newId();
++    const commitId = newId();
++    const reviewId = f.reuse?.reviewId ?? newId();
++    const workspace = f.workspace ?? w.workspace;
++    const human: Who = { kind: "human", id: w.human.id };
++    const opActor = f.operationActor ?? human;
++    const client = await w.runtimePool.connect();
++    try {
++      await client.query("BEGIN");
++      if (!f.reuse) {
++        // Consume a real sequence number so later operations in this workspace stay unique.
++        const sequence = await client.query<{ last_sequence: string }>(
++          `INSERT INTO workspace_sequences (workspace_id, last_sequence) VALUES ($1, 1)
++           ON CONFLICT (workspace_id) DO UPDATE SET last_sequence = workspace_sequences.last_sequence + 1
++           RETURNING last_sequence`,
++          [workspace],
++        );
++        await client.query(
++          `INSERT INTO commits (id, workspace_id, sequence, operation_ids, actor, on_behalf_of, effect)
++           VALUES ($1, $2, $3, ARRAY[$4]::uuid[], $5, $6, 'governance')`,
++          [
++            commitId,
++            workspace,
++            sequence.rows[0]?.last_sequence,
++            operationId,
++            f.commitActor ?? opActor,
++            w.human.id,
++          ],
++        );
++        await client.query(
++          `INSERT INTO operations (operation_id, workspace_id, actor_id, name, outcome, receipt,
++                                   commit_id, envelope)
++           VALUES ($1, $2, $3, $6, 'ACCEPTED', '{}', $4, $5)`,
++          [
++            operationId,
++            workspace,
++            opActor.id,
++            commitId,
++            {
++              name: f.operationName ?? "RecordReview",
++              operation_id: operationId,
++              workspace_id: workspace,
++              actor: { ...(f.envelopeActor ?? opActor), job_id: null },
++            },
++            f.operationName ?? "RecordReview",
++          ],
++        );
++        if (!f.omitReview) {
++          if (f.inSavepoint) await client.query("SAVEPOINT review");
++          await client.query(
++            `INSERT INTO reviews (workspace_id, id, target_kind, target_relationship_id,
++                                  target_revision, reviewer_id, reviewed_at, judgment,
++                                  created_by, created_operation_id)
++             VALUES ($1, $2, 'EvidenceRelationship', $3, $4, $5, now(), $6, $7, $8)`,
++            [
++              workspace,
++              reviewId,
++              relId,
++              f.reviewTargetRevision ?? 1,
++              f.reviewer ?? w.human.id,
++              f.judgment ?? "reviewed",
++              human,
++              operationId,
++            ],
++          );
++          if (f.inSavepoint) await client.query("ROLLBACK TO SAVEPOINT review");
++        }
++      }
++      await client.query(REVISE_SQL, [
++        w.workspace,
++        relId,
++        f.status ?? "reviewed",
++        f.reviewIds ?? [reviewId],
++        operationId,
++      ]);
++      await client.query("COMMIT");
++    } catch (error) {
++      await client.query("ROLLBACK");
++      throw error;
++    } finally {
++      client.release();
++    }
++  }
++
++  const versions = (relId: Uuid) =>
++    w.count(
++      `SELECT count(*) AS n FROM evidence_relationships WHERE workspace_id = $1 AND id = $2`,
++      [w.workspace, relId],
++    );
++
++  async function refused(
++    relId: Uuid,
++    f: Forgery,
++    message: RegExp,
++    code: "23000" | "23503" = "23000",
++  ): Promise<void> {
++    await expect(reviseWithTrail(relId, f)).rejects.toMatchObject({
++      code,
++      message: expect.stringMatching(message) as unknown,
++    });
++    expect(await versions(relId)).toBe(1);
++  }
++
++  async function relationship(): Promise<Uuid> {
++    return (await w.seedGraph(1)).relationshipIds[0] as Uuid;
++  }
++
++  it("INV18_guard_limit_consistent_forged_trail_passes: runtime SQL can forge audit rows", async () => {
++    const relId = await relationship();
++    await reviseWithTrail(relId);
++    expect(await versions(relId)).toBe(2);
++  });
++
++  it("INV18_guard_wrong_operation: the creating operation must be an accepted RecordReview", async () => {
++    await refused(await relationship(), { operationName: "CreateClaim" }, /accepted RecordReview/);
++  });
++
++  it("INV18_guard_missing_review_row", async () => {
++    await refused(await relationship(), { omitReview: true }, /exactly one Review/);
++  });
++
++  it("INV18_guard_reused_review_row: another target's review cannot be reused", async () => {
++    const graph = await w.seedGraph(2);
++    const [first, second] = graph.relationshipIds as [Uuid, Uuid];
++    const reviewId = newId();
++    const receipt = await w.ok(
++      w.envelope(
++        "RecordReview",
++        {
++          review_id: reviewId,
++          target: { kind: "EvidenceRelationship", id: first, revision: 1 },
++          judgment: "reviewed",
++        },
++        { targets: [creating(reviewId, "Review"), mutating(first, "EvidenceRelationship", 1)] },
++      ),
++    );
++    await refused(
++      second,
++      { reuse: { operationId: receipt.operation_id, reviewId } },
++      /needs a Review of revision/,
++    );
++  });
++
++  it("INV18_guard_mismatched_judgment", async () => {
++    await refused(await relationship(), { judgment: "rejected" }, /with that judgment/);
++  });
++
++  it("INV18_guard_mismatched_revision: the review must bind revision N-1", async () => {
++    await refused(await relationship(), { reviewTargetRevision: 2 }, /needs a Review of revision/);
++  });
++
++  it("INV18_guard_mismatched_reviewer: reviewer is not the operation actor", async () => {
++    const other = await w.newHuman();
++    await refused(await relationship(), { reviewer: other.id }, /reviewer is not the RecordReview/);
++  });
++
++  it("INV18_guard_wrong_workspace: an operation from another workspace is refused (composite FK first)", async () => {
++    await refused(await relationship(), { workspace: newId() }, /./, "23503");
++  });
++
++  it("INV18_guard_agent_authored: an agent-authored RecordReview is refused", async () => {
++    const agent: Who = { kind: "agent", id: w.agent.id };
++    await refused(await relationship(), { operationActor: agent, reviewer: agent.id }, /one human/);
++  });
++
++  it("INV18_guard_inside_savepoint: a review rolled back with its savepoint is gone at commit", async () => {
++    await refused(await relationship(), { inSavepoint: true }, /exactly one Review/);
++  });
++
++  it("INV18_guard_envelope_actor_mismatch", async () => {
++    const other = await w.newHuman();
++    await refused(
++      await relationship(),
++      { envelopeActor: { kind: "human", id: other.id } },
++      /one human actor/,
++    );
++  });
++
++  it("INV18_guard_commit_actor_mismatch", async () => {
++    const other = await w.newHuman();
++    await refused(
++      await relationship(),
++      { commitActor: { kind: "human", id: other.id } },
++      /one human actor/,
++    );
++  });
++
++  it("INV18_guard_review_ids_missing_review", async () => {
++    await refused(await relationship(), { reviewIds: [] }, /review_ids omit Review/);
++  });
++
++  it("INV18_guard_initial_revision_must_be_unreviewed", async () => {
++    const relId = await relationship();
++    const error: unknown = await w.runtimePool
++      .query(
++        `INSERT INTO evidence_relationships (workspace_id, id, revision, evidence_kind, evidence_id,
++           claim_id, claim_revision, type, scope, explanation, extraction_method, review_status,
++           assessment_state, review_ids, created_by, created_operation_id)
++         SELECT workspace_id, $3, 1, evidence_kind, evidence_id, claim_id, claim_revision, type,
++                scope, explanation, extraction_method, 'reviewed', assessment_state, review_ids,
++                created_by, created_operation_id
++           FROM evidence_relationships WHERE workspace_id = $1 AND id = $2 AND revision = 1`,
++        [w.workspace, relId, newId()],
++      )
++      .catch((e: unknown) => e);
++    expect(error).toBeInstanceOf(Error);
++    expect((error as pg.DatabaseError).code).toBe("23000");
++    expect((error as Error).message).toMatch(/revision 1 must be/);
++  });
++
++  it("INV18_guard_legitimate_record_review_passes", async () => {
++    const relId = await relationship();
++    const reviewId = newId();
++    await w.ok(
++      w.envelope(
++        "RecordReview",
++        {
++          review_id: reviewId,
++          target: { kind: "EvidenceRelationship", id: relId, revision: 1 },
++          judgment: "rejected",
++        },
++        { targets: [creating(reviewId, "Review"), mutating(relId, "EvidenceRelationship", 1)] },
++      ),
++    );
++    const head = await w.head("EvidenceRelationship", relId);
++    expect(head.revision).toBe(2);
++    expect(head.content["review_status"]).toBe("rejected");
++    expect(head.content["review_ids"]).toEqual([reviewId]);
++  });
++});

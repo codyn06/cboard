@@ -1,0 +1,126 @@
+import type { Uuid } from "./ids.js";
+import type { CommitEffect, Principal, ProposalState, TargetRef } from "./records.js";
+
+export const OPERATION_NAMES = [
+  "AddSource",
+  "CreateExcerpt",
+  "CreateClaim",
+  "ReviseClaim",
+  "CreateEvidenceRelationship",
+  "RecordReview",
+  "CreateCard",
+  "MoveCard",
+  "SubmitProposal",
+  "ApproveProposal",
+  "RejectProposal",
+  "CreateBoard",
+  "CreateFrame",
+  "AppendStrokeChunk",
+  "ApplyProposal",
+] as const;
+export type OperationName = (typeof OPERATION_NAMES)[number];
+
+export type CedarAction = "propose" | "apply" | "review" | "approve";
+
+export type Authority =
+  | { kind: "Manual"; approval_id: Uuid }
+  | { kind: "Auto"; policy_id: Uuid; policy_revision: number };
+
+export interface OperationEnvelope<P = unknown> {
+  operation_id: Uuid;
+  workspace_id: Uuid;
+  name: OperationName;
+  actor: Principal & { job_id: Uuid | null };
+  on_behalf_of: Uuid;
+  authz_context: {
+    action: CedarAction;
+    policy_ref: { id: Uuid; revision: number } | null;
+    approval_id: Uuid | null;
+    grant_ref: { job_id: Uuid; revision: number } | null;
+  };
+  targets: TargetRef[];
+  causation: { job_id: Uuid | null; operation_id: Uuid | null };
+  idempotency_key: string;
+  lease: { worker_id: string; fencing_token: number } | null;
+  payload: P;
+}
+
+/** Stable reason codes. Handoff codes route Auto to NEEDS_REVIEW; the rest are REJECTED/CONFLICTED. */
+export const HANDOFF_REASON_CODES = [
+  "POLICY_EVALUATION_ERROR",
+  "POLICY_DENIED",
+  "POLICY_EXPIRED",
+  "POLICY_REVISION_CHANGED",
+  "PROTECTED_TARGET",
+  "GRANT_MISSING",
+  "GRANT_REVISION_CHANGED",
+  "GRANT_REVOKED",
+  "GRANT_EXPIRED",
+  "GRANT_EXHAUSTED",
+  "LEASE_STALE",
+  "PERMISSION_REVOKED",
+  "LIMIT_EXCEEDED",
+  "CHECK_ERROR",
+  "STRUCTURAL_WARNING",
+] as const;
+export type HandoffReasonCode = (typeof HANDOFF_REASON_CODES)[number];
+
+export type RejectReasonCode =
+  | "IDEMPOTENCY_KEY_REUSED"
+  | "ENVELOPE_INVALID"
+  | "PAYLOAD_INVALID"
+  | "STRUCTURAL_VIOLATION"
+  | "UNAUTHENTICATED"
+  | "NOT_VISIBLE"
+  | "AUTHORIZATION_DENIED"
+  | "AUTHORIZATION_ERROR"
+  | "REFERENCE_MISSING"
+  | "TARGET_NOT_APPLIED"
+  | "UNSUPPORTED_REF"
+  | "STROKE_SEALED"
+  | "PROPOSAL_SUPERSEDED";
+
+export type ConflictReasonCode =
+  "STALE_PRECONDITION" | "ALREADY_EXISTS" | "APPROVAL_INVALID" | "SERIALIZATION_RETRY_EXHAUSTED";
+
+/**
+ * Infrastructure outcomes that write no receipt and leave the idempotency key free, so an
+ * identical retry can succeed (Q2). Database/connection errors surface as thrown errors
+ * and likewise write nothing. Every other REJECTED/CONFLICTED receipt is cached.
+ */
+export const TRANSIENT_REASON_CODES = ["SERIALIZATION_RETRY_EXHAUSTED"] as const;
+
+export interface CurrentRevision {
+  kind: TargetRef["kind"];
+  id: Uuid;
+  revision: number | null;
+}
+
+export interface AcceptedReceipt {
+  outcome: "ACCEPTED";
+  operation_id: Uuid;
+  commit_id: Uuid;
+  /** Decimal string: sequences may exceed JS safe integers. */
+  commit_sequence: string;
+  effect: CommitEffect;
+  results: { kind: TargetRef["kind"]; id: Uuid; revision: number }[];
+  proposal_state?: ProposalState;
+  reason_codes?: HandoffReasonCode[];
+}
+
+export interface RejectedReceipt {
+  outcome: "REJECTED";
+  operation_id: Uuid;
+  reason_code: RejectReasonCode;
+  explanation: string;
+  repair_report?: import("./validation.js").ValidationReport;
+}
+
+export interface ConflictedReceipt {
+  outcome: "CONFLICTED";
+  operation_id: Uuid;
+  reason_code: ConflictReasonCode;
+  current_revisions: CurrentRevision[];
+}
+
+export type Receipt = AcceptedReceipt | RejectedReceipt | ConflictedReceipt;

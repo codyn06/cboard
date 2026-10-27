@@ -8,7 +8,7 @@ description: cboard canvas, ink, and board sync rules. Use when working on the c
 Input capture comes first and owns the main thread. Recognition and cleanup are
 optional, reversible layers on top of ink that is never altered.
 
-D5 (canvas framework: tldraw, Excalidraw, or custom) is **open**. Keep ink
+D5 (canvas framework: Excalidraw or custom; tldraw excluded by the user) is **open**. Keep ink
 capture, stroke storage, and cleanup layers framework-agnostic behind a thin
 adapter until D5 is settled. Ask before committing to one.
 
@@ -19,8 +19,10 @@ adapter until D5 is settled. Ask before committing to one.
    time order. Secure contexts only. Fall back to the event itself. (WB-01)
 3. Draw `event.getPredictedEvents()` ahead of the stroke for latency only. Clear
    them on the next real event. **Never store predicted points.** (WB-03)
-4. Pressure: if every reported pressure is exactly `0.5` while pressed, record
-   "no pressure data" (null). Never record it as real 0.5 pressure. Store tilt,
+4. Pressure: store the raw value exactly as captured, including the constant `0.5`
+   a device without pressure hardware reports. The sealed stroke's
+   `pressure_reported` flag (derived from the stored points by `pressureReported`
+   in `@cboard/contracts`) tells readers to ignore constant pressure. Store tilt,
    or altitude and azimuth, only when reported.
 5. `pointercancel` (palm rejection, touch turned pan, device loss) ends the
    stroke as `interrupted`. Its coalesced and predicted lists are empty. Keep it

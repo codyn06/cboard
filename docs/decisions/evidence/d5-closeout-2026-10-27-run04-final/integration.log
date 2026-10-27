@@ -1,0 +1,66 @@
+
+> test:isolated
+> node scripts/test-postgres-isolated.js -- --reporter=default --reporter=json --outputFile=docs/decisions/evidence/d5-closeout-2026-10-27-run04-final/vitest.json
+
+Disposable PostgreSQL: initdb UTF8
+Disposable PostgreSQL: pg_ctl start
+Disposable PostgreSQL instance ready on 127.0.0.1:55829
+
+> test
+> tsc -b && vitest run --reporter=default --reporter=json --outputFile=docs/decisions/evidence/d5-closeout-2026-10-27-run04-final/vitest.json
+
+
+ RUN  v5.0.5 C:/Users/nguye/repos/cboard
+
+ ✓ |unit| tests/unit/ink-core.test.ts (15 tests) 39ms
+ ✓ |integration| tests/integration/migrate.test.ts (26 tests) 33483ms
+   ✓ migration runner (8)
+     ✓ fresh install applies 001 and 002 and records both 460ms
+     ✓ an existing 001-only database baselines 001, applies only 002, keeps data, guard active 2804ms
+     ✓ an owner without CREATEDB and no admin pool cannot verify, and writes no history 337ms
+     ✓ a partial schema is rejected and history is left untouched 1685ms
+     ✓ a migration that fails midway rolls back its changes and its history row 348ms
+     ✓ history that is unknown or out of order is rejected 544ms
+   ✓ baseline validation fails closed on any drift from 001 (18)
+     ✓ column type changed 4162ms
+     ✓ NOT NULL dropped 1097ms
+     ✓ column default changed 1213ms
+     ✓ column added 1341ms
+     ✓ CHECK dropped 1028ms
+     ✓ FOREIGN KEY dropped 1066ms
+     ✓ UNIQUE dropped 1275ms
+     ✓ FOREIGN KEY made immediate 1190ms
+     ✓ trigger dropped 1159ms
+     ✓ trigger disabled 1278ms
+     ✓ index dropped 1011ms
+     ✓ function body altered 1360ms
+     ✓ function security attribute altered 1571ms
+     ✓ extra table 1020ms
+     ✓ extra function 1413ms
+     ✓ an unexpected runtime DELETE grant is rejected and nothing changes 1518ms
+     ✓ an unexpected runtime TRUNCATE grant is rejected and nothing changes 1320ms
+     ✓ a missing runtime role grant is rejected 1269ms
+ ✓ |integration| tests/integration/governance.test.ts (26 tests) 4257ms
+   ✓ Auto path (7)
+     ✓ INV18_auto_no_human_review: success creates no Review and everything stays unreviewed 346ms
+ ✓ |integration| tests/integration/proposals.test.ts (12 tests) 1358ms
+ ✓ |integration| tests/integration/knowledge.test.ts (30 tests) 1249ms
+   ✓ INV-1 and EV-03 append-only history (3)
+     ✓ INV1_truncate_refused: runtime lacks TRUNCATE; even the owner is refused on immutable tables 412ms
+stdout | tests/integration/ink.test.ts > AppendStrokeChunk (presentation effect, INV-2) > chunk_commit_timing: informal per-chunk commit latency (not a performance gate)
+CHUNK_TIMING n=200 points/chunk=20 mean=3.97ms p50=3.90ms p95=5.72ms p99=6.55ms max=6.69ms
+
+ ✓ |integration| tests/integration/ink.test.ts (6 tests) 1301ms
+   ✓ AppendStrokeChunk (presentation effect, INV-2) (6)
+     ✓ chunk_commit_timing: informal per-chunk commit latency (not a performance gate) 958ms
+ ✓ |integration| tests/integration/isolation.test.ts (2 tests) 224ms
+ ✓ |integration| tests/integration/authorization.test.ts (6 tests) 68ms
+ ✓ |integration| tests/integration/role-config.test.ts (11 tests) 4ms
+
+ Test Files  9 passed (9)
+      Tests  134 passed (134)
+   Start at  02:57:44
+   Duration  44.05s (tests 98%, import 1%)
+
+JSON report written to C:/Users/nguye/repos/cboard/docs/decisions/evidence/d5-closeout-2026-10-27-run04-final/vitest.json
+Disposable PostgreSQL: pg_ctl stop

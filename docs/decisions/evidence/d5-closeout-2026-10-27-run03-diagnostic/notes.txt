@@ -1,0 +1,7 @@
+run03-diagnostic: isolated original single-sample test with temporary console progress every 10,000 samples.
+Ports A=5296, B=5297; INK_APPS=custom-board; Chromium headless DPR1; trace enabled.
+Source context: HEAD in start.txt plus pre-existing uncommitted work; diagnostic source hash in start.txt.
+Capture progressed: 10k=4501.3ms,20k=9891.5ms,30k=18774.4ms,40k=31249.6ms,50k=47688.1ms (page performance clock).
+Test reported PASS 53.9s, all exact equality/recovery assertions retained. Process did not finish teardown; own runner interrupted after test pass and trace saved. Shell exit1 reflects interruption, not assertion failure.
+Evidence indicates growing capture/redraw workload; does not establish cause of every prior timeout or prove robust durable-save100ms.
+run03-coalesced: first launch failed before execution because config server path resolved twice under tests/browser. Retained separately. No test assertions executed.

@@ -377,7 +377,7 @@ The browser keeps ink responsive and runs analysis in a sandbox; the sync server
 | Component | MVP choice | Reason | Revisit when |
 | --- | --- | --- | --- |
 | Client | TypeScript web app | Fastest path to tablet and desktop | Native apps requested |
-| Canvas | Prototype tldraw (licensed) and Excalidraw in week 1–2 | License cost versus integration work is unresolved | Decided by ink-preservation prototype |
+| Canvas | Prototype Excalidraw and a custom renderer in week 1–2 (tldraw excluded by the user, 2026-10-26) | Integration work and dependency surface versus custom build cost are unresolved | Decided by ink-preservation prototype |
 | Text and canvas sync | Yjs with an authenticated server | Most mature ecosystem | Large-document benchmarks fail |
 | Canonical store | PostgreSQL | Hosted multi-team service; serializable transactions available | — |
 | Authorization | Cedar for actions; relational visibility checks | Analyzable, deny-overrides | Retrieval filtering becomes slow |
@@ -448,6 +448,8 @@ The proposed plan reaches a pilot in about 24 weeks, building Manual approval be
 
 &#91;embedded content: release plan · 6 phases, each with a gate (proposed weeks)\]
 
+**Phase 0 — Foundations (weeks 1–4): Operations, revisions, Cedar, canvas prototypes.** Gate: invariant tests pass and the canvas framework is chosen.
+
 **After the pilot (v1).** Full notebook with Python or SQL cells, verification re-runs and charts, local model through a desktop companion, external agents through MCP with the Tasks extension, offline queue, evidence table, entity merges, retraction monitoring, and RO-Crate export.
 
 ## Risks, open questions, and decisions
@@ -462,7 +464,7 @@ The largest risks are product risks, not technical ones: users may ignore status
 | Review feels like busywork | Users switch everything to Auto or stop using agents | Dependency-aware batch approval; short semantic diffs; review only what matters | Review minutes per accepted item rising |
 | Agent cites weak or duplicate sources | Overstated support | Independence flags; evidence relationships reviewed separately from sources | Rejected relationships per job |
 | Cleanup damages drawings | Loss of trust in the board | Explicit-only cleanup in MVP; original always restorable | Revert rate above 5 per 100 |
-| Canvas license or integration cost | Schedule slip | Two-framework prototype in Phase 0 with a decision by week 4 | Prototype misses ink tests |
+| Canvas license or integration cost | Schedule slip | Excalidraw and custom-renderer prototypes in Phase 0 with a decision by week 4 | Prototype misses ink tests |
 | Hosted model data concerns | Teams decline to pilot | Data boundary shown per request; local model on the v1 path | Pilot objections in onboarding |
 | Scope creep toward a full notebook | MVP delay | Descriptive-only analysis; notebook explicitly in v1 | Requests logged, not built |
 

@@ -1,0 +1,4 @@
+Targeted coalesced BACKPRESSURE_midstroke: all original budget, refusal, retry, exact point equality, contiguous chunks and post-recovery capture assertions PASSED in9.3s.
+Ports5296/5297, INK_APPS=custom-board, Chromium headless DPR1, trace on. Context hashes in start.txt.
+Same50,000 accepted samples;100 coalesced samples per pointermove, attempted count remains samples. No timeout increase, app changes, threshold changes or weakened equality assertions.
+Runner did not finish server teardown after pass/trace persisted; own runner interrupted. Shell interruption exit1 is separate from reported assertion PASS. This run does not demonstrate100ms durable-save performance or partially durable backpressure.

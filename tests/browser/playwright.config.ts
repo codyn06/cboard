@@ -1,0 +1,61 @@
+import { defineConfig, devices } from "@playwright/test";
+import { resolve } from "node:path";
+
+/** Every prototype runs the same shared contracts against its own dev server. */
+function portFrom(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`${name} must be a TCP port, got "${raw}"`);
+  }
+  return port;
+}
+
+/**
+ * Ports come from CBOARD_PORT_A (excalidraw, default 5274) and CBOARD_PORT_B (custom-board,
+ * default 5275). 5174 belongs to a user server and is never used here.
+ */
+export const APPS = {
+  excalidraw: { port: portFrom("CBOARD_PORT_A", 5274), root: "prototypes/excalidraw" },
+  "custom-board": {
+    port: portFrom("CBOARD_PORT_B", 5275),
+    root: "prototypes/custom-board",
+  },
+} as const;
+
+/** INK_APPS=excalidraw (comma list) limits which dev servers start; default is all apps. */
+const selected = Object.entries(APPS).filter(
+  ([name]) => !process.env["INK_APPS"] || process.env["INK_APPS"].split(",").includes(name),
+);
+
+export default defineConfig({
+  testDir: ".",
+  testMatch: "*.spec.ts",
+  fullyParallel: false,
+  workers: 1,
+  timeout: 60_000,
+  reporter: [["list"]],
+  // Identical viewport and devicePixelRatio for every prototype (correction 10).
+  use: {
+    ...devices["Desktop Chrome"],
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+    // Keep API/event diagnostics on failure without snapshot/screenshot overhead in perf runs.
+    trace: { mode: "retain-on-failure", snapshots: false, screenshots: false, sources: false },
+  },
+  // Each project runs only its own spec; shared contracts (ink, input, IndexedDB, perf) are
+  // registered from inside each spec so they run under every project. Check with --list.
+  projects: selected.map(([name, app]) => ({
+    name,
+    testMatch: `${name}.spec.ts`,
+    use: { baseURL: `http://localhost:${String(app.port)}` },
+  })),
+  webServer: selected.map(([, app]) => ({
+    cwd: resolve(import.meta.dirname, "../.."),
+    command: `node tests/browser/serve.js ${app.root} ${String(app.port)}`,
+    port: app.port,
+    reuseExistingServer: false,
+    timeout: 120_000,
+  })),
+});

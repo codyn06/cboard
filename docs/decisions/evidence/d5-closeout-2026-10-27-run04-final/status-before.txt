@@ -1,0 +1,44 @@
+ M .agents/STATE.md
+ M .claude/agents/doc-librarian.md
+ M .claude/agents/invariant-auditor.md
+ M AGENTS.md
+ M README.md
+ M docs/cboard.research.md
+ M docs/decisions/canvas.md
+ M docs/decisions/pen-test-protocol.md
+ M package.json
+ M packages/postgres/src/migrate.ts
+ M prototypes/excalidraw/package.json
+ M prototypes/excalidraw/src/adapter.ts
+ M prototypes/excalidraw/src/env.d.ts
+ M prototypes/excalidraw/src/main.tsx
+ M prototypes/excalidraw/src/styles.css
+ M prototypes/excalidraw/vite.config.ts
+ M tests/browser/excalidraw.spec.ts
+ M tests/browser/idb-contract.ts
+ M tests/browser/ink-contract.ts
+ M tests/browser/perf-cases.ts
+ M tests/browser/playwright.config.ts
+ M tests/integration/global-setup.ts
+ M tests/integration/harness.ts
+ M tests/integration/knowledge.test.ts
+?? .agents/handoff/graphify-repair.md
+?? .claude/hooks/graphify-nudge.sh
+?? .claude/hooks/graphify-refresh.sh
+?? .claude/hooks/graphify-session.sh
+?? .claude/hooks/graphify-subagent.sh
+?? .claude/settings.json
+?? docs/decisions/evidence/
+?? packages/postgres/migrations/002_review_status_guard.sql
+?? prototypes/custom-board/
+?? prototypes/excalidraw/src/cards.ts
+?? prototypes/excalidraw/src/dev-hook.ts
+?? prototypes/excalidraw/src/pinch.ts
+?? prototypes/excalidraw/src/seed.ts
+?? scripts/test-postgres-isolated.js
+?? tests/browser/custom-board.spec.ts
+?? tests/browser/docs/
+?? tests/browser/serve.js
+?? tests/integration/migrate.test.ts
+?? tests/integration/role-config.test.ts
+?? tests/integration/role-config.ts

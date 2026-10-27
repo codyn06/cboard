@@ -4,8 +4,10 @@ Generated from `docs/` on 2026-10-26. Line numbers are 1-based and inclusive.
 Fetch any range with `scripts/spec-slice.sh prd:A-B` or `research:A-B`.
 If `docs/` changes, re-run `spec-slice.sh --toc` and update this file.
 
-- **prd** = `docs/cboard_prd.md` (532 lines): the MVP PRD
+- **prd** = `docs/cboard_prd.md` (534 lines): the MVP PRD
 - **research** = `docs/cboard.research.md` (588 lines): v5.0 architectural reference
+- **invariants** = `docs/invariants.md`: owner-supplied definitions, rows 10-15;
+  Phase 0 implications at 17-32. `docs/phase0-contracts.md` is the proposed checkpoint 1 contract review, not an approved schema.
 
 ## prd sections
 
@@ -30,9 +32,9 @@ If `docs/` changes, re-run `spec-slice.sh --toc` and update this file.
 | Architecture / Technology choices | 369-374 / 375-386 |
 | Records (25) / Domain operations (21) | 391-405 / 406-411 |
 | Example EvidenceRelationship / AutoPolicy JSON | 412-428 / 429-444 |
-| Release plan | 445-452 |
-| Risks / Open questions / Decisions carried | 457-468 / 469-476 / 477-488 |
-| Journey test / Automated tests (T1..T24) / Usability | 493-498 / 499-527 / 528-532 |
+| Release plan | 445-454 |
+| Risks / Open questions / Decisions carried | 459-470 / 471-478 / 479-490 |
+| Journey test / Automated tests (T1..T24) / Usability | 495-500 / 501-529 / 530-534 |
 
 ## research sections
 
@@ -71,15 +73,17 @@ If `docs/` changes, re-run `spec-slice.sh --toc` and update this file.
 | AI-15..18 / 19..24 | prd | 231-234 / 240-245 |
 | NB-01..NB-10 | prd | 253-262 |
 | COL-01..06 / UND-01..05 / EXP-01..07 | prd | 274-279 / 285-289 / 295-301 |
-| T1..T24 | prd | 503-526 |
+| T1..T24 | prd | 505-528 |
+| INV-1 / INV-9 / INV-16 / INV-18 / INV-21 / INV-26 | invariants | 10-15 |
 | INV-4 (revised), INV-27..INV-30 | research | 50-54 |
 | D1..D16 | research | 559-574 |
 
 ## Invariants: defined vs cited only
 
-Only INV-4 and INV-27..30 are **defined** in `docs/`. The rest are defined in the
-v3/v4 references, which are not in this repo. Their meaning below is inferred from
-where they are cited. Do not claim more than the citing text says.
+INV-1, INV-9, INV-16, INV-18, INV-21 and INV-26 are explicitly defined in
+`docs/invariants.md`; use those definitions over the older inferred summaries
+below. INV-4 and INV-27..30 are defined in the research reference. Other meanings
+below remain inferred from citations.
 
 | INV | Meaning inferred from citations | Cited at |
 | --- | --- | --- |
@@ -99,4 +103,4 @@ where they are cited. Do not claim more than the citing text says.
 | 24 | Changing a relied-on target suspends approval | AI-13 |
 | 25 | Auto placement limits | AI-18 |
 | 26 | A check error routes to Manual | AI-17 |
-| 1, 6-8, 12, 15, 20, 21 | Not referenced in `docs/` | none |
+| 6-8, 12, 15, 20 | Not referenced in `docs/` | none |
