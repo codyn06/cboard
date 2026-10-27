@@ -200,7 +200,17 @@ export class OperationService {
     }
 
     const ctx = makeCtx(tx, env, this.deps);
-    const facts = (await prepared.facts?.(ctx)) ?? {};
+    // Facts feed authorization, so they must not enforce the client's precondition: a denied
+    // caller gets AUTHORIZATION_DENIED, never a revision probe (checkTargets and run enforce it).
+    const factsCtx: typeof ctx = {
+      ...ctx,
+      async require(kind, id) {
+        const row = await ctx.current(kind, id);
+        if (!row) throw reject("REFERENCE_MISSING", `${kind} ${id} does not exist`);
+        return row;
+      },
+    };
+    const facts = (await prepared.facts?.(factsCtx)) ?? {};
     const authz = this.evaluate(env, prepared.resourceId, facts);
     ctx.authz = authz;
     if (!prepared.handlesAuthz) {

@@ -282,6 +282,8 @@ export const appendStrokeChunk: OpDef = {
           throw reject("PAYLOAD_INVALID", "chunk digest does not match its points");
         }
         await ctx.require("Board", boardId);
+        // COL-02: the stroke precondition is enforced before any write or state validation.
+        const stroke = index === 0 ? null : await ctx.require("Stroke", strokeId);
         const ws = ctx.env.workspace_id;
         await ctx.tx.insertStrokeChunk({
           workspace_id: ws,
@@ -297,7 +299,7 @@ export const appendStrokeChunk: OpDef = {
           terminal === null
             ? null
             : pressureReported(pointer, await ctx.tx.strokePoints(ws, strokeId));
-        if (index === 0) {
+        if (stroke === null) {
           await ctx.create("Stroke", strokeId, {
             board_id: boardId,
             frame_id: frameId,
@@ -309,7 +311,6 @@ export const appendStrokeChunk: OpDef = {
           });
           return undefined;
         }
-        const stroke = await ctx.require("Stroke", strokeId);
         if (stroke.content["end_state"] !== "open") {
           throw reject("STROKE_SEALED", "later chunks after sealing are rejected");
         }
