@@ -35,10 +35,15 @@ Gate: invariant tests pass and the user chooses the canvas framework.
 - Phase 1 note: batch stroke chunks; per-chunk outbox events may be skipped.
 - Next: scaffold + contracts, then persistence/authorization/operation-service; stop at checkpoint 2.
 
+## Checkpoint 2 status (2026-10-26)
+- Built: contracts, authorization (cedar-wasm 4.14.0 direct; cedar-authorization wrapper drops allow-plus-error diagnostics), postgres (migrations, runtime role), operation-service (15 ops).
+- Tests: 56 integration tests against local PostgreSQL 17 (winget). Run with CBOARD_PG_ADMIN_URL set; see README.
+- Awaiting user review. Canvas prototypes (tldraw, excalidraw) NOT started.
+
 ## Next step
-1. Obtain checkpoint 1 approval for docs/phase0-contracts.md fields/signatures and behavior.
-2. Scaffold and land shared contracts first, then dispatch independent implementation slices in parallel.
-3. Demonstrate domain/Cedar invariant tests at next checkpoint; finish prototype comparison and request user's D5 choice at the final phase gate.
+1. Review checkpoint 2; resolve open questions listed in the checkpoint report.
+2. Build the two canvas prototypes in parallel, then docs/decisions/canvas.md; user picks the framework (D5).
+3. Early Phase 1: source deduplication (SRC-05, D2, T4); batch stroke chunks.
 
 ## Lookup
 - Use spec-slice.sh for requirement IDs and invariant definitions, including docs/invariants.md.

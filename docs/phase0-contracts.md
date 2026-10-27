@@ -29,7 +29,8 @@ Prototype storage is isolated from product tables. PostgreSQL credentials and
 repository mutation APIs are not exported to prototype or future feature packages.
 Migration-owner credentials are separate from the operation-service runtime role.
 
-Approved dependency set: `pg`, `uuid`, `@cedar-policy/cedar-authorization`,
+Approved dependency set: `pg`, `uuid`, `@cedar-policy/cedar-wasm` (replaces
+`@cedar-policy/cedar-authorization`, see below),
 `react`, `react-dom`, `tldraw`, `@excalidraw/excalidraw`; tooling: TypeScript,
 Vite, Vitest, Playwright, ESLint, typescript-eslint, Prettier, necessary type
 packages. Exact remaining versions will be recorded before installation and
@@ -37,7 +38,10 @@ pinned, with the lockfile; additions require approval.
 
 Verified 2026-10-26 using read-only `npm view` and upstream source:
 
-- `@cedar-policy/cedar-authorization@0.2.0` is published from the official
+- Superseded 2026-10-26: `@cedar-policy/cedar-authorization@0.2.0` drops
+  `diagnostics.errors` when the decision is allow, so it cannot support INV-26. The
+  adapter uses `@cedar-policy/cedar-wasm@4.14.0` directly (user-approved).
+- `@cedar-policy/cedar-authorization@0.2.0` was published from the official
   [cedar-policy repository](https://github.com/cedar-policy/cedar-authorization).
   The published manifest depends on `@cedar-policy/cedar-wasm` (`^4.9.1`), lodash,
   Vite and yargs. Keep the approved package name; do not silently substitute the
