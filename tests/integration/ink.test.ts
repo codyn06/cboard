@@ -24,7 +24,7 @@ function points(count: number, startT = 0) {
     x: i * 1.5,
     y: Math.sin(i) * 10,
     t: startT + i * 8,
-    pressure: i % 2 === 0 ? 0.4 : null,
+    pressure: i % 2 === 0 ? 0.4 : 0.6,
   }));
 }
 
@@ -81,6 +81,35 @@ describe("AppendStrokeChunk (presentation effect, INV-2)", () => {
     ).toMatchObject({ outcome: "REJECTED", reason_code: "STROKE_SEALED" });
   });
 
+  it("INV2_raw_pressure_preserved: constant 0.5 is stored raw and flagged unreported at seal", async () => {
+    const flat = (n: number, startT: number) =>
+      Array.from({ length: n }, (_, i) => ({ x: i, y: i, t: startT + i, pressure: 0.5 }));
+    const strokeId = newId();
+    const first = flat(4, 0);
+    await w.ok(chunk(strokeId, 0, first).envelope);
+    expect((await w.head("Stroke", strokeId)).content["pressure_reported"]).toBeNull();
+    await w.ok(chunk(strokeId, 1, flat(3, 10), { end_state: "completed" }).envelope);
+    expect((await w.head("Stroke", strokeId)).content["pressure_reported"]).toBe(false);
+    const stored = await w.owner.query<{ points: unknown; digest: string }>(
+      `SELECT points, digest FROM stroke_chunks WHERE workspace_id = $1 AND stroke_id = $2 AND idx = 0`,
+      [w.workspace, strokeId],
+    );
+    expect(stored.rows[0]?.points).toEqual(first);
+    expect(stored.rows[0]?.digest).toBe(chunkDigest(first));
+
+    const varying = newId();
+    await w.ok(chunk(varying, 0, points(5), { end_state: "completed" }).envelope);
+    expect((await w.head("Stroke", varying)).content["pressure_reported"]).toBe(true);
+
+    const missing = chunk(newId(), 0, [{ x: 0, y: 0, t: 0 }] as unknown as ReturnType<
+      typeof points
+    >);
+    expect(await w.call(missing.envelope)).toMatchObject({
+      outcome: "REJECTED",
+      reason_code: "PAYLOAD_INVALID",
+    });
+  });
+
   it("T1_T2_INV2: original points are immutable and unchanged by later chunks", async () => {
     const strokeId = newId();
     const original = points(6);
@@ -118,8 +147,8 @@ describe("AppendStrokeChunk (presentation effect, INV-2)", () => {
     });
 
     const backwards = chunk(strokeId, 0, [
-      { x: 0, y: 0, t: 10, pressure: null },
-      { x: 1, y: 1, t: 5, pressure: null },
+      { x: 0, y: 0, t: 10, pressure: 0.5 },
+      { x: 1, y: 1, t: 5, pressure: 0.5 },
     ]);
     expect(await w.call(backwards.envelope)).toMatchObject({
       outcome: "REJECTED",

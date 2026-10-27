@@ -1,4 +1,4 @@
-import type { Uuid } from "@cboard/contracts";
+import { pressureReported, type InkPoint, type Uuid } from "@cboard/contracts";
 import { canonicalJson, sha256 } from "../canonical.js";
 import { reject } from "../errors.js";
 import { Obj } from "../payload.js";
@@ -213,26 +213,23 @@ export const moveCard: OpDef = {
   },
 };
 
-interface Point {
-  x: number;
-  y: number;
-  t: number;
-  pressure: number | null;
-  [extra: string]: number | null;
-}
+const OPTIONAL_ANGLES = ["tilt_x", "tilt_y", "altitude", "azimuth"] as const;
 
-function readPoints(items: unknown[]): Point[] {
+/** Raw points exactly as captured (Q6): pressure required, 0.5 included; angles only when reported. */
+function readPoints(items: unknown[]): InkPoint[] {
   let lastT = -Infinity;
   return items.map((item, i) => {
     const p = new Obj(item, `chunk.points[${String(i)}]`);
-    const point: Point = { x: p.num("x"), y: p.num("y"), t: p.num("t"), pressure: null };
-    if (p.has("pressure")) {
-      const pressure = p.num("pressure");
-      if (pressure < 0 || pressure > 1)
-        throw reject("PAYLOAD_INVALID", "pressure must be in [0,1]");
-      point.pressure = pressure;
+    const point: InkPoint = {
+      x: p.num("x"),
+      y: p.num("y"),
+      t: p.num("t"),
+      pressure: p.num("pressure"),
+    };
+    if (point.pressure < 0 || point.pressure > 1) {
+      throw reject("PAYLOAD_INVALID", "pressure must be in [0,1]");
     }
-    for (const key of ["tilt_x", "tilt_y", "altitude", "azimuth"]) {
+    for (const key of OPTIONAL_ANGLES) {
       if (p.has(key)) point[key] = p.num(key);
     }
     p.done();
@@ -242,7 +239,7 @@ function readPoints(items: unknown[]): Point[] {
   });
 }
 
-/** Digest the service verifies; clients compute it the same way. */
+/** Digest over the raw points the service verifies; clients compute it the same way. */
 export function chunkDigest(points: unknown): string {
   return sha256(canonicalJson(points));
 }
@@ -292,6 +289,11 @@ export const appendStrokeChunk: OpDef = {
           digest,
           created_operation_id: ctx.env.operation_id,
         });
+        // Q6: derived from all stored raw points when the stroke is sealed; null while open.
+        const sealedFlag = async (): Promise<boolean | null> =>
+          terminal === null
+            ? null
+            : pressureReported(pointer, await ctx.tx.strokePoints(ws, strokeId));
         if (index === 0) {
           await ctx.create("Stroke", strokeId, {
             board_id: boardId,
@@ -300,6 +302,7 @@ export const appendStrokeChunk: OpDef = {
             coordinate_space: space,
             chunk_refs: [chunkId],
             end_state: terminal ?? "open",
+            pressure_reported: await sealedFlag(),
           });
           return undefined;
         }
@@ -315,6 +318,7 @@ export const appendStrokeChunk: OpDef = {
           ...stroke.content,
           chunk_refs: [...refs, chunkId],
           end_state: terminal ?? "open",
+          pressure_reported: await sealedFlag(),
         });
         return undefined;
       },

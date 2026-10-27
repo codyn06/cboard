@@ -1,4 +1,4 @@
-import type { CommitEffect, Principal, RecordKind, Uuid } from "@cboard/contracts";
+import type { CommitEffect, InkPoint, Principal, RecordKind, Uuid } from "@cboard/contracts";
 import pg from "pg";
 import { fromRow, specOf, toParams, type KindSpec } from "./kinds.js";
 
@@ -312,6 +312,15 @@ export class Tx {
       [workspace, strokeId],
     );
     return Number(rows[0]?.n ?? 0);
+  }
+
+  /** All stored raw points of a stroke in chunk order. */
+  async strokePoints(workspace: Uuid, strokeId: Uuid): Promise<InkPoint[]> {
+    const rows = await this.rows<{ points: InkPoint[] }>(
+      `SELECT points FROM stroke_chunks WHERE workspace_id = $1 AND stroke_id = $2 ORDER BY idx`,
+      [workspace, strokeId],
+    );
+    return rows.flatMap((r) => r.points);
   }
 
   async insertStrokeChunk(input: StrokeChunkInput): Promise<void> {

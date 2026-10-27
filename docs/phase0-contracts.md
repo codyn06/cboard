@@ -118,7 +118,7 @@ presentation data governed separately by INV-2.
 | Commit | `sequence`, `operation_ids`, `actor`, `on_behalf_of`, `job_id?`, `authority_ref?`, `effect: active_graph|governance|presentation`, `outbox_event_ids` | Immutable; unique server sequence per workspace. AppendStrokeChunk commits use `effect: presentation` |
 | Board | `title`, `owner_id`, `default_mode: Manual` | Revisioned presentation metadata; no embedded graph copy |
 | Frame | `board_id`, `title`, `bounds`, `mode: Manual|Auto`, `locked`, `auto_policy_ref?` | Revisioned; newly created frames Manual in Phase 0 |
-| Stroke | `board_id`, `frame_id?`, `pointer_type`, `coordinate_space`, `chunk_refs`, `end_state: open|completed|interrupted|abandoned` | Append-only confirmed chunks and terminal marker; original chunks immutable |
+| Stroke | `board_id`, `frame_id?`, `pointer_type`, `coordinate_space`, `chunk_refs`, `end_state: open|completed|interrupted|abandoned`, `pressure_reported: boolean|null` | Append-only confirmed chunks and terminal marker; original chunks immutable |
 | Card | `board_id`, `frame_id?`, `view_of`, `position`, `size`, `locked` | Revisioned layout; canonical target required (INV-21, WB-10) |
 
 Evidence types: `supports|challenges|qualifies|contextualizes`; review states:
@@ -145,8 +145,17 @@ Nested field contracts for review:
   Finding or Decision; never Proposal, another Card, or an arbitrary JSON object.
 - Board coordinates use finite numbers. Bounds/size require positive width/height.
   A stroke point has `{x,y,t,pressure,tilt_x?,tilt_y?,altitude?,azimuth?}`; `t` is
-  monotone milliseconds relative to stroke start and pressure is null or [0,1].
-  Stroke chunks carry a content digest, contiguous zero-based index and UUIDv7.
+  monotone milliseconds relative to stroke start. Points are stored raw, exactly as
+  captured (checkpoint 2 review, Q6): `pressure` is the required raw value in [0,1],
+  including the constant 0.5 a device without pressure hardware reports; angles are
+  present only when reported. Stroke chunks carry a SHA-256 digest over the canonical
+  JSON of the raw points, a contiguous zero-based index and a UUIDv7; chunk points are
+  stored as `json` so the stored text is the serialized raw points.
+  Stroke `pressure_reported` is null while open and set when the stroke is sealed,
+  derived by the service from all stored raw points (never asserted by a client):
+  false when the pointer is a mouse or every point has pressure 0.5, else true. Readers
+  ignore constant pressure when it is false. The rule is the shared pure function
+  `pressureReported` in `packages/contracts`.
 - Job `scope` names workspace, board, destination frame IDs, allowed operation
   names and allowed source locators/types. `budget` records declared counters and
   maxima (requests, tokens, elapsed time and optional cost with currency), not
@@ -369,8 +378,9 @@ Use the same capture fixtures in both frameworks. Coalesced confirmed points
 retain timestamp order and stable canvas coordinates. Predictions live in a
 separate transient buffer cleared on the next pointer event; they never enter
 AppendStrokeChunk or local persistence. Fallback when coalescing/prediction APIs
-are absent is explicit. Constant pressed pressure 0.5 becomes null, optional tilt
-is stored only when reported. `pointercancel` seals interrupted strokes.
+are absent is explicit. Pressure is stored raw (0.5 included) and the
+stroke's `pressure_reported` flag marks constant pressure; optional tilt is stored only
+when reported. `pointercancel` seals interrupted strokes.
 
 Original chunk content is immutable; mutable head/chunk-count metadata is not
 original ink. Persist locally at most 100 ms apart. Crash recovery seals an open

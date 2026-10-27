@@ -309,6 +309,7 @@ export const KINDS: Record<RecordKind, KindSpec | null> = {
       col("coordinate_space"),
       col("chunk_refs"),
       col("end_state"),
+      col("pressure_reported"),
     ],
   },
   Card: {

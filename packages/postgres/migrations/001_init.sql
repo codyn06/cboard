@@ -416,6 +416,9 @@ CREATE TABLE strokes (
   coordinate_space text NOT NULL,
   chunk_refs uuid[] NOT NULL,
   end_state text NOT NULL CHECK (end_state IN ('open', 'completed', 'interrupted', 'abandoned')),
+  -- Q6: derived from raw points at sealing; null while open.
+  pressure_reported boolean,
+  CHECK ((end_state = 'open') = (pressure_reported IS NULL)),
   created_by jsonb NOT NULL,
   created_operation_id uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -432,7 +435,8 @@ CREATE TABLE stroke_chunks (
   stroke_id uuid NOT NULL,
   idx integer NOT NULL CHECK (idx >= 0),
   id uuid NOT NULL,
-  points jsonb NOT NULL,
+  -- json, not jsonb: the stored text is exactly the serialized raw points (Q6).
+  points json NOT NULL,
   digest text NOT NULL,
   created_operation_id uuid NOT NULL,
   PRIMARY KEY (workspace_id, stroke_id, idx),
