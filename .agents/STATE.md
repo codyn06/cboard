@@ -1,5 +1,10 @@
 # cboard shared state
-Updated: 2026-10-27 by Codex · Branch: feat/phase0-contract-review · Closeout base: 2a7ca4c; five user-approved logical commit groups landed with this documentation commit.
+Updated: 2026-10-27 by Claude · Branch: feat/phase1-evidence-loop (base 28c6722) · Phase 1 A0 complete; see below. Phase 0 closeout notes follow unchanged.
+
+## Phase 1 (human evidence loop)
+**A0 (shared contracts and migration 003) is COMPLETE and user-accepted.** Local commits, not pushed: e54fc85 contracts/submitAsHuman/SealStroke; c2706dc migration 003 + preflight; 23be9f7 expected-revision enforcement. Per-commit isolated verification (unit 135/135; PostgreSQL 279, 294, 298 tests; format/lint/typecheck pass) and inherited-vs-rerun evidence: `.agents/handoff/phase1-a0.md`.
+**Dependent slices (sources, API, ink, web) are NOT started.** Next: user approval of the slice plan, then sources/ink-server work in the order recorded in the handoff plan.
+Known limits: TS/SQL identity normalizers differ on dot segments, backslashes, shorthand IPv4, percent-escaped hosts (dedup limitation). Phase 0 device/IME/browser/HTTPS/dense-frame validation remains outstanding.
 
 ## Phase
 Phase 0, weeks 1–4: Operations, revisions, Cedar, canvas prototypes.
@@ -41,7 +46,7 @@ Comparison: docs/decisions/canvas.md. Latest report: docs/decisions/evidence/d5-
 
 ## Next step
 1. The five user-approved groups are committed in order: PostgreSQL, Excalidraw, custom-board, shared browser infrastructure, acceptance/evidence. Inspect git log for hashes. Unrelated local tooling changes remain unstaged. Do not push.
-2. Phase 1 implementation has NOT started and is NOT authorized by this closeout. Keep real-device, IME, cross-browser, HTTPS-trust and dense-frame consistency work explicitly outstanding, with the other recorded limitations.
+2. (Phase 0 closeout note, superseded by the Phase 1 section above for A0.) Dependent Phase 1 slices remain unstarted. Keep real-device, IME, cross-browser, HTTPS-trust and dense-frame consistency work explicitly outstanding, with the other recorded limitations.
 
 ## Lookup
 - Use spec-slice.sh for requirement IDs and invariant definitions, including docs/invariants.md.
