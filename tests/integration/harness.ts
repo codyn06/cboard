@@ -1,5 +1,6 @@
 import { CedarAuthorizationEvaluator } from "@cboard/authorization";
 import {
+  RECORD_KINDS,
   newId,
   type AuthorizationEvaluator,
   type CedarAction,
@@ -9,7 +10,7 @@ import {
   type Uuid,
 } from "@cboard/contracts";
 import { OperationService, chunkDigest, type Hooks } from "@cboard/operation-service";
-import { Db } from "@cboard/postgres";
+import { Db, KINDS } from "@cboard/postgres";
 import pg from "pg";
 
 const ACTIONS: Record<OperationName, CedarAction> = {
@@ -79,6 +80,8 @@ export class World {
     max: 12,
   });
   readonly db = new Db(this.runtimePool);
+  /** Trusted fixture/read access as the migration owner; closed with `owner`. */
+  private readonly ownerDb = new Db(this.owner);
   readonly human: Actor;
   readonly agent: Actor;
   private service: OperationService;
@@ -185,49 +188,49 @@ export class World {
   ): Promise<void> {
     const operationId = newId();
     const commitId = newId();
-    const sequence = await this.owner.query<{ s: string }>(
-      `INSERT INTO workspace_sequences (workspace_id, last_sequence) VALUES ($1, 1)
-       ON CONFLICT (workspace_id) DO UPDATE SET last_sequence = workspace_sequences.last_sequence + 1
-       RETURNING last_sequence::text AS s`,
-      [this.workspace],
-    );
-    const client = await this.owner.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(
-        `INSERT INTO commits (id, workspace_id, sequence, operation_ids, actor, on_behalf_of, effect)
-         VALUES ($1, $2, $3, $4, '{"kind":"human"}', $5, 'governance')`,
-        [commitId, this.workspace, sequence.rows[0]?.s, [operationId], this.human.id],
+    const principal = { kind: "human" as const, id: this.human.id };
+    await this.ownerDb.tx("READ COMMITTED", async (tx) => {
+      const sequence = await tx.allocateSequence(this.workspace);
+      await tx.insertCommit(
+        {
+          id: commitId,
+          workspace_id: this.workspace,
+          operation_ids: [operationId],
+          actor: principal,
+          on_behalf_of: this.human.id,
+          job_id: null,
+          authority_ref: null,
+          effect: "governance",
+        },
+        sequence,
       );
-      await client.query(
-        `INSERT INTO operations (operation_id, workspace_id, actor_id, name, outcome, receipt, commit_id, envelope)
-         VALUES ($1, $2, $3, 'Fixture', 'ACCEPTED', '{}', $4, '{}')`,
-        [operationId, this.workspace, this.human.id, commitId],
-      );
-      await client.query(
-        `INSERT INTO record_revisions (workspace_id, kind, id, revision, content, created_by, created_operation_id)
-         VALUES ($1, $2, $3, $4, $5, '{"kind":"human"}', $6)`,
-        [this.workspace, kind, id, revision, content, operationId],
-      );
-      if (revision === 1) {
-        await client.query(
-          `INSERT INTO record_heads (workspace_id, kind, id, revision) VALUES ($1, $2, $3, 1)`,
-          [this.workspace, kind, id],
-        );
-      } else {
-        await client.query(`UPDATE record_heads SET revision = $1 WHERE kind = $2 AND id = $3`, [
-          revision,
-          kind,
-          id,
-        ]);
+      await tx.insertOperation({
+        operation_id: operationId,
+        workspace_id: this.workspace,
+        actor_id: this.human.id,
+        idempotency_key: null,
+        request_digest: null,
+        name: "Fixture",
+        outcome: "ACCEPTED",
+        receipt: {},
+        commit_id: commitId,
+        parent_operation_id: null,
+        envelope: {},
+      });
+      await tx.insertRevision({
+        workspace_id: this.workspace,
+        kind,
+        id,
+        revision,
+        content,
+        created_by: principal,
+        created_operation_id: operationId,
+      });
+      if (revision === 1) await tx.insertHead(this.workspace, kind, id, 1);
+      else if (!(await tx.advanceHead(this.workspace, kind, id, revision - 1))) {
+        throw new Error(`fixture ${kind} ${id} is not at revision ${String(revision - 1)}`);
       }
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async seedAutoPolicy(
@@ -281,7 +284,18 @@ export class World {
       budget: { used: 0, max: 10 },
       ...overrides.grant,
     };
-    const content = { status: "running", grant, lease };
+    const content = {
+      question: "fixture question",
+      scope: { workspace_id: this.workspace },
+      budget: {},
+      deadline: null,
+      subquestions: [],
+      stopping_rule: "fixture",
+      context_policy: "snapshot",
+      status: "running",
+      grant,
+      lease,
+    };
     await this.seedRecord("Job", this.agent.job_id as Uuid, content);
     return { jobId: this.agent.job_id as Uuid, content, lease, grant };
   }
@@ -312,44 +326,41 @@ export class World {
     return this.count(`SELECT count(*) AS n FROM outbox WHERE workspace_id = $1`, [this.workspace]);
   }
 
+  /** Stored versions (every revision row) of one kind, or of all record kinds. */
   revisions(kind?: RecordKind): Promise<number> {
-    return this.count(
-      `SELECT count(*) AS n FROM record_revisions WHERE workspace_id = $1 AND ($2::text IS NULL OR kind = $2)`,
-      [this.workspace, kind ?? null],
-    );
+    const kinds = kind ? [kind] : RECORD_KINDS.filter((k) => KINDS[k] !== null);
+    return this.ownerDb.tx("READ COMMITTED", (tx) => tx.countVersions(this.workspace, kinds));
   }
 
   /** Graph-affecting revisions: everything except proposals, approvals and presentation. */
   graphRevisions(): Promise<number> {
-    return this.count(
-      `SELECT count(*) AS n FROM record_revisions
-       WHERE workspace_id = $1 AND kind IN
-         ('Source','SourceSnapshot','Excerpt','Claim','ClaimRevision','EvidenceRelationship','Review')`,
-      [this.workspace],
-    );
+    const kinds: RecordKind[] = [
+      "Source",
+      "SourceSnapshot",
+      "Excerpt",
+      "Claim",
+      "ClaimRevision",
+      "EvidenceRelationship",
+      "Review",
+    ];
+    return this.ownerDb.tx("READ COMMITTED", (tx) => tx.countVersions(this.workspace, kinds));
   }
 
   async head(
     kind: RecordKind,
     id: Uuid,
   ): Promise<{ revision: number; content: Record<string, unknown> }> {
-    const result = await this.owner.query<{ revision: number; content: Record<string, unknown> }>(
-      `SELECT r.revision, r.content FROM record_heads h
-       JOIN record_revisions r ON r.kind = h.kind AND r.id = h.id AND r.revision = h.revision
-       WHERE h.kind = $1 AND h.id = $2`,
-      [kind, id],
+    const row = await this.ownerDb.tx("READ COMMITTED", (tx) =>
+      tx.current(this.workspace, kind, id),
     );
-    const row = result.rows[0];
     if (!row) throw new Error(`no ${kind} ${id}`);
     return row;
   }
 
   async revision(kind: RecordKind, id: Uuid, revision: number): Promise<Record<string, unknown>> {
-    const result = await this.owner.query<{ content: Record<string, unknown> }>(
-      `SELECT content FROM record_revisions WHERE kind = $1 AND id = $2 AND revision = $3`,
-      [kind, id, revision],
+    const row = await this.ownerDb.tx("READ COMMITTED", (tx) =>
+      tx.revision(this.workspace, kind, id, revision),
     );
-    const row = result.rows[0];
     if (!row) throw new Error(`no ${kind} ${id} r${String(revision)}`);
     return row.content;
   }

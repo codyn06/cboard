@@ -36,12 +36,15 @@ describe("Manual path", () => {
     expect(applied).toMatchObject({ effect: "active_graph", proposal_state: "APPLIED" });
     expect((await w.head("Proposal", p.proposalId)).content["state"]).toBe("APPLIED");
     const claim = await w.owner.query<{ created_by: unknown }>(
-      `SELECT created_by FROM record_revisions WHERE kind = 'Claim' AND id = $1`,
-      [p.claim.claimId],
+      `SELECT created_by FROM claims WHERE workspace_id = $1 AND id = $2`,
+      [w.workspace, p.claim.claimId],
     );
     expect(claim.rows[0]?.created_by).toMatchObject({ kind: "agent", id: w.agent.id });
     expect(
-      await w.count(`SELECT count(*) AS n FROM operations WHERE parent_operation_id IS NOT NULL`),
+      await w.count(
+        `SELECT count(*) AS n FROM operations WHERE workspace_id = $1 AND parent_operation_id IS NOT NULL`,
+        [w.workspace],
+      ),
     ).toBeGreaterThan(0);
   });
 

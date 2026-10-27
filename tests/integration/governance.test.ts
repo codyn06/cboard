@@ -110,8 +110,8 @@ describe("Auto path", () => {
       ).content["anchor_state"],
     ).toBe("resolved");
     const commit = await w.owner.query<{ authority_ref: unknown }>(
-      `SELECT authority_ref FROM commits WHERE id = $1`,
-      [receipt.commit_id],
+      `SELECT authority_ref FROM commits WHERE workspace_id = $1 AND id = $2`,
+      [w.workspace, receipt.commit_id],
     );
     expect(commit.rows[0]?.authority_ref).toMatchObject({ kind: "Auto" });
   });

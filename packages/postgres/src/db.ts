@@ -1,5 +1,6 @@
 import type { CommitEffect, Principal, RecordKind, Uuid } from "@cboard/contracts";
 import pg from "pg";
+import { fromRow, specOf, toParams, type KindSpec } from "./kinds.js";
 
 export type Isolation = "READ COMMITTED" | "SERIALIZABLE";
 
@@ -94,15 +95,34 @@ export class Tx {
     return rows.length > 0;
   }
 
-  /** Current head joined to its revision; cross-workspace records are invisible. */
+  private async recordRows(
+    kind: RecordKind,
+    spec: KindSpec,
+    sql: string,
+    params: unknown[],
+  ): Promise<RecordRow[]> {
+    const rows = await this.rows<Record<string, unknown>>(sql, params);
+    return rows.map((row) => ({
+      workspace_id: row["workspace_id"] as Uuid,
+      kind,
+      id: row["id"] as Uuid,
+      revision: spec.heads ? (row["revision"] as number) : 1,
+      content: fromRow(spec, row),
+      created_by: row["created_by"] as Principal,
+      created_operation_id: row["created_operation_id"] as Uuid,
+    }));
+  }
+
+  /** Current head joined to its revision; every lookup is scoped by workspace (isolation). */
   async current(workspace: Uuid, kind: RecordKind, id: Uuid): Promise<RecordRow | null> {
-    const rows = await this.rows<RecordRow>(
-      `SELECT r.workspace_id, r.kind, r.id, r.revision, r.content, r.created_by, r.created_operation_id
-       FROM record_heads h
-       JOIN record_revisions r ON r.kind = h.kind AND r.id = h.id AND r.revision = h.revision
-       WHERE h.workspace_id = $1 AND h.kind = $2 AND h.id = $3`,
-      [workspace, kind, id],
-    );
+    const spec = specOf(kind);
+    const sql = spec.heads
+      ? `SELECT r.* FROM ${spec.heads} h
+         JOIN ${spec.table} r
+           ON r.workspace_id = h.workspace_id AND r.id = h.id AND r.revision = h.revision
+         WHERE h.workspace_id = $1 AND h.id = $2`
+      : `SELECT * FROM ${spec.table} WHERE workspace_id = $1 AND id = $2`;
+    const rows = await this.recordRows(kind, spec, sql, [workspace, id]);
     return rows[0] ?? null;
   }
 
@@ -112,36 +132,45 @@ export class Tx {
     id: Uuid,
     revision: number,
   ): Promise<RecordRow | null> {
-    const rows = await this.rows<RecordRow>(
-      `SELECT workspace_id, kind, id, revision, content, created_by, created_operation_id
-       FROM record_revisions
-       WHERE workspace_id = $1 AND kind = $2 AND id = $3 AND revision = $4`,
-      [workspace, kind, id, revision],
+    const spec = specOf(kind);
+    if (!spec.heads) return revision === 1 ? this.current(workspace, kind, id) : null;
+    const rows = await this.recordRows(
+      kind,
+      spec,
+      `SELECT * FROM ${spec.table} WHERE workspace_id = $1 AND id = $2 AND revision = $3`,
+      [workspace, id, revision],
     );
     return rows[0] ?? null;
   }
 
   async insertRevision(row: RecordRow): Promise<void> {
+    const spec = specOf(row.kind);
+    if (!spec.heads && row.revision !== 1) {
+      throw new Error(`${row.kind} is immutable and has no revision ${String(row.revision)}`);
+    }
+    const meta: [string, unknown][] = [
+      ["workspace_id", row.workspace_id],
+      ["id", row.id],
+      ...(spec.heads ? ([["revision", row.revision]] as [string, unknown][]) : []),
+      ["created_by", row.created_by],
+      ["created_operation_id", row.created_operation_id],
+    ];
+    const names = [...meta.map(([name]) => name), ...spec.columns.map((c) => c.name)];
+    const values = [...meta.map(([, value]) => value), ...toParams(spec, row.content)];
     await this.client.query(
-      `INSERT INTO record_revisions
-         (workspace_id, kind, id, revision, content, created_by, created_operation_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [
-        row.workspace_id,
-        row.kind,
-        row.id,
-        row.revision,
-        row.content,
-        row.created_by,
-        row.created_operation_id,
-      ],
+      `INSERT INTO ${spec.table} (${names.join(", ")})
+       VALUES (${names.map((_, i) => `$${String(i + 1)}`).join(", ")})`,
+      values,
     );
   }
 
+  /** Immutable kinds have no head pointer: the row itself is the current version. */
   async insertHead(workspace: Uuid, kind: RecordKind, id: Uuid, revision: number): Promise<void> {
+    const spec = specOf(kind);
+    if (!spec.heads) return;
     await this.client.query(
-      `INSERT INTO record_heads (workspace_id, kind, id, revision) VALUES ($1, $2, $3, $4)`,
-      [workspace, kind, id, revision],
+      `INSERT INTO ${spec.heads} (workspace_id, id, revision) VALUES ($1, $2, $3)`,
+      [workspace, id, revision],
     );
   }
 
@@ -152,10 +181,12 @@ export class Tx {
     id: Uuid,
     expected: number,
   ): Promise<boolean> {
+    const spec = specOf(kind);
+    if (!spec.heads) return false;
     const result = await this.client.query(
-      `UPDATE record_heads SET revision = revision + 1
-       WHERE workspace_id = $1 AND kind = $2 AND id = $3 AND revision = $4`,
-      [workspace, kind, id, expected],
+      `UPDATE ${spec.heads} SET revision = revision + 1
+       WHERE workspace_id = $1 AND id = $2 AND revision = $3`,
+      [workspace, id, expected],
     );
     return result.rowCount === 1;
   }
@@ -166,16 +197,29 @@ export class Tx {
     claimId: Uuid,
     claimRevision: number,
   ): Promise<RecordRow[]> {
-    return this.rows<RecordRow>(
-      `SELECT r.workspace_id, r.kind, r.id, r.revision, r.content, r.created_by, r.created_operation_id
-       FROM record_heads h
-       JOIN record_revisions r ON r.kind = h.kind AND r.id = h.id AND r.revision = h.revision
-       WHERE h.workspace_id = $1 AND h.kind = 'EvidenceRelationship'
-         AND r.content -> 'claim_ref' ->> 'id' = $2
-         AND (r.content -> 'claim_ref' ->> 'revision')::int = $3
+    return this.recordRows(
+      "EvidenceRelationship",
+      specOf("EvidenceRelationship"),
+      `SELECT r.* FROM evidence_relationship_heads h
+       JOIN evidence_relationships r
+         ON r.workspace_id = h.workspace_id AND r.id = h.id AND r.revision = h.revision
+       WHERE h.workspace_id = $1 AND r.claim_id = $2 AND r.claim_revision = $3
        ORDER BY r.id`,
       [workspace, claimId, claimRevision],
     );
+  }
+
+  /** Number of stored versions (all revisions) of the given kinds in one workspace. */
+  async countVersions(workspace: Uuid, kinds: readonly RecordKind[]): Promise<number> {
+    let total = 0;
+    for (const kind of kinds) {
+      const rows = await this.rows<{ n: string }>(
+        `SELECT count(*)::text AS n FROM ${specOf(kind).table} WHERE workspace_id = $1`,
+        [workspace],
+      );
+      total += Number(rows[0]?.n ?? 0);
+    }
+    return total;
   }
 
   /** Allocates the next per-workspace commit sequence as a decimal string. */

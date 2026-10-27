@@ -27,7 +27,13 @@ DuckDB-Wasm, model API, hosted service, or product UI in this phase.
 
 Prototype storage is isolated from product tables. PostgreSQL credentials and
 repository mutation APIs are not exported to prototype or future feature packages.
-Migration-owner credentials are separate from the operation-service runtime role.
+Migration-owner credentials are separate from the operation-service runtime role
+(checkpoint 2 review, Q1): two distinct non-superuser login roles, never `SET ROLE`.
+`cboard_migrator` owns the database and applies migrations; `cboard_runtime` has
+SELECT/INSERT on append-only tables, UPDATE only on head tables and commit sequences,
+and no DELETE, TRUNCATE, REFERENCES, TRIGGER or CREATE. Immutable tables also refuse
+TRUNCATE via statement triggers, so even the owner cannot clear history. Production
+tenancy (D9) stays open.
 
 Approved dependency set: `pg`, `uuid`, `@cedar-policy/cedar-wasm` (replaces
 `@cedar-policy/cedar-authorization`, see below),
@@ -58,7 +64,20 @@ Verified 2026-10-26 using read-only `npm view` and upstream source:
 
 ## Common record and revision rules
 
-All record IDs are UUIDv7; database storage uses `uuid`. Timestamps are server UTC
+All record IDs are UUIDv7; database storage uses `uuid`. Every key is scoped to the
+workspace (Q7): record keys are `(workspace_id, kind, id)` (the kind is the typed table)
+and every lookup and foreign key includes `workspace_id`. Clients allocate IDs, so global
+uniqueness is never relied on for isolation: reusing another workspace's ID creates an
+independent object, and a reference to it answers exactly like a missing ID.
+
+Storage is typed per record kind (Q5). Immutable kinds (SourceSnapshot, Excerpt,
+ClaimRevision, Approval, Review) are one row per ID. Revisioned kinds keep every revision
+in one table and the current pointer in a `<kind>_heads` table. Cross-kind references are
+deferred foreign keys in addition to the service checks: snapshot↔source, excerpt→snapshot,
+claim head→claim revision, relationship→excerpt and →exact claim revision, review→exact
+target revision, frame/stroke/card→board and frame, approval→proposal, and card→its
+canonical `view_of` target (plus the exact revision when pinned). Nested structures
+(locator, bounds, budget, grant, lease, patch, validation report) are `jsonb` columns. Timestamps are server UTC
 instants except input-point timestamps, which preserve capture-relative time.
 Each record belongs to a `workspace_id` and carries `created_at`, `created_by`
 (human or agent principal), and `created_operation_id`. Principals and workspace
@@ -94,7 +113,7 @@ presentation data governed separately by INV-2.
 | Proposal | `generated_by`, `job_id?`, `operations`, `dependencies`, `patch_revision`, `patch_digest`, `supersedes_proposal_id?`, `state`, `reason_codes`, `validation_report`, `applied_operation_ids` | Revisioned lifecycle; immutable patches identified separately by patch_revision/digest |
 | Approval | `proposal_id`, `patch_revision`, `patch_digest`, `selected_operation_ids`, `target_revisions`, `authorized_by`, `authorized_at` | Immutable authorization; validity derived against current patch/targets, never rewritten as review |
 | AutoPolicy | `granted_by`, `scope {board_id, frame_ids}`, `allowed_operations`, `protected`, `limits`, `expires_at`, `revoked_at?` | Append-only revisions; exact current revision rechecked at commit |
-| Review | `target {id, revision}`, `reviewer_id`, `reviewed_at`, `judgment: reviewed|rejected|changes_requested`, `comment?` | Immutable human assertion (INV-9, INV-18) |
+| Review | `target {kind, id, revision}`, `reviewer_id`, `reviewed_at`, `judgment: reviewed|rejected|changes_requested`, `comment?` | Immutable human assertion (INV-9, INV-18) |
 | Operation | `name`, full envelope, payload digest, outcome, resulting refs, `commit_id?`, `parent_operation_id?`, `generation_actor?` | Immutable receipt; rejected/conflicted receipts have no domain commit |
 | Commit | `sequence`, `operation_ids`, `actor`, `on_behalf_of`, `job_id?`, `authority_ref?`, `effect: active_graph|governance|presentation`, `outbox_event_ids` | Immutable; unique server sequence per workspace. AppendStrokeChunk commits use `effect: presentation` |
 | Board | `title`, `owner_id`, `default_mode: Manual` | Revisioned presentation metadata; no embedded graph copy |

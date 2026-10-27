@@ -345,7 +345,7 @@ export const recordReview: OpDef = {
           }
         }
         await ctx.create("Review", reviewId, {
-          target: { id: targetRef.id, revision: targetRef.revision },
+          target: targetRef,
           reviewer_id: ctx.env.actor.id,
           reviewed_at: ctx.now,
           judgment,

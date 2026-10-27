@@ -21,23 +21,37 @@ describe("matchQuote", () => {
 });
 
 describe("INV-1 and EV-03 append-only history", () => {
+  it("INV1_truncate_refused: runtime lacks TRUNCATE; even the owner is refused on immutable tables", async () => {
+    for (const table of ["source_snapshots", "claim_revisions", "operations", "stroke_chunks"]) {
+      await expect(w.runtimePool.query(`TRUNCATE ${table}`)).rejects.toMatchObject({
+        code: "42501",
+      });
+      await expect(w.owner.query(`TRUNCATE ${table} CASCADE`)).rejects.toMatchObject({
+        code: "23000",
+      });
+    }
+    await expect(w.owner.query(`TRUNCATE source_heads CASCADE`)).rejects.toMatchObject({
+      code: "23000",
+    });
+  });
+
   it("INV1_snapshot_append_only: runtime UPDATE/DELETE refused; new content gets a new ID", async () => {
     const { sourceId, snapshotId } = await w.addSource("first text");
     const runtime = w.runtimePool;
     await expect(
-      runtime.query(`UPDATE record_revisions SET content = '{}' WHERE id = $1`, [snapshotId]),
+      runtime.query(`UPDATE source_snapshots SET text = '' WHERE id = $1`, [snapshotId]),
     ).rejects.toMatchObject({ code: "42501" });
     await expect(
-      runtime.query(`DELETE FROM record_revisions WHERE id = $1`, [snapshotId]),
+      runtime.query(`DELETE FROM source_snapshots WHERE id = $1`, [snapshotId]),
     ).rejects.toMatchObject({
       code: "42501",
     });
     // Defense in depth: even the table owner cannot mutate history (trigger).
     await expect(
-      w.owner.query(`UPDATE record_revisions SET content = '{}' WHERE id = $1`, [snapshotId]),
+      w.owner.query(`UPDATE source_snapshots SET text = '' WHERE id = $1`, [snapshotId]),
     ).rejects.toMatchObject({ code: "23000" });
     await expect(
-      w.owner.query(`DELETE FROM record_heads WHERE id = $1`, [sourceId]),
+      w.owner.query(`DELETE FROM source_heads WHERE id = $1`, [sourceId]),
     ).rejects.toMatchObject({
       code: "23000",
     });
