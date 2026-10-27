@@ -69,7 +69,9 @@ export function inkContract(framework: string): void {
         expect(stroke?.head.pressure_reported).toBe(f.expected.pressureReported);
         // Exactly the confirmed (coalesced) samples: a leaked prediction would add points.
         expect(stroke?.points).toHaveLength(f.expected.confirmedPoints);
-        expect(stroke?.points.map((p) => p.pressure)).toEqual(rawPressures(f));
+        // PointerEvent.pressure is an IDL float: the browser reports float32-rounded values,
+        // and those reported values are what is stored.
+        expect(stroke?.points.map((p) => p.pressure)).toEqual(rawPressures(f).map(Math.fround));
         const positions = rawPositions(f);
         stroke?.points.forEach((p, i) => {
           expect(p.x).toBeCloseTo(positions[i]?.x ?? NaN, 6);
