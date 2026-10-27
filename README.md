@@ -10,13 +10,18 @@ Requires Node.js 24+ and a local PostgreSQL (17 used for Phase 0).
 
 ```sh
 npm install
-export CBOARD_PG_ADMIN_URL=postgres://postgres:<password>@localhost:5432/postgres
+export CBOARD_PG_ADMIN_URL=postgres://postgres@localhost:5432/postgres
 npm run format:check && npm run lint && npm test   # test runs tsc -b first
 ```
 
-`npm test` recreates a throwaway `cboard_test` database, applies migrations as the
-migration owner and runs the suite as the least-privilege `cboard_runtime` role.
-`CBOARD_PG_ADMIN_URL` must point at a superuser; it is never read by product code.
+Keep the superuser password out of the repo and the URL: use a PostgreSQL pgpass file
+or `PGPASSWORD` in your environment.
+
+`npm test` provisions two non-superuser login roles with fresh per-run passwords,
+recreates a throwaway `cboard_test` database owned by `cboard_migrator`, applies
+migrations as that role and runs the suite as the separate least-privilege
+`cboard_runtime` login (no DELETE/TRUNCATE). `CBOARD_PG_ADMIN_URL` must point at a
+superuser; it is never read by product code.
 
 ## Packages
 

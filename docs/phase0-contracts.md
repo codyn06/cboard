@@ -1,6 +1,7 @@
 # Phase 0 checkpoint 1: proposed contracts
 
-Status: awaiting contract review; no application code, migrations, or dependencies installed.
+Status: checkpoint 2 implemented; checkpoint 2 review decisions (Q1-Q7, Cedar pin,
+stale-grant test) applied 2026-10-26.
 The user approved the Phase 0 plan, the four additional operations, D1 and D4 on
 2026-10-26. Fields and signatures below are proposals for this checkpoint.
 
@@ -44,23 +45,20 @@ pinned, with the lockfile; additions require approval.
 
 Verified 2026-10-26 using read-only `npm view` and upstream source:
 
-- Superseded 2026-10-26: `@cedar-policy/cedar-authorization@0.2.0` drops
-  `diagnostics.errors` when the decision is allow, so it cannot support INV-26. The
-  adapter uses `@cedar-policy/cedar-wasm@4.14.0` directly (user-approved).
-- `@cedar-policy/cedar-authorization@0.2.0` was published from the official
-  [cedar-policy repository](https://github.com/cedar-policy/cedar-authorization).
-  The published manifest depends on `@cedar-policy/cedar-wasm` (`^4.9.1`), lodash,
-  Vite and yargs. Keep the approved package name; do not silently substitute the
-  lower-level Wasm package. Lock its transitive dependencies as well.
+- Approved at the checkpoint 2 review: the adapter uses `@cedar-policy/cedar-wasm`
+  pinned at exactly `4.14.0` (`packages/authorization/package.json` and
+  `package-lock.json`). It replaces `@cedar-policy/cedar-authorization@0.2.0`, which
+  drops `diagnostics.errors` when the decision is allow and so cannot support INV-26.
 - `uuid@14.0.3` is published; its [versioned API documentation](https://github.com/uuidjs/uuid/blob/v14.0.3/README.md)
   exposes `v7()`. Use `v7()` and validate generated IDs as version 7.
-- The Cedar adapter must expose evaluation diagnostics. A nominal allow with any
-  evaluation error is an error for incorporation. Verify this behavior against
-  the installed wrapper before accepting the authorization implementation.
+- The Cedar adapter exposes evaluation diagnostics. A nominal allow with any
+  evaluation error is an error for incorporation; the adapter-level test
+  `INV26 surfaces evaluation errors even when the decision is allow`
+  (`tests/integration/authorization.test.ts`) proves the installed package reports it.
 - The evaluator sits behind a narrow `AuthorizationEvaluator` interface in
   `packages/authorization` (request in; decision plus error diagnostics out). The
   operation service imports only that interface, so the underlying package can be
-  swapped for `@cedar-policy/cedar-wasm` without touching it.
+  swapped without touching it.
 
 ## Common record and revision rules
 
