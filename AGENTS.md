@@ -91,9 +91,10 @@ Cite these IDs in code comments, tests, and commits. Violating one is a bug, not
 
 ## Parallel builds
 
-For every build task, split the work into independent slices and dispatch
-general-purpose subagents in parallel, one per slice. If your agent has no
-subagents, build the slices one after another.
+Single agent is the default. When a build task has independent slices large
+enough to justify the setup cost, dispatch general-purpose subagents in
+parallel, one per slice. If your agent has no subagents, build the slices one
+after another.
 - Give each subagent disjoint files to own, its requirement IDs, and the skill to load.
 - Each subagent prompt starts with `graphify query "<its task>" --budget 800` and the
   subagent opens its reply with a one-line Graphify receipt.
