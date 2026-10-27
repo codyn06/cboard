@@ -154,7 +154,7 @@ describe("migration runner", () => {
     expect(await guardTriggers(fx)).toEqual([]);
 
     const result = await migrate(fx.owner, { admin: server });
-    expect(result).toEqual({ applied: [MIGRATIONS[1]], baselined: [MIGRATIONS[0]] });
+    expect(result).toEqual({ applied: MIGRATIONS.slice(1), baselined: [MIGRATIONS[0]] });
     expect(await history(fx)).toEqual([...MIGRATIONS]);
     expect(await rows()).toBe(2);
     expect(await referenceDatabases()).toEqual([]);
