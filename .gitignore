@@ -1,0 +1,23 @@
+# Build and dependency output
+node_modules/
+dist/
+build/
+.next/
+coverage/
+*.tsbuildinfo
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Per-clone agent links and local settings (created by scripts/install-git-hooks.sh)
+/.claude/skills
+.claude/settings.local.json
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# graphify output (regenerate with /graphify .)
+graphify-out/

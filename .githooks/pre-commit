@@ -1,0 +1,23 @@
+#!/bin/sh
+# Agent-agnostic guard: blocks staged changes to docs/ and secret-looking files.
+# Override a spec edit with: ALLOW_SPEC_EDIT=1 git commit ...
+status=0
+
+docs=$(git diff --cached --name-only --diff-filter=ACDMRT -- docs/)
+if [ -n "$docs" ] && [ "${ALLOW_SPEC_EDIT:-0}" != "1" ]; then
+  echo "pre-commit: blocked changes to canonical specs in docs/:" >&2
+  printf '  %s\n' $docs >&2
+  echo "  If intentional, rerun with ALLOW_SPEC_EDIT=1." >&2
+  status=1
+fi
+
+secrets=$(git diff --cached --name-only --diff-filter=ACMR |
+  grep -E '(^|/)(\.env(\..*)?|id_(rsa|ed25519|ecdsa)|.*\.(pem|key|p12|pfx)|credentials(\.json)?|\.npmrc|\.netrc)$' |
+  grep -v -E '\.env\.example$' || true)
+if [ -n "$secrets" ]; then
+  echo "pre-commit: WARNING, files that look like secrets are staged:" >&2
+  printf '  %s\n' $secrets >&2
+  echo "  Unstage them (git restore --staged <file>) unless you are sure." >&2
+fi
+
+exit $status
