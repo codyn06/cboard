@@ -1,0 +1,28 @@
+[
+  {
+    "rolname": "cboard_migrator",
+    "rolsuper": false,
+    "rolcreatedb": false,
+    "rolcreaterole": false,
+    "rolreplication": false,
+    "rolbypassrls": false,
+    "rolcanlogin": true,
+    "rolinherit": true,
+    "rolconnlimit": -1,
+    "rolvaliduntil": null,
+    "rolconfig": null
+  },
+  {
+    "rolname": "cboard_runtime",
+    "rolsuper": false,
+    "rolcreatedb": false,
+    "rolcreaterole": false,
+    "rolreplication": false,
+    "rolbypassrls": false,
+    "rolcanlogin": true,
+    "rolinherit": false,
+    "rolconnlimit": -1,
+    "rolvaliduntil": null,
+    "rolconfig": null
+  }
+]

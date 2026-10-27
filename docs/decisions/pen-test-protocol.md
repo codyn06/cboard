@@ -1,12 +1,13 @@
 # Manual pen test protocol (D5 evidence, Phase 0)
 
 Status: **prepared, not yet run.** Every device or browser below that has not been run
-is unverified. Results from this protocol add evidence for D5. They do not decide it.
+is unverified. D5 = B was selected by the user on 2026-10-27. Results from this protocol add evidence
+for that path; they do not change it by themselves.
 
 ## What this measures and what it does not
 
 Both prototypes share ink-core's input controller, recorder and pen log, so one script
-runs on A (Excalidraw) and B (custom board). For each stroke the log records:
+runs on B (custom board, the selected path, run first) and A (Excalidraw, comparison). For each stroke the log records:
 
 - pointer type and end state (`completed`, `interrupted`, `refused`);
 - pointermove events, confirmed samples, and how many came from `getCoalescedEvents`;
@@ -39,22 +40,29 @@ How to read the results:
      or IP and **trusted by the test device** (install the issuing CA on the iPad,
      Android or Windows device using that OS's certificate-trust settings). The repo
      ships no certificate tooling, plugin or tunnel.
-   - Start each prototype with the paths in the environment (Git Bash):
+   - Ports come from `CBOARD_PORT_B` (custom-board, default 5275) and `CBOARD_PORT_A`
+     (excalidraw, default 5274). Both dev servers use `strictPort`, so a busy port fails
+     rather than moving. Start each prototype with the paths in the environment (Git
+     Bash), B first:
      ```sh
-     CBOARD_DEV_CERT=/path/cert.pem CBOARD_DEV_KEY=/path/key.pem npm run dev -w @cboard/proto-excalidraw
      CBOARD_DEV_CERT=/path/cert.pem CBOARD_DEV_KEY=/path/key.pem npm run dev -w @cboard/proto-custom-board
+     CBOARD_DEV_CERT=/path/cert.pem CBOARD_DEV_KEY=/path/key.pem npm run dev -w @cboard/proto-excalidraw
      ```
-     With both variables set, Vite serves HTTPS on all interfaces (Excalidraw on 5174,
-     custom board on 5175). Without them it serves `http://localhost` only.
-   - On the device, open `https://<host>:5174/?pentest=1` (A) or
-     `https://<host>:5175/?pentest=1` (B). The browser must show no certificate warning.
-     Open the pen log export once and confirm `"secure_context": true`.
+     With both cert variables set, Vite serves HTTPS on all interfaces (`host: true`).
+     Without them it serves HTTP on localhost only. The configured defaults are 5275
+     (B) and 5274 (A); this session's tests used explicit ports 5284 and 5285, which are
+     not defaults. Custom-board HTTPS has never been tested.
+   - On the device, open `https://<host>:$CBOARD_PORT_B/?pentest=1` (B) or
+     `https://<host>:$CBOARD_PORT_A/?pentest=1` (A), substituting the actual port. The
+     browser must show no certificate warning. Open the pen log export once and confirm
+     `"secure_context": true`. On the dev machine itself, `http://localhost:<port>` is
+     enough.
 3. The pen log panel sits at the bottom left: stroke count, a notes field, **Export pen
    log (JSON)** and **Clear log**. The save status line is in the toolbar.
 4. Before each prototype run, clear site data for the origin so earlier strokes don't
    mix in.
 
-## Script per device (about 15 minutes; run on A, then on B)
+## Script per device (about 15 minutes; run on B, then on A)
 
 Note the device, OS version, browser version and stylus model in the notes field before
 starting. After each step, write the step number in the notes field.
@@ -68,7 +76,7 @@ starting. After each step, write the step number in the notes field.
 | 5 | Mid-stroke tab kill (2 min) | Start a long, slow stroke and, without lifting the pen, close the tab (or kill the browser from the app switcher). Reopen the same URL. | The partial stroke is back, sealed `interrupted`, identical up to the kill point (allow up to about 100 ms of loss). |
 | 6 | Palm rest (3 min) | Rest the palm on the screen as when writing on paper, and write two lines. Then put a finger down mid-stroke and drag it. | No palm or finger ink; the camera does not move during a pen stroke; the pen stroke is complete. |
 | 7 | Navigate mode (1 min) | Switch to navigate mode (A: "Excalidraw tools"; B: the navigate control). Draw with the pen, then pan with a finger or mouse. | The pen still inks through ink-core; finger or mouse navigates; nothing else inks. |
-| 8 | Export (1 min) | Press Export pen log (JSON). Save the file as `<device>-<A|B>-<date>.json`. | The file exists and holds one record per stroke. |
+| 8 | Export (1 min) | Press Export pen log (JSON). Save the file as `<device>-<B|A>-<date>.json`. | The file exists and holds one record per stroke. |
 
 Per-device notes:
 

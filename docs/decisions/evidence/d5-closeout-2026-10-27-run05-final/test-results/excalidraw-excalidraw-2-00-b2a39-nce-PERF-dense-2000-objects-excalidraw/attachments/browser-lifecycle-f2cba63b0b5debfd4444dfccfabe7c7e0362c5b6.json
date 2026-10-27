@@ -1,0 +1,20 @@
+{
+  "url": "http://localhost:5284/?test=1",
+  "lifecycle": [
+    {
+      "at": "2026-10-27T07:04:26.439Z",
+      "kind": "navigation",
+      "detail": "http://localhost:5284/?test=1"
+    },
+    {
+      "at": "2026-10-27T07:04:26.546Z",
+      "kind": "console.debug",
+      "detail": "[vite] connecting..."
+    },
+    {
+      "at": "2026-10-27T07:04:26.550Z",
+      "kind": "console.debug",
+      "detail": "[vite] connected."
+    }
+  ]
+}

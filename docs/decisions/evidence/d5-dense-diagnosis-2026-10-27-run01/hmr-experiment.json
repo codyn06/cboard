@@ -1,0 +1,64 @@
+{
+  "recorded_at": "2026-10-27T06:51:28.121Z",
+  "results": [
+    {
+      "frozen": false,
+      "outcome": {
+        "error": "page.evaluate: Execution context was destroyed, most likely because of a navigation."
+      },
+      "events": [
+        {
+          "kind": "navigation",
+          "url": "http://localhost:5295/?test=1",
+          "at": "2026-10-27T06:51:19.994Z"
+        },
+        {
+          "kind": "console",
+          "text": "[vite] connecting...",
+          "at": "2026-10-27T06:51:20.240Z"
+        },
+        {
+          "kind": "console",
+          "text": "[vite] connected.",
+          "at": "2026-10-27T06:51:20.249Z"
+        },
+        {
+          "kind": "controlled-vite-full-reload-sent",
+          "at": "2026-10-27T06:51:22.885Z"
+        },
+        {
+          "kind": "navigation",
+          "url": "http://localhost:5295/?test=1",
+          "at": "2026-10-27T06:51:22.920Z"
+        }
+      ]
+    },
+    {
+      "frozen": true,
+      "outcome": {
+        "value": "completed"
+      },
+      "events": [
+        {
+          "kind": "navigation",
+          "url": "http://localhost:5295/?test=1",
+          "at": "2026-10-27T06:51:24.521Z"
+        },
+        {
+          "kind": "console",
+          "text": "[vite] connecting...",
+          "at": "2026-10-27T06:51:24.720Z"
+        },
+        {
+          "kind": "console",
+          "text": "[vite] connected.",
+          "at": "2026-10-27T06:51:24.723Z"
+        },
+        {
+          "kind": "controlled-vite-full-reload-sent",
+          "at": "2026-10-27T06:51:25.862Z"
+        }
+      ]
+    }
+  ]
+}

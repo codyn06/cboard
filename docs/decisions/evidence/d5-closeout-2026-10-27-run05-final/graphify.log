@@ -1,0 +1,11 @@
+Re-extracting code files in . (no LLM needed)...
+[graphify watch] 47 file(s) not classified (no supported extension or shebang), skipped: .claudeignore, .cursorignore, .gitattributes, .gitignore, .prettierignore, 00-core.mdc (+41 more)
+  AST extraction: 100/113 uncached files (88%) [20 workers]
+  AST extraction: 113/113 uncached files (100%) [20 workers]
+  warning: 2 .sql file(s) contributed nothing to the graph because a dependency is missing: tree_sitter_sql not installed. Install it with: pip install "graphifyy[sql]" (#1745)
+  warning: 8 code file(s) yielded no symbols (0.00 MB) — a data file, or source this extractor models no symbols for: eslint.config.js, packages/authorization/src/index.ts, packages/contracts/src/index.ts, packages/operation-service/src/index.ts, packages/postgres/src/index.ts (+3 more)
+[graphify] backed up curated graph (5 files) -> 2026-10-27/
+[graphify watch] Rebuilt (no clustering): 1730 nodes, 3783 edges
+[graphify watch] graph.json updated in graphify-out
+Code graph updated. For doc/paper/image changes run /graphify --update in your AI assistant.
+Tip: set GEMINI_API_KEY or GOOGLE_API_KEY to use Gemini for semantic extraction.

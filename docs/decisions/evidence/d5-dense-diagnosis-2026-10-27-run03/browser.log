@@ -1,0 +1,20 @@
+2026-10-27T06:55:54.981Z pw:webserver Starting WebServer process node tests/browser/serve.js prototypes/excalidraw 5294...
+2026-10-27T06:55:54.998Z pw:webserver Process started
+2026-10-27T06:55:54.998Z pw:webserver Waiting for availability...
+2026-10-27T06:55:55.004Z pw:webserver Waiting 100ms
+2026-10-27T06:55:55.113Z pw:webserver Waiting 250ms
+[WebServer] (node:41448) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer]   ➜  Local:   http://localhost:5294/
+[WebServer]   ➜  Network: use --host to expose
+2026-10-27T06:55:55.365Z pw:webserver WebServer available
+
+Running 1 test using 1 worker
+
+(node:35972) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok 1 [excalidraw] › tests\browser\excalidraw.spec.ts:451:3 › excalidraw: reference-backed cards › pinned claim card keeps its pinned revision after a bump (2.6s)
+2026-10-27T06:55:58.865Z pw:webserver Terminating the WebServer
+2026-10-27T06:55:59.242Z pw:webserver Terminated the WebServer
+
+  1 passed (4.3s)

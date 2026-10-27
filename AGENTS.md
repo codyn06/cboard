@@ -98,7 +98,7 @@ subagents, build the slices one after another.
 
 ## Engineering conventions
 
-- Planned stack (PRD 375-386): TypeScript, Yjs, PostgreSQL, Cedar, DuckDB-Wasm. Not yet scaffolded.
+- Planned stack (PRD 375-386): TypeScript, Yjs, PostgreSQL, Cedar, DuckDB-Wasm. Phase 0 workspaces exist under `packages/` and `prototypes/`.
 - Work on a branch (`feat/`, `fix/`, `chore/`); never commit directly to `main`; merge via PR.
 - Use Conventional Commits (`feat(ink): ...`), one logical change per commit, citing the IDs touched.
 - Keep diffs small and focused. Match surrounding style. No drive-by refactors or reformatting.

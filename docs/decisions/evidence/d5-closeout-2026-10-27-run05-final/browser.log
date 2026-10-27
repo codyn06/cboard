@@ -1,0 +1,4024 @@
+
+> test:browser
+> tsc -b && playwright test -c tests/browser/playwright.config.ts --reporter=list,json
+
+[WebServer] (node:28200) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:24196) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 94 tests using 1 worker
+
+(node:20212) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok  1 [excalidraw] › tests\browser\ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 rectangle-pen: confirmed points stored raw; predictions drawn, never stored (3.5s)
+  ok  2 [excalidraw] › tests\browser\ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 letter-O-pen: confirmed points stored raw; predictions drawn, never stored (1.1s)
+  ok  3 [excalidraw] › tests\browser\ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 mouse-line: confirmed points stored raw; predictions drawn, never stored (899ms)
+  ok  4 [excalidraw] › tests\browser\ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 touch-cancelled: confirmed points stored raw; predictions drawn, never stored (785ms)
+  ok  5 [excalidraw] › tests\browser\ink-contract.ts:91:5 › excalidraw: ink prototype contract › WB02 chunks persist at most 100 ms after capture (1.3s)
+  ok  6 [excalidraw] › tests\browser\ink-contract.ts:102:5 › excalidraw: ink prototype contract › T1 crash mid-stroke: reload seals the stroke interrupted with identical points (1.3s)
+  ok  7 [excalidraw] › tests\browser\ink-contract.ts:124:5 › excalidraw: ink prototype contract › pointercancel seals the stroke interrupted and keeps it drawn (685ms)
+  ok  8 [excalidraw] › tests\browser\ink-contract.ts:133:5 › excalidraw: ink prototype contract › T2 rectangle cleanup is a separate undoable layer; Show original restores identical points (1.4s)
+  ok  9 [excalidraw] › tests\browser\ink-contract.ts:172:5 › excalidraw: ink prototype contract › T3 a handwritten O stays as drawn (1.0s)
+  ok 10 [excalidraw] › tests\browser\input-contract.ts:36:5 › excalidraw: input ownership contract › INV2_pen_inks_from_first_pointerdown_in_navigate_mode (1.2s)
+  ok 11 [excalidraw] › tests\browser\input-contract.ts:44:5 › excalidraw: input ownership contract › navigate mode leaves mouse input to the board, never to ink (827ms)
+  ok 12 [excalidraw] › tests\browser\input-contract.ts:50:5 › excalidraw: input ownership contract › toolbar controls keep their behaviour: a pen on a button never starts ink (451ms)
+  ok 13 [excalidraw] › tests\browser\input-contract.ts:60:5 › excalidraw: input ownership contract › WB01_final_pointerup_position_is_stored (639ms)
+  ok 14 [excalidraw] › tests\browser\input-contract.ts:69:5 › excalidraw: input ownership contract › unexpected lostpointercapture seals the stroke interrupted with its points (718ms)
+  ok 15 [excalidraw] › tests\browser\input-contract.ts:81:5 › excalidraw: input ownership contract › pointerup then lostpointercapture stays completed (1.2s)
+  ok 16 [excalidraw] › tests\browser\input-contract.ts:91:5 › excalidraw: input ownership contract › camera is frozen during a pen stroke: touch pan, pinch and wheel are swallowed (820ms)
+  ok 17 [excalidraw] › tests\browser\input-contract.ts:118:5 › excalidraw: input ownership contract › touch ink then a second touch: stroke interrupted with its points, no new ink (495ms)
+  ok 18 [excalidraw] › tests\browser\input-contract.ts:141:5 › excalidraw: input ownership contract › pen with a resting palm: the touch never inks and the pen stroke is complete (synthetic) (429ms)
+[WebServer] 3:04:07 AM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: append 0
+[WebServer]     at StrokeRecorder.drain (http://localhost:5284/@fs/C:/Users/nguye/repos/cboard/prototypes/ink-core/dist/recorder.js:242:35)
+  ok 19 [excalidraw] › tests\browser\idb-contract.ts:73:5 › excalidraw: IndexedDB rejection contract › IDB_write_failure: ink stays visible, warning shown, Retry saves every point (2.0s)
+[WebServer] 3:04:09 AM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: seal interrupted
+[WebServer]     at StrokeRecorder.drain (http://localhost:5284/@fs/C:/Users/nguye/repos/cboard/prototypes/ink-core/dist/recorder.js:242:35)
+  ok 20 [excalidraw] › tests\browser\idb-contract.ts:97:5 › excalidraw: IndexedDB rejection contract › IDB_seal_failure: the intended seal is retried, never skipped (886ms)
+  ok 21 [excalidraw] › tests\browser\idb-contract.ts:128:5 › excalidraw: IndexedDB rejection contract › IDB_transient_failure: two failed writes recover automatically within the retry budget (1.2s)
+  ok 22 [excalidraw] › tests\browser\idb-contract.ts:143:5 › excalidraw: IndexedDB rejection contract › IDB_ambiguous_completion: retried chunks are not duplicated (1.2s)
+[WebServer] 3:04:13 AM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: QuotaExceededError: 
+[WebServer]     at StrokeRecorder.drain (http://localhost:5284/@fs/C:/Users/nguye/repos/cboard/prototypes/ink-core/dist/recorder.js:242:35)
+  ok 23 [excalidraw] › tests\browser\idb-contract.ts:154:5 › excalidraw: IndexedDB rejection contract › IDB_quota_exceeded (real): warning, ink kept, saved once quota returns (1.4s)
+[WebServer] 3:04:14 AM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: StoreUnavailableError: ink store unavailable (blocked)
+[WebServer]     at StrokeRecorder.drain (http://localhost:5284/@fs/C:/Users/nguye/repos/cboard/prototypes/ink-core/dist/recorder.js:242:35)
+  ok 24 [excalidraw] › tests\browser\idb-contract.ts:176:5 › excalidraw: IndexedDB rejection contract › IDB_blocked_upgrade (real two-connection): capture continues, late success drains (2.1s)
+  ok 25 [excalidraw] › tests\browser\idb-contract.ts:225:5 › excalidraw: IndexedDB rejection contract › IDB_versionchange: the connection closes for another tab, reopens, and saves (1.8s)
+  ok 26 [excalidraw] › tests\browser\perf-cases.ts:46:7 › excalidraw: 2,000-object performance › PERF_offscreen_2000_objects (8.5s)
+  x  27 [excalidraw] › tests\browser\perf-cases.ts:46:7 › excalidraw: 2,000-object performance › PERF_dense_2000_objects (1.2m)
+(node:41960) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok 28 [excalidraw] › tests\browser\excalidraw.spec.ts:100:3 › excalidraw: adapter specifics › reload rebuilds the Excalidraw scene from ink-core IndexedDB alone (2.1s)
+  ok 29 [excalidraw] › tests\browser\excalidraw.spec.ts:127:3 › excalidraw: adapter specifics › panning Excalidraw changes the capture transform, not stored ink (1.9s)
+  ok 30 [excalidraw] › tests\browser\excalidraw.spec.ts:157:3 › excalidraw: adapter specifics › touch ink turned pinch drives Excalidraw's camera (handover), synthetic (444ms)
+  ok 31 [excalidraw] › tests\browser\excalidraw.spec.ts:196:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_freedraw_shortcut_creates_no_authoritative_ink (1.7s)
+  ok 32 [excalidraw] › tests\browser\excalidraw.spec.ts:208:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_freedraw_toolbar_creates_no_authoritative_ink (1.6s)
+  ok 33 [excalidraw] › tests\browser\excalidraw.spec.ts:226:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_paste_of_freedraw_json_is_blocked (1.4s)
+  ok 34 [excalidraw] › tests\browser\excalidraw.spec.ts:263:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_excalidraw_file_import_cannot_add_or_replace_ink (1.3s)
+  ok 35 [excalidraw] › tests\browser\excalidraw.spec.ts:297:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_undo_redo_after_cleanup_never_touches_ink (1.6s)
+  ok 36 [excalidraw] › tests\browser\excalidraw.spec.ts:330:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_native_edits_of_locked_ink_are_reverted (1.7s)
+  ok 37 [excalidraw] › tests\browser\excalidraw.spec.ts:370:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_interior_point_pressure_and_style_edits_are_reverted (1.4s)
+  ok 38 [excalidraw] › tests\browser\excalidraw.spec.ts:403:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_native_delete_of_locked_ink_is_healed (1.3s)
+  ok 39 [excalidraw] › tests\browser\excalidraw.spec.ts:442:3 › excalidraw: reference-backed cards › card follows a claim: after a bump it shows the new revision (449ms)
+  ok 40 [excalidraw] › tests\browser\excalidraw.spec.ts:451:3 › excalidraw: reference-backed cards › pinned claim card keeps its pinned revision after a bump (402ms)
+  ok 41 [excalidraw] › tests\browser\excalidraw.spec.ts:457:3 › excalidraw: reference-backed cards › pinned immutable snapshot is pinned by ID alone (597ms)
+  ok 42 [excalidraw] › tests\browser\excalidraw.spec.ts:477:3 › excalidraw: reference-backed cards › a card stores the ref only; the text is a rewritten display cache (436ms)
+  ok 43 [excalidraw] › tests\browser\excalidraw.spec.ts:492:3 › excalidraw: reference-backed cards › WB09_bound_connector_follows_card_move_and_stays_visual (678ms)
+(node:12716) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok 44 [custom-board] › tests\browser\ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 rectangle-pen: confirmed points stored raw; predictions drawn, never stored (1.8s)
+  ok 45 [custom-board] › tests\browser\ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 letter-O-pen: confirmed points stored raw; predictions drawn, never stored (794ms)
+  ok 46 [custom-board] › tests\browser\ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 mouse-line: confirmed points stored raw; predictions drawn, never stored (536ms)
+  ok 47 [custom-board] › tests\browser\ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 touch-cancelled: confirmed points stored raw; predictions drawn, never stored (513ms)
+  ok 48 [custom-board] › tests\browser\ink-contract.ts:91:5 › custom-board: ink prototype contract › WB02 chunks persist at most 100 ms after capture (909ms)
+  ok 49 [custom-board] › tests\browser\ink-contract.ts:102:5 › custom-board: ink prototype contract › T1 crash mid-stroke: reload seals the stroke interrupted with identical points (769ms)
+  ok 50 [custom-board] › tests\browser\ink-contract.ts:124:5 › custom-board: ink prototype contract › pointercancel seals the stroke interrupted and keeps it drawn (483ms)
+  ok 51 [custom-board] › tests\browser\ink-contract.ts:133:5 › custom-board: ink prototype contract › T2 rectangle cleanup is a separate undoable layer; Show original restores identical points (905ms)
+  ok 52 [custom-board] › tests\browser\ink-contract.ts:172:5 › custom-board: ink prototype contract › T3 a handwritten O stays as drawn (744ms)
+  ok 53 [custom-board] › tests\browser\input-contract.ts:36:5 › custom-board: input ownership contract › INV2_pen_inks_from_first_pointerdown_in_navigate_mode (911ms)
+  ok 54 [custom-board] › tests\browser\input-contract.ts:44:5 › custom-board: input ownership contract › navigate mode leaves mouse input to the board, never to ink (559ms)
+  ok 55 [custom-board] › tests\browser\input-contract.ts:50:5 › custom-board: input ownership contract › toolbar controls keep their behaviour: a pen on a button never starts ink (165ms)
+  ok 56 [custom-board] › tests\browser\input-contract.ts:60:5 › custom-board: input ownership contract › WB01_final_pointerup_position_is_stored (346ms)
+  ok 57 [custom-board] › tests\browser\input-contract.ts:69:5 › custom-board: input ownership contract › unexpected lostpointercapture seals the stroke interrupted with its points (466ms)
+  ok 58 [custom-board] › tests\browser\input-contract.ts:81:5 › custom-board: input ownership contract › pointerup then lostpointercapture stays completed (909ms)
+  ok 59 [custom-board] › tests\browser\input-contract.ts:91:5 › custom-board: input ownership contract › camera is frozen during a pen stroke: touch pan, pinch and wheel are swallowed (542ms)
+  ok 60 [custom-board] › tests\browser\input-contract.ts:118:5 › custom-board: input ownership contract › touch ink then a second touch: stroke interrupted with its points, no new ink (211ms)
+  ok 61 [custom-board] › tests\browser\input-contract.ts:141:5 › custom-board: input ownership contract › pen with a resting palm: the touch never inks and the pen stroke is complete (synthetic) (199ms)
+[WebServer] 3:06:15 AM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: append 0
+[WebServer]     at StrokeRecorder.drain (http://localhost:5285/@fs/C:/Users/nguye/repos/cboard/prototypes/ink-core/dist/recorder.js:242:35)
+  ok 62 [custom-board] › tests\browser\idb-contract.ts:73:5 › custom-board: IndexedDB rejection contract › IDB_write_failure: ink stays visible, warning shown, Retry saves every point (1.6s)
+[WebServer] 3:06:17 AM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: seal interrupted
+[WebServer]     at StrokeRecorder.drain (http://localhost:5285/@fs/C:/Users/nguye/repos/cboard/prototypes/ink-core/dist/recorder.js:242:35)
+  ok 63 [custom-board] › tests\browser\idb-contract.ts:97:5 › custom-board: IndexedDB rejection contract › IDB_seal_failure: the intended seal is retried, never skipped (591ms)
+  ok 64 [custom-board] › tests\browser\idb-contract.ts:128:5 › custom-board: IndexedDB rejection contract › IDB_transient_failure: two failed writes recover automatically within the retry budget (904ms)
+  ok 65 [custom-board] › tests\browser\idb-contract.ts:143:5 › custom-board: IndexedDB rejection contract › IDB_ambiguous_completion: retried chunks are not duplicated (996ms)
+[WebServer] 3:06:19 AM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: QuotaExceededError: 
+[WebServer]     at StrokeRecorder.drain (http://localhost:5285/@fs/C:/Users/nguye/repos/cboard/prototypes/ink-core/dist/recorder.js:242:35)
+  ok 66 [custom-board] › tests\browser\idb-contract.ts:154:5 › custom-board: IndexedDB rejection contract › IDB_quota_exceeded (real): warning, ink kept, saved once quota returns (1.0s)
+[WebServer] 3:06:20 AM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: StoreUnavailableError: ink store unavailable (blocked)
+[WebServer]     at StrokeRecorder.drain (http://localhost:5285/@fs/C:/Users/nguye/repos/cboard/prototypes/ink-core/dist/recorder.js:242:35)
+  ok 67 [custom-board] › tests\browser\idb-contract.ts:176:5 › custom-board: IndexedDB rejection contract › IDB_blocked_upgrade (real two-connection): capture continues, late success drains (1.7s)
+  ok 68 [custom-board] › tests\browser\idb-contract.ts:225:5 › custom-board: IndexedDB rejection contract › IDB_versionchange: the connection closes for another tab, reopens, and saves (1.6s)
+  ok 69 [custom-board] › tests\browser\perf-cases.ts:46:7 › custom-board: 2,000-object performance › PERF_offscreen_2000_objects (7.3s)
+  ok 70 [custom-board] › tests\browser\perf-cases.ts:46:7 › custom-board: 2,000-object performance › PERF_dense_2000_objects (10.6s)
+  ok 71 [custom-board] › tests\browser\custom-board.spec.ts:103:3 › custom-board: layers and coordinates › layers sit in the documented fixed order (113ms)
+  ok 72 [custom-board] › tests\browser\custom-board.spec.ts:117:5 › custom-board: layers and coordinates › devicePixelRatio 2 › WB01_coordinate_roundtrip_under_zoom_and_dpr2 (187ms)
+  ok 73 [custom-board] › tests\browser\custom-board.spec.ts:180:3 › custom-board: layers and coordinates › wheel zoom keeps the board point under the cursor (129ms)
+  ok 74 [custom-board] › tests\browser\custom-board.spec.ts:192:3 › custom-board: layers and coordinates › two-finger pinch in navigate mode zooms about the midpoint (147ms)
+  ok 75 [custom-board] › tests\browser\custom-board.spec.ts:207:3 › custom-board: layers and coordinates › touch ink turned pinch (handover) zooms the camera and leaves the stroke interrupted (165ms)
+  ok 76 [custom-board] › tests\browser\custom-board.spec.ts:226:3 › custom-board: layers and coordinates › keyboard camera: plus and minus zoom, arrows pan when nothing is focused or selected (156ms)
+  ok 77 [custom-board] › tests\browser\custom-board.spec.ts:246:3 › custom-board: selection, move, frames, connectors, locks › select and move by drag; shift toggles; arrows move; each is one undo step (371ms)
+  ok 78 [custom-board] › tests\browser\custom-board.spec.ts:282:3 › custom-board: selection, move, frames, connectors, locks › click on empty space clears the selection; shift-drag marquee selects enclosed nodes (312ms)
+  ok 79 [custom-board] › tests\browser\custom-board.spec.ts:300:3 › custom-board: selection, move, frames, connectors, locks › WB10_frame_move_moves_children_exactly_once (367ms)
+  ok 80 [custom-board] › tests\browser\custom-board.spec.ts:340:3 › custom-board: selection, move, frames, connectors, locks › a node dropped into a frame becomes its child (217ms)
+  ok 81 [custom-board] › tests\browser\custom-board.spec.ts:348:3 › custom-board: selection, move, frames, connectors, locks › WB09_connector_follows_endpoints_and_stays_visual (215ms)
+  ok 82 [custom-board] › tests\browser\custom-board.spec.ts:400:3 › custom-board: selection, move, frames, connectors, locks › WB11_locked_nodes_refuse_move_and_edit (298ms)
+  ok 83 [custom-board] › tests\browser\custom-board.spec.ts:440:3 › custom-board: selection, move, frames, connectors, locks › INV2_ink_is_always_locked: selecting a stroke never moves or alters it (1.1s)
+  ok 84 [custom-board] › tests\browser\custom-board.spec.ts:465:3 › custom-board: selection, move, frames, connectors, locks › undo is chronological across board commands and cleanup, and never deletes chunks (981ms)
+  ok 85 [custom-board] › tests\browser\custom-board.spec.ts:515:3 › custom-board: reference cards (WB-10) › card stores only the ref; its text is a disposable display read back from the DOM (188ms)
+  ok 86 [custom-board] › tests\browser\custom-board.spec.ts:544:3 › custom-board: reference cards (WB-10) › card follows a claim: after a bump it shows the new revision (185ms)
+  ok 87 [custom-board] › tests\browser\custom-board.spec.ts:553:3 › custom-board: reference cards (WB-10) › pinned claim card keeps its pinned revision after a bump (176ms)
+  ok 88 [custom-board] › tests\browser\custom-board.spec.ts:562:3 › custom-board: reference cards (WB-10) › pinned immutable snapshot is pinned by ID with no revision (167ms)
+  ok 89 [custom-board] › tests\browser\custom-board.spec.ts:567:3 › custom-board: reference cards (WB-10) › invalid refs are rejected: pinned claim without a revision, snapshot with one (167ms)
+  ok 90 [custom-board] › tests\browser\custom-board.spec.ts:595:3 › custom-board: accessibility and editing › WB13_keyboard_navigation: Tab and arrows walk reading order, Space selects, arrows move (183ms)
+  ok 91 [custom-board] › tests\browser\custom-board.spec.ts:641:3 › custom-board: accessibility and editing › ink is exposed to assistive tech only as a labeled count per frame (875ms)
+  ok 92 [custom-board] › tests\browser\custom-board.spec.ts:653:3 › custom-board: accessibility and editing › edit commits on Enter, cancels on Escape, and is one undo step (249ms)
+  ok 93 [custom-board] › tests\browser\custom-board.spec.ts:681:3 › custom-board: accessibility and editing › IME composition: Enter and Escape during composition do not commit or cancel (249ms)
+[WebServer] 3:06:49 AM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: append 0
+[WebServer]     at StrokeRecorder.drain (http://localhost:5285/@fs/C:/Users/nguye/repos/cboard/prototypes/ink-core/dist/recorder.js:242:35)
+  ok 94 [custom-board] › tests\browser\custom-board.spec.ts:723:3 › custom-board: mid-stroke backpressure (synthetic input) › BACKPRESSURE_midstroke: accepted points are all preserved, refused ones are not stored (7.7s)
+
+
+  1) [excalidraw] › tests\browser\perf-cases.ts:46:7 › excalidraw: 2,000-object performance › PERF_dense_2000_objects 
+
+    Error: expect(received).toBeLessThanOrEqual(expected)
+
+    Expected: <= 100
+    Received:    149.09999999403954
+
+      103 |         // The full-refresh phase is the slow baseline kept only for comparison: it is recorded
+      104 |         // above and deliberately not gated, since it is not the implementation under test.
+    > 105 |         expect.soft(incremental.durable_save_ms.max).toBeLessThanOrEqual(100);
+          |                                                      ^
+      106 |       });
+      107 |     }
+      108 |   });
+        at C:\Users\nguye\repos\cboard\tests\browser\perf-cases.ts:105:54
+
+    attachment #1: browser-lifecycle (application/json) ────────────────────────────────────────────
+    test-results\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\attachments\browser-lifecycle-f2cba63b0b5debfd4444dfccfabe7c7e0362c5b6.json
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  1 failed
+    [excalidraw] › tests\browser\perf-cases.ts:46:7 › excalidraw: 2,000-object performance › PERF_dense_2000_objects 
+  93 passed (3.2m)
+{
+  "config": {
+    "argv": [
+      "C:\\Program Files\\nodejs\\node.exe",
+      "C:\\Users\\nguye\\repos\\cboard\\node_modules\\@playwright\\test\\cli.js",
+      "test",
+      "-c",
+      "tests/browser/playwright.config.ts",
+      "--reporter=list,json"
+    ],
+    "configFile": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser\\playwright.config.ts",
+    "rootDir": "C:/Users/nguye/repos/cboard/tests/browser",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "C:/Users/nguye/repos/cboard/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "excalidraw",
+        "name": "excalidraw",
+        "testDir": "C:/Users/nguye/repos/cboard/tests/browser",
+        "testIgnore": [],
+        "testMatch": [
+          "excalidraw.spec.ts"
+        ],
+        "timeout": 60000
+      },
+      {
+        "outputDir": "C:/Users/nguye/repos/cboard/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "custom-board",
+        "name": "custom-board",
+        "testDir": "C:/Users/nguye/repos/cboard/tests/browser",
+        "testIgnore": [],
+        "testMatch": [
+          "custom-board.spec.ts"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "C:\\Users\\nguye\\repos\\cboard\\test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "excalidraw",
+        "testDir": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser",
+        "snapshotDir": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser",
+        "testIgnore": [],
+        "testMatch": "excalidraw.spec.ts",
+        "timeout": 60000,
+        "use": {
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.4 Safari/537.36",
+          "viewport": {
+            "width": 1280,
+            "height": 800
+          },
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium",
+          "trace": {
+            "mode": "retain-on-failure",
+            "snapshots": false,
+            "screenshots": false,
+            "sources": false
+          },
+          "baseURL": "http://localhost:5284"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "excalidraw"
+      },
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "C:\\Users\\nguye\\repos\\cboard\\test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "custom-board",
+        "testDir": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser",
+        "snapshotDir": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser",
+        "testIgnore": [],
+        "testMatch": "custom-board.spec.ts",
+        "timeout": 60000,
+        "use": {
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.4 Safari/537.36",
+          "viewport": {
+            "width": 1280,
+            "height": 800
+          },
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium",
+          "trace": {
+            "mode": "retain-on-failure",
+            "snapshots": false,
+            "screenshots": false,
+            "sources": false
+          },
+          "baseURL": "http://localhost:5285"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "custom-board"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list"
+      ],
+      [
+        "json"
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.64.1",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "excalidraw.spec.ts",
+      "file": "excalidraw.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "excalidraw: ink prototype contract",
+          "file": "ink-contract.ts",
+          "line": 46,
+          "column": 8,
+          "specs": [
+            {
+              "title": "WB01_WB03 rectangle-pen: confirmed points stored raw; predictions drawn, never stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3486,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:03:48.064Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-cad1c5d0d7dc977eacff",
+              "file": "ink-contract.ts",
+              "line": 63,
+              "column": 7
+            },
+            {
+              "title": "WB01_WB03 letter-O-pen: confirmed points stored raw; predictions drawn, never stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1122,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:03:51.715Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-acee0916e4dac4fa5410",
+              "file": "ink-contract.ts",
+              "line": 63,
+              "column": 7
+            },
+            {
+              "title": "WB01_WB03 mouse-line: confirmed points stored raw; predictions drawn, never stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 899,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:03:52.846Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-eb876941a8c1c95248bc",
+              "file": "ink-contract.ts",
+              "line": 63,
+              "column": 7
+            },
+            {
+              "title": "WB01_WB03 touch-cancelled: confirmed points stored raw; predictions drawn, never stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 785,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:03:53.755Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-121cf5494794905b907c",
+              "file": "ink-contract.ts",
+              "line": 63,
+              "column": 7
+            },
+            {
+              "title": "WB02 chunks persist at most 100 ms after capture",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    },
+                    {
+                      "type": "worst capture-to-commit ms",
+                      "description": "57.5"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1256,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:03:54.548Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        },
+                        {
+                          "type": "worst capture-to-commit ms",
+                          "description": "57.5"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-78727ea4316fefe16685",
+              "file": "ink-contract.ts",
+              "line": 91,
+              "column": 5
+            },
+            {
+              "title": "T1 crash mid-stroke: reload seals the stroke interrupted with identical points",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1287,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:03:55.812Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-2d1888d11acecc04fa98",
+              "file": "ink-contract.ts",
+              "line": 102,
+              "column": 5
+            },
+            {
+              "title": "pointercancel seals the stroke interrupted and keeps it drawn",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 685,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:03:57.106Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-4966b1c9ff7ad0b03fe1",
+              "file": "ink-contract.ts",
+              "line": 124,
+              "column": 5
+            },
+            {
+              "title": "T2 rectangle cleanup is a separate undoable layer; Show original restores identical points",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    },
+                    {
+                      "type": "rendered original fidelity",
+                      "description": "stored=121 rendered=121 max deviation=0"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1388,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:03:57.798Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        },
+                        {
+                          "type": "rendered original fidelity",
+                          "description": "stored=121 rendered=121 max deviation=0"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-83669c719a3f18dbd4d8",
+              "file": "ink-contract.ts",
+              "line": 133,
+              "column": 5
+            },
+            {
+              "title": "T3 a handwritten O stays as drawn",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1045,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:03:59.192Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "excalidraw {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-ab8c43db98a93a983d73",
+              "file": "ink-contract.ts",
+              "line": 172,
+              "column": 5
+            }
+          ]
+        },
+        {
+          "title": "excalidraw: input ownership contract",
+          "file": "input-contract.ts",
+          "line": 27,
+          "column": 8,
+          "specs": [
+            {
+              "title": "INV2_pen_inks_from_first_pointerdown_in_navigate_mode",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1186,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:00.244Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-dcf7f6ec062782322db4",
+              "file": "input-contract.ts",
+              "line": 36,
+              "column": 5
+            },
+            {
+              "title": "navigate mode leaves mouse input to the board, never to ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 827,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:01.438Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-7fbed49692cf45048511",
+              "file": "input-contract.ts",
+              "line": 44,
+              "column": 5
+            },
+            {
+              "title": "toolbar controls keep their behaviour: a pen on a button never starts ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 451,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:02.274Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-14641b604bc02ba3c172",
+              "file": "input-contract.ts",
+              "line": 50,
+              "column": 5
+            },
+            {
+              "title": "WB01_final_pointerup_position_is_stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 639,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:02.731Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-b01655e0df433a5b56e4",
+              "file": "input-contract.ts",
+              "line": 60,
+              "column": 5
+            },
+            {
+              "title": "unexpected lostpointercapture seals the stroke interrupted with its points",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 718,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:03.377Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-a953259facb657794a71",
+              "file": "input-contract.ts",
+              "line": 69,
+              "column": 5
+            },
+            {
+              "title": "pointerup then lostpointercapture stays completed",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1227,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:04.104Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-38949f936bc660d5f180",
+              "file": "input-contract.ts",
+              "line": 81,
+              "column": 5
+            },
+            {
+              "title": "camera is frozen during a pen stroke: touch pan, pinch and wheel are swallowed",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 820,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:05.339Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-bc30b57845a88708d627",
+              "file": "input-contract.ts",
+              "line": 91,
+              "column": 5
+            },
+            {
+              "title": "touch ink then a second touch: stroke interrupted with its points, no new ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 495,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:06.167Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-b1f6a7772535b083e5a8",
+              "file": "input-contract.ts",
+              "line": 118,
+              "column": 5
+            },
+            {
+              "title": "pen with a resting palm: the touch never inks and the pen stroke is complete (synthetic)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "limit",
+                      "description": "synthetic events; not evidence of hardware palm rejection"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 429,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:06.668Z",
+                      "annotations": [
+                        {
+                          "type": "limit",
+                          "description": "synthetic events; not evidence of hardware palm rejection"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-0eeb9f85f7ce61434cb0",
+              "file": "input-contract.ts",
+              "line": 141,
+              "column": 5
+            }
+          ]
+        },
+        {
+          "title": "excalidraw: IndexedDB rejection contract",
+          "file": "idb-contract.ts",
+          "line": 72,
+          "column": 8,
+          "specs": [
+            {
+              "title": "IDB_write_failure: ink stays visible, warning shown, Retry saves every point",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2034,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:07.102Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-990d524adef250f96885",
+              "file": "idb-contract.ts",
+              "line": 73,
+              "column": 5
+            },
+            {
+              "title": "IDB_seal_failure: the intended seal is retried, never skipped",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 886,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:09.141Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-864c3d562d41d9112976",
+              "file": "idb-contract.ts",
+              "line": 97,
+              "column": 5
+            },
+            {
+              "title": "IDB_transient_failure: two failed writes recover automatically within the retry budget",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1213,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:10.033Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-0e65b5e37235473b2a93",
+              "file": "idb-contract.ts",
+              "line": 128,
+              "column": 5
+            },
+            {
+              "title": "IDB_ambiguous_completion: retried chunks are not duplicated",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1201,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:11.253Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-dff1b175348a7d8caea5",
+              "file": "idb-contract.ts",
+              "line": 143,
+              "column": 5
+            },
+            {
+              "title": "IDB_quota_exceeded (real): warning, ink kept, saved once quota returns",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "quota error",
+                      "description": "QuotaExceededError: "
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1416,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:12.461Z",
+                      "annotations": [
+                        {
+                          "type": "quota error",
+                          "description": "QuotaExceededError: "
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-dfbea3b994f821a9c5cd",
+              "file": "idb-contract.ts",
+              "line": 154,
+              "column": 5
+            },
+            {
+              "title": "IDB_blocked_upgrade (real two-connection): capture continues, late success drains",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2132,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:13.884Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-c2957ea6c130d45c164a",
+              "file": "idb-contract.ts",
+              "line": 176,
+              "column": 5
+            },
+            {
+              "title": "IDB_versionchange: the connection closes for another tab, reopens, and saves",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1809,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:16.022Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-73a72f1edc2e91608325",
+              "file": "idb-contract.ts",
+              "line": 225,
+              "column": 5
+            }
+          ]
+        },
+        {
+          "title": "excalidraw: 2,000-object performance",
+          "file": "perf-cases.ts",
+          "line": 13,
+          "column": 8,
+          "specs": [
+            {
+              "title": "PERF_offscreen_2000_objects",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 240000,
+                  "annotations": [
+                    {
+                      "type": "perf",
+                      "description": "{\"framework\":\"excalidraw\",\"scenario\":\"offscreen\",\"seeded\":{\"strokes\":1000,\"objects\":1000,\"total\":2000},\"viewport\":{\"width\":1280,\"height\":800},\"device_pixel_ratio\":1,\"browser\":\"chromium 156.0.8078.4 (headless)\",\"host\":{\"platform\":\"win32 10.0.26300\",\"cpu\":\"Intel(R) Core(TM) Ultra 7 255HX\",\"cores\":20,\"memory_gb\":31},\"camera_frame_interval_ms\":{\"n\":240,\"mean\":19.582499999999968,\"p50\":16.699999999999818,\"p95\":33.399999999999636,\"p99\":50,\"max\":116.70000000000027,\"longFrames\":33},\"refresh\":[{\"mode\":\"full\",\"durable_save_ms\":{\"n\":9,\"mean\":535.3777777850628,\"p50\":564.9000000059605,\"p95\":952.9000000059605,\"p99\":952.9000000059605,\"max\":952.9000000059605},\"buffer_wait_ms\":{\"n\":9,\"mean\":63.29999999536408,\"p50\":65.69999998807907,\"p95\":77.5,\"p99\":77.5,\"max\":77.5},\"store_write_ms\":{\"n\":9,\"mean\":472.0777777896987,\"p50\":499.5,\"p95\":920.2000000178814,\"p99\":920.2000000178814,\"max\":920.2000000178814},\"refresh_read_ms\":{\"n\":9,\"mean\":176.2666666607062,\"p50\":170.19999998807907,\"p95\":235.09999999403954,\"p99\":235.09999999403954,\"max\":235.09999999403954},\"refresh_render_ms\":{\"n\":9,\"mean\":2.777777781089147,\"p50\":2.5,\"p95\":5.9000000059604645,\"p99\":5.9000000059604645,\"max\":5.9000000059604645}},{\"mode\":\"incremental\",\"durable_save_ms\":{\"n\":8,\"mean\":56.412500001490116,\"p50\":54.30000001192093,\"p95\":71.09999999403954,\"p99\":71.09999999403954,\"max\":71.09999999403954},\"buffer_wait_ms\":{\"n\":8,\"mean\":52.07499999552965,\"p50\":52.79999998211861,\"p95\":67.5,\"p99\":67.5,\"max\":67.5},\"store_write_ms\":{\"n\":8,\"mean\":4.3375000059604645,\"p50\":1.800000011920929,\"p95\":20.19999998807907,\"p99\":20.19999998807907,\"max\":20.19999998807907},\"refresh_read_ms\":{\"n\":8,\"mean\":4.06249999627471,\"p50\":0.699999988079071,\"p95\":14.5,\"p99\":14.5,\"max\":14.5},\"refresh_render_ms\":{\"n\":8,\"mean\":2.6499999947845936,\"p50\":2.7999999821186066,\"p95\":3.199999988079071,\"p99\":3.199999988079071,\"max\":3.199999988079071}}],\"input_to_frame_proxy_ms\":[{\"n\":40,\"mean\":5.722500000149012,\"p50\":4.100000023841858,\"p95\":12.899999976158142,\"p99\":14.799999982118607,\"max\":14.799999982118607},{\"n\":30,\"mean\":9.173333330949147,\"p50\":8.900000005960464,\"p95\":20.30000001192093,\"p99\":21.099999994039536,\"max\":21.099999994039536}]}"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 8506,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:17.836Z",
+                      "annotations": [
+                        {
+                          "type": "perf",
+                          "description": "{\"framework\":\"excalidraw\",\"scenario\":\"offscreen\",\"seeded\":{\"strokes\":1000,\"objects\":1000,\"total\":2000},\"viewport\":{\"width\":1280,\"height\":800},\"device_pixel_ratio\":1,\"browser\":\"chromium 156.0.8078.4 (headless)\",\"host\":{\"platform\":\"win32 10.0.26300\",\"cpu\":\"Intel(R) Core(TM) Ultra 7 255HX\",\"cores\":20,\"memory_gb\":31},\"camera_frame_interval_ms\":{\"n\":240,\"mean\":19.582499999999968,\"p50\":16.699999999999818,\"p95\":33.399999999999636,\"p99\":50,\"max\":116.70000000000027,\"longFrames\":33},\"refresh\":[{\"mode\":\"full\",\"durable_save_ms\":{\"n\":9,\"mean\":535.3777777850628,\"p50\":564.9000000059605,\"p95\":952.9000000059605,\"p99\":952.9000000059605,\"max\":952.9000000059605},\"buffer_wait_ms\":{\"n\":9,\"mean\":63.29999999536408,\"p50\":65.69999998807907,\"p95\":77.5,\"p99\":77.5,\"max\":77.5},\"store_write_ms\":{\"n\":9,\"mean\":472.0777777896987,\"p50\":499.5,\"p95\":920.2000000178814,\"p99\":920.2000000178814,\"max\":920.2000000178814},\"refresh_read_ms\":{\"n\":9,\"mean\":176.2666666607062,\"p50\":170.19999998807907,\"p95\":235.09999999403954,\"p99\":235.09999999403954,\"max\":235.09999999403954},\"refresh_render_ms\":{\"n\":9,\"mean\":2.777777781089147,\"p50\":2.5,\"p95\":5.9000000059604645,\"p99\":5.9000000059604645,\"max\":5.9000000059604645}},{\"mode\":\"incremental\",\"durable_save_ms\":{\"n\":8,\"mean\":56.412500001490116,\"p50\":54.30000001192093,\"p95\":71.09999999403954,\"p99\":71.09999999403954,\"max\":71.09999999403954},\"buffer_wait_ms\":{\"n\":8,\"mean\":52.07499999552965,\"p50\":52.79999998211861,\"p95\":67.5,\"p99\":67.5,\"max\":67.5},\"store_write_ms\":{\"n\":8,\"mean\":4.3375000059604645,\"p50\":1.800000011920929,\"p95\":20.19999998807907,\"p99\":20.19999998807907,\"max\":20.19999998807907},\"refresh_read_ms\":{\"n\":8,\"mean\":4.06249999627471,\"p50\":0.699999988079071,\"p95\":14.5,\"p99\":14.5,\"max\":14.5},\"refresh_render_ms\":{\"n\":8,\"mean\":2.6499999947845936,\"p50\":2.7999999821186066,\"p95\":3.199999988079071,\"p99\":3.199999988079071,\"max\":3.199999988079071}}],\"input_to_frame_proxy_ms\":[{\"n\":40,\"mean\":5.722500000149012,\"p50\":4.100000023841858,\"p95\":12.899999976158142,\"p99\":14.799999982118607,\"max\":14.799999982118607},{\"n\":30,\"mean\":9.173333330949147,\"p50\":8.900000005960464,\"p95\":20.30000001192093,\"p99\":21.099999994039536,\"max\":21.099999994039536}]}"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-eebb9d9d171a310fd8a3",
+              "file": "perf-cases.ts",
+              "line": 46,
+              "column": 7
+            },
+            {
+              "title": "PERF_dense_2000_objects",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 240000,
+                  "annotations": [
+                    {
+                      "type": "perf",
+                      "description": "{\"framework\":\"excalidraw\",\"scenario\":\"dense\",\"seeded\":{\"strokes\":1000,\"objects\":1000,\"total\":2000},\"viewport\":{\"width\":1280,\"height\":800},\"device_pixel_ratio\":1,\"browser\":\"chromium 156.0.8078.4 (headless)\",\"host\":{\"platform\":\"win32 10.0.26300\",\"cpu\":\"Intel(R) Core(TM) Ultra 7 255HX\",\"cores\":20,\"memory_gb\":31},\"camera_frame_interval_ms\":{\"n\":240,\"mean\":271.72499999999997,\"p50\":233.40000000000146,\"p95\":616.5999999999985,\"p99\":716.5999999999985,\"max\":2249.9000000000015,\"longFrames\":239},\"refresh\":[{\"mode\":\"full\",\"durable_save_ms\":{\"n\":10,\"mean\":909.0699999928474,\"p50\":1047.800000011921,\"p95\":1429.8999999761581,\"p99\":1429.8999999761581,\"max\":1429.8999999761581},\"buffer_wait_ms\":{\"n\":10,\"mean\":94.99999999403954,\"p50\":66,\"p95\":226.69999998807907,\"p99\":226.69999998807907,\"max\":226.69999998807907},\"store_write_ms\":{\"n\":10,\"mean\":814.0699999988079,\"p50\":982.3000000119209,\"p95\":1318.7999999821186,\"p99\":1318.7999999821186,\"max\":1318.7999999821186},\"refresh_read_ms\":{\"n\":11,\"mean\":167.08181817423213,\"p50\":151.2999999821186,\"p95\":278.30000001192093,\"p99\":278.30000001192093,\"max\":278.30000001192093},\"refresh_render_ms\":{\"n\":11,\"mean\":2.272727272727273,\"p50\":2.300000011920929,\"p95\":3.7999999821186066,\"p99\":3.7999999821186066,\"max\":3.7999999821186066}},{\"mode\":\"incremental\",\"durable_save_ms\":{\"n\":8,\"mean\":71.65000000223517,\"p50\":57.900000005960464,\"p95\":149.09999999403954,\"p99\":149.09999999403954,\"max\":149.09999999403954},\"buffer_wait_ms\":{\"n\":8,\"mean\":58.787500001490116,\"p50\":52.900000005960464,\"p95\":76.30000001192093,\"p99\":76.30000001192093,\"max\":76.30000001192093},\"store_write_ms\":{\"n\":8,\"mean\":12.862500000745058,\"p50\":3.9000000059604645,\"p95\":82.5,\"p99\":82.5,\"max\":82.5},\"refresh_read_ms\":{\"n\":8,\"mean\":18.38749999552965,\"p50\":0.800000011920929,\"p95\":71.89999997615814,\"p99\":71.89999997615814,\"max\":71.89999997615814},\"refresh_render_ms\":{\"n\":8,\"mean\":2.712500002235174,\"p50\":2.9000000059604645,\"p95\":3.2999999821186066,\"p99\":3.2999999821186066,\"max\":3.2999999821186066}}],\"input_to_frame_proxy_ms\":[{\"n\":40,\"mean\":6.512500001490116,\"p50\":4,\"p95\":42.80000001192093,\"p99\":72.2999999821186,\"max\":72.2999999821186},{\"n\":29,\"mean\":9.310344827586206,\"p50\":1.0999999940395355,\"p95\":73.2000000178814,\"p99\":75.90000000596046,\"max\":75.90000000596046}]}"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 71415,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeLessThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: <= \u001b[32m100\u001b[39m\nReceived:    \u001b[31m149.09999999403954\u001b[39m",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeLessThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: <= \u001b[32m100\u001b[39m\nReceived:    \u001b[31m149.09999999403954\u001b[39m\n    at C:\\Users\\nguye\\repos\\cboard\\tests\\browser\\perf-cases.ts:105:54",
+                        "location": {
+                          "file": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser\\perf-cases.ts",
+                          "column": 54,
+                          "line": 105
+                        },
+                        "snippet": "  103 |         // The full-refresh phase is the slow baseline kept only for comparison: it is recorded\n  104 |         // above and deliberately not gated, since it is not the implementation under test.\n> 105 |         expect.soft(incremental.durable_save_ms.max).toBeLessThanOrEqual(100);\n      |                                                      ^\n  106 |       });\n  107 |     }\n  108 |   });"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser\\perf-cases.ts",
+                            "column": 54,
+                            "line": 105
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeLessThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: <= \u001b[32m100\u001b[39m\nReceived:    \u001b[31m149.09999999403954\u001b[39m\n\n  103 |         // The full-refresh phase is the slow baseline kept only for comparison: it is recorded\n  104 |         // above and deliberately not gated, since it is not the implementation under test.\n> 105 |         expect.soft(incremental.durable_save_ms.max).toBeLessThanOrEqual(100);\n      |                                                      ^\n  106 |       });\n  107 |     }\n  108 |   });\n    at C:\\Users\\nguye\\repos\\cboard\\tests\\browser\\perf-cases.ts:105:54"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:04:26.350Z",
+                      "annotations": [
+                        {
+                          "type": "perf",
+                          "description": "{\"framework\":\"excalidraw\",\"scenario\":\"dense\",\"seeded\":{\"strokes\":1000,\"objects\":1000,\"total\":2000},\"viewport\":{\"width\":1280,\"height\":800},\"device_pixel_ratio\":1,\"browser\":\"chromium 156.0.8078.4 (headless)\",\"host\":{\"platform\":\"win32 10.0.26300\",\"cpu\":\"Intel(R) Core(TM) Ultra 7 255HX\",\"cores\":20,\"memory_gb\":31},\"camera_frame_interval_ms\":{\"n\":240,\"mean\":271.72499999999997,\"p50\":233.40000000000146,\"p95\":616.5999999999985,\"p99\":716.5999999999985,\"max\":2249.9000000000015,\"longFrames\":239},\"refresh\":[{\"mode\":\"full\",\"durable_save_ms\":{\"n\":10,\"mean\":909.0699999928474,\"p50\":1047.800000011921,\"p95\":1429.8999999761581,\"p99\":1429.8999999761581,\"max\":1429.8999999761581},\"buffer_wait_ms\":{\"n\":10,\"mean\":94.99999999403954,\"p50\":66,\"p95\":226.69999998807907,\"p99\":226.69999998807907,\"max\":226.69999998807907},\"store_write_ms\":{\"n\":10,\"mean\":814.0699999988079,\"p50\":982.3000000119209,\"p95\":1318.7999999821186,\"p99\":1318.7999999821186,\"max\":1318.7999999821186},\"refresh_read_ms\":{\"n\":11,\"mean\":167.08181817423213,\"p50\":151.2999999821186,\"p95\":278.30000001192093,\"p99\":278.30000001192093,\"max\":278.30000001192093},\"refresh_render_ms\":{\"n\":11,\"mean\":2.272727272727273,\"p50\":2.300000011920929,\"p95\":3.7999999821186066,\"p99\":3.7999999821186066,\"max\":3.7999999821186066}},{\"mode\":\"incremental\",\"durable_save_ms\":{\"n\":8,\"mean\":71.65000000223517,\"p50\":57.900000005960464,\"p95\":149.09999999403954,\"p99\":149.09999999403954,\"max\":149.09999999403954},\"buffer_wait_ms\":{\"n\":8,\"mean\":58.787500001490116,\"p50\":52.900000005960464,\"p95\":76.30000001192093,\"p99\":76.30000001192093,\"max\":76.30000001192093},\"store_write_ms\":{\"n\":8,\"mean\":12.862500000745058,\"p50\":3.9000000059604645,\"p95\":82.5,\"p99\":82.5,\"max\":82.5},\"refresh_read_ms\":{\"n\":8,\"mean\":18.38749999552965,\"p50\":0.800000011920929,\"p95\":71.89999997615814,\"p99\":71.89999997615814,\"max\":71.89999997615814},\"refresh_render_ms\":{\"n\":8,\"mean\":2.712500002235174,\"p50\":2.9000000059604645,\"p95\":3.2999999821186066,\"p99\":3.2999999821186066,\"max\":3.2999999821186066}}],\"input_to_frame_proxy_ms\":[{\"n\":40,\"mean\":6.512500001490116,\"p50\":4,\"p95\":42.80000001192093,\"p99\":72.2999999821186,\"max\":72.2999999821186},{\"n\":29,\"mean\":9.310344827586206,\"p50\":1.0999999940395355,\"p95\":73.2000000178814,\"p99\":75.90000000596046,\"max\":75.90000000596046}]}"
+                        }
+                      ],
+                      "attachments": [
+                        {
+                          "name": "browser-lifecycle",
+                          "contentType": "application/json",
+                          "path": "C:\\Users\\nguye\\repos\\cboard\\test-results\\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\\attachments\\browser-lifecycle-f2cba63b0b5debfd4444dfccfabe7c7e0362c5b6.json"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "C:\\Users\\nguye\\repos\\cboard\\test-results\\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\\error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "C:\\Users\\nguye\\repos\\cboard\\test-results\\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\\trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser\\perf-cases.ts",
+                        "column": 54,
+                        "line": 105
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-6dcccafc6119b15ea190",
+              "file": "perf-cases.ts",
+              "line": 46,
+              "column": 7
+            }
+          ]
+        },
+        {
+          "title": "excalidraw: adapter specifics",
+          "file": "excalidraw.spec.ts",
+          "line": 99,
+          "column": 6,
+          "specs": [
+            {
+              "title": "reload rebuilds the Excalidraw scene from ink-core IndexedDB alone",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2132,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:40.810Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-6d2630b673bde719292f",
+              "file": "excalidraw.spec.ts",
+              "line": 100,
+              "column": 3
+            },
+            {
+              "title": "panning Excalidraw changes the capture transform, not stored ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1915,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:43.122Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-85a3336f4970e3367895",
+              "file": "excalidraw.spec.ts",
+              "line": 127,
+              "column": 3
+            },
+            {
+              "title": "touch ink turned pinch drives Excalidraw's camera (handover), synthetic",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 444,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:45.045Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-8d530a4c39abdc52f855",
+              "file": "excalidraw.spec.ts",
+              "line": 157,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "excalidraw: INV-2 boundary (ink is immutable)",
+          "file": "excalidraw.spec.ts",
+          "line": 178,
+          "column": 6,
+          "specs": [
+            {
+              "title": "INV2_freedraw_shortcut_creates_no_authoritative_ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1719,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:45.499Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-b978d8f270cc6b0e49d3",
+              "file": "excalidraw.spec.ts",
+              "line": 196,
+              "column": 3
+            },
+            {
+              "title": "INV2_freedraw_toolbar_creates_no_authoritative_ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1611,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:47.225Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-8020bf468da6b3a928f1",
+              "file": "excalidraw.spec.ts",
+              "line": 208,
+              "column": 3
+            },
+            {
+              "title": "INV2_paste_of_freedraw_json_is_blocked",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1381,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:48.844Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-656773e11d886ed56831",
+              "file": "excalidraw.spec.ts",
+              "line": 226,
+              "column": 3
+            },
+            {
+              "title": "INV2_excalidraw_file_import_cannot_add_or_replace_ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1258,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:50.232Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-8b6fa716c1110cf6011f",
+              "file": "excalidraw.spec.ts",
+              "line": 263,
+              "column": 3
+            },
+            {
+              "title": "INV2_undo_redo_after_cleanup_never_touches_ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1602,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:51.498Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-2608dc288a9f5fcb0a7e",
+              "file": "excalidraw.spec.ts",
+              "line": 297,
+              "column": 3
+            },
+            {
+              "title": "INV2_native_edits_of_locked_ink_are_reverted",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1744,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:53.107Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-78094f4a523e8e8474ad",
+              "file": "excalidraw.spec.ts",
+              "line": 330,
+              "column": 3
+            },
+            {
+              "title": "INV2_interior_point_pressure_and_style_edits_are_reverted",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1394,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:54.857Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-db5503092169cc5b7ac1",
+              "file": "excalidraw.spec.ts",
+              "line": 370,
+              "column": 3
+            },
+            {
+              "title": "INV2_native_delete_of_locked_ink_is_healed",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1256,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:56.256Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-ee67446c47012f50f4a3",
+              "file": "excalidraw.spec.ts",
+              "line": 403,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "excalidraw: reference-backed cards",
+          "file": "excalidraw.spec.ts",
+          "line": 415,
+          "column": 6,
+          "specs": [
+            {
+              "title": "card follows a claim: after a bump it shows the new revision",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 449,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:57.520Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-1daebc17c8403515328a",
+              "file": "excalidraw.spec.ts",
+              "line": 442,
+              "column": 3
+            },
+            {
+              "title": "pinned claim card keeps its pinned revision after a bump",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 402,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:57.976Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-fbf94b4722ef014bddf7",
+              "file": "excalidraw.spec.ts",
+              "line": 451,
+              "column": 3
+            },
+            {
+              "title": "pinned immutable snapshot is pinned by ID alone",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 597,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:58.384Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-afa5c4f0b54802a80cf1",
+              "file": "excalidraw.spec.ts",
+              "line": 457,
+              "column": 3
+            },
+            {
+              "title": "a card stores the ref only; the text is a rewritten display cache",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 436,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:58.989Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-c339a2a122c028bce349",
+              "file": "excalidraw.spec.ts",
+              "line": 477,
+              "column": 3
+            },
+            {
+              "title": "WB09_bound_connector_follows_card_move_and_stays_visual",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 678,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:05:59.433Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-4fce19de44244ff3cfdc",
+              "file": "excalidraw.spec.ts",
+              "line": 492,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "custom-board.spec.ts",
+      "file": "custom-board.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "custom-board: ink prototype contract",
+          "file": "ink-contract.ts",
+          "line": 46,
+          "column": 8,
+          "specs": [
+            {
+              "title": "WB01_WB03 rectangle-pen: confirmed points stored raw; predictions drawn, never stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1826,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:03.053Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-17555850d0ad42e80a0b",
+              "file": "ink-contract.ts",
+              "line": 63,
+              "column": 7
+            },
+            {
+              "title": "WB01_WB03 letter-O-pen: confirmed points stored raw; predictions drawn, never stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 794,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:05.048Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-513d2a26c82ba8f08704",
+              "file": "ink-contract.ts",
+              "line": 63,
+              "column": 7
+            },
+            {
+              "title": "WB01_WB03 mouse-line: confirmed points stored raw; predictions drawn, never stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 536,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:05.850Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-7ca45bfce26085efbd32",
+              "file": "ink-contract.ts",
+              "line": 63,
+              "column": 7
+            },
+            {
+              "title": "WB01_WB03 touch-cancelled: confirmed points stored raw; predictions drawn, never stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 513,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:06.394Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-1cbc52599aff5012f0f7",
+              "file": "ink-contract.ts",
+              "line": 63,
+              "column": 7
+            },
+            {
+              "title": "WB02 chunks persist at most 100 ms after capture",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    },
+                    {
+                      "type": "worst capture-to-commit ms",
+                      "description": "56.6"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 909,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:06.916Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        },
+                        {
+                          "type": "worst capture-to-commit ms",
+                          "description": "56.6"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-a86496d7ba83bd4a2a9f",
+              "file": "ink-contract.ts",
+              "line": 91,
+              "column": 5
+            },
+            {
+              "title": "T1 crash mid-stroke: reload seals the stroke interrupted with identical points",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 769,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:07.832Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-390f739c6aa907325a5a",
+              "file": "ink-contract.ts",
+              "line": 102,
+              "column": 5
+            },
+            {
+              "title": "pointercancel seals the stroke interrupted and keeps it drawn",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 483,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:08.609Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-d3abd2ea4dba0dae1e10",
+              "file": "ink-contract.ts",
+              "line": 124,
+              "column": 5
+            },
+            {
+              "title": "T2 rectangle cleanup is a separate undoable layer; Show original restores identical points",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    },
+                    {
+                      "type": "rendered original fidelity",
+                      "description": "stored=121 rendered=121 max deviation=0"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 905,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:09.103Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        },
+                        {
+                          "type": "rendered original fidelity",
+                          "description": "stored=121 rendered=121 max deviation=0"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-e86737fb7355a8cef691",
+              "file": "ink-contract.ts",
+              "line": 133,
+              "column": 5
+            },
+            {
+              "title": "T3 a handwritten O stays as drawn",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "capabilities",
+                      "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 744,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:10.014Z",
+                      "annotations": [
+                        {
+                          "type": "capabilities",
+                          "description": "custom-board {\"coalesced\":true,\"predicted\":true} 156.0.8078.4"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-243444fbb852b6a81c93",
+              "file": "ink-contract.ts",
+              "line": 172,
+              "column": 5
+            }
+          ]
+        },
+        {
+          "title": "custom-board: input ownership contract",
+          "file": "input-contract.ts",
+          "line": 27,
+          "column": 8,
+          "specs": [
+            {
+              "title": "INV2_pen_inks_from_first_pointerdown_in_navigate_mode",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 911,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:10.766Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-f2031d55dc1de1855d3e",
+              "file": "input-contract.ts",
+              "line": 36,
+              "column": 5
+            },
+            {
+              "title": "navigate mode leaves mouse input to the board, never to ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 559,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:11.685Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-51e141cbf78e0627a752",
+              "file": "input-contract.ts",
+              "line": 44,
+              "column": 5
+            },
+            {
+              "title": "toolbar controls keep their behaviour: a pen on a button never starts ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 165,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:12.251Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-489a430f91d56bd8a746",
+              "file": "input-contract.ts",
+              "line": 50,
+              "column": 5
+            },
+            {
+              "title": "WB01_final_pointerup_position_is_stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 346,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:12.423Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-31eb7ca9af87e3aafa81",
+              "file": "input-contract.ts",
+              "line": 60,
+              "column": 5
+            },
+            {
+              "title": "unexpected lostpointercapture seals the stroke interrupted with its points",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 466,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:12.774Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-997fe6703ad14c75eed0",
+              "file": "input-contract.ts",
+              "line": 69,
+              "column": 5
+            },
+            {
+              "title": "pointerup then lostpointercapture stays completed",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 909,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:13.249Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-ba85be9fa8a2b02dcfa9",
+              "file": "input-contract.ts",
+              "line": 81,
+              "column": 5
+            },
+            {
+              "title": "camera is frozen during a pen stroke: touch pan, pinch and wheel are swallowed",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 542,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:14.165Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-9b0f4fc31c653ace9c64",
+              "file": "input-contract.ts",
+              "line": 91,
+              "column": 5
+            },
+            {
+              "title": "touch ink then a second touch: stroke interrupted with its points, no new ink",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 211,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:14.714Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-c4f92dee1ff96f1f73b6",
+              "file": "input-contract.ts",
+              "line": 118,
+              "column": 5
+            },
+            {
+              "title": "pen with a resting palm: the touch never inks and the pen stroke is complete (synthetic)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "limit",
+                      "description": "synthetic events; not evidence of hardware palm rejection"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 199,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:14.933Z",
+                      "annotations": [
+                        {
+                          "type": "limit",
+                          "description": "synthetic events; not evidence of hardware palm rejection"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-7990593f8d22981bb69d",
+              "file": "input-contract.ts",
+              "line": 141,
+              "column": 5
+            }
+          ]
+        },
+        {
+          "title": "custom-board: IndexedDB rejection contract",
+          "file": "idb-contract.ts",
+          "line": 72,
+          "column": 8,
+          "specs": [
+            {
+              "title": "IDB_write_failure: ink stays visible, warning shown, Retry saves every point",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1628,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:15.139Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-9e77bbd10f56fd273e81",
+              "file": "idb-contract.ts",
+              "line": 73,
+              "column": 5
+            },
+            {
+              "title": "IDB_seal_failure: the intended seal is retried, never skipped",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 591,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:16.773Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-5206627d30e86bfb9858",
+              "file": "idb-contract.ts",
+              "line": 97,
+              "column": 5
+            },
+            {
+              "title": "IDB_transient_failure: two failed writes recover automatically within the retry budget",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 904,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:17.370Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-1ff08ab478eb4cbcdd79",
+              "file": "idb-contract.ts",
+              "line": 128,
+              "column": 5
+            },
+            {
+              "title": "IDB_ambiguous_completion: retried chunks are not duplicated",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 996,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:18.279Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-9fc082e7efb381c5d1cd",
+              "file": "idb-contract.ts",
+              "line": 143,
+              "column": 5
+            },
+            {
+              "title": "IDB_quota_exceeded (real): warning, ink kept, saved once quota returns",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "quota error",
+                      "description": "QuotaExceededError: "
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1032,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:19.282Z",
+                      "annotations": [
+                        {
+                          "type": "quota error",
+                          "description": "QuotaExceededError: "
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-c2ffdbb87e895237d74d",
+              "file": "idb-contract.ts",
+              "line": 154,
+              "column": 5
+            },
+            {
+              "title": "IDB_blocked_upgrade (real two-connection): capture continues, late success drains",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1732,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:20.320Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-bd67e5719f3d9439ed4e",
+              "file": "idb-contract.ts",
+              "line": 176,
+              "column": 5
+            },
+            {
+              "title": "IDB_versionchange: the connection closes for another tab, reopens, and saves",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1594,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:22.059Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-ad2a5d5af1677114026a",
+              "file": "idb-contract.ts",
+              "line": 225,
+              "column": 5
+            }
+          ]
+        },
+        {
+          "title": "custom-board: 2,000-object performance",
+          "file": "perf-cases.ts",
+          "line": 13,
+          "column": 8,
+          "specs": [
+            {
+              "title": "PERF_offscreen_2000_objects",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 240000,
+                  "annotations": [
+                    {
+                      "type": "perf",
+                      "description": "{\"framework\":\"custom-board\",\"scenario\":\"offscreen\",\"seeded\":{\"strokes\":1000,\"objects\":1000,\"total\":2000},\"viewport\":{\"width\":1280,\"height\":800},\"device_pixel_ratio\":1,\"browser\":\"chromium 156.0.8078.4 (headless)\",\"host\":{\"platform\":\"win32 10.0.26300\",\"cpu\":\"Intel(R) Core(TM) Ultra 7 255HX\",\"cores\":20,\"memory_gb\":31},\"camera_frame_interval_ms\":{\"n\":240,\"mean\":16.665833333333296,\"p50\":16.699999999999818,\"p95\":16.700000000000273,\"p99\":16.800000000000182,\"max\":16.800000000000182,\"longFrames\":0},\"refresh\":[{\"mode\":\"full\",\"durable_save_ms\":{\"n\":10,\"mean\":578.5200000017882,\"p50\":652.1999999880791,\"p95\":1047.2000000178814,\"p99\":1047.2000000178814,\"max\":1047.2000000178814},\"buffer_wait_ms\":{\"n\":10,\"mean\":55.04000000357628,\"p50\":57.099999994039536,\"p95\":66.30000001192093,\"p99\":66.30000001192093,\"max\":66.30000001192093},\"store_write_ms\":{\"n\":10,\"mean\":523.4799999982118,\"p50\":586.5999999940395,\"p95\":1030.7000000178814,\"p99\":1030.7000000178814,\"max\":1030.7000000178814},\"refresh_read_ms\":{\"n\":10,\"mean\":177.39000000059605,\"p50\":176.40000000596046,\"p95\":209.40000000596046,\"p99\":209.40000000596046,\"max\":209.40000000596046},\"refresh_render_ms\":{\"n\":10,\"mean\":3.5499999970197678,\"p50\":3.5999999940395355,\"p95\":4.300000011920929,\"p99\":4.300000011920929,\"max\":4.300000011920929}},{\"mode\":\"incremental\",\"durable_save_ms\":{\"n\":8,\"mean\":53.29999999329448,\"p50\":53.19999998807907,\"p95\":54.900000005960464,\"p99\":54.900000005960464,\"max\":54.900000005960464},\"buffer_wait_ms\":{\"n\":8,\"mean\":51.537499997764826,\"p50\":51.5,\"p95\":52.79999998211861,\"p99\":52.79999998211861,\"max\":52.79999998211861},\"store_write_ms\":{\"n\":8,\"mean\":1.7624999955296516,\"p50\":1.5,\"p95\":2.899999976158142,\"p99\":2.899999976158142,\"max\":2.899999976158142},\"refresh_read_ms\":{\"n\":8,\"mean\":0.6375000029802322,\"p50\":0.6000000238418579,\"p95\":0.800000011920929,\"p99\":0.800000011920929,\"max\":0.800000011920929},\"refresh_render_ms\":{\"n\":8,\"mean\":0.2499999962747097,\"p50\":0.29999998211860657,\"p95\":0.30000001192092896,\"p99\":0.30000001192092896,\"max\":0.30000001192092896}}],\"input_to_frame_proxy_ms\":[{\"n\":40,\"mean\":7.379999999701977,\"p50\":10.300000011920929,\"p95\":15,\"p99\":16.899999976158142,\"max\":16.899999976158142},{\"n\":30,\"mean\":7.689999997615814,\"p50\":9.099999994039536,\"p95\":10.699999988079071,\"p99\":10.800000011920929,\"max\":10.800000011920929}]}"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 7328,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:23.660Z",
+                      "annotations": [
+                        {
+                          "type": "perf",
+                          "description": "{\"framework\":\"custom-board\",\"scenario\":\"offscreen\",\"seeded\":{\"strokes\":1000,\"objects\":1000,\"total\":2000},\"viewport\":{\"width\":1280,\"height\":800},\"device_pixel_ratio\":1,\"browser\":\"chromium 156.0.8078.4 (headless)\",\"host\":{\"platform\":\"win32 10.0.26300\",\"cpu\":\"Intel(R) Core(TM) Ultra 7 255HX\",\"cores\":20,\"memory_gb\":31},\"camera_frame_interval_ms\":{\"n\":240,\"mean\":16.665833333333296,\"p50\":16.699999999999818,\"p95\":16.700000000000273,\"p99\":16.800000000000182,\"max\":16.800000000000182,\"longFrames\":0},\"refresh\":[{\"mode\":\"full\",\"durable_save_ms\":{\"n\":10,\"mean\":578.5200000017882,\"p50\":652.1999999880791,\"p95\":1047.2000000178814,\"p99\":1047.2000000178814,\"max\":1047.2000000178814},\"buffer_wait_ms\":{\"n\":10,\"mean\":55.04000000357628,\"p50\":57.099999994039536,\"p95\":66.30000001192093,\"p99\":66.30000001192093,\"max\":66.30000001192093},\"store_write_ms\":{\"n\":10,\"mean\":523.4799999982118,\"p50\":586.5999999940395,\"p95\":1030.7000000178814,\"p99\":1030.7000000178814,\"max\":1030.7000000178814},\"refresh_read_ms\":{\"n\":10,\"mean\":177.39000000059605,\"p50\":176.40000000596046,\"p95\":209.40000000596046,\"p99\":209.40000000596046,\"max\":209.40000000596046},\"refresh_render_ms\":{\"n\":10,\"mean\":3.5499999970197678,\"p50\":3.5999999940395355,\"p95\":4.300000011920929,\"p99\":4.300000011920929,\"max\":4.300000011920929}},{\"mode\":\"incremental\",\"durable_save_ms\":{\"n\":8,\"mean\":53.29999999329448,\"p50\":53.19999998807907,\"p95\":54.900000005960464,\"p99\":54.900000005960464,\"max\":54.900000005960464},\"buffer_wait_ms\":{\"n\":8,\"mean\":51.537499997764826,\"p50\":51.5,\"p95\":52.79999998211861,\"p99\":52.79999998211861,\"max\":52.79999998211861},\"store_write_ms\":{\"n\":8,\"mean\":1.7624999955296516,\"p50\":1.5,\"p95\":2.899999976158142,\"p99\":2.899999976158142,\"max\":2.899999976158142},\"refresh_read_ms\":{\"n\":8,\"mean\":0.6375000029802322,\"p50\":0.6000000238418579,\"p95\":0.800000011920929,\"p99\":0.800000011920929,\"max\":0.800000011920929},\"refresh_render_ms\":{\"n\":8,\"mean\":0.2499999962747097,\"p50\":0.29999998211860657,\"p95\":0.30000001192092896,\"p99\":0.30000001192092896,\"max\":0.30000001192092896}}],\"input_to_frame_proxy_ms\":[{\"n\":40,\"mean\":7.379999999701977,\"p50\":10.300000011920929,\"p95\":15,\"p99\":16.899999976158142,\"max\":16.899999976158142},{\"n\":30,\"mean\":7.689999997615814,\"p50\":9.099999994039536,\"p95\":10.699999988079071,\"p99\":10.800000011920929,\"max\":10.800000011920929}]}"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-3a0d6ad6a775fc5a8e0d",
+              "file": "perf-cases.ts",
+              "line": 46,
+              "column": 7
+            },
+            {
+              "title": "PERF_dense_2000_objects",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 240000,
+                  "annotations": [
+                    {
+                      "type": "perf",
+                      "description": "{\"framework\":\"custom-board\",\"scenario\":\"dense\",\"seeded\":{\"strokes\":1000,\"objects\":1000,\"total\":2000},\"viewport\":{\"width\":1280,\"height\":800},\"device_pixel_ratio\":1,\"browser\":\"chromium 156.0.8078.4 (headless)\",\"host\":{\"platform\":\"win32 10.0.26300\",\"cpu\":\"Intel(R) Core(TM) Ultra 7 255HX\",\"cores\":20,\"memory_gb\":31},\"camera_frame_interval_ms\":{\"n\":240,\"mean\":24.027083333333323,\"p50\":16.700000000000273,\"p95\":33.400000000000546,\"p99\":50.09999999999991,\"max\":66.70000000000005,\"longFrames\":99},\"refresh\":[{\"mode\":\"full\",\"durable_save_ms\":{\"n\":10,\"mean\":631.5899999946356,\"p50\":777.0999999940395,\"p95\":1224.0999999940395,\"p99\":1224.0999999940395,\"max\":1224.0999999940395},\"buffer_wait_ms\":{\"n\":10,\"mean\":77.33999999463558,\"p50\":65.7999999821186,\"p95\":142.69999998807907,\"p99\":142.69999998807907,\"max\":142.69999998807907},\"store_write_ms\":{\"n\":10,\"mean\":554.25,\"p50\":711.5999999940395,\"p95\":1207.5,\"p99\":1207.5,\"max\":1207.5},\"refresh_read_ms\":{\"n\":10,\"mean\":175.26000000536442,\"p50\":168.40000000596046,\"p95\":245.90000000596046,\"p99\":245.90000000596046,\"max\":245.90000000596046},\"refresh_render_ms\":{\"n\":10,\"mean\":2.969999995827675,\"p50\":3,\"p95\":3.7999999821186066,\"p99\":3.7999999821186066,\"max\":3.7999999821186066}},{\"mode\":\"incremental\",\"durable_save_ms\":{\"n\":9,\"mean\":60.955555548270546,\"p50\":54.19999998807907,\"p95\":93.39999997615814,\"p99\":93.39999997615814,\"max\":93.39999997615814},\"buffer_wait_ms\":{\"n\":9,\"mean\":51.22222221891085,\"p50\":52,\"p95\":77.59999999403954,\"p99\":77.59999999403954,\"max\":77.59999999403954},\"store_write_ms\":{\"n\":9,\"mean\":9.73333332935969,\"p50\":1.2000000178813934,\"p95\":76.89999997615814,\"p99\":76.89999997615814,\"max\":76.89999997615814},\"refresh_read_ms\":{\"n\":9,\"mean\":8.833333333333334,\"p50\":0.5999999940395355,\"p95\":74.5,\"p99\":74.5,\"max\":74.5},\"refresh_render_ms\":{\"n\":9,\"mean\":0.13333333532015482,\"p50\":0.09999999403953552,\"p95\":0.30000001192092896,\"p99\":0.30000001192092896,\"max\":0.30000001192092896}}],\"input_to_frame_proxy_ms\":[{\"n\":40,\"mean\":7.7399999991059305,\"p50\":7.699999988079071,\"p95\":16.799999982118607,\"p99\":18.599999994039536,\"max\":18.599999994039536},{\"n\":30,\"mean\":6.793333335717519,\"p50\":7.0999999940395355,\"p95\":15.100000023841858,\"p99\":15.400000005960464,\"max\":15.400000005960464}]}"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 10646,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:30.997Z",
+                      "annotations": [
+                        {
+                          "type": "perf",
+                          "description": "{\"framework\":\"custom-board\",\"scenario\":\"dense\",\"seeded\":{\"strokes\":1000,\"objects\":1000,\"total\":2000},\"viewport\":{\"width\":1280,\"height\":800},\"device_pixel_ratio\":1,\"browser\":\"chromium 156.0.8078.4 (headless)\",\"host\":{\"platform\":\"win32 10.0.26300\",\"cpu\":\"Intel(R) Core(TM) Ultra 7 255HX\",\"cores\":20,\"memory_gb\":31},\"camera_frame_interval_ms\":{\"n\":240,\"mean\":24.027083333333323,\"p50\":16.700000000000273,\"p95\":33.400000000000546,\"p99\":50.09999999999991,\"max\":66.70000000000005,\"longFrames\":99},\"refresh\":[{\"mode\":\"full\",\"durable_save_ms\":{\"n\":10,\"mean\":631.5899999946356,\"p50\":777.0999999940395,\"p95\":1224.0999999940395,\"p99\":1224.0999999940395,\"max\":1224.0999999940395},\"buffer_wait_ms\":{\"n\":10,\"mean\":77.33999999463558,\"p50\":65.7999999821186,\"p95\":142.69999998807907,\"p99\":142.69999998807907,\"max\":142.69999998807907},\"store_write_ms\":{\"n\":10,\"mean\":554.25,\"p50\":711.5999999940395,\"p95\":1207.5,\"p99\":1207.5,\"max\":1207.5},\"refresh_read_ms\":{\"n\":10,\"mean\":175.26000000536442,\"p50\":168.40000000596046,\"p95\":245.90000000596046,\"p99\":245.90000000596046,\"max\":245.90000000596046},\"refresh_render_ms\":{\"n\":10,\"mean\":2.969999995827675,\"p50\":3,\"p95\":3.7999999821186066,\"p99\":3.7999999821186066,\"max\":3.7999999821186066}},{\"mode\":\"incremental\",\"durable_save_ms\":{\"n\":9,\"mean\":60.955555548270546,\"p50\":54.19999998807907,\"p95\":93.39999997615814,\"p99\":93.39999997615814,\"max\":93.39999997615814},\"buffer_wait_ms\":{\"n\":9,\"mean\":51.22222221891085,\"p50\":52,\"p95\":77.59999999403954,\"p99\":77.59999999403954,\"max\":77.59999999403954},\"store_write_ms\":{\"n\":9,\"mean\":9.73333332935969,\"p50\":1.2000000178813934,\"p95\":76.89999997615814,\"p99\":76.89999997615814,\"max\":76.89999997615814},\"refresh_read_ms\":{\"n\":9,\"mean\":8.833333333333334,\"p50\":0.5999999940395355,\"p95\":74.5,\"p99\":74.5,\"max\":74.5},\"refresh_render_ms\":{\"n\":9,\"mean\":0.13333333532015482,\"p50\":0.09999999403953552,\"p95\":0.30000001192092896,\"p99\":0.30000001192092896,\"max\":0.30000001192092896}}],\"input_to_frame_proxy_ms\":[{\"n\":40,\"mean\":7.7399999991059305,\"p50\":7.699999988079071,\"p95\":16.799999982118607,\"p99\":18.599999994039536,\"max\":18.599999994039536},{\"n\":30,\"mean\":6.793333335717519,\"p50\":7.0999999940395355,\"p95\":15.100000023841858,\"p99\":15.400000005960464,\"max\":15.400000005960464}]}"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-51b43f09b7b13aec116c",
+              "file": "perf-cases.ts",
+              "line": 46,
+              "column": 7
+            }
+          ]
+        },
+        {
+          "title": "custom-board: layers and coordinates",
+          "file": "custom-board.spec.ts",
+          "line": 102,
+          "column": 6,
+          "specs": [
+            {
+              "title": "layers sit in the documented fixed order",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 113,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:41.653Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-75752f4d3eea5396ca8a",
+              "file": "custom-board.spec.ts",
+              "line": 103,
+              "column": 3
+            },
+            {
+              "title": "wheel zoom keeps the board point under the cursor",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 129,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:41.964Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-1aab6781a3098bfd774d",
+              "file": "custom-board.spec.ts",
+              "line": 180,
+              "column": 3
+            },
+            {
+              "title": "two-finger pinch in navigate mode zooms about the midpoint",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 147,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:42.099Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-8593c60fc5e3bd301bb5",
+              "file": "custom-board.spec.ts",
+              "line": 192,
+              "column": 3
+            },
+            {
+              "title": "touch ink turned pinch (handover) zooms the camera and leaves the stroke interrupted",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 165,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:42.252Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-ff7876130d1f4920c66e",
+              "file": "custom-board.spec.ts",
+              "line": 207,
+              "column": 3
+            },
+            {
+              "title": "keyboard camera: plus and minus zoom, arrows pan when nothing is focused or selected",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 156,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:42.426Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-b66bfc2d18e0a7ae8c43",
+              "file": "custom-board.spec.ts",
+              "line": 226,
+              "column": 3
+            }
+          ],
+          "suites": [
+            {
+              "title": "devicePixelRatio 2",
+              "file": "custom-board.spec.ts",
+              "line": 114,
+              "column": 8,
+              "specs": [
+                {
+                  "title": "WB01_coordinate_roundtrip_under_zoom_and_dpr2",
+                  "ok": true,
+                  "tags": [],
+                  "tests": [
+                    {
+                      "timeout": 60000,
+                      "annotations": [],
+                      "expectedStatus": "passed",
+                      "projectId": "custom-board",
+                      "projectName": "custom-board",
+                      "results": [
+                        {
+                          "workerIndex": 2,
+                          "parallelIndex": 0,
+                          "status": "passed",
+                          "duration": 187,
+                          "errors": [],
+                          "stdout": [],
+                          "stderr": [],
+                          "retry": 0,
+                          "startTime": "2026-10-27T07:06:41.773Z",
+                          "annotations": [],
+                          "attachments": []
+                        }
+                      ],
+                      "status": "expected"
+                    }
+                  ],
+                  "id": "842c4a2b44453a352fc2-dcf521fa92a68b16f033",
+                  "file": "custom-board.spec.ts",
+                  "line": 117,
+                  "column": 5
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "custom-board: selection, move, frames, connectors, locks",
+          "file": "custom-board.spec.ts",
+          "line": 240,
+          "column": 6,
+          "specs": [
+            {
+              "title": "select and move by drag; shift toggles; arrows move; each is one undo step",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 371,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:42.589Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-2ebed584031c5d8e7b89",
+              "file": "custom-board.spec.ts",
+              "line": 246,
+              "column": 3
+            },
+            {
+              "title": "click on empty space clears the selection; shift-drag marquee selects enclosed nodes",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 312,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:42.967Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-35f230cddf541d1d09ac",
+              "file": "custom-board.spec.ts",
+              "line": 282,
+              "column": 3
+            },
+            {
+              "title": "WB10_frame_move_moves_children_exactly_once",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 367,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:43.289Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-85c17fe06f09eff2cb6d",
+              "file": "custom-board.spec.ts",
+              "line": 300,
+              "column": 3
+            },
+            {
+              "title": "a node dropped into a frame becomes its child",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 217,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:43.666Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-834acf7e9bfc96238ec1",
+              "file": "custom-board.spec.ts",
+              "line": 340,
+              "column": 3
+            },
+            {
+              "title": "WB09_connector_follows_endpoints_and_stays_visual",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 215,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:43.892Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-ea9467dba0a4e391578f",
+              "file": "custom-board.spec.ts",
+              "line": 348,
+              "column": 3
+            },
+            {
+              "title": "WB11_locked_nodes_refuse_move_and_edit",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 298,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:44.114Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-5b078258e7deac987264",
+              "file": "custom-board.spec.ts",
+              "line": 400,
+              "column": 3
+            },
+            {
+              "title": "INV2_ink_is_always_locked: selecting a stroke never moves or alters it",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1054,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:44.420Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-1191e86c2e3b26e85944",
+              "file": "custom-board.spec.ts",
+              "line": 440,
+              "column": 3
+            },
+            {
+              "title": "undo is chronological across board commands and cleanup, and never deletes chunks",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 981,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:45.481Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-f0d005682e69da7afc29",
+              "file": "custom-board.spec.ts",
+              "line": 465,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "custom-board: reference cards (WB-10)",
+          "file": "custom-board.spec.ts",
+          "line": 500,
+          "column": 6,
+          "specs": [
+            {
+              "title": "card stores only the ref; its text is a disposable display read back from the DOM",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 188,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:46.469Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-280088c3ac5b0ae61478",
+              "file": "custom-board.spec.ts",
+              "line": 515,
+              "column": 3
+            },
+            {
+              "title": "card follows a claim: after a bump it shows the new revision",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 185,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:46.664Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-6c4f932d2982a2674d7c",
+              "file": "custom-board.spec.ts",
+              "line": 544,
+              "column": 3
+            },
+            {
+              "title": "pinned claim card keeps its pinned revision after a bump",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 176,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:46.856Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-9636f7ce846d78947c25",
+              "file": "custom-board.spec.ts",
+              "line": 553,
+              "column": 3
+            },
+            {
+              "title": "pinned immutable snapshot is pinned by ID with no revision",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 167,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:47.040Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-bcf064f869e01a21281f",
+              "file": "custom-board.spec.ts",
+              "line": 562,
+              "column": 3
+            },
+            {
+              "title": "invalid refs are rejected: pinned claim without a revision, snapshot with one",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 167,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:47.215Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-4b6804a2df82fc69dae6",
+              "file": "custom-board.spec.ts",
+              "line": 567,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "custom-board: accessibility and editing",
+          "file": "custom-board.spec.ts",
+          "line": 589,
+          "column": 6,
+          "specs": [
+            {
+              "title": "WB13_keyboard_navigation: Tab and arrows walk reading order, Space selects, arrows move",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 183,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:47.388Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-aa82bd6b997cb3dd54ec",
+              "file": "custom-board.spec.ts",
+              "line": 595,
+              "column": 3
+            },
+            {
+              "title": "ink is exposed to assistive tech only as a labeled count per frame",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 875,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:47.578Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-b23a0a0bc3a72b76ddd1",
+              "file": "custom-board.spec.ts",
+              "line": 641,
+              "column": 3
+            },
+            {
+              "title": "edit commits on Enter, cancels on Escape, and is one undo step",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 249,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:48.459Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-82c3c11d1109b2c2f63a",
+              "file": "custom-board.spec.ts",
+              "line": 653,
+              "column": 3
+            },
+            {
+              "title": "IME composition: Enter and Escape during composition do not commit or cancel",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 249,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:48.715Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-2bbec376bbab496f600e",
+              "file": "custom-board.spec.ts",
+              "line": 681,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "custom-board: mid-stroke backpressure (synthetic input)",
+          "file": "custom-board.spec.ts",
+          "line": 716,
+          "column": 6,
+          "specs": [
+            {
+              "title": "BACKPRESSURE_midstroke: accepted points are all preserved, refused ones are not stored",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "custom-board",
+                  "projectName": "custom-board",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 7708,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T07:06:48.973Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "842c4a2b44453a352fc2-9fc82d97464002a96e85",
+              "file": "custom-board.spec.ts",
+              "line": 723,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-10-27T07:03:46.888Z",
+    "duration": 193277.063,
+    "expected": 93,
+    "skipped": 0,
+    "unexpected": 1,
+    "flaky": 0
+  }
+}

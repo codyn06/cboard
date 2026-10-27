@@ -1,0 +1,69 @@
+{
+  "run_id": "d5-closeout-2026-10-27-run01",
+  "started_at": "2026-10-27T06:33:43.976Z",
+  "recorded_at": "2026-10-27T06:36:18.843Z",
+  "branch": "feat/phase0-contract-review",
+  "head": "2a7ca4cbefd3d89b1c0ac399051d287c641ad93f",
+  "working_tree": "dirty; starting-status.txt, working-tree.patch and source-hashes.json describe scope; only reconciliation comments changed during browser execution",
+  "configuration": {
+    "CBOARD_PORT_A": 5284,
+    "CBOARD_PORT_B": 5285,
+    "workers": 1,
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "dpr": 1,
+    "browser": "headless Chromium",
+    "threshold_ms": 100
+  },
+  "preflight": {
+    "test_ports": "no listeners in netstat before launch",
+    "existing_listeners": {
+      "5174": 7904,
+      "5274": 25072
+    },
+    "node_process_ids": [
+      7468,
+      7904,
+      10872,
+      11544,
+      20268,
+      20960,
+      25072,
+      32064,
+      33128,
+      38420
+    ],
+    "worker_identification": "Process command lines unavailable: Get-CimInstance access denied. No workers stopped.",
+    "pg_admin_env_present": false
+  },
+  "prior_runs": [
+    {
+      "id": "d5-perf-2026-10-27",
+      "status": "existing original artifacts retained; predates latest reconciliation"
+    },
+    {
+      "id": "handoff-excalidraw-full-post-reconciliation",
+      "status": "user-supplied history only; 42 pass, 1 fail, dense incremental 130.9ms >100ms; original raw artifact not available in this run"
+    },
+    {
+      "id": "handoff-excalidraw-targeted-perf-rerun",
+      "status": "user-supplied history only; two targeted tests passed; does not supersede failed full run"
+    }
+  ],
+  "finished_at": "2026-10-27T06:45:22.893Z",
+  "browser": {
+    "excalidraw": {
+      "pass": 42,
+      "fail": 1
+    },
+    "custom_board": {
+      "pass": 51,
+      "fail": 0
+    },
+    "command": "interrupted after all result lines; teardown did not exit normally",
+    "failure": "dense execution context destroyed; no dense JSON"
+  },
+  "pg_followup": "Read-only postgres connection succeeded using existing pgpass; no secret displayed; integration still blocked by setup role mutation"
+}

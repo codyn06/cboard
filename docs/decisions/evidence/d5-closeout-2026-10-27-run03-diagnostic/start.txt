@@ -1,0 +1,7 @@
+2026-10-27T02:49:09.0680707-04:00
+2a7ca4cbefd3d89b1c0ac399051d287c641ad93f
+Microsoft.PowerShell.Commands.Internal.Format.FormatStartData
+Microsoft.PowerShell.Commands.Internal.Format.GroupStartData
+Microsoft.PowerShell.Commands.Internal.Format.FormatEntryData
+Microsoft.PowerShell.Commands.Internal.Format.GroupEndData
+Microsoft.PowerShell.Commands.Internal.Format.FormatEndData

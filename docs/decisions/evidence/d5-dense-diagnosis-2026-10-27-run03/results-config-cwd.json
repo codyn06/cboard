@@ -1,0 +1,177 @@
+{
+  "config": {
+    "argv": [
+      "C:\\Program Files\\nodejs\\node.exe",
+      "C:\\Users\\nguye\\repos\\cboard\\node_modules\\@playwright\\test\\cli.js",
+      "test",
+      "-c",
+      "tests/browser/playwright.config.ts",
+      "--project",
+      "excalidraw",
+      "--grep",
+      "pinned claim card keeps",
+      "--output",
+      "docs/decisions/evidence/d5-dense-diagnosis-2026-10-27-run03/test-results",
+      "--reporter",
+      "list,json"
+    ],
+    "configFile": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser\\playwright.config.ts",
+    "rootDir": "C:/Users/nguye/repos/cboard/tests/browser",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "C:/Users/nguye/repos/cboard/docs/decisions/evidence/d5-dense-diagnosis-2026-10-27-run03/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "excalidraw",
+        "name": "excalidraw",
+        "testDir": "C:/Users/nguye/repos/cboard/tests/browser",
+        "testIgnore": [],
+        "testMatch": [
+          "excalidraw.spec.ts"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "C:\\Users\\nguye\\repos\\cboard\\docs\\decisions\\evidence\\d5-dense-diagnosis-2026-10-27-run03\\test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "excalidraw",
+        "testDir": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser",
+        "snapshotDir": "C:\\Users\\nguye\\repos\\cboard\\tests\\browser",
+        "testIgnore": [],
+        "testMatch": "excalidraw.spec.ts",
+        "timeout": 60000,
+        "use": {
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.4 Safari/537.36",
+          "viewport": {
+            "width": 1280,
+            "height": 800
+          },
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium",
+          "trace": {
+            "mode": "retain-on-failure",
+            "snapshots": false,
+            "screenshots": false,
+            "sources": false
+          },
+          "baseURL": "http://localhost:5294"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "excalidraw"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list"
+      ],
+      [
+        "json"
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.64.1",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "excalidraw.spec.ts",
+      "file": "excalidraw.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "excalidraw: reference-backed cards",
+          "file": "excalidraw.spec.ts",
+          "line": 415,
+          "column": 6,
+          "specs": [
+            {
+              "title": "pinned claim card keeps its pinned revision after a bump",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "excalidraw",
+                  "projectName": "excalidraw",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2625,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-10-27T06:55:55.812Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "e47a5ffaf4a8a07606c1-fbf94b4722ef014bddf7",
+              "file": "excalidraw.spec.ts",
+              "line": 451,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-10-27T06:55:54.975Z",
+    "duration": 4267.045,
+    "expected": 1,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}

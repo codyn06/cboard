@@ -1,0 +1,40 @@
+
+> test:isolated
+> node scripts/test-postgres-isolated.js
+
+initdb: error: could not create restricted token: error code 87
+initdb: error: could not re-execute with restricted token: error code 3
+pg_ctl: could not create restricted token: error code 87
+pg_ctl: could not start server: error code 3
+node:internal/errors:986
+  const err = new Error(message);
+              ^
+
+Error: Command failed: C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe -D C:\Users\nguye\AppData\Local\Temp\cboard-pg-isolated-xkSxU9\data -l C:\Users\nguye\AppData\Local\Temp\cboard-pg-isolated-xkSxU9\postgres.log -o -h 127.0.0.1 -p 63329 -w start
+pg_ctl: could not create restricted token: error code 87
+
+pg_ctl: could not start server: error code 3
+
+
+    at genericNodeError (node:internal/errors:986:15)
+    at wrappedFn (node:internal/errors:540:14)
+    at checkExecSyncError (node:child_process:943:11)
+    at execFileSync (node:child_process:979:15)
+    at command (file:///C:/Users/nguye/repos/cboard/scripts/test-postgres-isolated.js:27:10)
+    at file:///C:/Users/nguye/repos/cboard/scripts/test-postgres-isolated.js:46:3
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  status: 1,
+  signal: null,
+  output: [
+    null,
+    '',
+    'pg_ctl: could not create restricted token: error code 87\r\n' +
+      'pg_ctl: could not start server: error code 3\r\n'
+  ],
+  pid: 15324,
+  stdout: '',
+  stderr: 'pg_ctl: could not create restricted token: error code 87\r\n' +
+    'pg_ctl: could not start server: error code 3\r\n'
+}
+
+Node.js v24.22.1

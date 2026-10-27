@@ -1,0 +1,17 @@
+[WebServer] (node:12852) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:30592) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 1 test using 1 worker
+
+(node:38736) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+BACKPRESSURE_DIAGNOSTIC 10000 4501.300000011921 {state: saved, unsavedPoints: 10001, unsavedStrokes: 1, attempts: 0, capturePaused: false}
+BACKPRESSURE_DIAGNOSTIC 20000 9891.5 {state: retrying, unsavedPoints: 20001, unsavedStrokes: 1, attempts: 2, capturePaused: false}
+[WebServer] 2:49:46 AM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: append 0
+[WebServer]     at StrokeRecorder.drain (http://localhost:5297/@fs/C:/Users/nguye/repos/cboard/prototypes/ink-core/dist/recorder.js:242:35)
+BACKPRESSURE_DIAGNOSTIC 30000 18774.40000000596 {state: failed, unsavedPoints: 30001, unsavedStrokes: 1, attempts: 3, capturePaused: false}
+BACKPRESSURE_DIAGNOSTIC 40000 31249.600000023842 {state: failed, unsavedPoints: 40001, unsavedStrokes: 1, attempts: 3, capturePaused: false}
+BACKPRESSURE_DIAGNOSTIC 50000 47688.10000002384 {state: failed, unsavedPoints: 50000, unsavedStrokes: 1, attempts: 3, capturePaused: true}
+  ok 1 [custom-board] › tests\browser\custom-board.spec.ts:722:3 › custom-board: mid-stroke backpressure (synthetic input) › BACKPRESSURE_midstroke: accepted points are all preserved, refused ones are not stored (53.9s)

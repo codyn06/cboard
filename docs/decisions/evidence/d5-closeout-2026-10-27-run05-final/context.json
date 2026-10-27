@@ -1,0 +1,24 @@
+{
+  "run_id": "d5-closeout-2026-10-27-run05-final",
+  "started_at": "2026-10-27T07:02:52.582Z",
+  "head": "2a7ca4cbefd3d89b1c0ac399051d287c641ad93f",
+  "branch": "feat/phase0-contract-review",
+  "source_state": "dirty; source-before.json and status-before.txt",
+  "ports": {
+    "excalidraw": 5284,
+    "custom_board": 5285
+  },
+  "browser": "headless Chromium;1280x800;DPR1;1worker",
+  "durable_threshold_ms": 100,
+  "execution": "sequential isolated PostgreSQL tests then full browser; unsandboxed Windows processes; no edits/builds until both finish",
+  "reason": "repeat after formatting only role-config.test.ts; no behavior/assertion changes",
+  "finished_at": "2026-10-27T07:10:03.295Z",
+  "results": {
+    "integration": 119,
+    "unit": 15,
+    "browser_passed": 93,
+    "browser_failed": 1,
+    "source_hashes_match": true,
+    "shared_role_attributes_match": true
+  }
+}
