@@ -6,8 +6,9 @@ home paths are replaced with `<repo>`, `<scratch>`, `<scratch-worktree>` and `<b
 zip archives, credentials or e-mail addresses are included. Raw outputs below are verbatim apart from that
 path substitution (`.gitattributes` keeps this directory byte-exact).
 
-Nothing here marks performance passed or Phase 1 accepted. Acceptance exceptions are listed in section 6 and
-require user approval.
+Decision (user, 2026-10-29): Phase 1 accepted with documented exceptions (section 6). This is not MVP
+completion or production readiness. Nothing here marks the 100 ms performance gate passed: it still fails
+intermittently.
 
 ## 1. Commits and verification
 
@@ -164,10 +165,42 @@ The flake was not reproduced; this is not evidence that it is fixed. The failure
 - Identity normalizers: TS and SQL implementations differ on dot segments, backslashes, shorthand IPv4 and
   percent-escaped hosts (dedup limitation).
 
-## 6. Acceptance exceptions requiring user approval
+## 6. Acceptance decision and exceptions
+
+Decision (user, 2026-10-29): **Phase 1 accepted with documented exceptions.** The human evidence-loop
+milestone is accepted. This does not mean MVP completion or production readiness, and it does not mark the
+performance requirement passed.
+
+Recorded results (head verification in `final-verification.md`): unit 313/313 passed; integration 610/610
+passed; browser 107 passed, 1 failed. The failure is the selected custom-board `PERF_dense_2000_objects` at
+144.6 ms against the unchanged 100 ms threshold. Consistent sub-100 ms performance is not demonstrated, and no
+Phase 1 regression has been established (the baseline `52e7f3c` also fails intermittently, section 2).
+
+Accepted exceptions:
 
 1. Intermittent custom-board durable-save latency above the unchanged 100 ms gate (section 2).
-2. Teardown infrastructure issue: fixed by mechanism, but the reproduction rate is not statistically
-   demonstrated (section 3).
-3. Unreproduced web ink flake (section 4).
-4. Outstanding device, palm, IME, cross-browser, HTTPS and dense-frame validation (section 5).
+2. Teardown infrastructure issue: the fix is implemented (`dropDatabaseAfterClose`) with limited evidence of
+   effectiveness; the reproduction rate is not statistically demonstrated (section 3).
+3. The original web ink flake remains unreproduced (section 4).
+4. Outstanding real-device, palm rejection, IME, cross-browser, HTTPS-trust and dense-frame validation
+   (section 5).
+5. Manual development setup was not exercised.
+
+Retained limitations: development-only authentication; unresolved raw-content retention; cards, frames and
+connectors deferred (WB-05, WB-10, WB-11, WB-09 formalization remain MVP requirements). The accepted Excalidraw
+comparison limitation is separate and unchanged.
+
+### Follow-up items (recorded, not started)
+
+1. Decide how the custom-board 100 ms durable-save gate is evaluated, or investigate the single-flush stall.
+2. Strengthen the teardown evidence and check the other `DROP DATABASE ... WITH (FORCE)` sites
+   (`tests/integration/global-setup.ts`, `tests/browser/ink-server.ts`, `tests/browser/web-server.ts`,
+   `packages/postgres/src/migrate.ts`).
+3. Watch for recurrence of the web ink flake; if it recurs, read the `after-sync` and `before-offline-reload`
+   diagnostic attachments first.
+4. Real-device, palm rejection, IME, cross-browser, HTTPS-trust and dense-frame validation.
+5. Exercise and document the manual development setup (API with `devMintToken` and an `ingest` handler,
+   provisioned workspaces and memberships, then the web client).
+6. Replace development-only authentication; decide raw-content retention.
+7. Cards, frames and connectors (WB-05, WB-10, WB-11, WB-09 formalization).
+8. Any database-level backstop for `assessment_state` needs a concrete proposal first.
