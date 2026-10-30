@@ -17,8 +17,8 @@ membership, `4e82f36` ingest and API, `32c668b` ink, `31d2612` browser runner, `
 The final tree of that range equals the working tree that was verified and measured (checked: zero
 differences, 137 paths). Later documentation commits add only this directory and `.agents/STATE.md`.
 
-Final verification of the committed HEAD is in `final-verification.md` (added in the follow-up commit that
-records it). Everything below is historical and is kept separate from it.
+Final verification of the committed HEAD is in `final-verification.md` and `final-verification/` (added in the
+follow-up commit that records it). Everything below is historical and is kept separate from it.
 
 ### Historical: per-commit validation in a scratch worktree (before the teardown fix)
 
@@ -71,18 +71,20 @@ are local time on 2026-10-29.
 | base_full | baseline | custom-board | 20:03:38 | 9 | 283.8 | 61.4 | FAIL |
 | cur_2proj | current | custom-board | 20:08:32 | 8 | 71.3 | 63.3 | pass |
 | cur_full | current | custom-board | 20:13:22 | 8 | 62.3 | 60.6 | pass |
+| final_head | current, committed HEAD `a028f6c` (code identical) | custom-board | 21:51 (result file time) | 9 | 144.6 | 56.7 | FAIL |
 | base_full | baseline | excalidraw | 20:03:38 | 9 | 140.2 | 57.6 | FAIL |
 | cur_2proj | current | excalidraw | 20:08:32 | 9 | 118.9 | 59.5 | FAIL |
 | cur_full | current | excalidraw | 20:13:22 | 9 | 145.2 | 60.1 | FAIL |
+| final_head | current, committed HEAD `a028f6c` | excalidraw | 21:51 (result file time) | 8 | 96.8 | 54.4 | pass |
 
-Custom-board: baseline 2 of 4 runs failed the gate; current 1 of 5 runs failed. Failure messages are verbatim in
+Custom-board: baseline 2 of 4 runs failed the gate; current 2 of 6 runs failed (the sixth is the final-verification run on the committed HEAD, 144.6 ms). Failure messages are verbatim in
 the `stdout.txt` of `base_sel_3` (Received 152.10000000149012), `cur_sel_2` (Received 151.9) and `base_full`.
 Even the passing current run `cur_sel_1` was 98.8 ms, 1.2 ms under the threshold.
 
 Findings, stated exactly:
 
 - Both the baseline and the current custom-board trees show intermittent gate failures.
-- No Phase 1 regression has been established; the sample (4 baseline, 5 current) is too small to establish
+- No Phase 1 regression has been established; the sample (4 baseline, 6 current) is too small to establish
   a difference in either direction.
 - Consistent sub-100 ms performance has NOT been demonstrated.
 - The 100 ms threshold is unchanged.
@@ -91,7 +93,7 @@ Findings, stated exactly:
   recorded a single-flush stall at the accepted baseline.
 
 Excalidraw comparison limitation (unchanged and separate): the Excalidraw dense case fails the same gate on the
-baseline and the current tree (140.2, 118.9, 145.2 ms). It is the unselected comparison prototype, accepted as a
+baseline and the current tree (140.2, 118.9, 145.2 ms); the one later Excalidraw pass (96.8 ms in `final_head`) does not replace those failures. It is the unselected comparison prototype, accepted as a
 limitation on 2026-10-27; no Phase 1 change touches it.
 
 ## 3. Teardown infrastructure failure
