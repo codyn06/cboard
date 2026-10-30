@@ -1,6 +1,6 @@
-import { chunkDigest } from "./digest.js";
-import type { ChunkStore } from "./store.js";
-import type { InkPoint } from "./types.js";
+import { chunkDigest } from "@cboard/ink";
+import type { ChunkStore } from "@cboard/ink";
+import type { InkPoint } from "@cboard/ink";
 
 /**
  * The shared 2,000-object workload (correction 10): the same object mix, stroke point counts

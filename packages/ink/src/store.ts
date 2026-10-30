@@ -78,13 +78,13 @@ export interface ChunkStore {
 }
 
 /** What one append must do, decided from the stored head and chunk (shared by both stores). */
-interface AppendPlan {
+export interface AppendPlan {
   writeChunk: boolean;
   /** The head to write, or null when the stored head already matches. */
   head: StrokeHead | null;
 }
 
-function planAppend(
+export function planAppend(
   head: StrokeHead | undefined,
   existing: StoredChunk | undefined,
   stroke: NewStroke,
@@ -132,7 +132,7 @@ function planAppend(
 }
 
 /** Seal decision: null means the head already carries this terminal state (idempotent). */
-function planSeal(
+export function planSeal(
   head: StrokeHead | undefined,
   strokeId: string,
   terminal: TerminalState,
@@ -145,7 +145,7 @@ function planSeal(
   return sealed(head, terminal, allPoints);
 }
 
-function sealed(
+export function sealed(
   head: StrokeHead,
   terminal: TerminalState | null,
   allPoints: () => readonly InkPoint[],

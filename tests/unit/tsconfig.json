@@ -21,6 +21,9 @@
       "path": "../../packages/api"
     },
     {
+      "path": "../../packages/ink"
+    },
+    {
       "path": "../../packages/ingest"
     }
   ]

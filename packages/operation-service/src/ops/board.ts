@@ -272,7 +272,9 @@ export const appendStrokeChunk: OpDef = {
     return {
       writes: [
         { kind: "Stroke", id: strokeId, mode: index === 0 ? "create" : "update" },
-        { kind: "Board", id: boardId, mode: "rely" },
+        // The Board is deliberately not declared: its revision is unrelated to the ink (INV-2),
+        // so an offline chunk must not go stale because someone edited the board. Existence and
+        // workspace ownership are still checked in `run` through `ctx.require`.
       ],
       resourceId: strokeId,
       async run(ctx: OpCtx) {
@@ -363,7 +365,8 @@ export const sealStroke: OpDef = {
     return {
       writes: [
         { kind: "Stroke", id: strokeId, mode: "update" },
-        { kind: "Board", id: boardId, mode: "rely" },
+        // Board revision is no precondition of sealing (see appendStrokeChunk); the stroke's own
+        // expected revision, chunk count and digest are what make the seal correct (INV-2).
       ],
       resourceId: strokeId,
       async run(ctx: OpCtx) {

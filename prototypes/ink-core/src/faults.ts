@@ -1,5 +1,5 @@
-import type { ChunkStore, NewStroke } from "./store.js";
-import type { StoredChunk, StoredStroke, TerminalState } from "./types.js";
+import type { ChunkStore, NewStroke } from "@cboard/ink";
+import type { StoredChunk, StoredStroke, TerminalState } from "@cboard/ink";
 
 /**
  * Test/dev only (apps wire it behind `import.meta.env.DEV` and `?test=1`): wraps a store and

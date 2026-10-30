@@ -1,4 +1,4 @@
-import type { PointerKind } from "./types.js";
+import type { PointerKind } from "@cboard/ink";
 
 /**
  * Shared capture fixtures: identical synthetic input for every framework prototype.

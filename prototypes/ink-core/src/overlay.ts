@@ -1,4 +1,4 @@
-import type { InkPoint } from "./types.js";
+import type { InkPoint } from "@cboard/ink";
 
 export type ToScreen = (x: number, y: number) => { x: number; y: number };
 
