@@ -3,7 +3,9 @@ Updated: 2026-10-27 by Claude · Branch: feat/phase1-evidence-loop (base 28c6722
 
 ## Phase 1 (human evidence loop)
 **A0 (shared contracts and migration 003) is COMPLETE and user-accepted.** Local commits, not pushed: e54fc85 contracts/submitAsHuman/SealStroke; c2706dc migration 003 + preflight; 23be9f7 expected-revision enforcement. Per-commit isolated verification (unit 135/135; PostgreSQL 279, 294, 298 tests; format/lint/typecheck pass) and inherited-vs-rerun evidence: `.agents/handoff/phase1-a0.md`.
-**Dependent slices (sources, API, ink, web) are NOT started.** Next: user approval of the slice plan, then sources/ink-server work in the order recorded in the handoff plan.
+**Dependent slices (sources, API, ink, web) are implemented but UNCOMMITTED on this branch** (checkpoint under review; nothing staged or pushed).
+**Phase 1 scope decision (user, 2026-10-29):** cards, frames and connectors are DEFERRED from this human evidence-loop milestone. Their MVP requirements (WB-05, WB-10, WB-11, WB-09 formalization) remain outstanding and stay on the roadmap. Do not add them in this milestone, and do not describe the overall MVP as complete.
+Open performance note: the custom-board PERF_dense_2000_objects 100 ms gate is flaky at the accepted baseline 52e7f3c as well (single-flush stall); gate evaluation is awaiting a user decision. Excalidraw's failure is documented separately.
 Known limits: TS/SQL identity normalizers differ on dot segments, backslashes, shorthand IPv4, percent-escaped hosts (dedup limitation). Phase 0 device/IME/browser/HTTPS/dense-frame validation remains outstanding.
 
 ## Phase
