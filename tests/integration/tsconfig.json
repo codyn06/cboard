@@ -1,11 +1,29 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "outDir": "dist", "rootDir": ".", "noEmit": false },
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": ".",
+    "noEmit": false
+  },
   "include": ["*.ts"],
   "references": [
-    { "path": "../../packages/contracts" },
-    { "path": "../../packages/authorization" },
-    { "path": "../../packages/postgres" },
-    { "path": "../../packages/operation-service" }
+    {
+      "path": "../../packages/contracts"
+    },
+    {
+      "path": "../../packages/authorization"
+    },
+    {
+      "path": "../../packages/postgres"
+    },
+    {
+      "path": "../../packages/operation-service"
+    },
+    {
+      "path": "../../packages/api"
+    },
+    {
+      "path": "../../packages/ingest"
+    }
   ]
 }

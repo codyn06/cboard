@@ -283,6 +283,14 @@ Finding additionally requires an evidence relationship (EV-10). Review binds the
 reviewed input revision; its resulting lifecycle revision points back to that
 assertion. Historical Review rows remain untouched when reassessment is required.
 `AssessRelationship` is a separate human-only operation (Cedar action `review`), not a Review.
+Decision note (content identity, SRC-05): different source identities stay separate even
+when bytes match (identical error pages never merge); an exact retry of the same ingestion
+request replays the original outcome with no new retrieval or snapshot; an explicit
+refresh with a new idempotency key may create a new immutable snapshot even if content is
+unchanged; source identity ownership is enforced atomically on every AddSource path; no
+cross-source snapshot sharing in this phase. Raw-content retention remains an OUTSTANDING
+decision, unchanged.
+Note (AddSource trust): `locator`, `structure`, `parse_issues` and `raw_sha256` are server-attested. A public AddSource submission that carries any of them is rejected; only the internal ingestion path accepts them.
 Endorsement is not implemented or conflated with approval/review.
 
 ## Proposal state and Manual handoff

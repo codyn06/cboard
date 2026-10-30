@@ -1,12 +1,12 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { newId, type Mig003Report, type Uuid } from "@cboard/contracts";
-import { migrate, preflightMig003 } from "@cboard/postgres";
+import { Db, migrate, preflightMig003 } from "@cboard/postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { World, creating, dropDatabaseAfterClose, setupUrls } from "./harness.js";
+import { World, dropDatabaseAfterClose, setupUrls } from "./harness.js";
 
 const AT_002 = "002_review_status_guard.sql" as const;
 const VECTORS = JSON.parse(
@@ -74,27 +74,71 @@ interface SourceSeed {
   identifiers: { doi?: string; arxiv?: string };
 }
 
+/**
+ * Legacy rows written as the owner in one transaction: the AddSource operation now refuses
+ * the invalid identifiers and credentialed locators these tests need to seed, and the pre-003
+ * schema has no source_identities table for it to use.
+ */
 async function addSource(w: World, seed: SourceSeed, text = "body"): Promise<Uuid> {
   const sourceId = newId();
   const snapshotId = newId();
-  await w.ok(
-    w.envelope(
-      "AddSource",
+  const operationId = newId();
+  const principal = { kind: "human" as const, id: w.human.id };
+  await new Db(w.owner).tx("READ COMMITTED", async (tx) => {
+    const commitId = newId();
+    await tx.insertCommit(
       {
-        source_id: sourceId,
-        snapshot_id: snapshotId,
-        source: { ...seed, rights: "test" },
-        snapshot: {
-          retrieved_at: "2026-10-26T00:00:00Z",
-          parser_version: "p1",
-          rights: "test",
-          media_type: "text/plain",
-          text,
-        },
+        id: commitId,
+        workspace_id: w.workspace,
+        operation_ids: [operationId],
+        actor: principal,
+        on_behalf_of: w.human.id,
+        job_id: null,
+        authority_ref: null,
+        effect: "active_graph",
       },
-      { targets: [creating(snapshotId, "SourceSnapshot"), creating(sourceId, "Source")] },
-    ),
-  );
+      await tx.allocateSequence(w.workspace),
+    );
+    await tx.insertOperation({
+      operation_id: operationId,
+      workspace_id: w.workspace,
+      actor_id: w.human.id,
+      idempotency_key: null,
+      request_digest: null,
+      name: "AddSource",
+      outcome: "ACCEPTED",
+      receipt: {},
+      commit_id: commitId,
+      parent_operation_id: null,
+      envelope: {},
+    });
+    const base = { created_by: principal, created_operation_id: operationId };
+    await tx.insertRevision({
+      ...base,
+      workspace_id: w.workspace,
+      kind: "SourceSnapshot",
+      id: snapshotId,
+      revision: 1,
+      content: {
+        source_id: sourceId,
+        retrieved_at: "2026-10-26T00:00:00Z",
+        content_hash: createHash("sha256").update(text).digest("hex"),
+        parser_version: "p1",
+        rights: "test",
+        retention_notes: null,
+        content: { media_type: "text/plain", text },
+      },
+    });
+    await tx.insertRevision({
+      ...base,
+      workspace_id: w.workspace,
+      kind: "Source",
+      id: sourceId,
+      revision: 1,
+      content: { ...seed, rights: "test", retention_notes: null, latest_snapshot_id: snapshotId },
+    });
+    await tx.insertHead(w.workspace, "Source", sourceId, 1);
+  });
   return sourceId;
 }
 

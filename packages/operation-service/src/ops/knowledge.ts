@@ -1,6 +1,17 @@
-import type { ReviewJudgment, Uuid } from "@cboard/contracts";
+import {
+  analyzeLocatorUrl,
+  normalizeIdentity,
+  type ParseIssue,
+  type ReviewJudgment,
+  type SnapshotBlock,
+  type SnapshotStructure,
+  type SourceMatch,
+  type Uuid,
+} from "@cboard/contracts";
+import type { Tx } from "@cboard/postgres";
+import { createHash } from "node:crypto";
 import { sha256 } from "../canonical.js";
-import { conflict, reject } from "../errors.js";
+import { OpFailure, conflict, reject } from "../errors.js";
 import { Obj } from "../payload.js";
 import type { OpCtx, OpDef } from "../types.js";
 
@@ -38,76 +49,400 @@ function readIdentifiers(o: Obj): { doi: string | null; arxiv: string | null } {
   return parsed;
 }
 
-export const addSource: OpDef = {
-  action: "apply",
-  isolation: "READ COMMITTED",
-  effect: "active_graph",
-  prepare(raw) {
-    const o = new Obj(raw, "payload");
-    const sourceId = o.uuid("source_id");
-    const snapshotId = o.uuid("snapshot_id");
-    const existing = o.has("expected_source_revision")
-      ? o.int("expected_source_revision", 1)
-      : null;
-    const source = o.obj("source");
-    const locator = source.obj("locator");
-    const meta = {
-      locator: {
-        kind: locator.oneOf("kind", ["url", "file", "text"] as const),
-        value: locator.str("value"),
-      },
-      identifiers: readIdentifiers(source),
-      rights: source.str("rights"),
-      retention_notes: source.optStr("retention_notes"),
-    };
-    locator.done();
-    source.done();
-    const snap = o.obj("snapshot");
-    const snapshot = {
-      retrieved_at: snap.str("retrieved_at"),
-      parser_version: snap.str("parser_version"),
-      rights: snap.str("rights"),
-      retention_notes: snap.optStr("retention_notes"),
-      media_type: snap.str("media_type"),
-      text: snap.str("text"),
-      content_hash: snap.optStr("content_hash"),
-    };
-    snap.done();
-    o.done();
-    return {
-      writes: [
-        { kind: "SourceSnapshot", id: snapshotId, mode: "create" },
-        { kind: "Source", id: sourceId, mode: existing === null ? "create" : "update" },
-      ],
-      resourceId: sourceId,
-      async run(ctx) {
-        const hash = sha256(snapshot.text);
-        if (snapshot.content_hash !== null && snapshot.content_hash !== hash) {
-          throw reject("PAYLOAD_INVALID", "snapshot.content_hash does not match the supplied text");
-        }
-        await ctx.create("SourceSnapshot", snapshotId, {
-          source_id: sourceId,
-          retrieved_at: snapshot.retrieved_at,
-          content_hash: hash,
-          parser_version: snapshot.parser_version,
-          rights: snapshot.rights,
-          retention_notes: snapshot.retention_notes,
-          content: { media_type: snapshot.media_type, text: snapshot.text },
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+const URL_USERINFO = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i;
+const PARSE_ISSUE_CODES = [
+  "table_header_uncertain",
+  "encoding_guessed",
+  "active_content_dropped",
+] as const;
+
+function noCredentials(value: string | null, where: string): void {
+  if (value !== null && URL_USERINFO.test(value.trim())) {
+    throw reject("PAYLOAD_INVALID", `${where} must not contain URL credentials`);
+  }
+}
+
+function readSpan(o: Obj, limit: number, where: string): { start: number; end: number } {
+  const span = { start: o.int("start"), end: o.int("end") };
+  if (span.end < span.start || span.end > limit) {
+    throw reject("PAYLOAD_INVALID", `${where} span is outside the snapshot text`);
+  }
+  return span;
+}
+
+/** Structure offsets are UTF-16 units into the snapshot text (contracts/ingestion.ts). */
+function readStructure(raw: unknown, textLength: number): SnapshotStructure {
+  const o = new Obj(raw, "payload.snapshot.structure");
+  if (o.int("version") !== 1) throw reject("PAYLOAD_INVALID", "structure.version must be 1");
+  const blocks = o.arr("blocks").map((entry, i): SnapshotBlock => {
+    const where = `payload.snapshot.structure.blocks[${String(i)}]`;
+    const b = new Obj(entry, where);
+    const type = b.oneOf("type", ["heading", "paragraph", "table"] as const);
+    const span = readSpan(b, textLength, where);
+    let block: SnapshotBlock;
+    if (type === "heading") {
+      const level = b.int("level", 1);
+      if (level > 6) throw reject("PAYLOAD_INVALID", `${where}.level must be 1..6`);
+      block = { type, level: level as 1 | 2 | 3 | 4 | 5 | 6, ...span };
+    } else if (type === "paragraph") {
+      block = { type, ...span };
+    } else {
+      const rows = b.arr("rows").map((rowRaw, r) => {
+        const row = new Obj(rowRaw, `${where}.rows[${String(r)}]`);
+        const cells = row.arr("cells").map((cellRaw, c) => {
+          const cell = new Obj(cellRaw, `${where}.rows[${String(r)}].cells[${String(c)}]`);
+          const parsed = { header: cell.bool("header"), ...readSpan(cell, textLength, where) };
+          cell.done();
+          return parsed;
         });
-        if (existing === null) {
-          await ctx.create("Source", sourceId, { ...meta, latest_snapshot_id: snapshotId });
-        } else {
-          const head = await ctx.require("Source", sourceId);
-          await ctx.revise("Source", sourceId, existing, {
-            ...head.content,
-            latest_snapshot_id: snapshotId,
-          });
+        row.done();
+        return { cells };
+      });
+      block = { type, rows, ...span };
+    }
+    b.done();
+    return block;
+  });
+  o.done();
+  return { version: 1, blocks };
+}
+
+function readParseIssues(raw: unknown[], textLength: number, blocks: number): ParseIssue[] {
+  return raw.map((entry, i) => {
+    const where = `payload.snapshot.parse_issues[${String(i)}]`;
+    const o = new Obj(entry, where);
+    const code = o.oneOf("code", PARSE_ISSUE_CODES);
+    const blockIndex = o.optInt("block_index");
+    if (blockIndex !== null && blockIndex >= blocks) {
+      throw reject("PAYLOAD_INVALID", `${where}.block_index is outside the structure`);
+    }
+    let span: { start: number; end: number } | null = null;
+    if (o.has("span")) {
+      const s = o.obj("span");
+      span = readSpan(s, textLength, where);
+      s.done();
+    }
+    o.done();
+    return { code, block_index: blockIndex, span };
+  });
+}
+
+type Identity = { scheme: "doi" | "arxiv" | "url"; value: string };
+
+/** Canonical identities of a source; an unsupported value is a payload error, never skipped. */
+function identitiesOf(
+  locator: { kind: string; value: string },
+  identifiers: { doi: string | null; arxiv: string | null },
+): Identity[] {
+  const found = new Map<string, Identity>();
+  const add = (scheme: Identity["scheme"], raw: string | null, what: string): void => {
+    if (raw === null) return;
+    const value = normalizeIdentity(scheme, raw);
+    if (value === null) throw reject("PAYLOAD_INVALID", `${what} is not a supported identifier`);
+    found.set(`${scheme}:${value}`, { scheme, value });
+  };
+  if (locator.kind === "url") {
+    const analysis = analyzeLocatorUrl(locator.value);
+    if (analysis.invalid.length > 0) {
+      throw reject("PAYLOAD_INVALID", "source locator is not a supported http(s) URL");
+    }
+    for (const v of analysis.valid) found.set(`${v.scheme}:${v.value}`, v);
+  }
+  add("doi", identifiers.doi, "identifiers.doi");
+  add("arxiv", identifiers.arxiv, "identifiers.arxiv");
+  return [...found.values()];
+}
+
+interface Matches {
+  /** Existing sources that own at least one offered identity, with the identities they own. */
+  bySource: Map<Uuid, { matched: Set<Identity["scheme"]>; owned: Set<string> }>;
+}
+
+async function findMatches(tx: Tx, workspace: Uuid, identities: Identity[]): Promise<Matches> {
+  const bySource: Matches["bySource"] = new Map();
+  for (const row of await tx.findSourceIdentities(workspace, identities)) {
+    let e = bySource.get(row.source_id);
+    if (!e) {
+      e = { matched: new Set(), owned: new Set() };
+      bySource.set(row.source_id, e);
+    }
+    e.matched.add(row.scheme);
+    e.owned.add(`${row.scheme}:${row.value}`);
+  }
+  return { bySource };
+}
+
+async function toSourceMatches(
+  tx: Tx,
+  workspace: Uuid,
+  matches: Matches,
+  skip: Uuid,
+): Promise<SourceMatch[]> {
+  const out: SourceMatch[] = [];
+  const order: Identity["scheme"][] = ["doi", "arxiv", "url"];
+  for (const [id, e] of [...matches.bySource].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (id === skip) continue;
+    out.push({
+      source_id: id,
+      revision: (await tx.sourceHeadRevision(workspace, id)) ?? 1,
+      matched: order.filter((k) => e.matched.has(k)),
+      identical_snapshot_id: null,
+    });
+  }
+  return out;
+}
+
+function duplicateOf(match: SourceMatch): OpFailure {
+  const failure = {
+    outcome: "CONFLICTED" as const,
+    reason_code: "DUPLICATE_SOURCE" as const,
+    current_revisions: [{ kind: "Source" as const, id: match.source_id, revision: match.revision }],
+    duplicate: match,
+  };
+  return new OpFailure(failure);
+}
+
+function identityConflictOf(matches: SourceMatch[]): OpFailure {
+  const failure = {
+    outcome: "REJECTED" as const,
+    reason_code: "IDENTITY_CONFLICT" as const,
+    explanation: "the offered identifiers belong to more than one existing source",
+    identity_conflicts: matches,
+  };
+  return new OpFailure(failure);
+}
+
+/**
+ * SRC-05 / T4: canonical identity ownership, enforced for every AddSource path. A new source
+ * whose identifiers are owned by one existing source is CONFLICTED DUPLICATE_SOURCE; owned by
+ * several, or by another source while adding a snapshot to this one, is a rejected
+ * IDENTITY_CONFLICT. Unowned identities are claimed in this transaction; the source_identities
+ * primary key serializes concurrent claimants, and the loser re-evaluates against the
+ * committed owner and fails with the typed result (never a raw constraint error).
+ * Identical content is deliberately not an identity: no content-hash decision is made here
+ * (research:173 reuses the snapshot, SRC-05 reuses the source; unresolved, INV-28).
+ */
+async function claimIdentities(
+  tx: Tx,
+  workspace: Uuid,
+  sourceId: Uuid,
+  isNew: boolean,
+  identities: Identity[],
+  operationId: Uuid,
+): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const matches = await findMatches(tx, workspace, identities);
+    const others = await toSourceMatches(tx, workspace, matches, sourceId);
+    const [only, ...rest] = others;
+    if (only && isNew && rest.length === 0) throw duplicateOf(only);
+    if (only) throw identityConflictOf(others);
+    const owned = matches.bySource.get(sourceId)?.owned ?? new Set<string>();
+    const missing = identities.filter((i) => !owned.has(`${i.scheme}:${i.value}`));
+    if (missing.length === 0) return;
+    const inserted = await tx.insertSourceIdentities(workspace, missing, sourceId, operationId);
+    if (inserted === missing.length) return;
+    // A concurrent claimant committed between the check and the insert: re-evaluate.
+  }
+  throw conflict("STALE_PRECONDITION", []);
+}
+
+/**
+ * Snapshot fields that attest where the bytes came from and how they were parsed. Only the
+ * server-side ingestion path, after it has fetched and parsed, may set them (INV-30: a
+ * caller-computed raw_sha256 proves bytes, never retrieval origin).
+ */
+const ATTESTED_SNAPSHOT_FIELDS = ["locator", "structure", "parse_issues", "raw_sha256"] as const;
+
+/**
+ * AddSource. The public definition rejects server-attested snapshot fields for every principal
+ * (human, agent, Auto/proposal child); the attested definition is reachable only through
+ * OperationService.submitIngestedAsHuman, which the HTTP API cannot call.
+ */
+function buildAddSource(attested: boolean): OpDef {
+  return {
+    action: "apply",
+    isolation: "READ COMMITTED",
+    effect: "active_graph",
+    prepare(raw) {
+      const o = new Obj(raw, "payload");
+      const sourceId = o.uuid("source_id");
+      const snapshotId = o.uuid("snapshot_id");
+      const existing = o.has("expected_source_revision")
+        ? o.int("expected_source_revision", 1)
+        : null;
+      const source = o.obj("source");
+      const locator = source.obj("locator");
+      const meta = {
+        locator: {
+          kind: locator.oneOf("kind", ["url", "file", "text"] as const),
+          value: locator.str("value"),
+        },
+        identifiers: readIdentifiers(source),
+        rights: source.str("rights"),
+        retention_notes: source.optStr("retention_notes"),
+      };
+      locator.done();
+      source.done();
+      noCredentials(meta.locator.value, "source.locator.value");
+      const snap = o.obj("snapshot");
+      if (!attested) {
+        const forged = ATTESTED_SNAPSHOT_FIELDS.filter((field) => snap.has(field));
+        if (forged.length > 0) {
+          throw reject(
+            "STRUCTURAL_VIOLATION",
+            `snapshot.${forged.join(", snapshot.")} may only be set by server-side ingestion`,
+          );
         }
-        return undefined;
-      },
-    };
-  },
-};
+      }
+      const snapshot = {
+        retrieved_at: snap.str("retrieved_at"),
+        parser_version: snap.str("parser_version"),
+        rights: snap.str("rights"),
+        retention_notes: snap.optStr("retention_notes"),
+        media_type: snap.str("media_type"),
+        text: snap.str("text"),
+        content_hash: snap.optStr("content_hash"),
+        raw_sha256: snap.optStr("raw_sha256"),
+      };
+      if (snapshot.raw_sha256 !== null && !SHA256_HEX.test(snapshot.raw_sha256)) {
+        throw reject("PAYLOAD_INVALID", "snapshot.raw_sha256 must be 64 lowercase hex digits");
+      }
+      let snapshotLocator: Record<string, unknown> | null = null;
+      if (snap.has("locator")) {
+        const l = snap.obj("locator");
+        snapshotLocator = {
+          kind: l.oneOf("kind", ["url", "file", "text"] as const),
+          value: l.str("value"),
+          final_url: l.optStr("final_url"),
+          status: l.optInt("status"),
+          content_type: l.optStr("content_type"),
+          fetched_at: l.optStr("fetched_at"),
+        };
+        l.done();
+        noCredentials(snapshotLocator["value"] as string, "snapshot.locator.value");
+        noCredentials(snapshotLocator["final_url"] as string | null, "snapshot.locator.final_url");
+      }
+      const structure = snap.has("structure")
+        ? readStructure(snap.any("structure"), snapshot.text.length)
+        : null;
+      const issues = snap.has("parse_issues")
+        ? readParseIssues(
+            snap.arr("parse_issues"),
+            snapshot.text.length,
+            structure?.blocks.length ?? 0,
+          )
+        : null;
+      snap.done();
+      o.done();
+      const identities = identitiesOf(meta.locator, meta.identifiers);
+      return {
+        writes: [
+          { kind: "SourceSnapshot", id: snapshotId, mode: "create" },
+          { kind: "Source", id: sourceId, mode: existing === null ? "create" : "update" },
+        ],
+        resourceId: sourceId,
+        async run(ctx) {
+          const hash = sha256(snapshot.text);
+          if (snapshot.content_hash !== null && snapshot.content_hash !== hash) {
+            throw reject(
+              "PAYLOAD_INVALID",
+              "snapshot.content_hash does not match the supplied text",
+            );
+          }
+          const tx = ctx.tx;
+          const ws = ctx.env.workspace_id;
+          let rawContent: Buffer | null = null;
+          if (snapshot.raw_sha256 !== null) {
+            const bytes = await tx.frozenIngestionRaw(
+              ws,
+              ctx.env.actor.id,
+              ctx.env.idempotency_key,
+            );
+            if (bytes === null) {
+              throw reject("PAYLOAD_INVALID", "the frozen raw content for this request is missing");
+            }
+            if (createHash("sha256").update(bytes).digest("hex") !== snapshot.raw_sha256) {
+              throw reject(
+                "PAYLOAD_INVALID",
+                "snapshot.raw_sha256 does not match the frozen content",
+              );
+            }
+            rawContent = bytes;
+          }
+          if (existing !== null) {
+            await ctx.require("Source", sourceId);
+          }
+          if (identities.length > 0) {
+            await claimIdentities(
+              tx,
+              ws,
+              sourceId,
+              existing === null,
+              identities,
+              ctx.env.operation_id,
+            );
+          }
+          if (await ctx.current("SourceSnapshot", snapshotId)) {
+            throw conflict("ALREADY_EXISTS", [
+              { kind: "SourceSnapshot", id: snapshotId, revision: 1 },
+            ]);
+          }
+          const extras =
+            snapshotLocator !== null ||
+            rawContent !== null ||
+            structure !== null ||
+            issues !== null;
+          if (!extras) {
+            await ctx.create("SourceSnapshot", snapshotId, {
+              source_id: sourceId,
+              retrieved_at: snapshot.retrieved_at,
+              content_hash: hash,
+              parser_version: snapshot.parser_version,
+              rights: snapshot.rights,
+              retention_notes: snapshot.retention_notes,
+              content: { media_type: snapshot.media_type, text: snapshot.text },
+            });
+          } else {
+            await tx.insertIngestedSnapshot({
+              workspace_id: ws,
+              id: snapshotId,
+              source_id: sourceId,
+              retrieved_at: snapshot.retrieved_at,
+              content_hash: hash,
+              parser_version: snapshot.parser_version,
+              rights: snapshot.rights,
+              retention_notes: snapshot.retention_notes,
+              media_type: snapshot.media_type,
+              text: snapshot.text,
+              created_by: { kind: ctx.env.actor.kind, id: ctx.env.actor.id },
+              created_operation_id: ctx.env.operation_id,
+              locator: snapshotLocator,
+              raw_content: rawContent,
+              structure,
+              parse_issues: issues,
+            });
+            ctx.results.push({ kind: "SourceSnapshot", id: snapshotId, revision: 1 });
+          }
+          if (existing === null) {
+            await ctx.create("Source", sourceId, { ...meta, latest_snapshot_id: snapshotId });
+          } else {
+            const head = await ctx.require("Source", sourceId);
+            await ctx.revise("Source", sourceId, existing, {
+              ...head.content,
+              latest_snapshot_id: snapshotId,
+            });
+          }
+          return undefined;
+        },
+      };
+    },
+  };
+}
+
+export const addSource: OpDef = buildAddSource(false);
+/** Trusted-ingestion variant; never registered for public submission. */
+export const addSourceAttested: OpDef = buildAddSource(true);
 
 export const createExcerpt: OpDef = {
   action: "apply",

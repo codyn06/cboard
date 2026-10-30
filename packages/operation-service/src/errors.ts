@@ -2,6 +2,7 @@ import type {
   ConflictReasonCode,
   CurrentRevision,
   RejectReasonCode,
+  SourceMatch,
   ValidationReport,
 } from "@cboard/contracts";
 
@@ -11,11 +12,13 @@ export type Failure =
       reason_code: RejectReasonCode;
       explanation: string;
       repair_report?: ValidationReport;
+      identity_conflicts?: SourceMatch[];
     }
   | {
       outcome: "CONFLICTED";
       reason_code: ConflictReasonCode;
       current_revisions: CurrentRevision[];
+      duplicate?: SourceMatch;
     };
 
 /** Thrown inside a transaction to roll it back and answer with REJECTED/CONFLICTED. */

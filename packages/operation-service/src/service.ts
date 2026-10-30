@@ -31,6 +31,7 @@ import {
 } from "./ops/board.js";
 import {
   addSource,
+  addSourceAttested,
   assessRelationship,
   createClaim,
   createEvidenceRelationship,
@@ -100,6 +101,26 @@ export class OperationService {
    * themselves. Rejected before any transaction so no idempotency key is consumed.
    */
   async submitAsHuman(raw: unknown, session: HumanSession): Promise<Receipt> {
+    return this.submitHuman(raw, session, null);
+  }
+
+  /**
+   * Trusted ingestion ingress, called only by the server-side ingestion service after it has
+   * fetched and parsed. Same human-session checks and single pipeline (INV-16) as
+   * submitAsHuman, but AddSource may carry server-attested snapshot fields (retrieval
+   * locator, structure, parse issues, raw-bytes digest verified against the frozen ledger
+   * bytes). Any other operation name is rejected. The HTTP API is typed against
+   * submitAsHuman alone, so a public caller cannot reach this method.
+   */
+  async submitIngestedAsHuman(raw: unknown, session: HumanSession): Promise<Receipt> {
+    return this.submitHuman(raw, session, addSourceAttested);
+  }
+
+  private async submitHuman(
+    raw: unknown,
+    session: HumanSession,
+    override: OpDef | null,
+  ): Promise<Receipt> {
     let env: OperationEnvelope;
     try {
       env = parseEnvelope(raw);
@@ -117,7 +138,10 @@ export class OperationService {
         reject("UNAUTHENTICATED", "envelope actor does not match the human session"),
       );
     }
-    return this.submit(raw);
+    if (override !== null && env.name !== "AddSource") {
+      return rejection(env, reject("ENVELOPE_INVALID", "ingestion submits AddSource only"));
+    }
+    return this.run(env, override ?? lookup(env.name));
   }
 
   async submit(raw: unknown): Promise<Receipt> {
@@ -130,7 +154,10 @@ export class OperationService {
       }
       throw error;
     }
-    const def = lookup(env.name);
+    return this.run(env, lookup(env.name));
+  }
+
+  private async run(env: OperationEnvelope, def: OpDef): Promise<Receipt> {
     if (env.authz_context.action !== def.action) {
       return rejection(
         env,
