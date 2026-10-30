@@ -1,11 +1,17 @@
 # cboard shared state
-Updated: 2026-10-27 by Claude · Branch: feat/phase1-evidence-loop (base 28c6722) · Phase 1 A0 complete; see below. Phase 0 closeout notes follow unchanged.
+Updated: 2026-10-29 by Claude · Branch: feat/phase1-evidence-loop (base 52e7f3c) · Phase 1: implementation complete; awaiting final user acceptance. Phase 0 closeout notes follow unchanged.
 
 ## Phase 1 (human evidence loop)
 **A0 (shared contracts and migration 003) is COMPLETE and user-accepted.** Local commits, not pushed: e54fc85 contracts/submitAsHuman/SealStroke; c2706dc migration 003 + preflight; 23be9f7 expected-revision enforcement. Per-commit isolated verification (unit 135/135; PostgreSQL 279, 294, 298 tests; format/lint/typecheck pass) and inherited-vs-rerun evidence: `.agents/handoff/phase1-a0.md`.
-**Dependent slices (sources, API, ink, web) are implemented but UNCOMMITTED on this branch** (checkpoint under review; nothing staged or pushed).
+**Phase 1 status: implementation complete; awaiting final user acceptance.** The dependent slices are committed locally in nine commits, `a9e4ee4..2a2600b` (teardown helper, workspace scaffold, AssessRelationship, receipt-replay membership, ingest + API, ink, browser runner, web, state). Not pushed. Sanitized evidence: `docs/decisions/evidence/phase1-closeout-2026-10-29/` (README plus `final-verification.md`). Performance is NOT marked passed and Phase 1 is NOT accepted.
+**Acceptance exceptions REQUIRING USER APPROVAL:**
+1. Intermittent custom-board durable-save latency above the unchanged 100 ms gate (baseline and current both fail intermittently; no regression established; consistent sub-100 ms not demonstrated).
+2. Teardown infrastructure issue (uncaught 57P01 in mig003 teardown): fixed by mechanism (`dropDatabaseAfterClose`), reproduction rate not statistically demonstrated (1/900 before, 0/900 after).
+3. Unreproduced web ink flake (`Expected 2 / Received 1`, stack not preserved); persistence wait and diagnostics added; 20/20 pass afterwards.
+4. Outstanding device, palm rejection, IME, cross-browser, HTTPS and dense-frame validation.
+Other limits: dev-only signed-cookie auth; raw source content is retained as stored; Excalidraw comparison failure unchanged.
 **Phase 1 scope decision (user, 2026-10-29):** cards, frames and connectors are DEFERRED from this human evidence-loop milestone. Their MVP requirements (WB-05, WB-10, WB-11, WB-09 formalization) remain outstanding and stay on the roadmap. Do not add them in this milestone, and do not describe the overall MVP as complete.
-Open performance note: the custom-board PERF_dense_2000_objects 100 ms gate is flaky at the accepted baseline 52e7f3c as well (single-flush stall); gate evaluation is awaiting a user decision. Excalidraw's failure is documented separately.
+Open performance note: the custom-board PERF_dense_2000_objects 100 ms gate fails intermittently at the accepted baseline 52e7f3c and at the current tree (single-flush stall); the threshold is unchanged and gate evaluation awaits a user decision. Excalidraw's failure is documented separately.
 Known limits: TS/SQL identity normalizers differ on dot segments, backslashes, shorthand IPv4, percent-escaped hosts (dedup limitation). Phase 0 device/IME/browser/HTTPS/dense-frame validation remains outstanding.
 
 ## Phase
@@ -47,8 +53,8 @@ Comparison: docs/decisions/canvas.md. Latest report: docs/decisions/evidence/d5-
 - Advisories/license: .agents/handoff/slice-d-findings.md (11 package entries, 8 unique GHSAs; katex reachability unknown).
 
 ## Next step
-1. The five user-approved groups are committed in order: PostgreSQL, Excalidraw, custom-board, shared browser infrastructure, acceptance/evidence. Inspect git log for hashes. Unrelated local tooling changes remain unstaged. Do not push.
-2. (Phase 0 closeout note, superseded by the Phase 1 section above for A0.) Dependent Phase 1 slices remain unstarted. Keep real-device, IME, cross-browser, HTTPS-trust and dense-frame consistency work explicitly outstanding, with the other recorded limitations.
+1. Awaiting final user acceptance of Phase 1 and a decision on the four exceptions above. No new plan is proposed. Do not push.
+2. Keep cards/frames/connectors deferred (WB-05, WB-10, WB-11, WB-09 formalization outstanding) and real-device, IME, cross-browser, HTTPS-trust and dense-frame validation explicitly outstanding.
 
 ## Lookup
 - Use spec-slice.sh for requirement IDs and invariant definitions, including docs/invariants.md.

@@ -1,0 +1,323 @@
+
+Running 94 tests using 1 worker
+
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] 
+[WebServer] - <base-worktree>
+[WebServer] - <repo>/node_modules/vite/dist/client
+[WebServer] 
+[WebServer] Refer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.
+[WebServer] 
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓   1 [excalidraw] › tests\browser\ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 rectangle-pen: confirmed points stored raw; predictions drawn, never stored (3.6s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓   2 [excalidraw] › tests\browser\ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 letter-O-pen: confirmed points stored raw; predictions drawn, never stored (1.3s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓   3 [excalidraw] › tests\browser\ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 mouse-line: confirmed points stored raw; predictions drawn, never stored (1.1s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓   4 [excalidraw] › tests\browser\ink-contract.ts:63:7 › excalidraw: ink prototype contract › WB01_WB03 touch-cancelled: confirmed points stored raw; predictions drawn, never stored (959ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓   5 [excalidraw] › tests\browser\ink-contract.ts:91:5 › excalidraw: ink prototype contract › WB02 chunks persist at most 100 ms after capture (1.4s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓   6 [excalidraw] › tests\browser\ink-contract.ts:102:5 › excalidraw: ink prototype contract › T1 crash mid-stroke: reload seals the stroke interrupted with identical points (1.5s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓   7 [excalidraw] › tests\browser\ink-contract.ts:124:5 › excalidraw: ink prototype contract › pointercancel seals the stroke interrupted and keeps it drawn (967ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓   8 [excalidraw] › tests\browser\ink-contract.ts:133:5 › excalidraw: ink prototype contract › T2 rectangle cleanup is a separate undoable layer; Show original restores identical points (1.5s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓   9 [excalidraw] › tests\browser\ink-contract.ts:172:5 › excalidraw: ink prototype contract › T3 a handwritten O stays as drawn (1.2s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  10 [excalidraw] › tests\browser\input-contract.ts:36:5 › excalidraw: input ownership contract › INV2_pen_inks_from_first_pointerdown_in_navigate_mode (1.4s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  11 [excalidraw] › tests\browser\input-contract.ts:44:5 › excalidraw: input ownership contract › navigate mode leaves mouse input to the board, never to ink (1.0s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  12 [excalidraw] › tests\browser\input-contract.ts:50:5 › excalidraw: input ownership contract › toolbar controls keep their behaviour: a pen on a button never starts ink (640ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  13 [excalidraw] › tests\browser\input-contract.ts:60:5 › excalidraw: input ownership contract › WB01_final_pointerup_position_is_stored (869ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  14 [excalidraw] › tests\browser\input-contract.ts:69:5 › excalidraw: input ownership contract › unexpected lostpointercapture seals the stroke interrupted with its points (964ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  15 [excalidraw] › tests\browser\input-contract.ts:81:5 › excalidraw: input ownership contract › pointerup then lostpointercapture stays completed (1.4s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  16 [excalidraw] › tests\browser\input-contract.ts:91:5 › excalidraw: input ownership contract › camera is frozen during a pen stroke: touch pan, pinch and wheel are swallowed (1.1s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  17 [excalidraw] › tests\browser\input-contract.ts:118:5 › excalidraw: input ownership contract › touch ink then a second touch: stroke interrupted with its points, no new ink (730ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  18 [excalidraw] › tests\browser\input-contract.ts:141:5 › excalidraw: input ownership contract › pen with a resting palm: the touch never inks and the pen stroke is complete (synthetic) (695ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+[WebServer] 8:04:04 PM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: append 0
+[WebServer]     at StrokeRecorder.drain (http://localhost:5391/@fs/<base-worktree>/prototypes/ink-core/dist/recorder.js:242:35)
+  ✓  19 [excalidraw] › tests\browser\idb-contract.ts:73:5 › excalidraw: IndexedDB rejection contract › IDB_write_failure: ink stays visible, warning shown, Retry saves every point (2.2s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+[WebServer] 8:04:06 PM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: seal interrupted
+[WebServer]     at StrokeRecorder.drain (http://localhost:5391/@fs/<base-worktree>/prototypes/ink-core/dist/recorder.js:242:35)
+  ✓  20 [excalidraw] › tests\browser\idb-contract.ts:97:5 › excalidraw: IndexedDB rejection contract › IDB_seal_failure: the intended seal is retried, never skipped (1.2s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  21 [excalidraw] › tests\browser\idb-contract.ts:128:5 › excalidraw: IndexedDB rejection contract › IDB_transient_failure: two failed writes recover automatically within the retry budget (1.5s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  22 [excalidraw] › tests\browser\idb-contract.ts:143:5 › excalidraw: IndexedDB rejection contract › IDB_ambiguous_completion: retried chunks are not duplicated (1.4s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+[WebServer] 8:04:10 PM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: QuotaExceededError: 
+[WebServer]     at StrokeRecorder.drain (http://localhost:5391/@fs/<base-worktree>/prototypes/ink-core/dist/recorder.js:242:35)
+  ✓  23 [excalidraw] › tests\browser\idb-contract.ts:154:5 › excalidraw: IndexedDB rejection contract › IDB_quota_exceeded (real): warning, ink kept, saved once quota returns (1.7s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+[WebServer] 8:04:12 PM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: StoreUnavailableError: ink store unavailable (blocked)
+[WebServer]     at StrokeRecorder.drain (http://localhost:5391/@fs/<base-worktree>/prototypes/ink-core/dist/recorder.js:242:35)
+  ✓  24 [excalidraw] › tests\browser\idb-contract.ts:176:5 › excalidraw: IndexedDB rejection contract › IDB_blocked_upgrade (real two-connection): capture continues, late success drains (2.3s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  25 [excalidraw] › tests\browser\idb-contract.ts:225:5 › excalidraw: IndexedDB rejection contract › IDB_versionchange: the connection closes for another tab, reopens, and saves (2.1s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  26 [excalidraw] › tests\browser\perf-cases.ts:46:7 › excalidraw: 2,000-object performance › PERF_offscreen_2000_objects (11.9s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✘  27 [excalidraw] › tests\browser\perf-cases.ts:46:7 › excalidraw: 2,000-object performance › PERF_dense_2000_objects (2.0m)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  28 [excalidraw] › tests\browser\excalidraw.spec.ts:100:3 › excalidraw: adapter specifics › reload rebuilds the Excalidraw scene from ink-core IndexedDB alone (2.1s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  29 [excalidraw] › tests\browser\excalidraw.spec.ts:127:3 › excalidraw: adapter specifics › panning Excalidraw changes the capture transform, not stored ink (2.1s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  30 [excalidraw] › tests\browser\excalidraw.spec.ts:157:3 › excalidraw: adapter specifics › touch ink turned pinch drives Excalidraw's camera (handover), synthetic (727ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  31 [excalidraw] › tests\browser\excalidraw.spec.ts:196:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_freedraw_shortcut_creates_no_authoritative_ink (2.0s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  32 [excalidraw] › tests\browser\excalidraw.spec.ts:208:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_freedraw_toolbar_creates_no_authoritative_ink (1.7s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  33 [excalidraw] › tests\browser\excalidraw.spec.ts:226:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_paste_of_freedraw_json_is_blocked (1.6s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  34 [excalidraw] › tests\browser\excalidraw.spec.ts:263:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_excalidraw_file_import_cannot_add_or_replace_ink (1.6s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  35 [excalidraw] › tests\browser\excalidraw.spec.ts:297:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_undo_redo_after_cleanup_never_touches_ink (1.9s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  36 [excalidraw] › tests\browser\excalidraw.spec.ts:330:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_native_edits_of_locked_ink_are_reverted (2.6s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  37 [excalidraw] › tests\browser\excalidraw.spec.ts:370:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_interior_point_pressure_and_style_edits_are_reverted (1.8s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  38 [excalidraw] › tests\browser\excalidraw.spec.ts:403:3 › excalidraw: INV-2 boundary (ink is immutable) › INV2_native_delete_of_locked_ink_is_healed (1.5s)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  39 [excalidraw] › tests\browser\excalidraw.spec.ts:442:3 › excalidraw: reference-backed cards › card follows a claim: after a bump it shows the new revision (723ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  40 [excalidraw] › tests\browser\excalidraw.spec.ts:451:3 › excalidraw: reference-backed cards › pinned claim card keeps its pinned revision after a bump (657ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  41 [excalidraw] › tests\browser\excalidraw.spec.ts:457:3 › excalidraw: reference-backed cards › pinned immutable snapshot is pinned by ID alone (757ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  42 [excalidraw] › tests\browser\excalidraw.spec.ts:477:3 › excalidraw: reference-backed cards › a card stores the ref only; the text is a rewritten display cache (706ms)
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Regular.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Bold.woff2" is outside of Vite serving allow list.
+[WebServer] The request id "<repo>\node_modules\@excalidraw\excalidraw\dist\dev\fonts\Assistant\Assistant-Medium.woff2" is outside of Vite serving allow list.
+  ✓  43 [excalidraw] › tests\browser\excalidraw.spec.ts:492:3 › excalidraw: reference-backed cards › WB09_bound_connector_follows_card_move_and_stays_visual (940ms)
+  ✓  44 [custom-board] › tests\browser\ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 rectangle-pen: confirmed points stored raw; predictions drawn, never stored (1.9s)
+  ✓  45 [custom-board] › tests\browser\ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 letter-O-pen: confirmed points stored raw; predictions drawn, never stored (817ms)
+  ✓  46 [custom-board] › tests\browser\ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 mouse-line: confirmed points stored raw; predictions drawn, never stored (595ms)
+  ✓  47 [custom-board] › tests\browser\ink-contract.ts:63:7 › custom-board: ink prototype contract › WB01_WB03 touch-cancelled: confirmed points stored raw; predictions drawn, never stored (526ms)
+  ✓  48 [custom-board] › tests\browser\ink-contract.ts:91:5 › custom-board: ink prototype contract › WB02 chunks persist at most 100 ms after capture (944ms)
+  ✓  49 [custom-board] › tests\browser\ink-contract.ts:102:5 › custom-board: ink prototype contract › T1 crash mid-stroke: reload seals the stroke interrupted with identical points (881ms)
+  ✓  50 [custom-board] › tests\browser\ink-contract.ts:124:5 › custom-board: ink prototype contract › pointercancel seals the stroke interrupted and keeps it drawn (521ms)
+  ✓  51 [custom-board] › tests\browser\ink-contract.ts:133:5 › custom-board: ink prototype contract › T2 rectangle cleanup is a separate undoable layer; Show original restores identical points (993ms)
+  ✓  52 [custom-board] › tests\browser\ink-contract.ts:172:5 › custom-board: ink prototype contract › T3 a handwritten O stays as drawn (762ms)
+  ✓  53 [custom-board] › tests\browser\input-contract.ts:36:5 › custom-board: input ownership contract › INV2_pen_inks_from_first_pointerdown_in_navigate_mode (905ms)
+  ✓  54 [custom-board] › tests\browser\input-contract.ts:44:5 › custom-board: input ownership contract › navigate mode leaves mouse input to the board, never to ink (571ms)
+  ✓  55 [custom-board] › tests\browser\input-contract.ts:50:5 › custom-board: input ownership contract › toolbar controls keep their behaviour: a pen on a button never starts ink (210ms)
+  ✓  56 [custom-board] › tests\browser\input-contract.ts:60:5 › custom-board: input ownership contract › WB01_final_pointerup_position_is_stored (427ms)
+  ✓  57 [custom-board] › tests\browser\input-contract.ts:69:5 › custom-board: input ownership contract › unexpected lostpointercapture seals the stroke interrupted with its points (449ms)
+  ✓  58 [custom-board] › tests\browser\input-contract.ts:81:5 › custom-board: input ownership contract › pointerup then lostpointercapture stays completed (918ms)
+  ✓  59 [custom-board] › tests\browser\input-contract.ts:91:5 › custom-board: input ownership contract › camera is frozen during a pen stroke: touch pan, pinch and wheel are swallowed (598ms)
+  ✓  60 [custom-board] › tests\browser\input-contract.ts:118:5 › custom-board: input ownership contract › touch ink then a second touch: stroke interrupted with its points, no new ink (224ms)
+  ✓  61 [custom-board] › tests\browser\input-contract.ts:141:5 › custom-board: input ownership contract › pen with a resting palm: the touch never inks and the pen stroke is complete (synthetic) (205ms)
+[WebServer] 8:07:13 PM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: append 0
+[WebServer]     at StrokeRecorder.drain (http://localhost:5392/@fs/<base-worktree>/prototypes/ink-core/dist/recorder.js:242:35)
+  ✓  62 [custom-board] › tests\browser\idb-contract.ts:73:5 › custom-board: IndexedDB rejection contract › IDB_write_failure: ink stays visible, warning shown, Retry saves every point (1.7s)
+[WebServer] 8:07:16 PM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: seal interrupted
+[WebServer]     at StrokeRecorder.drain (http://localhost:5392/@fs/<base-worktree>/prototypes/ink-core/dist/recorder.js:242:35)
+  ✓  63 [custom-board] › tests\browser\idb-contract.ts:97:5 › custom-board: IndexedDB rejection contract › IDB_seal_failure: the intended seal is retried, never skipped (746ms)
+  ✓  64 [custom-board] › tests\browser\idb-contract.ts:128:5 › custom-board: IndexedDB rejection contract › IDB_transient_failure: two failed writes recover automatically within the retry budget (1.0s)
+  ✓  65 [custom-board] › tests\browser\idb-contract.ts:143:5 › custom-board: IndexedDB rejection contract › IDB_ambiguous_completion: retried chunks are not duplicated (1.0s)
+[WebServer] 8:07:18 PM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: QuotaExceededError: 
+[WebServer]     at StrokeRecorder.drain (http://localhost:5392/@fs/<base-worktree>/prototypes/ink-core/dist/recorder.js:242:35)
+  ✓  66 [custom-board] › tests\browser\idb-contract.ts:154:5 › custom-board: IndexedDB rejection contract › IDB_quota_exceeded (real): warning, ink kept, saved once quota returns (1.2s)
+[WebServer] 8:07:19 PM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: StoreUnavailableError: ink store unavailable (blocked)
+[WebServer]     at StrokeRecorder.drain (http://localhost:5392/@fs/<base-worktree>/prototypes/ink-core/dist/recorder.js:242:35)
+  ✓  67 [custom-board] › tests\browser\idb-contract.ts:176:5 › custom-board: IndexedDB rejection contract › IDB_blocked_upgrade (real two-connection): capture continues, late success drains (1.8s)
+  ✓  68 [custom-board] › tests\browser\idb-contract.ts:225:5 › custom-board: IndexedDB rejection contract › IDB_versionchange: the connection closes for another tab, reopens, and saves (1.7s)
+  ✓  69 [custom-board] › tests\browser\perf-cases.ts:46:7 › custom-board: 2,000-object performance › PERF_offscreen_2000_objects (8.5s)
+  ✘  70 [custom-board] › tests\browser\perf-cases.ts:46:7 › custom-board: 2,000-object performance › PERF_dense_2000_objects (18.5s)
+  ✓  71 [custom-board] › tests\browser\custom-board.spec.ts:103:3 › custom-board: layers and coordinates › layers sit in the documented fixed order (199ms)
+  ✓  72 [custom-board] › tests\browser\custom-board.spec.ts:117:5 › custom-board: layers and coordinates › devicePixelRatio 2 › WB01_coordinate_roundtrip_under_zoom_and_dpr2 (965ms)
+  ✓  73 [custom-board] › tests\browser\custom-board.spec.ts:180:3 › custom-board: layers and coordinates › wheel zoom keeps the board point under the cursor (114ms)
+  ✓  74 [custom-board] › tests\browser\custom-board.spec.ts:192:3 › custom-board: layers and coordinates › two-finger pinch in navigate mode zooms about the midpoint (131ms)
+  ✓  75 [custom-board] › tests\browser\custom-board.spec.ts:207:3 › custom-board: layers and coordinates › touch ink turned pinch (handover) zooms the camera and leaves the stroke interrupted (124ms)
+  ✓  76 [custom-board] › tests\browser\custom-board.spec.ts:226:3 › custom-board: layers and coordinates › keyboard camera: plus and minus zoom, arrows pan when nothing is focused or selected (112ms)
+  ✓  77 [custom-board] › tests\browser\custom-board.spec.ts:246:3 › custom-board: selection, move, frames, connectors, locks › select and move by drag; shift toggles; arrows move; each is one undo step (355ms)
+  ✓  78 [custom-board] › tests\browser\custom-board.spec.ts:282:3 › custom-board: selection, move, frames, connectors, locks › click on empty space clears the selection; shift-drag marquee selects enclosed nodes (306ms)
+  ✓  79 [custom-board] › tests\browser\custom-board.spec.ts:300:3 › custom-board: selection, move, frames, connectors, locks › WB10_frame_move_moves_children_exactly_once (375ms)
+  ✓  80 [custom-board] › tests\browser\custom-board.spec.ts:340:3 › custom-board: selection, move, frames, connectors, locks › a node dropped into a frame becomes its child (220ms)
+  ✓  81 [custom-board] › tests\browser\custom-board.spec.ts:348:3 › custom-board: selection, move, frames, connectors, locks › WB09_connector_follows_endpoints_and_stays_visual (252ms)
+  ✓  82 [custom-board] › tests\browser\custom-board.spec.ts:400:3 › custom-board: selection, move, frames, connectors, locks › WB11_locked_nodes_refuse_move_and_edit (325ms)
+  ✓  83 [custom-board] › tests\browser\custom-board.spec.ts:440:3 › custom-board: selection, move, frames, connectors, locks › INV2_ink_is_always_locked: selecting a stroke never moves or alters it (1.1s)
+  ✓  84 [custom-board] › tests\browser\custom-board.spec.ts:465:3 › custom-board: selection, move, frames, connectors, locks › undo is chronological across board commands and cleanup, and never deletes chunks (1.0s)
+  ✓  85 [custom-board] › tests\browser\custom-board.spec.ts:515:3 › custom-board: reference cards (WB-10) › card stores only the ref; its text is a disposable display read back from the DOM (217ms)
+  ✓  86 [custom-board] › tests\browser\custom-board.spec.ts:544:3 › custom-board: reference cards (WB-10) › card follows a claim: after a bump it shows the new revision (207ms)
+  ✓  87 [custom-board] › tests\browser\custom-board.spec.ts:553:3 › custom-board: reference cards (WB-10) › pinned claim card keeps its pinned revision after a bump (204ms)
+  ✓  88 [custom-board] › tests\browser\custom-board.spec.ts:562:3 › custom-board: reference cards (WB-10) › pinned immutable snapshot is pinned by ID with no revision (203ms)
+  ✓  89 [custom-board] › tests\browser\custom-board.spec.ts:567:3 › custom-board: reference cards (WB-10) › invalid refs are rejected: pinned claim without a revision, snapshot with one (202ms)
+  ✓  90 [custom-board] › tests\browser\custom-board.spec.ts:595:3 › custom-board: accessibility and editing › WB13_keyboard_navigation: Tab and arrows walk reading order, Space selects, arrows move (298ms)
+  ✓  91 [custom-board] › tests\browser\custom-board.spec.ts:641:3 › custom-board: accessibility and editing › ink is exposed to assistive tech only as a labeled count per frame (958ms)
+  ✓  92 [custom-board] › tests\browser\custom-board.spec.ts:653:3 › custom-board: accessibility and editing › edit commits on Enter, cancels on Escape, and is one undo step (277ms)
+  ✓  93 [custom-board] › tests\browser\custom-board.spec.ts:681:3 › custom-board: accessibility and editing › IME composition: Enter and Escape during composition do not commit or cancel (282ms)
+[WebServer] 8:08:02 PM [vite] (client) [console.error] SaveFailedError: ink not saved after 3 attempts: UnknownError: injected fault: append 0
+[WebServer]     at StrokeRecorder.drain (http://localhost:5392/@fs/<base-worktree>/prototypes/ink-core/dist/recorder.js:242:35)
+  ✓  94 [custom-board] › tests\browser\custom-board.spec.ts:723:3 › custom-board: mid-stroke backpressure (synthetic input) › BACKPRESSURE_midstroke: accepted points are all preserved, refused ones are not stored (13.8s)
+
+
+  1) [excalidraw] › tests\browser\perf-cases.ts:46:7 › excalidraw: 2,000-object performance › PERF_dense_2000_objects 
+
+    Error: expect(received).toBeLessThanOrEqual(expected)
+
+    Expected: <= 100
+    Received:    140.20000000298023
+
+      103 |         // The full-refresh phase is the slow baseline kept only for comparison: it is recorded
+      104 |         // above and deliberately not gated, since it is not the implementation under test.
+    > 105 |         expect.soft(incremental.durable_save_ms.max).toBeLessThanOrEqual(100);
+          |                                                      ^
+      106 |       });
+      107 |     }
+      108 |   });
+        at <base-worktree>\tests\browser\perf-cases.ts:105:54
+
+    attachment #1: browser-lifecycle (application/json) ────────────────────────────────────────────
+    test-results\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\attachments\browser-lifecycle-653d519f829fa75e1695f992865382c994c7bc14.json
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\excalidraw-excalidraw-2-00-b2a39-nce-PERF-dense-2000-objects-excalidraw\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  2) [custom-board] › tests\browser\perf-cases.ts:46:7 › custom-board: 2,000-object performance › PERF_dense_2000_objects 
+
+    Error: expect(received).toBeLessThanOrEqual(expected)
+
+    Expected: <= 100
+    Received:    283.80000000074506
+
+      103 |         // The full-refresh phase is the slow baseline kept only for comparison: it is recorded
+      104 |         // above and deliberately not gated, since it is not the implementation under test.
+    > 105 |         expect.soft(incremental.durable_save_ms.max).toBeLessThanOrEqual(100);
+          |                                                      ^
+      106 |       });
+      107 |     }
+      108 |   });
+        at <base-worktree>\tests\browser\perf-cases.ts:105:54
+
+    attachment #1: browser-lifecycle (application/json) ────────────────────────────────────────────
+    test-results\custom-board-custom-board--54519-nce-PERF-dense-2000-objects-custom-board\attachments\browser-lifecycle-379db6c83909d62a20327789111c573ec53a98a4.json
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\custom-board-custom-board--54519-nce-PERF-dense-2000-objects-custom-board\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\custom-board-custom-board--54519-nce-PERF-dense-2000-objects-custom-board\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\custom-board-custom-board--54519-nce-PERF-dense-2000-objects-custom-board\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  2 failed
+    [excalidraw] › tests\browser\perf-cases.ts:46:7 › excalidraw: 2,000-object performance › PERF_dense_2000_objects 
+    [custom-board] › tests\browser\perf-cases.ts:46:7 › custom-board: 2,000-object performance › PERF_dense_2000_objects 
+  92 passed (4.7m)
+exit=1

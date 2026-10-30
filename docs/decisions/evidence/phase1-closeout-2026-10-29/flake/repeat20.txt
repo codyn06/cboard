@@ -1,0 +1,33 @@
+
+> test:browser
+> node scripts/test-browser-isolated.js --project=web -g ink: draw --repeat-each=20 --workers=1 --reporter=list --output=<scratch>/flake/results
+
+Disposable PostgreSQL: initdb UTF8
+Disposable PostgreSQL: pg_ctl start
+Disposable PostgreSQL instance ready on 127.0.0.1:63632
+
+Running 20 tests using 1 worker
+
+  ✓   1 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (4.8s)
+  ✓   2 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.0s)
+  ✓   3 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (2.9s)
+  ✓   4 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (2.8s)
+  ✓   5 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.2s)
+  ✓   6 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (2.8s)
+  ✓   7 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (2.8s)
+  ✓   8 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.1s)
+  ✓   9 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.0s)
+  ✓  10 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (2.8s)
+  ✓  11 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.1s)
+  ✓  12 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.0s)
+  ✓  13 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (2.8s)
+  ✓  14 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.2s)
+  ✓  15 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.1s)
+  ✓  16 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.1s)
+  ✓  17 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.0s)
+  ✓  18 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.0s)
+  ✓  19 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (2.8s)
+  ✓  20 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (3.1s)
+
+  20 passed (1.8m)
+Disposable PostgreSQL: pg_ctl stop

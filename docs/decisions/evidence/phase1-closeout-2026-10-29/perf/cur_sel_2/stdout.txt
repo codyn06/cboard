@@ -1,0 +1,39 @@
+
+Running 1 test using 1 worker
+
+  ✘  1 [custom-board] › tests\browser\perf-cases.ts:46:7 › custom-board: 2,000-object performance › PERF_dense_2000_objects (15.6s)
+
+
+  1) [custom-board] › tests\browser\perf-cases.ts:46:7 › custom-board: 2,000-object performance › PERF_dense_2000_objects 
+
+    Error: expect(received).toBeLessThanOrEqual(expected)
+
+    Expected: <= 100
+    Received:    151.89999999850988
+
+      103 |         // The full-refresh phase is the slow baseline kept only for comparison: it is recorded
+      104 |         // above and deliberately not gated, since it is not the implementation under test.
+    > 105 |         expect.soft(incremental.durable_save_ms.max).toBeLessThanOrEqual(100);
+          |                                                      ^
+      106 |       });
+      107 |     }
+      108 |   });
+        at <repo>\tests\browser\perf-cases.ts:105:54
+
+    attachment #1: browser-lifecycle (application/json) ────────────────────────────────────────────
+    test-results\custom-board-custom-board--54519-nce-PERF-dense-2000-objects-custom-board\attachments\browser-lifecycle-df551415ca8ae67462476d7add6f93243bb1f4a5.json
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\custom-board-custom-board--54519-nce-PERF-dense-2000-objects-custom-board\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\custom-board-custom-board--54519-nce-PERF-dense-2000-objects-custom-board\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\custom-board-custom-board--54519-nce-PERF-dense-2000-objects-custom-board\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  1 failed
+    [custom-board] › tests\browser\perf-cases.ts:46:7 › custom-board: 2,000-object performance › PERF_dense_2000_objects 
+exit=1

@@ -1,0 +1,7 @@
+
+Running 1 test using 1 worker
+
+  ✓  1 [custom-board] › tests\browser\perf-cases.ts:46:7 › custom-board: 2,000-object performance › PERF_dense_2000_objects (19.7s)
+
+  1 passed (24.4s)
+exit=0
