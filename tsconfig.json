@@ -14,7 +14,19 @@
       "path": "packages/operation-service"
     },
     {
+      "path": "packages/ingest"
+    },
+    {
+      "path": "packages/api"
+    },
+    {
+      "path": "packages/ink"
+    },
+    {
       "path": "prototypes/ink-core"
+    },
+    {
+      "path": "apps/web"
     },
     {
       "path": "tests/integration"

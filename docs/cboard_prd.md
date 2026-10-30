@@ -169,7 +169,7 @@ Every claim must point to an exact, stored passage or result, and the link betwe
 | SRC-02 | Store the retrieved version with locator, retrieval time, content hash, parser version, and rights and retention notes | Reopening a source shows the stored version even if the live page changed | MVP must |
 | SRC-03 | Parse text with page, section, and table structure; show parse problems | A table with unparsed headers is marked "extraction uncertain" | MVP must |
 | SRC-04 | Full-text search across sources, excerpts, claims, and notes | Results return in under 300 ms for 5,000 objects | MVP must |
-| SRC-05 | Detect DOIs and arXiv IDs; reuse an existing source on identical content or identifier | Adding the same paper twice yields one source | MVP must |
+| SRC-05 | Detect DOIs and arXiv IDs; reuse an existing source on identical identifier (identical bytes under different identities stay separate; see docs/phase0-contracts.md decision note) | Adding the same paper twice yields one source | MVP must |
 | SRC-06 | Check cited DOIs against Crossref's retraction data on a schedule | A retracted source flags dependent claims for review | MVP should |
 
 ### Evidence

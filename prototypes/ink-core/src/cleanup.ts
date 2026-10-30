@@ -1,4 +1,4 @@
-import type { InkPoint } from "./types.js";
+import type { InkPoint } from "@cboard/ink";
 
 /**
  * Rectangle cleanup as separate layers over untouched original ink (WB-06, WB-07, T2):

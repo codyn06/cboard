@@ -78,6 +78,30 @@ export interface StrokeChunkInput {
   created_operation_id: Uuid;
 }
 
+export interface SourceIdentity {
+  scheme: "doi" | "arxiv" | "url";
+  value: string;
+}
+
+export interface IngestedSnapshotInput {
+  workspace_id: Uuid;
+  id: Uuid;
+  source_id: Uuid;
+  retrieved_at: string;
+  content_hash: string;
+  parser_version: string;
+  rights: string;
+  retention_notes: string | null;
+  media_type: string;
+  text: string;
+  created_by: Principal;
+  created_operation_id: Uuid;
+  locator: unknown;
+  raw_content: Buffer | null;
+  structure: unknown;
+  parse_issues: unknown;
+}
+
 export class Tx {
   constructor(private readonly client: pg.PoolClient) {}
 
@@ -306,6 +330,100 @@ export class Tx {
     return rows[0] ?? null;
   }
 
+  /** Serializes concurrent transactions that share `key` until this one ends. */
+  async advisoryLock(key: string): Promise<void> {
+    await this.client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [key]);
+  }
+
+  async findSourceIdentities(
+    workspace: Uuid,
+    identities: readonly SourceIdentity[],
+  ): Promise<(SourceIdentity & { source_id: Uuid })[]> {
+    if (identities.length === 0) return [];
+    return this.rows(
+      `SELECT scheme, value, source_id FROM source_identities
+       WHERE workspace_id = $1
+         AND (scheme, value) IN (SELECT * FROM unnest($2::text[], $3::text[]))`,
+      [workspace, identities.map((i) => i.scheme), identities.map((i) => i.value)],
+    );
+  }
+
+  /** Claims identities for a source; returns how many were newly inserted. */
+  async insertSourceIdentities(
+    workspace: Uuid,
+    identities: readonly SourceIdentity[],
+    sourceId: Uuid,
+    operationId: Uuid,
+  ): Promise<number> {
+    const result = await this.client.query(
+      `INSERT INTO source_identities
+         (workspace_id, scheme, value, source_id, origin, created_operation_id)
+       SELECT $1, scheme, value, $4, 'operation', $5
+       FROM unnest($2::text[], $3::text[]) AS w(scheme, value)
+       ON CONFLICT DO NOTHING RETURNING scheme`,
+      [
+        workspace,
+        identities.map((i) => i.scheme),
+        identities.map((i) => i.value),
+        sourceId,
+        operationId,
+      ],
+    );
+    return result.rows.length;
+  }
+
+  async sourceHeadRevision(workspace: Uuid, id: Uuid): Promise<number | null> {
+    const rows = await this.rows<{ revision: number }>(
+      `SELECT revision FROM source_heads WHERE workspace_id = $1 AND id = $2`,
+      [workspace, id],
+    );
+    return rows[0]?.revision ?? null;
+  }
+
+  /** Raw bytes frozen for an ingestion request that has not yet been committed. */
+  async frozenIngestionRaw(
+    workspace: Uuid,
+    principal: Uuid,
+    idempotencyKey: string,
+  ): Promise<Buffer | null> {
+    const rows = await this.rows<{ frozen_raw_content: Buffer | null }>(
+      `SELECT frozen_raw_content FROM ingestion_requests
+       WHERE workspace_id = $1 AND principal_id = $2 AND idempotency_key = $3
+         AND state = 'frozen'`,
+      [workspace, principal, idempotencyKey],
+    );
+    return rows[0]?.frozen_raw_content ?? null;
+  }
+
+  /** SourceSnapshot with the ingest columns (migration 003); snapshots are insert-only. */
+  async insertIngestedSnapshot(row: IngestedSnapshotInput): Promise<void> {
+    await this.client.query(
+      `INSERT INTO source_snapshots
+         (workspace_id, id, source_id, retrieved_at, content_hash, parser_version, rights,
+          retention_notes, media_type, text, created_by, created_operation_id, locator,
+          raw_content, structure, parse_issues)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+      [
+        row.workspace_id,
+        row.id,
+        row.source_id,
+        row.retrieved_at,
+        row.content_hash,
+        row.parser_version,
+        row.rights,
+        row.retention_notes,
+        row.media_type,
+        row.text,
+        JSON.stringify(row.created_by),
+        row.created_operation_id,
+        row.locator === null ? null : JSON.stringify(row.locator),
+        row.raw_content,
+        row.structure === null ? null : JSON.stringify(row.structure),
+        row.parse_issues === null ? null : JSON.stringify(row.parse_issues),
+      ],
+    );
+  }
+
   async strokeChunkCount(workspace: Uuid, strokeId: Uuid): Promise<number> {
     const rows = await this.rows<{ n: string }>(
       `SELECT count(*)::text AS n FROM stroke_chunks WHERE workspace_id = $1 AND stroke_id = $2`,
@@ -321,6 +439,15 @@ export class Tx {
       [workspace, strokeId],
     );
     return rows.flatMap((r) => r.points);
+  }
+
+  /** Stored digest of one chunk, or null when that chunk index does not exist. */
+  async strokeChunkDigest(workspace: Uuid, strokeId: Uuid, idx: number): Promise<string | null> {
+    const rows = await this.rows<{ digest: string }>(
+      `SELECT digest FROM stroke_chunks WHERE workspace_id = $1 AND stroke_id = $2 AND idx = $3`,
+      [workspace, strokeId, idx],
+    );
+    return rows[0]?.digest ?? null;
   }
 
   async insertStrokeChunk(input: StrokeChunkInput): Promise<void> {

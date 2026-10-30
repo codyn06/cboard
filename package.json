@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "workspaces": [
+    "apps/*",
     "packages/*",
     "prototypes/*"
   ],
@@ -13,10 +14,14 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
-    "typecheck": "tsc -b && tsc -p prototypes/excalidraw && tsc -p prototypes/custom-board",
+    "typecheck": "tsc -b && tsc -p prototypes/excalidraw && tsc -p prototypes/custom-board && tsc -p apps/web",
     "test": "tsc -b && vitest run",
+    "build:web": "npm run build -w @cboard/web",
+    "migrate": "tsc -b && node packages/postgres/dist/cli.js",
     "test:isolated": "node scripts/test-postgres-isolated.js",
-    "test:browser": "tsc -b && playwright test -c tests/browser/playwright.config.ts"
+    "test:browser": "node scripts/test-browser-isolated.js",
+    "test:browser:external": "node scripts/test-browser-external.js",
+    "test:browser:isolated": "node scripts/test-browser-isolated.js"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

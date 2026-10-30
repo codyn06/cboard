@@ -4,7 +4,7 @@ import { newId, type Uuid } from "@cboard/contracts";
 import { MIGRATIONS, MigrationError, migrate } from "@cboard/postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { World, creating, mutating, setupUrls } from "./harness.js";
+import { World, creating, dropDatabaseAfterClose, mutating, setupUrls } from "./harness.js";
 
 /** Phase 0 baseline of record, applied directly to build "existing" databases. */
 const INIT_SQL = readFileSync(
@@ -45,7 +45,7 @@ beforeAll(() => {
 afterAll(async () => {
   for (const fx of fixtures) {
     await Promise.all([fx.owner.end(), fx.admin.end(), fx.runtime.end()]);
-    await server.query(`DROP DATABASE IF EXISTS ${fx.name} WITH (FORCE)`);
+    await dropDatabaseAfterClose(server, fx.name);
   }
   await server.end();
 });
@@ -154,7 +154,7 @@ describe("migration runner", () => {
     expect(await guardTriggers(fx)).toEqual([]);
 
     const result = await migrate(fx.owner, { admin: server });
-    expect(result).toEqual({ applied: [MIGRATIONS[1]], baselined: [MIGRATIONS[0]] });
+    expect(result).toEqual({ applied: MIGRATIONS.slice(1), baselined: [MIGRATIONS[0]] });
     expect(await history(fx)).toEqual([...MIGRATIONS]);
     expect(await rows()).toBe(2);
     expect(await referenceDatabases()).toEqual([]);

@@ -3,7 +3,11 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 
 /** Applied in order; after Phase 0 merges this list is append-only (AGENTS.md). */
-export const MIGRATIONS = ["001_init.sql", "002_review_status_guard.sql"] as const;
+export const MIGRATIONS = [
+  "001_init.sql",
+  "002_review_status_guard.sql",
+  "003_source_identities.sql",
+] as const;
 
 const BASELINE = "001_init.sql";
 const RUNTIME_ROLE = "cboard_runtime";
@@ -31,6 +35,8 @@ export interface MigrateOptions {
    * when an existing schema must be verified. Defaults to the owner role when it has CREATEDB.
    */
   admin?: pg.Pool;
+  /** Stop after applying this migration (default: apply all). */
+  target?: (typeof MIGRATIONS)[number];
 }
 
 function migrationSql(name: string): string {
@@ -332,6 +338,7 @@ export async function migrate(
       // A connection whose rollback failed is discarded rather than returned to the pool.
       client.release(broken);
     }
+    if (name === options.target) break;
   }
   return result;
 }

@@ -1,0 +1,251 @@
+import type { OperationEnvelope, Receipt } from "@cboard/contracts";
+import type { ParseIssue, Rec, RelationshipRevision, SnapshotStructure } from "./model.js";
+
+export interface Session {
+  principal_id: string;
+  session_id: string;
+  expires_at: string;
+  csrf_token: string;
+}
+
+export const CSRF_HEADER = "x-cboard-csrf";
+
+/** A refusal or failure that carries no usable receipt. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export type OpResult =
+  /** The server answered with a receipt (any outcome). */
+  | { kind: "receipt"; status: number; receipt: Receipt }
+  /** Refused before the operation ran (no session, not a member, CSRF, cross-site). */
+  | { kind: "refused"; status: number; code: string; message: string }
+  /** Outcome unknown or transient: resend the SAME envelope (same idempotency key). */
+  | { kind: "transport_error"; message: string };
+
+export interface IngestResponse {
+  http: number;
+  body: { status: string } & Record<string, unknown>;
+}
+
+export type IngestAttempt =
+  ({ kind: "response" } & IngestResponse) | { kind: "transport_error"; message: string };
+
+export type ReadSlug =
+  | "sources"
+  | "snapshots"
+  | "excerpts"
+  | "claims"
+  | "claim-revisions"
+  | "relationships"
+  | "reviews"
+  | "boards";
+
+const describe = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+async function json(response: Response): Promise<unknown> {
+  const text = await response.text();
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function errorOf(status: number, body: unknown): ApiError {
+  const error = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+  return new ApiError(
+    status,
+    typeof error?.code === "string" ? error.code : "HTTP_ERROR",
+    typeof error?.message === "string" ? error.message : `request failed (${String(status)})`,
+  );
+}
+
+function ingestAttempt(status: number, body: unknown): IngestAttempt {
+  if (typeof body === "object" && body !== null && "status" in body) {
+    return { kind: "response", http: status, body: body as IngestResponse["body"] };
+  }
+  const error = errorOf(status, body);
+  return {
+    kind: "response",
+    http: status,
+    body: { status: "rejected", code: error.code, message: error.message },
+  };
+}
+
+/**
+ * The browser's whole view of the API. Identity is the HttpOnly session cookie only; the CSRF
+ * token is sent on every POST. Nothing here chooses a principal.
+ */
+export class ApiClient {
+  csrf: string | null = null;
+
+  constructor(
+    private readonly baseUrl = "",
+    private readonly doFetch: typeof fetch = (...args) => fetch(...args),
+  ) {}
+
+  private async get(path: string): Promise<{ status: number; body: unknown }> {
+    const response = await this.doFetch(`${this.baseUrl}${path}`, { credentials: "same-origin" });
+    return { status: response.status, body: await json(response) };
+  }
+
+  private async getOk<T>(path: string): Promise<T> {
+    const { status, body } = await this.get(path);
+    if (status !== 200) throw errorOf(status, body);
+    return body as T;
+  }
+
+  private post(path: string, body: BodyInit, headers: Record<string, string>): Promise<Response> {
+    return this.doFetch(`${this.baseUrl}${path}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { ...headers, ...(this.csrf === null ? {} : { [CSRF_HEADER]: this.csrf }) },
+      body,
+    });
+  }
+
+  /** Development-only minting (packages/api README); there is no production login yet. */
+  async devLogin(principalId: string, mintToken: string): Promise<Session> {
+    const response = await this.post(
+      "/v1/dev/session",
+      JSON.stringify({ principal_id: principalId }),
+      {
+        "content-type": "application/json",
+        "x-cboard-dev-mint-token": mintToken,
+      },
+    );
+    const body = await json(response);
+    if (response.status !== 201) throw errorOf(response.status, body);
+    const session = body as Session;
+    this.csrf = session.csrf_token;
+    return session;
+  }
+
+  /** The current session, or null when there is none. */
+  async session(): Promise<Session | null> {
+    const { status, body } = await this.get("/v1/session");
+    if (status === 401) return null;
+    if (status !== 200) throw errorOf(status, body);
+    const session = body as Session;
+    this.csrf = session.csrf_token;
+    return session;
+  }
+
+  async logout(): Promise<void> {
+    await this.post("/v1/session/logout", "{}", { "content-type": "application/json" });
+    this.csrf = null;
+  }
+
+  async workspaces(): Promise<string[]> {
+    return (await this.getOk<{ workspace_ids: string[] }>("/v1/workspaces")).workspace_ids;
+  }
+
+  /** Every record of a slug, following cursors (bounded). */
+  async list<C>(
+    workspace: string,
+    slug: ReadSlug,
+    filters: Record<string, string> = {},
+  ): Promise<Rec<C>[]> {
+    const out: Rec<C>[] = [];
+    let after: string | null = null;
+    for (let page = 0; page < 20; page++) {
+      const query = new URLSearchParams({ limit: "500", ...filters });
+      if (after !== null) query.set("after", after);
+      const result: { records: Rec<C>[]; next_after: string | null } = await this.getOk(
+        `/v1/workspaces/${workspace}/${slug}?${query.toString()}`,
+      );
+      out.push(...result.records);
+      if (result.next_after === null) return out;
+      after = result.next_after;
+    }
+    throw new ApiError(0, "TOO_MANY_PAGES", `${slug} has more than 20 pages`);
+  }
+
+  async record<C>(workspace: string, slug: ReadSlug, id: string): Promise<Rec<C>> {
+    return (await this.getOk<{ record: Rec<C> }>(`/v1/workspaces/${workspace}/${slug}/${id}`))
+      .record;
+  }
+
+  snapshotStructure(
+    workspace: string,
+    snapshotId: string,
+  ): Promise<{ structure: SnapshotStructure | null; parse_issues: ParseIssue[] | null }> {
+    return this.getOk(`/v1/workspaces/${workspace}/snapshots/${snapshotId}/structure`);
+  }
+
+  async relationshipHistory(
+    workspace: string,
+    relationshipId: string,
+  ): Promise<RelationshipRevision[]> {
+    return (
+      await this.getOk<{ revisions: RelationshipRevision[] }>(
+        `/v1/workspaces/${workspace}/relationships/${relationshipId}/history`,
+      )
+    ).revisions;
+  }
+
+  /** One operation. The envelope (and so its idempotency key) is the caller's, fixed per action. */
+  async submit(envelope: OperationEnvelope): Promise<OpResult> {
+    let response: Response;
+    try {
+      response = await this.post("/v1/operations", JSON.stringify(envelope), {
+        "content-type": "application/json",
+      });
+    } catch (error) {
+      return { kind: "transport_error", message: describe(error) };
+    }
+    const body = await json(response);
+    // 5xx (including 503 SERIALIZATION_RETRY_EXHAUSTED, which stores no receipt): the same bytes retry.
+    if (response.status >= 500) {
+      return { kind: "transport_error", message: `server answered ${String(response.status)}` };
+    }
+    const receipt = (body as { receipt?: Receipt } | null)?.receipt;
+    if (receipt) return { kind: "receipt", status: response.status, receipt };
+    const error = errorOf(response.status, body);
+    return { kind: "refused", status: error.status, code: error.code, message: error.message };
+  }
+
+  /** An ingest request exactly as given: ids and the client request id are never regenerated. */
+  async ingest(workspace: string, route: "url" | "paste", fields: object): Promise<IngestAttempt> {
+    try {
+      const response = await this.post(
+        `/v1/workspaces/${workspace}/ingest/${route}`,
+        JSON.stringify(fields),
+        { "content-type": "application/json" },
+      );
+      return ingestAttempt(response.status, await json(response));
+    } catch (error) {
+      return { kind: "transport_error", message: describe(error) };
+    }
+  }
+
+  /** Upload sends raw bytes with metadata in headers; a retry sends identical bytes and ids. */
+  async upload(
+    workspace: string,
+    file: { bytes: ArrayBuffer; filename: string; mediaType: string },
+    ids: Record<string, string>,
+  ): Promise<IngestAttempt> {
+    try {
+      const response = await this.post(`/v1/workspaces/${workspace}/ingest/upload`, file.bytes, {
+        "content-type": file.mediaType,
+        "x-cboard-client-request-id": ids["client_request_id"] ?? "",
+        "x-cboard-operation-id": ids["operation_id"] ?? "",
+        "x-cboard-source-id": ids["source_id"] ?? "",
+        "x-cboard-snapshot-id": ids["snapshot_id"] ?? "",
+        "x-cboard-filename": encodeURIComponent(file.filename),
+      });
+      return ingestAttempt(response.status, await json(response));
+    } catch (error) {
+      return { kind: "transport_error", message: describe(error) };
+    }
+  }
+}

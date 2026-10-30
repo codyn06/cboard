@@ -38,7 +38,13 @@ $env:CBOARD_PG_BIN = 'C:/Program Files/PostgreSQL/17/bin'
 npm run test:isolated
 ```
 
-This runner initializes a fresh temporary cluster, binds it to a free loopback
+Browser suites that need the database use the same disposable runner:
+`npm run test:browser -- [playwright args]` (needs `CBOARD_PG_BIN`; it fails clearly
+without it). `npm run test:browser:external` instead uses an externally provisioned
+instance and requires `CBOARD_PG_ADMIN_URL`, `CBOARD_PG_OWNER_URL` and
+`CBOARD_PG_RUNTIME_URL`; it fails when any is missing and never skips.
+
+The PostgreSQL runner initializes a fresh temporary cluster, binds it to a free loopback
 port, checks its data-directory identity before provisioning test roles, runs the
 normal suite with explicit isolated URLs, then stops and removes that instance.
 It uses trust authentication only for the disposable local instance; do not expose

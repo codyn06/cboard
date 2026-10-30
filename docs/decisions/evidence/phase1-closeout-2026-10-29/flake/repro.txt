@@ -1,0 +1,23 @@
+
+> test:browser
+> node scripts/test-browser-isolated.js --project=web -g ink: draw --repeat-each=10 --workers=1 --reporter=list --output=<scratch>/flake/repro-results
+
+Disposable PostgreSQL: initdb UTF8
+Disposable PostgreSQL: pg_ctl start
+Disposable PostgreSQL instance ready on 127.0.0.1:63958
+
+Running 10 tests using 1 worker
+
+  ✓   1 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (9.3s)
+  ✓   2 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (6.3s)
+  ✓   3 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (6.3s)
+  ✓   4 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (6.9s)
+  ✓   5 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (5.3s)
+  ✓   6 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (6.9s)
+  ✓   7 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (6.2s)
+  ✓   8 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (6.7s)
+  ✓   9 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (5.2s)
+  ✓  10 [web] › tests\browser\web-evidence.spec.ts:423:3 › web evidence loop › ink: draw, sync over HTTP, reload, recover from IndexedDB; offline work survives reload (5.3s)
+
+  10 passed (1.5m)
+Disposable PostgreSQL: pg_ctl stop

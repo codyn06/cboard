@@ -65,6 +65,19 @@ describe("Manual path", () => {
     expect((await w.head("Proposal", submitted.proposalId)).content["state"]).toBe("SUBMITTED");
   });
 
+  it("T15_authz_before_precondition: a denied ApproveProposal with a stale revision is AUTHORIZATION_DENIED", async () => {
+    const submitted = await w.submitClaimProposal();
+    const digest = await w.digestOf(submitted.proposalId);
+    const approval = w.approveEnvelope(submitted.proposalId, 99, {
+      patch_digest: digest,
+      opIds: [submitted.opId],
+    });
+    expect(await w.call({ ...approval.envelope, actor: w.agent })).toMatchObject({
+      outcome: "REJECTED",
+      reason_code: "AUTHORIZATION_DENIED",
+    });
+  });
+
   it("T15b_manual_apply_human_only: an agent cannot execute Manual apply even with a valid approval", async () => {
     const p = await approved();
     const attempt = w.manualApplyEnvelope(
