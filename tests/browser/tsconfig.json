@@ -28,6 +28,9 @@
     },
     {
       "path": "../../prototypes/ink-core"
+    },
+    {
+      "path": "../../packages/ingest"
     }
   ]
 }

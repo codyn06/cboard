@@ -26,6 +26,9 @@
       "path": "prototypes/ink-core"
     },
     {
+      "path": "apps/web"
+    },
+    {
       "path": "tests/integration"
     },
     {

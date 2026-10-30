@@ -63,6 +63,9 @@ export default defineConfig({
           },
         ]
       : []),
+    // Starts its own API, database connection and apps/web server inside the spec
+    // (web-server.ts). Needs the CBOARD_PG_* variables from test:browser:isolated; fails without.
+    { name: "web", testMatch: "web-evidence.spec.ts" },
   ],
   webServer: selected.map(([, app]) => ({
     cwd: resolve(import.meta.dirname, "../.."),
