@@ -6,7 +6,7 @@ import { newId, type Mig003Report, type Uuid } from "@cboard/contracts";
 import { migrate, preflightMig003 } from "@cboard/postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { World, creating, setupUrls } from "./harness.js";
+import { World, creating, dropDatabaseAfterClose, setupUrls } from "./harness.js";
 
 const AT_002 = "002_review_status_guard.sql" as const;
 const VECTORS = JSON.parse(
@@ -40,7 +40,7 @@ afterAll(async () => {
   for (const w of worlds) await w.close();
   for (const fx of fixtures) {
     await Promise.all([fx.owner.end(), fx.runtime.end()]);
-    await server.query(`DROP DATABASE IF EXISTS ${fx.name} WITH (FORCE)`);
+    await dropDatabaseAfterClose(server, fx.name);
   }
   await server.end();
 }, 120_000);

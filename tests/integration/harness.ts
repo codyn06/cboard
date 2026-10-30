@@ -13,6 +13,25 @@ import { OperationService, chunkDigest, type Hooks } from "@cboard/operation-ser
 import { Db, KINDS } from "@cboard/postgres";
 import pg from "pg";
 
+/**
+ * Drops a scratch database after its pools have ended. `Pool.end()` resolves once each client has
+ * sent its Terminate message, not once the backend has exited, so a `DROP DATABASE ... WITH (FORCE)`
+ * issued straight away can SIGTERM a backend that is still closing; the client then receives the
+ * server's FATAL 57P01 after pg has removed its error listener and node reports it as uncaught.
+ * Waiting for the database's backends to disappear first avoids forcing any live connection.
+ */
+export async function dropDatabaseAfterClose(server: pg.Pool, name: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const { rowCount } = await server.query("SELECT 1 FROM pg_stat_activity WHERE datname = $1", [
+      name,
+    ]);
+    if (rowCount === 0 || Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await server.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+}
+
 const ACTIONS: Record<OperationName, CedarAction> = {
   AddSource: "apply",
   CreateExcerpt: "apply",

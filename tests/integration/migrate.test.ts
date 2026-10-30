@@ -4,7 +4,7 @@ import { newId, type Uuid } from "@cboard/contracts";
 import { MIGRATIONS, MigrationError, migrate } from "@cboard/postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { World, creating, mutating, setupUrls } from "./harness.js";
+import { World, creating, dropDatabaseAfterClose, mutating, setupUrls } from "./harness.js";
 
 /** Phase 0 baseline of record, applied directly to build "existing" databases. */
 const INIT_SQL = readFileSync(
@@ -45,7 +45,7 @@ beforeAll(() => {
 afterAll(async () => {
   for (const fx of fixtures) {
     await Promise.all([fx.owner.end(), fx.admin.end(), fx.runtime.end()]);
-    await server.query(`DROP DATABASE IF EXISTS ${fx.name} WITH (FORCE)`);
+    await dropDatabaseAfterClose(server, fx.name);
   }
   await server.end();
 });
