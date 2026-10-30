@@ -158,9 +158,7 @@ export class OperationService {
         };
       }
       if (pgCode(error) === UNIQUE_VIOLATION) {
-        const existing = await this.deps.db.tx("READ COMMITTED", (tx) =>
-          tx.findOperationByKey(env.workspace_id, env.actor.id, env.idempotency_key),
-        );
+        const existing = await this.visibleOperation(env);
         if (existing) return replay(existing, env, digest);
         // Another unique key (e.g. a concurrent stroke chunk or record ID) lost a race.
         const current = await this.deps.db.tx("READ COMMITTED", (tx) => currentOf(tx, env));
@@ -188,8 +186,9 @@ export class OperationService {
       env.actor.id,
       env.idempotency_key,
     );
-    if (existing) throw new Replay(existing);
 
+    // Membership precedes any replay: a cached receipt is workspace data, so a principal
+    // that lost access must learn nothing from it (AI-17), not even that the key was used.
     if (!(await tx.isMember(env.workspace_id, env.actor.id, env.actor.kind))) {
       throw reject("UNAUTHENTICATED", "actor is not a member of the workspace");
     }
@@ -200,6 +199,7 @@ export class OperationService {
     ) {
       throw reject("NOT_VISIBLE", "on_behalf_of is not a human member of the workspace");
     }
+    if (existing) throw new Replay(existing);
 
     const ctx = makeCtx(tx, env, this.deps);
     // Facts feed authorization, so they must not enforce the client's precondition: a denied
@@ -335,12 +335,20 @@ export class OperationService {
       });
     } catch (error) {
       if (pgCode(error) !== UNIQUE_VIOLATION) throw error;
-      const existing = await this.deps.db.tx("READ COMMITTED", (tx) =>
-        tx.findOperationByKey(env.workspace_id, env.actor.id, env.idempotency_key),
-      );
+      const existing = await this.visibleOperation(env);
       if (existing) return replay(existing, env, digest);
     }
     return receipt;
+  }
+
+  /** The cached receipt for the key, only while the actor is still a workspace member. */
+  private visibleOperation(env: OperationEnvelope): Promise<OperationRow | null> {
+    return this.deps.db.tx("READ COMMITTED", async (tx) =>
+      (await tx.isMember(env.workspace_id, env.actor.id, env.actor.kind))
+        ? ((await tx.findOperationByKey(env.workspace_id, env.actor.id, env.idempotency_key)) ??
+          null)
+        : null,
+    );
   }
 }
 
