@@ -39,6 +39,7 @@ const ACTIONS: Record<OperationName, CedarAction> = {
   ReviseClaim: "apply",
   CreateEvidenceRelationship: "apply",
   RecordReview: "review",
+  AssessRelationship: "review",
   CreateCard: "apply",
   MoveCard: "apply",
   SubmitProposal: "propose",

@@ -364,3 +364,88 @@ export const recordReview: OpDef = {
     };
   },
 };
+
+/**
+ * AssessRelationship (INV-27, INV-18, T14): a human states they assessed a flagged relationship
+ * against a specific claim revision. It is not a Review and never touches review_status or
+ * review_ids. The relationship head and claim head are rechecked here, inside the applying
+ * transaction (AI-17).
+ */
+export const assessRelationship: OpDef = {
+  action: "review",
+  isolation: "SERIALIZABLE",
+  effect: "active_graph",
+  prepare(raw) {
+    const o = new Obj(raw, "payload");
+    const relationshipId = o.uuid("relationship_id");
+    const ref = o.obj("assessed_claim_ref");
+    const claimId = ref.uuid("id");
+    const assessedRevision = ref.int("revision", 1);
+    ref.done();
+    o.optStr("comment"); // validated; the contract keeps it in the request digest only
+    o.done();
+    return {
+      writes: [
+        { kind: "EvidenceRelationship", id: relationshipId, mode: "update" },
+        { kind: "Claim", id: claimId, mode: "rely" },
+      ],
+      resourceId: relationshipId,
+      async run(ctx: OpCtx) {
+        if (ctx.env.actor.kind !== "human") {
+          throw reject("AUTHORIZATION_DENIED", "only a human principal assesses (INV-18, T14)");
+        }
+        // require() enforces each target's expected revision (CONFLICTED STALE_PRECONDITION).
+        const rel = await ctx.require("EvidenceRelationship", relationshipId);
+        const claim = await ctx.require("Claim", claimId);
+        const claimRef = rel.content["claim_ref"] as { id: Uuid; revision: number };
+        if (claimRef.id !== claimId) {
+          throw reject("STRUCTURAL_VIOLATION", "the claim target is not the relationship's claim");
+        }
+        if (rel.content["assessment_state"] !== "needs_reassessment") {
+          throw reject("STRUCTURAL_VIOLATION", "the relationship is not awaiting reassessment");
+        }
+        const head = claim.content["current_revision"] as number;
+        if (assessedRevision > head) {
+          throw reject("STRUCTURAL_VIOLATION", "the assessed claim revision does not exist");
+        }
+        if (assessedRevision < head && assessedRevision <= claimRef.revision) {
+          throw reject(
+            "STRUCTURAL_VIOLATION",
+            "the assessed claim revision is not newer than the one already assessed",
+          );
+        }
+        if (assessedRevision < head) {
+          // Historical (INV-27): append a relationship revision that binds claim_ref to the
+          // assessed revision and keeps needs_reassessment. The assessor and time are the
+          // revision's created_by/created_at; review_status and review_ids are untouched.
+          const recorded = await ctx.revise("EvidenceRelationship", relationshipId, rel.revision, {
+            ...rel.content,
+            claim_ref: { id: claimId, revision: assessedRevision },
+          });
+          return {
+            assessment: {
+              kind: "assessed_historical",
+              relationship_id: relationshipId,
+              relationship_revision: recorded,
+              assessed_claim_revision: assessedRevision,
+              claim_head_revision: head,
+            },
+          };
+        }
+        const next = await ctx.revise("EvidenceRelationship", relationshipId, rel.revision, {
+          ...rel.content,
+          claim_ref: { id: claimId, revision: assessedRevision },
+          assessment_state: "current",
+        });
+        return {
+          assessment: {
+            kind: "assessed_current",
+            relationship_id: relationshipId,
+            relationship_revision: next,
+            assessed_claim_revision: assessedRevision,
+          },
+        };
+      },
+    };
+  },
+};

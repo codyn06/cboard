@@ -31,6 +31,7 @@ import {
 } from "./ops/board.js";
 import {
   addSource,
+  assessRelationship,
   createClaim,
   createEvidenceRelationship,
   createExcerpt,
@@ -48,6 +49,7 @@ const REGISTRY: Record<OperationName, OpDef> = {
   ReviseClaim: reviseClaim,
   CreateEvidenceRelationship: createEvidenceRelationship,
   RecordReview: recordReview,
+  AssessRelationship: assessRelationship,
   CreateCard: createCard,
   MoveCard: moveCard,
   SubmitProposal: submitProposal,
@@ -256,6 +258,7 @@ export class OperationService {
       results,
       ...(outcome.proposal_state ? { proposal_state: outcome.proposal_state } : {}),
       ...(outcome.reason_codes ? { reason_codes: outcome.reason_codes } : {}),
+      ...(outcome.assessment ? { assessment: outcome.assessment } : {}),
     };
     await tx.insertOperation(operationRow(env, digest, receipt, commitId, null));
     for (const child of children) {

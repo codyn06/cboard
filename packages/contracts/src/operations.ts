@@ -8,6 +8,7 @@ export const OPERATION_NAMES = [
   "ReviseClaim",
   "CreateEvidenceRelationship",
   "RecordReview",
+  "AssessRelationship",
   "CreateCard",
   "MoveCard",
   "SubmitProposal",
@@ -113,6 +114,8 @@ export interface AcceptedReceipt {
   results: { kind: TargetRef["kind"]; id: Uuid; revision: number }[];
   proposal_state?: ProposalState;
   reason_codes?: HandoffReasonCode[];
+  /** AssessRelationship only. */
+  assessment?: AssessmentOutcome;
 }
 
 export interface RejectedReceipt {
@@ -158,6 +161,43 @@ export interface SealStrokePayload {
   expected_chunk_count: number;
   last_chunk_digest: string;
 }
+
+/**
+ * AssessRelationship payload. Human-only (INV-18, T14). `targets` must carry the relationship
+ * (expected_revision = observed head, which must have assessment_state needs_reassessment) and
+ * the claim (expected_revision = observed claim head). Never writes review_status/review_ids.
+ */
+export interface AssessRelationshipPayload {
+  relationship_id: Uuid;
+  /** Claim revision the human actually assessed the relationship against. */
+  assessed_claim_ref: { id: Uuid; revision: number };
+  comment: string | null;
+}
+
+/**
+ * assessed_current: assessed revision == claim head at commit. A new relationship revision is
+ * appended (claim_ref rebound to the assessed revision, assessment_state current).
+ * assessed_historical: assessed revision < claim head. A relationship revision is appended with
+ * claim_ref bound to the assessed revision; needs_reassessment is NOT cleared and review_status
+ * and review_ids are untouched. relationship_revision is that new revision. The assessor and time
+ * are the revision's created_by/created_at; the comment stays in the request digest.
+ * A claim head that differs from the claim target's expected_revision is CONFLICTED
+ * STALE_PRECONDITION with no writes.
+ */
+export type AssessmentOutcome =
+  | {
+      kind: "assessed_current";
+      relationship_id: Uuid;
+      relationship_revision: number;
+      assessed_claim_revision: number;
+    }
+  | {
+      kind: "assessed_historical";
+      relationship_id: Uuid;
+      relationship_revision: number;
+      assessed_claim_revision: number;
+      claim_head_revision: number;
+    };
 
 export type BatchEntryResult =
   | { status: "receipt"; receipt: Receipt }

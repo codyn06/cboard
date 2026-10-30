@@ -126,7 +126,8 @@ changes_requested. A separate system-written `assessment_state: current|needs_re
 on EvidenceRelationship (checkpoint 2 review, Q3) is set to `current` on creation and to
 `needs_reassessment` by `ReviseClaim`, which leaves `review_status` and past review
 history untouched. RecordReview never writes `assessment_state`; the UI combines the
-two fields later.
+two fields later. Only a human `AssessRelationship` against the current claim revision
+returns it to `current`.
 `extraction_method` is tagged `manual|rule|model|imported`, with rule/model identifier
 where applicable. Evidence ref in Phase 0 resolves only Excerpt. TableCell and
 ResultReference remain reserved future variants, rejected as unsupported on apply.
@@ -204,7 +205,7 @@ not-applicable from omitted. The service verifies actor against trusted authn.
 
 | Field | Contract |
 | --- | --- |
-| `operation_id`, `workspace_id`, `name` | UUIDv7 identity and one of the 15 names below |
+| `operation_id`, `workspace_id`, `name` | UUIDv7 identity and one of the 16 names below |
 | `actor` | `{kind: human|agent, id, job_id: UUIDv7|null}`; job identity required for agent writes |
 | `on_behalf_of` | Initiating human ID, checked against delegation/grant |
 | `authz_context` | `{action, policy_ref: {id,revision}|null, approval_id: UUIDv7|null, grant_ref: {job_id,revision}|null}`; claims are checked against server records |
@@ -257,6 +258,7 @@ All payloads also obey the common precondition/visibility/authorization checks.
 | ReviseClaim / apply | `claim_id`, `claim_revision_id`, `text`, `scope`; expected claim head required | Append revision n+1; append versions with `assessment_state: needs_reassessment` (review_status unchanged) for all relationships on n; advance heads in same transaction (T6) |
 | CreateEvidenceRelationship / apply | `relationship_id`, evidence/claim refs, type/scope/explanation/method; refs active and revision-compatible | Insert relationship revision 1 as unreviewed |
 | RecordReview / review | `review_id`, exact target revision, judgment/comment; human only; target current and reviewable | Append Review and new review-state target revision; no approval or endorsement implied |
+| AssessRelationship / review | `relationship_id`, `assessed_claim_ref {id, revision}`, `comment|null`; human only (INV-18, T14); targets carry relationship (expected head, must be `needs_reassessment`) and claim (expected head) | Claim head differs from expected: CONFLICTED `STALE_PRECONDITION`. Assessed revision == claim head: append relationship revision n+1 with `claim_ref` rebound to it and `assessment_state: current`; outcome `assessed_current`. Assessed revision < head (and not older than the revision already bound): append relationship revision n+1 with `claim_ref` rebound to the assessed revision and `assessment_state` left `needs_reassessment`; outcome `assessed_historical` reports the new revision. Assessor and time are that revision's `created_by`/`created_at`; the comment stays in the request digest. It does not imply current support Never writes `review_status`/`review_ids`, creates a Review, or implies an old Review covers the new revision (INV-27) |
 | CreateCard / apply | `card_id`, board/frame, `view_of`, position/size; target applied and visible, destination writable | Insert card; reject missing/unapplied target (INV-21) |
 | MoveCard / apply | `card_id`, destination frame/position; expected card/destination heads, neither locked | Append layout revision; preserve view_of |
 | SubmitProposal / propose | `proposal_id`, generated operation envelopes, dependency DAG, job attribution; ID absent | Persist immutable patch revision 1/digest and validation report, never graph rows; initial SUBMITTED, invalid patches BLOCKED. If `supersedes_proposal_id` is set, the old proposal (same workspace, non-terminal) moves to SUPERSEDED in the same transaction |
@@ -280,6 +282,7 @@ independent transactions or external effects.
 Finding additionally requires an evidence relationship (EV-10). Review binds the
 reviewed input revision; its resulting lifecycle revision points back to that
 assertion. Historical Review rows remain untouched when reassessment is required.
+`AssessRelationship` is a separate human-only operation (Cedar action `review`), not a Review.
 Endorsement is not implemented or conflated with approval/review.
 
 ## Proposal state and Manual handoff
