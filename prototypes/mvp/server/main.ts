@@ -1,6 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createApp } from "./app";
+import { createMcpHandler } from "./mcp";
 import { SEED_TOKENS, seedStore } from "./seed";
 import { createStore } from "./store";
 
@@ -13,7 +14,7 @@ function run(): void {
   const port = Number(process.env.CBOARD_MVP_PORT ?? 5400);
   const store = createStore({ file: resolve(here, "../data/state.json") });
   seedStore(store);
-  const app = createApp({ store });
+  const app = createApp({ store, mcpHandler: createMcpHandler(store) });
   app.listen(port, "127.0.0.1", () => {
     console.log(`cboard MVP prototype on http://127.0.0.1:${String(port)}`);
     console.log(`seed tokens: ${SEED_TOKENS.private} (private), ${SEED_TOKENS.public} (public)`);
