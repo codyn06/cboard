@@ -1,5 +1,36 @@
 # cboard shared state
-Updated: 2026-10-29 by Claude · Branch: feat/phase1-evidence-loop (base 52e7f3c) · Phase 1 accepted with documented exceptions (user, 2026-10-29). Phase 0 closeout notes follow unchanged.
+Updated: 2026-11-01 by Claude · Branch: feat/phase2-grounded-qa (base origin/main b993978) · Phase 2 = grounded project Q&A, Checkpoint A IN PROGRESS (deterministic stub only). Phase 1 and Phase 0 notes follow unchanged.
+
+## Phase 2 (grounded project Q&A)
+**Product clarification (owner, 2026-11-01).** There are two agent interactions:
+- built-in read-only project Q&A;
+- external agents through MCP, which contribute only through authorized domain operations.
+
+The research-job plan (`~/.claude/plans/pasted-content-id-67fd-move-on-robust-emerson.md`) and its Checkpoint A authorization are SUPERSEDED. Do not implement them.
+**Authorized now: Q&A Checkpoint A only, with the deterministic stub provider.** Plan: `~/.claude/plans/phase2-grounded-qa.md`. Stop for review before Checkpoint B.
+NOT authorized:
+- SDK install;
+- external model calls;
+- schema changes;
+- the API route and web UI (Checkpoint B);
+- MCP writes and standing grants (deferred until an explicit decision);
+- research jobs and Auto.
+
+No push, PR or merge.
+Preserved superseded work:
+- branch `wip/phase2-research-jobs`, commit `7daac7b`: partial research-job contracts. Verified: tsc fails with 2 unregistered-op errors, eslint passes, 5 files are unformatted. Not for merge.
+- branch `feat/phase2-checkpoint-a`, commit `de8712e`: an obsolete STATE authorization commit.
+
+SDK verified 2026-11-01, NOT installed:
+- `@anthropic-ai/sdk` 1.3.0, the npm `latest` dist-tag, published 2026-10-23T23:31:47Z, from repo anthropics/anthropic-sdk-typescript (Apache-2.0).
+- Default model `claude-sonnet-5-5` (valid current ID, per the claude-api skill model table cached 2026-10-06).
+
+Docs corrected 2026-11-01:
+- PRD agent section clarification, MVP agents row and MCP release line;
+- research.md INV-29: the retrieval plan is an audit record, not a domain write;
+- invariants.md: Phase 2 implications.
+
+Environment: `npm ci` was run 2026-11-01 because node_modules predated Phase 1 dependencies. It used the committed lockfile and added no new dependencies.
 
 ## Phase 1 (human evidence loop)
 **A0 (shared contracts and migration 003) is COMPLETE and user-accepted.** Local commits, not pushed: e54fc85 contracts/submitAsHuman/SealStroke; c2706dc migration 003 + preflight; 23be9f7 expected-revision enforcement. Per-commit isolated verification (unit 135/135; PostgreSQL 279, 294, 298 tests; format/lint/typecheck pass) and inherited-vs-rerun evidence: `.agents/handoff/phase1-a0.md`.
@@ -55,7 +86,7 @@ Comparison: docs/decisions/canvas.md. Latest report: docs/decisions/evidence/d5-
 - Advisories/license: .agents/handoff/slice-d-findings.md (11 package entries, 8 unique GHSAs; katex reachability unknown).
 
 ## Next step
-1. Phase 1 is accepted; nothing is in progress. Follow-up items are recorded (not started) in `docs/decisions/evidence/phase1-closeout-2026-10-29/README.md` section 6: gate evaluation/stall, teardown evidence and other FORCE-drop sites, ink-flake watch, device/browser validation, manual setup, auth and retention, deferred board features. Do not push; no Phase 2 work is authorized.
+1. Phase 1 is accepted; nothing is in progress. Follow-up items are recorded (not started) in `docs/decisions/evidence/phase1-closeout-2026-10-29/README.md` section 6: gate evaluation/stall, teardown evidence and other FORCE-drop sites, ink-flake watch, device/browser validation, manual setup, auth and retention, deferred board features. Do not push. (Superseded 2026-11-01: see the Phase 2 grounded Q&A section.)
 2. Keep cards/frames/connectors deferred (WB-05, WB-10, WB-11, WB-09 formalization outstanding) and real-device, IME, cross-browser, HTTPS-trust and dense-frame validation explicitly outstanding.
 
 ## Lookup
