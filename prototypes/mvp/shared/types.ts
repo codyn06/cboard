@@ -350,6 +350,8 @@ export type ServerMessage =
       you?: PresenceUser;
     }
   | { type: "presence"; users: PresenceUser[] }
+  /** Pushed when this connection's effective write access changes (role change, token revoked...). */
+  | { type: "permissions"; readOnly: boolean }
   | { type: "cursor"; connId: string; name: string; color: string; x: number; y: number }
   | { type: "error"; code: string; message: string };
 

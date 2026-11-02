@@ -20,6 +20,45 @@ import type { Store } from "./store";
 
 export const MAX_AGENT_OPS = 100;
 
+const B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/**
+ * A valid fractional-indexing key ordered after `prev` (format-compatible with the
+ * `fractional-indexing` package that Excalidraw uses: lowercase head letter encodes the
+ * integer-part length, then base-62 digits). Returns "a0" for no previous key.
+ */
+export function keyAfter(prev: string | null): string {
+  if (!prev) return "a0";
+  const head = prev.charCodeAt(0);
+  if (head < 97 || head > 122) return "a0";
+  const len = head - 97 + 2;
+  const digits = prev.slice(1, len).split("");
+  if (digits.length !== len - 1 || digits.some((d) => !B62.includes(d))) return `${prev}V`;
+  let i = digits.length - 1;
+  while (i >= 0 && digits[i] === "z") {
+    digits[i] = "0";
+    i -= 1;
+  }
+  if (i >= 0) {
+    digits[i] = B62[B62.indexOf(digits[i] ?? "0") + 1] ?? "0";
+    return `${prev.slice(0, 1)}${digits.join("")}`;
+  }
+  // Integer part overflowed: next head letter, one more digit.
+  if (head === 122) return `${prev}V`;
+  return String.fromCharCode(head + 1) + "0".repeat(len);
+}
+
+/** Give `el` a valid fractional index after every existing one on the board (keeps a client-supplied string index). */
+export function assignIndex(els: Record<string, StoredElement>, el: ExcalidrawElement): void {
+  if (typeof el.index === "string" && el.index.length > 0) return;
+  let max: string | null = null;
+  for (const s of Object.values(els)) {
+    const ix = s.data.index;
+    if (typeof ix === "string" && (max === null || ix > max)) max = ix;
+  }
+  el.index = keyAfter(max);
+}
+
 function nonce(): number {
   return randomInt(1, 2 ** 31 - 1);
 }
@@ -216,6 +255,7 @@ export function applyAgentOps(store: Store, principal: Principal, boardId: strin
         return;
       }
       const el = normalizeElement(partial, now);
+      assignIndex(els, el);
       record(el, undefined, Array.isArray(create.derivedFrom) ? create.derivedFrom : undefined);
       return;
     }

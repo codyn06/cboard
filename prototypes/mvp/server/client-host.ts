@@ -1,6 +1,6 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import type { Server } from "node:http";
-import { dirname, extname, join, normalize, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import type { RawHandler } from "./app";
@@ -28,10 +28,29 @@ export async function createClientHandler(httpServer: Server, prod: boolean): Pr
     const vite = await createViteServer({
       root,
       appType: "spa",
-      server: { middlewareMode: true, hmr: { server: httpServer } },
+      server: {
+        middlewareMode: true,
+        hmr: { server: httpServer },
+        // The state file holds tokens and server/ is not client code: never serve them.
+        fs: { deny: ["**/data/**", "**/server/**", "**/scripts/**", "**/tests/**"] },
+      },
     });
     return {
       handler: (req, res) => {
+        // Belt and braces next to fs.deny: server-only trees are never served (data/state.json holds tokens).
+        let pathname: string;
+        try {
+          pathname = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/").replaceAll("\\", "/");
+        } catch {
+          res.writeHead(400);
+          res.end();
+          return;
+        }
+        if (/(^|\/)(data|server|scripts|tests)(\/|$)/i.test(pathname)) {
+          res.writeHead(404, { "content-type": "text/plain" });
+          res.end("Not found");
+          return;
+        }
         vite.middlewares(req, res, () => {
           res.writeHead(404);
           res.end();
@@ -44,8 +63,9 @@ export async function createClientHandler(httpServer: Server, prod: boolean): Pr
   return {
     handler: (req, res) => {
       const path = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
-      let file = normalize(join(dist, path));
-      if (!file.startsWith(dist) || !existsSync(file) || !statSync(file).isFile()) file = join(dist, "index.html");
+      let file = resolve(dist, "." + path);
+      const rel = relative(dist, file);
+      if (rel.startsWith("..") || isAbsolute(rel) || !existsSync(file) || !statSync(file).isFile()) file = join(dist, "index.html");
       if (!existsSync(file)) {
         res.writeHead(404, { "content-type": "text/plain" });
         res.end("Client not built. Run `npm run build -w @cboard/proto-mvp`.");

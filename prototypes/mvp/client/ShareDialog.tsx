@@ -1,29 +1,40 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentToken, ProjectDetail, Role, User } from "../shared/types";
 import { api } from "./api";
 
 const ROLES: Role[] = ["owner", "admin", "editor", "viewer"];
 
-function fallbackCopy(text: string): void {
+function fallbackCopy(text: string): boolean {
   const ta = document.createElement("textarea");
   ta.value = text;
   ta.style.position = "fixed";
   ta.style.opacity = "0";
   document.body.appendChild(ta);
   ta.select();
-  // eslint-disable-next-line @typescript-eslint/no-deprecated -- only fallback for insecure origins without navigator.clipboard
-  document.execCommand("copy");
+  let ok: boolean;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- only fallback for insecure origins without navigator.clipboard
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
   ta.remove();
+  return ok;
 }
 
-function copyText(text: string): void {
+/** Resolves true when the text was copied; false when every method failed. */
+async function copyText(text: string): Promise<boolean> {
   // navigator.clipboard is undefined on insecure origins (non-localhost http).
   const clip = (navigator as { clipboard?: Clipboard }).clipboard;
   if (clip) {
-    clip.writeText(text).catch(() => {
-      fallbackCopy(text);
-    });
-  } else fallbackCopy(text);
+    try {
+      await clip.writeText(text);
+      return true;
+    } catch {
+      return fallbackCopy(text);
+    }
+  }
+  return fallbackCopy(text);
 }
 
 interface Props {
@@ -39,6 +50,14 @@ export function ShareDialog({ detail, onChange, onClose }: Props) {
   const [label, setLabel] = useState("");
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
+  const [meId, setMeId] = useState("");
+  const copyTimer = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
 
   const fail = (e: unknown): void => {
     setError(e instanceof Error ? e.message : String(e));
@@ -54,6 +73,12 @@ export function ShareDialog({ detail, onChange, onClose }: Props) {
     );
   }, [id]);
   useEffect(() => {
+    api.me().then(
+      (r) => {
+        setMeId(r.user?.id ?? "");
+      },
+      () => undefined,
+    );
     api.users().then(
       (r) => {
         setUsers(r.users);
@@ -69,11 +94,13 @@ export function ShareDialog({ detail, onChange, onClose }: Props) {
   const snippet = (t: string): string =>
     `claude mcp add --transport http cboard ${location.origin}/mcp --header "Authorization: Bearer ${t}"`;
   const doCopy = (key: string, text: string): void => {
-    copyText(text);
-    setCopied(key);
-    setTimeout(() => {
-      setCopied("");
-    }, 1500);
+    void copyText(text).then((ok) => {
+      setCopied(ok ? key : `failed:${key}`);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => {
+        setCopied("");
+      }, 1500);
+    });
   };
   const active = tokens.filter((t) => !t.revokedAt);
 
@@ -119,6 +146,15 @@ export function ShareDialog({ detail, onChange, onClose }: Props) {
                 aria-label={`Role for ${u.name}`}
                 value={memberRole(u.id)}
                 onChange={(e) => {
+                  if (
+                    u.id === meId &&
+                    memberRole(u.id) === "owner" &&
+                    e.target.value !== "owner" &&
+                    !window.confirm("You are demoting yourself from owner. You may lose the ability to manage sharing. Continue?")
+                  ) {
+                    e.target.value = "owner";
+                    return;
+                  }
                   api.setMember(id, u.id, e.target.value as Role).then(onChange, fail);
                 }}
               >
@@ -165,7 +201,7 @@ export function ShareDialog({ detail, onChange, onClose }: Props) {
                     doCopy(t.id, t.token);
                   }}
                 >
-                  {copied === t.id ? "Copied" : "Copy token"}
+                  {copied === t.id ? "Copied" : copied === `failed:${t.id}` ? "Copy failed" : "Copy token"}
                 </button>
                 <button
                   onClick={() => {
@@ -183,7 +219,7 @@ export function ShareDialog({ detail, onChange, onClose }: Props) {
                     doCopy(`${t.id}-cmd`, snippet(t.token));
                   }}
                 >
-                  {copied === `${t.id}-cmd` ? "Copied" : "Copy command"}
+                  {copied === `${t.id}-cmd` ? "Copied" : copied === `failed:${t.id}-cmd` ? "Copy failed" : "Copy command"}
                 </button>
               </div>
             </li>
