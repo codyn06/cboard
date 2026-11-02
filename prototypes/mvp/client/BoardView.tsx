@@ -38,6 +38,7 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
   const readOnlyRef = useRef(true);
   const wsRef = useRef<WebSocket | null>(null);
   const sent = useRef(new Map<string, number>());
+  const sentAt = useRef(new Map<string, number>());
   const flushTimer = useRef<number | undefined>(undefined);
   const agentItems = useRef(new Map<string, AgentItem>());
   const collaborators = useRef(new Map<SocketId, Collaborator>());
@@ -51,7 +52,11 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
     if (!api || ws?.readyState !== WebSocket.OPEN || readOnlyRef.current) return;
     const changed = api.getSceneElementsIncludingDeleted().filter((el) => sent.current.get(el.id) !== el.version);
     if (changed.length === 0) return;
-    for (const el of changed) sent.current.set(el.id, el.version);
+    const now = Date.now();
+    for (const el of changed) {
+      sent.current.set(el.id, el.version);
+      sentAt.current.set(el.id, now);
+    }
     const msg: ClientMessage = { type: "ops", elements: changed as unknown as ExcalidrawElement[] };
     ws.send(JSON.stringify(msg));
   }, [api]);
@@ -66,11 +71,9 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
     let retry = 0;
     let lastSeq = 0;
     let timer: number | undefined;
+    let closedAt = Infinity;
 
-    const applyRemote = (elements: ExcalidrawElement[], meta: Record<string, ElementMeta>): void => {
-      for (const el of elements) sent.current.set(el.id, el.version);
-      const merged = reconcileElements(api.getSceneElementsIncludingDeleted(), elements as unknown as Remote, api.getAppState());
-      api.updateScene({ elements: merged, captureUpdate: CaptureUpdateAction.NEVER });
+    const refreshAgentItems = (elements: ExcalidrawElement[], meta: Record<string, ElementMeta>): void => {
       let touched = false;
       for (const el of elements) {
         const m = meta[el.id];
@@ -82,6 +85,41 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
         }
       }
       if (touched) cb.current.onAgentItems([...agentItems.current.values()]);
+    };
+
+    /** Record scene versions for ids the server already has (so they are not echoed back as edits). */
+    const markSynced = (ids: Iterable<string>): void => {
+      const byId = new Map(api.getSceneElementsIncludingDeleted().map((e) => [e.id, e] as const));
+      for (const id of ids) {
+        const el = byId.get(id);
+        if (el) sent.current.set(id, el.version);
+      }
+    };
+
+    const applyRemote = (elements: ExcalidrawElement[], meta: Record<string, ElementMeta>): void => {
+      const local = new Map(api.getSceneElementsIncludingDeleted().map((e) => [e.id, e] as const));
+      // Same rule as Excalidraw's reconcile: the remote element wins when it is newer, or ties with a lower nonce.
+      const remoteWins: string[] = [];
+      for (const r of elements) {
+        const l = local.get(r.id);
+        if (!l || r.version > l.version || (r.version === l.version && r.versionNonce < l.versionNonce)) remoteWins.push(r.id);
+        else if (r.version === l.version) sent.current.delete(r.id); // local won a tie the server has not seen: resend it
+      }
+      const merged = reconcileElements(api.getSceneElementsIncludingDeleted(), elements as unknown as Remote, api.getAppState());
+      api.updateScene({ elements: merged, captureUpdate: CaptureUpdateAction.NEVER });
+      // Reconcile may bump version (for example repairing a missing fractional index) without a real edit;
+      // record the post-reconcile version so that is not echoed back as a human edit.
+      markSynced(remoteWins);
+      refreshAgentItems(elements, meta);
+    };
+
+    const applySnapshot = (elements: ExcalidrawElement[], meta: Record<string, ElementMeta>): void => {
+      api.updateScene({ elements: elements as unknown as Remote, captureUpdate: CaptureUpdateAction.NEVER });
+      sent.current.clear();
+      markSynced(elements.map((e) => e.id));
+      agentItems.current.clear();
+      cb.current.onAgentItems([]);
+      refreshAgentItems(elements, meta);
     };
 
     const setRO = (ro: boolean): void => {
@@ -96,6 +134,10 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
       wsRef.current = ws;
       ws.onopen = () => {
         retry = 0;
+        // Anything sent shortly before the drop may never have arrived: forget it so it is re-diffed
+        // (the server drops stale versions, and the hello reply updates `sent` for anything newer there).
+        const cutoff = closedAt - 10_000;
+        for (const [id, at] of sentAt.current) if (at >= cutoff) sent.current.delete(id);
         setStatus("connected");
         const hello: ClientMessage = lastSeq > 0 ? { type: "hello", lastSeq } : { type: "hello" };
         ws.send(JSON.stringify(hello));
@@ -108,8 +150,12 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
             setRO(msg.readOnly);
             lastSeq = msg.seq;
             cb.current.onPresence([], msg.you);
-            applyRemote(msg.elements, msg.meta);
+            applySnapshot(msg.elements, msg.meta);
             schedule();
+            break;
+          case "permissions":
+            setRO(msg.readOnly);
+            if (!msg.readOnly) setNotice("");
             break;
           case "delta":
             if (msg.readOnly !== undefined) setRO(msg.readOnly);
@@ -138,12 +184,15 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
             if (msg.code === "READ_ONLY") {
               setRO(true);
               setNotice("You have view-only access; your changes were not saved.");
+              // Resync from scratch so local-only edits do not linger.
+              if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "hello" } satisfies ClientMessage));
             } else setNotice(`${msg.code}: ${msg.message}`);
             break;
         }
       };
       ws.onclose = () => {
         if (closed) return;
+        closedAt = Date.now();
         setStatus("reconnecting");
         retry += 1;
         timer = window.setTimeout(connect, Math.min(5000, 300 * 2 ** retry));

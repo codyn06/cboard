@@ -27,11 +27,14 @@ interface Conn {
   color: string;
   kind: PresenceUser["kind"];
   userId: string | null;
+  readOnly: boolean;
 }
 
 export interface SyncOptions {
   /** Extra loopback ports allowed as browser Origin for cookie auth (for example the Vite dev port). */
   allowedOriginPorts?: number[];
+  /** How often to re-check each connection's access (ms). Default 5000. */
+  permissionCheckMs?: number;
 }
 
 export interface Sync {
@@ -102,6 +105,29 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
   const readOnlyFor = (board: Board, principal: Principal): boolean =>
     principal.kind === "agent" || !can(store, principal, "board.write", { projectId: board.projectId, surface: board.surface }).allow;
 
+  /** Re-evaluate access for one connection; closes it if read access is lost, pushes `permissions` on change. */
+  const recheck = (conn: Conn, board: Board): boolean => {
+    if (!can(store, conn.principal, "board.read", { projectId: board.projectId }).allow) {
+      conn.ws.close(4403, "access lost");
+      return false;
+    }
+    const ro = readOnlyFor(board, conn.principal);
+    if (ro !== conn.readOnly) {
+      conn.readOnly = ro;
+      send(conn, { type: "permissions", readOnly: ro });
+    }
+    return true;
+  };
+  const checkTimer = setInterval(() => {
+    for (const room of rooms.values()) {
+      for (const c of room) {
+        const board = store.getBoard(c.boardId);
+        if (board) recheck(c, board);
+      }
+    }
+  }, options.permissionCheckMs ?? 5000);
+  checkTimer.unref();
+
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const match = /^\/ws\/boards\/([^/]+)$/.exec(url.pathname);
@@ -146,6 +172,7 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
         color: user?.color ?? hashColor(name + id),
         kind: principal.kind === "human" ? "human" : principal.kind === "agent" ? "agent" : "anonymous",
         userId: principal.kind === "anonymous" ? null : principal.userId,
+        readOnly: readOnlyFor(board, principal),
       };
       let room = rooms.get(boardId);
       if (!room) {
@@ -178,11 +205,8 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
       return;
     }
     // Re-check on EVERY message so revocation / role changes apply immediately.
-    if (!can(store, conn.principal, "board.read", { projectId: board.projectId }).allow) {
-      conn.ws.close(4403, "access lost");
-      return;
-    }
-    const readOnly = readOnlyFor(board, conn.principal);
+    if (!recheck(conn, board)) return;
+    const readOnly = conn.readOnly;
 
     switch (msg.type) {
       case "hello": {
@@ -242,6 +266,7 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
     wss,
     close() {
       unsubscribe();
+      clearInterval(checkTimer);
       for (const room of rooms.values()) for (const c of room) c.ws.terminate();
       wss.close();
     },
