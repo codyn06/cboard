@@ -3,6 +3,7 @@ import {
   type AcceptedReceipt,
   type AuthorizationEvaluator,
   type CurrentRevision,
+  type HumanSession,
   type OperationEnvelope,
   type OperationName,
   type Receipt,
@@ -20,9 +21,18 @@ import { digestOf } from "./canonical.js";
 import { checkTargets, makeCtx } from "./ctx.js";
 import { operationIdOf, parseEnvelope } from "./envelope.js";
 import { OpFailure, reject, type Failure } from "./errors.js";
-import { appendStrokeChunk, createBoard, createCard, createFrame, moveCard } from "./ops/board.js";
+import {
+  appendStrokeChunk,
+  createBoard,
+  createCard,
+  createFrame,
+  moveCard,
+  sealStroke,
+} from "./ops/board.js";
 import {
   addSource,
+  addSourceAttested,
+  assessRelationship,
   createClaim,
   createEvidenceRelationship,
   createExcerpt,
@@ -40,6 +50,7 @@ const REGISTRY: Record<OperationName, OpDef> = {
   ReviseClaim: reviseClaim,
   CreateEvidenceRelationship: createEvidenceRelationship,
   RecordReview: recordReview,
+  AssessRelationship: assessRelationship,
   CreateCard: createCard,
   MoveCard: moveCard,
   SubmitProposal: submitProposal,
@@ -48,6 +59,7 @@ const REGISTRY: Record<OperationName, OpDef> = {
   CreateBoard: createBoard,
   CreateFrame: createFrame,
   AppendStrokeChunk: appendStrokeChunk,
+  SealStroke: sealStroke,
   ApplyProposal: applyProposal,
 };
 
@@ -84,6 +96,54 @@ export class OperationService {
     };
   }
 
+  /**
+   * Interactive human ingress: the envelope must be the session principal acting for
+   * themselves. Rejected before any transaction so no idempotency key is consumed.
+   */
+  async submitAsHuman(raw: unknown, session: HumanSession): Promise<Receipt> {
+    return this.submitHuman(raw, session, null);
+  }
+
+  /**
+   * Trusted ingestion ingress, called only by the server-side ingestion service after it has
+   * fetched and parsed. Same human-session checks and single pipeline (INV-16) as
+   * submitAsHuman, but AddSource may carry server-attested snapshot fields (retrieval
+   * locator, structure, parse issues, raw-bytes digest verified against the frozen ledger
+   * bytes). Any other operation name is rejected. The HTTP API is typed against
+   * submitAsHuman alone, so a public caller cannot reach this method.
+   */
+  async submitIngestedAsHuman(raw: unknown, session: HumanSession): Promise<Receipt> {
+    return this.submitHuman(raw, session, addSourceAttested);
+  }
+
+  private async submitHuman(
+    raw: unknown,
+    session: HumanSession,
+    override: OpDef | null,
+  ): Promise<Receipt> {
+    let env: OperationEnvelope;
+    try {
+      env = parseEnvelope(raw);
+    } catch {
+      return this.submit(raw);
+    }
+    if (
+      env.actor.kind !== "human" ||
+      env.actor.id !== session.principal_id ||
+      env.actor.job_id !== null ||
+      env.on_behalf_of !== session.principal_id
+    ) {
+      return rejection(
+        env,
+        reject("UNAUTHENTICATED", "envelope actor does not match the human session"),
+      );
+    }
+    if (override !== null && env.name !== "AddSource") {
+      return rejection(env, reject("ENVELOPE_INVALID", "ingestion submits AddSource only"));
+    }
+    return this.run(env, override ?? lookup(env.name));
+  }
+
   async submit(raw: unknown): Promise<Receipt> {
     let env: OperationEnvelope;
     try {
@@ -94,7 +154,10 @@ export class OperationService {
       }
       throw error;
     }
-    const def = lookup(env.name);
+    return this.run(env, lookup(env.name));
+  }
+
+  private async run(env: OperationEnvelope, def: OpDef): Promise<Receipt> {
     if (env.authz_context.action !== def.action) {
       return rejection(
         env,
@@ -122,9 +185,7 @@ export class OperationService {
         };
       }
       if (pgCode(error) === UNIQUE_VIOLATION) {
-        const existing = await this.deps.db.tx("READ COMMITTED", (tx) =>
-          tx.findOperationByKey(env.workspace_id, env.actor.id, env.idempotency_key),
-        );
+        const existing = await this.visibleOperation(env);
         if (existing) return replay(existing, env, digest);
         // Another unique key (e.g. a concurrent stroke chunk or record ID) lost a race.
         const current = await this.deps.db.tx("READ COMMITTED", (tx) => currentOf(tx, env));
@@ -152,8 +213,9 @@ export class OperationService {
       env.actor.id,
       env.idempotency_key,
     );
-    if (existing) throw new Replay(existing);
 
+    // Membership precedes any replay: a cached receipt is workspace data, so a principal
+    // that lost access must learn nothing from it (AI-17), not even that the key was used.
     if (!(await tx.isMember(env.workspace_id, env.actor.id, env.actor.kind))) {
       throw reject("UNAUTHENTICATED", "actor is not a member of the workspace");
     }
@@ -164,9 +226,20 @@ export class OperationService {
     ) {
       throw reject("NOT_VISIBLE", "on_behalf_of is not a human member of the workspace");
     }
+    if (existing) throw new Replay(existing);
 
     const ctx = makeCtx(tx, env, this.deps);
-    const facts = (await prepared.facts?.(ctx)) ?? {};
+    // Facts feed authorization, so they must not enforce the client's precondition: a denied
+    // caller gets AUTHORIZATION_DENIED, never a revision probe (checkTargets and run enforce it).
+    const factsCtx: typeof ctx = {
+      ...ctx,
+      async require(kind, id) {
+        const row = await ctx.current(kind, id);
+        if (!row) throw reject("REFERENCE_MISSING", `${kind} ${id} does not exist`);
+        return row;
+      },
+    };
+    const facts = (await prepared.facts?.(factsCtx)) ?? {};
     const authz = this.evaluate(env, prepared.resourceId, facts);
     ctx.authz = authz;
     if (!prepared.handlesAuthz) {
@@ -212,6 +285,7 @@ export class OperationService {
       results,
       ...(outcome.proposal_state ? { proposal_state: outcome.proposal_state } : {}),
       ...(outcome.reason_codes ? { reason_codes: outcome.reason_codes } : {}),
+      ...(outcome.assessment ? { assessment: outcome.assessment } : {}),
     };
     await tx.insertOperation(operationRow(env, digest, receipt, commitId, null));
     for (const child of children) {
@@ -288,12 +362,20 @@ export class OperationService {
       });
     } catch (error) {
       if (pgCode(error) !== UNIQUE_VIOLATION) throw error;
-      const existing = await this.deps.db.tx("READ COMMITTED", (tx) =>
-        tx.findOperationByKey(env.workspace_id, env.actor.id, env.idempotency_key),
-      );
+      const existing = await this.visibleOperation(env);
       if (existing) return replay(existing, env, digest);
     }
     return receipt;
+  }
+
+  /** The cached receipt for the key, only while the actor is still a workspace member. */
+  private visibleOperation(env: OperationEnvelope): Promise<OperationRow | null> {
+    return this.deps.db.tx("READ COMMITTED", async (tx) =>
+      (await tx.isMember(env.workspace_id, env.actor.id, env.actor.kind))
+        ? ((await tx.findOperationByKey(env.workspace_id, env.actor.id, env.idempotency_key)) ??
+          null)
+        : null,
+    );
   }
 }
 

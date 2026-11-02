@@ -2,9 +2,9 @@ import type { CanonicalRef, RecordKind } from "@cboard/contracts";
 import type { FaultPlan, FaultyChunkStore } from "./faults.js";
 import { measureCameraFrames, type Camera, type FrameStats } from "./perf.js";
 import type { PenTestExport, PenTestLog } from "./pentest.js";
-import type { RecorderLimits } from "./recorder.js";
+import type { RecorderLimits } from "@cboard/ink";
 import type { StubResolver } from "./refs.js";
-import type { ChunkStore } from "./store.js";
+import type { ChunkStore } from "@cboard/ink";
 import { generateWorkload, seedStrokes, type Scenario, type Workload } from "./workload.js";
 
 /** Small budget for fault tests (`?test=1&fast=1`): exhausts in well under a second. */

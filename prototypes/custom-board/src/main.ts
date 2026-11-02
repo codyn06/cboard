@@ -8,10 +8,13 @@ import {
   checkCardRef,
   detectCapabilities,
   installTestHook,
+  journalDevConfig,
+  journalDevWiring,
   mountPenTestPanel,
   prototypeFlags,
   type AppTestHooks,
   type InkPrototypeHook,
+  type InkSessionOptions,
 } from "@cboard/ink-core";
 import { BoardCamera } from "./camera.js";
 import { CardView } from "./cardview.js";
@@ -166,37 +169,42 @@ function start(): void {
   controls.prepend(saveView.element);
 
   const faulty: { current: FaultyChunkStore | null } = { current: null };
-  const created = InkSession.withIdb(
-    {
-      surface,
-      overlayCanvas: overlay,
-      adapter: ink,
-      toCanvas,
-      toScreen: (x, y) => camera.toScreen(x, y),
-      handover: (pointers) => {
-        gestures.startPinch(pointers);
-      },
-      ...(flags.fast ? { limits: FAST_TEST_LIMITS } : {}),
-      onStatus: (s) => {
-        saveView.update(s);
-      },
-      ...(penLog
-        ? {
-            onStroke: (s) => {
-              penLog.stroke(s);
-            },
-            onInput: (t) => {
-              penLog.input(t);
-            },
-          }
-        : {}),
+  const sessionOptions: Omit<InkSessionOptions, "store" | "captured"> = {
+    surface,
+    overlayCanvas: overlay,
+    adapter: ink,
+    toCanvas,
+    toScreen: (x, y) => camera.toScreen(x, y),
+    handover: (pointers) => {
+      gestures.startPinch(pointers);
     },
-    (inner) => {
-      if (!import.meta.env.DEV || !flags.test) return inner;
-      faulty.current = new FaultyChunkStore(inner);
-      return faulty.current;
+    ...(flags.fast ? { limits: FAST_TEST_LIMITS } : {}),
+    onStatus: (s) => {
+      saveView.update(s);
     },
-  );
+    ...(penLog
+      ? {
+          onStroke: (s) => {
+            penLog.stroke(s);
+          },
+          onInput: (t) => {
+            penLog.input(t);
+          },
+        }
+      : {}),
+  };
+  // Dev builds with ?journal=1 write through the durable ink journal (see journal-dev.ts).
+  const journalConfig = journalDevConfig(import.meta.env.DEV);
+  const created = journalConfig
+    ? (() => {
+        const wiring = journalDevWiring(journalConfig);
+        return InkSession.withJournal(sessionOptions, wiring.open, wiring.onJournal);
+      })()
+    : InkSession.withIdb(sessionOptions, (inner) => {
+        if (!import.meta.env.DEV || !flags.test) return inner;
+        faulty.current = new FaultyChunkStore(inner);
+        return faulty.current;
+      });
   session = created.session;
   const { store } = created;
 

@@ -1,4 +1,5 @@
 import type {
+  AssessmentOutcome,
   AuthorizationEvaluator,
   CedarAction,
   CommitEffect,
@@ -80,6 +81,7 @@ export interface RunResult {
   effect?: CommitEffect;
   proposal_state?: ProposalState;
   reason_codes?: HandoffReasonCode[];
+  assessment?: AssessmentOutcome;
   authority_ref?: unknown;
   children?: ChildRecord[];
 }

@@ -1,5 +1,5 @@
 import { downloadJson } from "./pentest.js";
-import type { UnsavedStroke } from "./recorder.js";
+import type { UnsavedStroke } from "@cboard/ink";
 import type { SessionStatus } from "./session.js";
 
 /** Plain-language save status. Unsaved ink is only in memory and is not crash-safe. */

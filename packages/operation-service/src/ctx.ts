@@ -11,6 +11,18 @@ export function makeCtx(tx: Tx, env: OperationEnvelope, deps: Deps): OpCtx {
   const current = (kind: RecordKind, id: Uuid): Promise<RecordRow | null> =>
     tx.current(ws, kind, id);
 
+  /**
+   * COL-02: the envelope's expected revision for a target this operation has not yet
+   * written, or null. Under READ COMMITTED a later read can see a head committed after
+   * checkTargets; it must never replace the client's precondition.
+   */
+  const precondition = (kind: RecordKind, id: Uuid): number | null => {
+    if (results.some((r) => r.kind === kind && r.id === id)) return null;
+    return env.targets.find((t) => t.kind === kind && t.id === id)?.expected_revision ?? null;
+  };
+  const stale = (kind: RecordKind, id: Uuid, revision: number | null) =>
+    conflict("STALE_PRECONDITION", [{ kind, id, revision }]);
+
   return {
     tx,
     env,
@@ -22,6 +34,9 @@ export function makeCtx(tx: Tx, env: OperationEnvelope, deps: Deps): OpCtx {
     async require(kind, id) {
       const row = await current(kind, id);
       if (!row) throw reject("REFERENCE_MISSING", `${kind} ${id} does not exist`);
+      // Checked before the caller validates state, so a stale read cannot surface as REJECTED.
+      const expected = precondition(kind, id);
+      if (expected !== null && row.revision !== expected) throw stale(kind, id, row.revision);
       return row;
     },
     async create(kind, id, content) {
@@ -39,6 +54,11 @@ export function makeCtx(tx: Tx, env: OperationEnvelope, deps: Deps): OpCtx {
       results.push({ kind, id, revision: 1 });
     },
     async revise(kind, id, expected, content) {
+      const declared = precondition(kind, id);
+      if (declared !== null && expected !== declared) {
+        const now = await current(kind, id);
+        throw stale(kind, id, now?.revision ?? null);
+      }
       const next = expected + 1;
       if (!(await tx.advanceHead(ws, kind, id, expected))) {
         const now = await current(kind, id);

@@ -1,0 +1,465 @@
+import { timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+  BATCH_MAX_ENTRIES,
+  INGEST_TEXT_BODY_MAX_BYTES,
+  INGEST_URL_BODY_MAX_BYTES,
+  OPS_BODY_MAX_BYTES,
+  RAW_CONTENT_MAX_BYTES,
+  isUuidV7,
+  type BatchEntryResult,
+  type Receipt,
+  type Uuid,
+} from "@cboard/contracts";
+import type { OperationService } from "@cboard/operation-service";
+import type { Db } from "@cboard/postgres";
+import { checkCrossSite, isEncrypted } from "./guard.js";
+import {
+  HttpError,
+  isJsonContentType,
+  parseJson,
+  readBody,
+  sendError,
+  sendJson,
+  sendRaw,
+} from "./http.js";
+import { INGEST_PATH_SEGMENTS, type IngestHandlers, type IngestRoute } from "./ingest-seam.js";
+import { memberWorkspaces, relationshipHistory, snapshotStructure } from "./routes-evidence.js";
+import { DEFAULT_PAGE, MAX_PAGE, READ_SPECS, Reads, isReadSlug } from "./reads.js";
+import {
+  CSRF_HEADER,
+  SESSION_COOKIE_NAME,
+  clearSessionCookie,
+  csrfMatches,
+  csrfTokenFor,
+  humanSessionOf,
+  mintSession,
+  readCookie,
+  serializeSessionCookie,
+  sessionKeyFrom,
+  verifySession,
+  type SessionClaims,
+} from "./session.js";
+
+/**
+ * The API depends on this narrow type only: there is deliberately no `submit(raw)`
+ * reachable from HTTP. Human mutations go through OperationService.submitAsHuman.
+ */
+export type HumanSubmitter = Pick<OperationService, "submitAsHuman">;
+
+export interface ApiOptions {
+  db: Db;
+  service: HumanSubmitter;
+  /** At least 32 bytes. Development session signing key (see README). */
+  sessionSecret: string | Uint8Array;
+  /** Exact Origin values accepted on mutating requests. Default: this request's own origin. */
+  allowedOrigins?: readonly string[];
+  /** Force the Secure cookie attribute (it is also set when the socket is TLS). */
+  secureCookies?: boolean;
+  sessionTtlSeconds?: number;
+  /**
+   * Enables POST /v1/dev/session, which mints a session for an existing human member
+   * when the caller presents this token. Leave unset to keep minting out of the server.
+   */
+  devMintToken?: string;
+  ingest?: IngestHandlers;
+  now?: () => Date;
+}
+
+const INGEST_LIMITS: Record<IngestRoute, number> = {
+  url: INGEST_URL_BODY_MAX_BYTES,
+  doi: INGEST_URL_BODY_MAX_BYTES,
+  paste: INGEST_TEXT_BODY_MAX_BYTES,
+  upload: RAW_CONTENT_MAX_BYTES,
+};
+
+/** HTTP status for a receipt. The body always carries the receipt unchanged. */
+export function receiptStatus(receipt: Receipt): number {
+  switch (receipt.outcome) {
+    case "ACCEPTED":
+      return 200;
+    case "CONFLICTED":
+      return receipt.reason_code === "SERIALIZATION_RETRY_EXHAUSTED" ? 503 : 409;
+    case "REJECTED":
+      switch (receipt.reason_code) {
+        case "UNAUTHENTICATED":
+          return 401;
+        case "AUTHORIZATION_DENIED":
+        case "NOT_VISIBLE":
+          return 403;
+        case "IDEMPOTENCY_KEY_REUSED":
+          return 409;
+        default:
+          return 422;
+      }
+  }
+}
+
+const unauthenticated = () => new HttpError(401, "UNAUTHENTICATED", "a valid session is required");
+const forbidden = () => new HttpError(403, "FORBIDDEN", "not a member of this workspace");
+const notFound = () => new HttpError(404, "NOT_FOUND", "no such route");
+const unsupportedType = () =>
+  new HttpError(415, "UNSUPPORTED_MEDIA_TYPE", "content-type must be application/json");
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+/** Only the x-cboard-* metadata headers reach a handler: never the cookie or CSRF token. */
+function ingestHeaders(req: IncomingMessage): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (name.startsWith("x-cboard-") && name !== CSRF_HEADER) {
+      out[name] = Array.isArray(value) ? value.join(",") : value;
+    }
+  }
+  return out;
+}
+
+function envelopeWorkspace(raw: unknown): Uuid | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const id = (raw as Record<string, unknown>)["workspace_id"];
+  return isUuidV7(id) ? id : null;
+}
+
+function envelopeOperationId(raw: unknown): Uuid | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const id = (raw as Record<string, unknown>)["operation_id"];
+  return isUuidV7(id) ? id : null;
+}
+
+function uuidParam(value: string | null, name: string): Uuid | null {
+  if (value === null) return null;
+  if (!isUuidV7(value)) throw new HttpError(400, "BAD_REQUEST", `${name} must be a UUID`);
+  return value;
+}
+
+function pageParams(url: URL, allowed: readonly string[]) {
+  for (const name of url.searchParams.keys()) {
+    if (name !== "limit" && name !== "after" && !allowed.includes(name)) {
+      throw new HttpError(400, "BAD_REQUEST", `unknown query parameter ${name}`);
+    }
+  }
+  const rawLimit = url.searchParams.get("limit");
+  const limit = rawLimit === null ? DEFAULT_PAGE : Number(rawLimit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE) {
+    throw new HttpError(400, "BAD_REQUEST", `limit must be 1..${String(MAX_PAGE)}`);
+  }
+  return { limit, rawAfter: url.searchParams.get("after") };
+}
+
+export function createApiServer(options: ApiOptions): Server {
+  const key = sessionKeyFrom(options.sessionSecret);
+  const now = options.now ?? (() => new Date());
+  const allowedOrigins = options.allowedOrigins ?? [];
+  const reads = new Reads(options.db);
+
+  const secureFor = (req: IncomingMessage): boolean =>
+    options.secureCookies === true || isEncrypted(req);
+
+  /** Verified cookie -> claims. The only source of identity in this server. */
+  function authenticate(req: IncomingMessage): SessionClaims {
+    const cookie = readCookie(req.headers.cookie, SESSION_COOKIE_NAME);
+    const claims = cookie === null ? null : verifySession(key, cookie, now());
+    if (!claims) throw unauthenticated();
+    return claims;
+  }
+
+  function requireCsrf(req: IncomingMessage, claims: SessionClaims): void {
+    const presented = req.headers[CSRF_HEADER];
+    if (
+      !csrfMatches(key, claims.session_id, typeof presented === "string" ? presented : undefined)
+    ) {
+      throw new HttpError(403, "CSRF_REJECTED", `missing or invalid ${CSRF_HEADER} header`);
+    }
+  }
+
+  /** Membership is read from the database on every request, never cached in the cookie. */
+  async function requireMember(workspace: string, claims: SessionClaims): Promise<Uuid> {
+    // One response for unknown workspaces and non-members: no existence oracle.
+    if (
+      !isUuidV7(workspace) ||
+      !(await options.db.tx("READ COMMITTED", (tx) =>
+        tx.isMember(workspace, claims.principal_id, "human"),
+      ))
+    ) {
+      throw forbidden();
+    }
+    return workspace;
+  }
+
+  async function postOperation(req: IncomingMessage, res: ServerResponse, claims: SessionClaims) {
+    if (!isJsonContentType(req)) throw unsupportedType();
+    const raw = parseJson(await readBody(req, OPS_BODY_MAX_BYTES));
+    const workspace = envelopeWorkspace(raw);
+    // An unparseable workspace_id is left for submitAsHuman to reject as ENVELOPE_INVALID.
+    if (workspace !== null) await requireMember(workspace, claims);
+    const receipt = await options.service.submitAsHuman(raw, humanSessionOf(claims));
+    sendJson(res, receiptStatus(receipt), { receipt });
+  }
+
+  async function postBatch(req: IncomingMessage, res: ServerResponse, claims: SessionClaims) {
+    if (!isJsonContentType(req)) throw unsupportedType();
+    const body = parseJson(await readBody(req, OPS_BODY_MAX_BYTES));
+    const operations =
+      typeof body === "object" && body !== null
+        ? (body as { operations?: unknown }).operations
+        : undefined;
+    if (!Array.isArray(operations) || operations.length === 0) {
+      throw new HttpError(400, "BAD_BATCH", "operations must be a non-empty array");
+    }
+    if (operations.length > BATCH_MAX_ENTRIES) {
+      throw new HttpError(
+        422,
+        "BATCH_LIMIT_EXCEEDED",
+        `a batch holds at most ${String(BATCH_MAX_ENTRIES)} operations`,
+      );
+    }
+    // Membership for every workspace is checked before anything executes.
+    const workspaces = new Set<Uuid>();
+    for (const entry of operations as unknown[]) {
+      const workspace = envelopeWorkspace(entry);
+      if (workspace !== null) workspaces.add(workspace);
+    }
+    for (const workspace of workspaces) await requireMember(workspace, claims);
+
+    // Entries run in order and stop at the first non-ACCEPTED outcome, because later
+    // entries may depend on earlier ones. Skipped entries are reported, never faked.
+    const session = humanSessionOf(claims);
+    const results: BatchEntryResult[] = [];
+    let blockedBy: Uuid | null = null;
+    for (const entry of operations as unknown[]) {
+      if (blockedBy !== null) {
+        results.push({ status: "not_attempted", blocked_by: blockedBy });
+        continue;
+      }
+      try {
+        const receipt = await options.service.submitAsHuman(entry, session);
+        results.push({ status: "receipt", receipt });
+        if (receipt.outcome !== "ACCEPTED") blockedBy = receipt.operation_id;
+      } catch {
+        // Outcome unknown: the entry may be retried with its same idempotency key.
+        results.push({ status: "transport_error", retryable: true });
+        blockedBy = envelopeOperationId(entry) ?? claims.principal_id;
+      }
+    }
+    sendJson(res, 200, { results });
+  }
+
+  async function postDevSession(req: IncomingMessage, res: ServerResponse) {
+    if (options.devMintToken === undefined) throw notFound();
+    const token = req.headers["x-cboard-dev-mint-token"];
+    if (typeof token !== "string" || !constantTimeEquals(token, options.devMintToken)) {
+      throw unauthenticated();
+    }
+    if (!isJsonContentType(req)) throw unsupportedType();
+    const body = parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES));
+    const record =
+      typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+    const principal = record["principal_id"];
+    if (!isUuidV7(principal))
+      throw new HttpError(400, "BAD_REQUEST", "principal_id must be a UUID");
+    const member = await options.db.pool.query(
+      `SELECT 1 FROM workspace_members
+       WHERE principal_id = $1 AND kind = 'human' AND removed_at IS NULL LIMIT 1`,
+      [principal],
+    );
+    if (member.rowCount === 0) throw forbidden();
+    const requested = record["ttl_seconds"];
+    const ttl = typeof requested === "number" ? requested : options.sessionTtlSeconds;
+    let minted;
+    try {
+      minted = mintSession(key, principal, {
+        now: now(),
+        ...(ttl === undefined ? {} : { ttlSeconds: ttl }),
+      });
+    } catch {
+      throw new HttpError(400, "BAD_REQUEST", "ttl_seconds is out of range");
+    }
+    sendJson(
+      res,
+      201,
+      {
+        principal_id: minted.claims.principal_id,
+        session_id: minted.claims.session_id,
+        expires_at: minted.claims.expires_at,
+        csrf_token: minted.csrfToken,
+      },
+      { "set-cookie": serializeSessionCookie(minted, { secure: secureFor(req), now: now() }) },
+    );
+  }
+
+  /** `s` is the path after /v1/workspaces/:workspaceId. */
+  async function getWorkspaceRead(
+    workspace: Uuid,
+    s: string[],
+    url: URL,
+    res: ServerResponse,
+  ): Promise<void> {
+    const [resource = "", id, sub] = s;
+    if (resource === "boards" && id !== undefined && sub === "contents" && s.length === 3) {
+      pageParams(url, []);
+      const contents = await reads.boardContents(workspace, uuidParam(id, "board id") as Uuid);
+      if (!contents) throw new HttpError(404, "NOT_FOUND", "board not found");
+      sendJson(res, 200, contents);
+      return;
+    }
+    if (
+      resource === "strokes" &&
+      id !== undefined &&
+      (sub === "chunks" || sub === "chunk-list") &&
+      s.length === 3
+    ) {
+      const { limit, rawAfter } = pageParams(url, []);
+      const afterIdx = rawAfter === null ? -1 : Number(rawAfter);
+      if (!Number.isInteger(afterIdx) || afterIdx < -1) {
+        throw new HttpError(400, "BAD_REQUEST", "after must be a chunk index");
+      }
+      const json = await reads.strokeChunksJson(workspace, uuidParam(id, "stroke id") as Uuid, {
+        afterIdx,
+        limit,
+        bodies: sub === "chunks",
+      });
+      if (json === null) throw new HttpError(404, "NOT_FOUND", "stroke not found");
+      sendRaw(res, 200, json);
+      return;
+    }
+    if (resource === "snapshots" && id !== undefined && sub === "structure" && s.length === 3) {
+      pageParams(url, []);
+      const view = await snapshotStructure(options.db, workspace, uuidParam(id, "id") as Uuid);
+      if (!view) throw new HttpError(404, "NOT_FOUND", "snapshot not found");
+      sendJson(res, 200, view);
+      return;
+    }
+    if (resource === "relationships" && id !== undefined && sub === "history" && s.length === 3) {
+      pageParams(url, []);
+      const revisions = await relationshipHistory(
+        options.db,
+        workspace,
+        uuidParam(id, "id") as Uuid,
+      );
+      if (!revisions) throw new HttpError(404, "NOT_FOUND", "relationship not found");
+      sendJson(res, 200, { revisions });
+      return;
+    }
+    if (!isReadSlug(resource) || s.length > 2) throw notFound();
+    if (id !== undefined) {
+      pageParams(url, []);
+      const record = await reads.get(workspace, resource, uuidParam(id, "id") as Uuid);
+      if (!record) throw new HttpError(404, "NOT_FOUND", `${resource} record not found`);
+      sendJson(res, 200, { record });
+      return;
+    }
+    const filterNames: readonly string[] = READ_SPECS[resource].filters;
+    const { limit, rawAfter } = pageParams(url, filterNames);
+    const filters: Partial<Record<string, Uuid>> = {};
+    for (const name of filterNames) {
+      const value = uuidParam(url.searchParams.get(name), name);
+      if (value !== null) filters[name] = value;
+    }
+    const page = await reads.list(workspace, resource, {
+      filters,
+      after: uuidParam(rawAfter, "after"),
+      limit,
+    });
+    sendJson(res, 200, { records: page.records, next_after: page.next });
+  }
+
+  async function postIngest(
+    workspace: Uuid,
+    s: string[],
+    req: IncomingMessage,
+    res: ServerResponse,
+    claims: SessionClaims,
+  ) {
+    const route = (Object.keys(INGEST_PATH_SEGMENTS) as IngestRoute[]).find(
+      (r) => INGEST_PATH_SEGMENTS[r] === s[1],
+    );
+    if (route === undefined || s.length !== 2) throw notFound();
+    const handler = options.ingest?.[route];
+    if (!handler) throw new HttpError(501, "NOT_IMPLEMENTED", `ingest ${route} is not available`);
+    // Browsers send text/plain and form types without a preflight; JSON routes refuse them.
+    if (route !== "upload" && !isJsonContentType(req)) throw unsupportedType();
+    const body = await readBody(req, INGEST_LIMITS[route]);
+    const contentType = req.headers["content-type"];
+    const response = await handler({
+      route,
+      workspaceId: workspace,
+      session: humanSessionOf(claims),
+      contentType: typeof contentType === "string" ? contentType : null,
+      headers: ingestHeaders(req),
+      body,
+    });
+    sendJson(res, response.status, response.body, response.headers);
+  }
+
+  async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const method = req.method ?? "";
+    if (method !== "GET" && method !== "POST") {
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    const mutating = method === "POST";
+    if (checkCrossSite(req, mutating, allowedOrigins) !== "ok") {
+      throw new HttpError(403, "CROSS_SITE_REJECTED", "cross-site request refused");
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const s = url.pathname.split("/").filter((part) => part !== "");
+    if (s[0] !== "v1") throw notFound();
+
+    if (mutating && s[1] === "dev" && s[2] === "session" && s.length === 3) {
+      return postDevSession(req, res);
+    }
+
+    const claims = authenticate(req);
+    if (mutating) requireCsrf(req, claims);
+
+    if (!mutating && s[1] === "session" && s.length === 2) {
+      sendJson(res, 200, {
+        principal_id: claims.principal_id,
+        session_id: claims.session_id,
+        expires_at: claims.expires_at,
+        csrf_token: csrfTokenFor(key, claims.session_id),
+      });
+      return;
+    }
+    if (mutating && s[1] === "session" && s[2] === "logout" && s.length === 3) {
+      sendJson(res, 200, { ok: true }, { "set-cookie": clearSessionCookie(secureFor(req)) });
+      return;
+    }
+    if (mutating && s[1] === "operations" && s.length === 2) return postOperation(req, res, claims);
+    if (mutating && s[1] === "operations" && s[2] === "batch" && s.length === 3) {
+      return postBatch(req, res, claims);
+    }
+    if (!mutating && s[1] === "workspaces" && s.length === 2) {
+      pageParams(url, []);
+      sendJson(res, 200, {
+        workspace_ids: await memberWorkspaces(options.db, claims.principal_id),
+      });
+      return;
+    }
+    if (s[1] === "workspaces" && s[2] !== undefined && s.length >= 4) {
+      const workspace = await requireMember(s[2], claims);
+      const rest = s.slice(3);
+      if (!mutating) return getWorkspaceRead(workspace, rest, url, res);
+      if (rest[0] === "ingest") return postIngest(workspace, rest, req, res, claims);
+    }
+    throw notFound();
+  }
+
+  return createServer((req, res) => {
+    dispatch(req, res).catch((error: unknown) => {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      if (error instanceof HttpError) {
+        sendError(res, error);
+        return;
+      }
+      // Never echo internal error text: it can carry connection strings or request data.
+      sendError(res, new HttpError(500, "INTERNAL", "internal error"));
+    });
+  });
+}

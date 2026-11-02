@@ -1,0 +1,11 @@
+git-status lines=0
+a028f6c
+tsc-b exit=0
+typecheck exit=0
+format exit=0
+eslint exit=0
+npmci exit=0
+unit exit=0
+isolated exit=0
+browser exit=1
+DONE

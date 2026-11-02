@@ -1,0 +1,21 @@
+
+> test:isolated
+> node scripts/test-postgres-isolated.js
+
+Disposable PostgreSQL: initdb UTF8
+Disposable PostgreSQL: pg_ctl start
+Disposable PostgreSQL instance ready on 127.0.0.1:50629
+
+> test
+> tsc -b && vitest run
+
+
+ RUN  v5.0.5 <repo>
+
+
+ Test Files  35 passed (35)
+      Tests  610 passed (610)
+   Start at  21:45:28
+   Duration  91.22s (tests 95%, import 4%, transform 1%)
+
+Disposable PostgreSQL: pg_ctl stop

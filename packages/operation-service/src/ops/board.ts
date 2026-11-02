@@ -1,6 +1,6 @@
 import { pressureReported, type InkPoint, type Uuid } from "@cboard/contracts";
 import { canonicalJson, sha256 } from "../canonical.js";
-import { reject } from "../errors.js";
+import { conflict, reject } from "../errors.js";
 import { Obj } from "../payload.js";
 import type { OpCtx, OpDef } from "../types.js";
 
@@ -272,7 +272,9 @@ export const appendStrokeChunk: OpDef = {
     return {
       writes: [
         { kind: "Stroke", id: strokeId, mode: index === 0 ? "create" : "update" },
-        { kind: "Board", id: boardId, mode: "rely" },
+        // The Board is deliberately not declared: its revision is unrelated to the ink (INV-2),
+        // so an offline chunk must not go stale because someone edited the board. Existence and
+        // workspace ownership are still checked in `run` through `ctx.require`.
       ],
       resourceId: strokeId,
       async run(ctx: OpCtx) {
@@ -282,6 +284,8 @@ export const appendStrokeChunk: OpDef = {
           throw reject("PAYLOAD_INVALID", "chunk digest does not match its points");
         }
         await ctx.require("Board", boardId);
+        // COL-02: the stroke precondition is enforced before any write or state validation.
+        const stroke = index === 0 ? null : await ctx.require("Stroke", strokeId);
         const ws = ctx.env.workspace_id;
         await ctx.tx.insertStrokeChunk({
           workspace_id: ws,
@@ -297,7 +301,7 @@ export const appendStrokeChunk: OpDef = {
           terminal === null
             ? null
             : pressureReported(pointer, await ctx.tx.strokePoints(ws, strokeId));
-        if (index === 0) {
+        if (stroke === null) {
           await ctx.create("Stroke", strokeId, {
             board_id: boardId,
             frame_id: frameId,
@@ -309,7 +313,6 @@ export const appendStrokeChunk: OpDef = {
           });
           return undefined;
         }
-        const stroke = await ctx.require("Stroke", strokeId);
         if (stroke.content["end_state"] !== "open") {
           throw reject("STROKE_SEALED", "later chunks after sealing are rejected");
         }
@@ -335,6 +338,74 @@ export const appendStrokeChunk: OpDef = {
           chunk_refs: [...refs, chunkId],
           end_state: terminal ?? "open",
           pressure_reported: await sealedFlag(),
+        });
+        return undefined;
+      },
+    };
+  },
+};
+
+/**
+ * Seals an open stroke without writing any chunk or point (INV-2); the client's last chunk
+ * digest and count prove the server holds everything the client sent (T1).
+ */
+export const sealStroke: OpDef = {
+  action: "apply",
+  isolation: "READ COMMITTED",
+  effect: "presentation",
+  prepare(raw) {
+    const o = new Obj(raw, "payload");
+    const strokeId = o.uuid("stroke_id");
+    const boardId = o.uuid("board_id");
+    const endState = o.oneOf("end_state", ["completed", "interrupted", "abandoned"] as const);
+    const count = o.int("expected_chunk_count");
+    const lastDigest = o.str("last_chunk_digest");
+    o.done();
+    if (count < 1) throw reject("PAYLOAD_INVALID", "expected_chunk_count must be at least 1");
+    return {
+      writes: [
+        { kind: "Stroke", id: strokeId, mode: "update" },
+        // Board revision is no precondition of sealing (see appendStrokeChunk); the stroke's own
+        // expected revision, chunk count and digest are what make the seal correct (INV-2).
+      ],
+      resourceId: strokeId,
+      async run(ctx: OpCtx) {
+        await ctx.require("Board", boardId);
+        const ws = ctx.env.workspace_id;
+        const stroke = await ctx.require("Stroke", strokeId);
+        if (stroke.content["board_id"] !== boardId) {
+          throw reject("STRUCTURAL_VIOLATION", "stroke does not belong to this board");
+        }
+        if (stroke.content["end_state"] !== "open") {
+          throw reject("STROKE_SEALED", "the stroke is already sealed");
+        }
+        const first = await ctx.tx.revision(ws, "Stroke", strokeId, 1);
+        if (first?.created_by.id !== ctx.env.actor.id) {
+          throw reject("AUTHORIZATION_DENIED", "only the stroke's creator may seal it");
+        }
+        const refs = stroke.content["chunk_refs"] as Uuid[];
+        if (refs.length !== count) {
+          throw conflict("STALE_PRECONDITION", [
+            { kind: "Stroke", id: strokeId, revision: stroke.revision },
+          ]);
+        }
+        const stored = await ctx.tx.strokeChunkDigest(ws, strokeId, count - 1);
+        if (stored !== lastDigest) {
+          throw reject("STROKE_DIGEST_MISMATCH", "last chunk digest differs from the stored chunk");
+        }
+        const pointer = stroke.content["pointer_type"] as "pen" | "touch" | "mouse";
+        // The conditional head update uses the envelope's expected revision (COL-02), so a head that
+        // advanced after the client read it conflicts instead of being overwritten.
+        const expected = ctx.env.targets.find(
+          (t) => t.kind === "Stroke" && t.id === strokeId,
+        )?.expected_revision;
+        if (expected === null || expected === undefined) {
+          throw reject("ENVELOPE_INVALID", "the Stroke target must carry an expected_revision");
+        }
+        await ctx.revise("Stroke", strokeId, expected, {
+          ...stroke.content,
+          end_state: endState,
+          pressure_reported: pressureReported(pointer, await ctx.tx.strokePoints(ws, strokeId)),
         });
         return undefined;
       },

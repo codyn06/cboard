@@ -170,7 +170,7 @@ The graph must tell identical objects from merely similar ones, and every merge 
 
 | Level | Evidence for identity | Treatment |
 | --- | --- | --- |
-| Exact content identity | Same canonical content hash | Reuse or link the existing snapshot |
+| Exact content identity | Same canonical content hash | Reuse or link the existing snapshot (Phase 0/1: only within one source identity; no cross-source snapshot sharing, see docs/phase0-contracts.md decision note) |
 | Known identifier match | Same DOI, arXiv ID, ORCID, dataset DOI, or repository URL under a declared identifier policy | Resolve automatically; record the rule used |
 | Likely same entity | Probabilistic match across several attributes | Propose an alias or merge for review |
 | Similar meaning | Embedding or text similarity only | Link as related; never merge |

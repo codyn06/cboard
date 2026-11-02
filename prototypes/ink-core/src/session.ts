@@ -7,7 +7,7 @@ import {
   type InputMode,
   type StrokeInputStats,
   type ToCanvas,
-} from "./capture.js";
+} from "@cboard/ink";
 import { CleanupSession, type CleanupLayers } from "./cleanup.js";
 import { fixture, replayFixture, type ReplayOptions } from "./fixtures.js";
 import { LiveOverlay, type ToScreen } from "./overlay.js";
@@ -18,9 +18,15 @@ import {
   type RecorderLimits,
   type SaveStatus,
   type UnsavedStroke,
-} from "./recorder.js";
-import { ManagedIdbStore, type ChunkStore, type StoreState } from "./store.js";
-import type { StoredChunk, StoredStroke } from "./types.js";
+} from "@cboard/ink";
+import {
+  ManagedIdbStore,
+  ManagedJournalStore,
+  type ChunkStore,
+  type InkJournal,
+  type StoreState,
+} from "@cboard/ink";
+import type { StoredChunk, StoredStroke } from "@cboard/ink";
 
 /** What a framework adapter renders: stored original strokes plus their cleanup layers. */
 export interface BoardView {
@@ -60,6 +66,8 @@ export interface InkSessionOptions {
   /** Visible save status (UI). */
   onStatus?: (status: SessionStatus) => void;
   onStroke?: (stats: StrokeInputStats) => void;
+  /** Points accepted into a stroke before they are durable (see `RecorderEvents.captured`). */
+  captured?: (strokeId: string, accepted: number) => void;
   /** Every owned pointer event, for the input-to-frame proxy. */
   onInput?: (timeStamp: number) => void;
 }
@@ -149,6 +157,9 @@ export class InkSession {
         live: (_id, points) => {
           this.overlay.setLive(points);
         },
+        captured: (id, accepted) => {
+          options.captured?.(id, accepted);
+        },
         committed: (id) => {
           this.refreshStroke(id).catch((error: unknown) => {
             this.fail(error);
@@ -232,8 +243,43 @@ export class InkSession {
     return { session, store };
   }
 
+  /**
+   * Opens a session whose strokes are journaled durably: every chunk is written with its
+   * immutable retry envelope in one transaction (`InkJournal.append`, INV-2), so sync can
+   * resume after a crash or reload. `open` creates the journal (for instance over
+   * `IdbBackend`); capture starts at once and queues until it is open. `onJournal` receives
+   * the open journal after first-open recovery, for the sync engine.
+   */
+  static withJournal(
+    options: Omit<InkSessionOptions, "store" | "captured">,
+    open: () => Promise<InkJournal>,
+    onJournal?: (journal: InkJournal) => void,
+  ): { session: InkSession; store: ManagedJournalStore } {
+    let session: InkSession | null = null;
+    const store: ManagedJournalStore = new ManagedJournalStore(open, {
+      state: (state) => session?.storeStateChanged(state),
+      available: (first) => {
+        // storeAvailable reports its own failures through fail().
+        void session?.storeAvailable(first).then(() => {
+          const journal = store.journal;
+          if (journal) onJournal?.(journal);
+        });
+      },
+      error: (error) => session?.fail(error),
+    });
+    session = new InkSession({
+      ...options,
+      store,
+      captured: (id, accepted) => {
+        store.noteCaptured(id, accepted);
+      },
+    });
+    session.storeState = store.status;
+    return { session, store };
+  }
+
   /** Attaches input; for always-available stores also recovers and renders first. */
-  async start(managed?: ManagedIdbStore): Promise<() => void> {
+  async start(managed?: { start(): void }): Promise<() => void> {
     const detach = this.controller.attach();
     if (managed) managed.start();
     else await this.storeAvailable(true);

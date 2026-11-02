@@ -2,6 +2,7 @@ import { chunkDigest } from "@cboard/ink-core";
 import { expect, test, type Page } from "@playwright/test";
 import { idbContract } from "./idb-contract.js";
 import { inkContract, ready, replay, strokes } from "./ink-contract.js";
+import { inkJournalContract } from "./ink-journal-contract.js";
 import { inputContract } from "./input-contract.js";
 import { perfCases } from "./perf-cases.js";
 import { drag, pointer, wheel } from "./pointer.js";
@@ -9,6 +10,7 @@ import { drag, pointer, wheel } from "./pointer.js";
 inkContract("custom-board");
 inputContract("custom-board");
 idbContract("custom-board");
+inkJournalContract("custom-board");
 perfCases("custom-board");
 
 /** Plain-data view of the dev-only board hook (prototypes/custom-board/src/dev-hook.ts). */

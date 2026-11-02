@@ -1,0 +1,4 @@
+
+> typecheck
+> tsc -b && tsc -p prototypes/excalidraw && tsc -p prototypes/custom-board && tsc -p apps/web
+

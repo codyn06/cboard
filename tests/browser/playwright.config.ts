@@ -46,11 +46,27 @@ export default defineConfig({
   },
   // Each project runs only its own spec; shared contracts (ink, input, IndexedDB, perf) are
   // registered from inside each spec so they run under every project. Check with --list.
-  projects: selected.map(([name, app]) => ({
-    name,
-    testMatch: `${name}.spec.ts`,
-    use: { baseURL: `http://localhost:${String(app.port)}` },
-  })),
+  // ink-recovery has its own spec, runs against the custom-board server and needs a database
+  // (npm run test:browser:isolated); no other project matches that spec, so it runs once.
+  projects: [
+    ...selected.map(([name, app]) => ({
+      name,
+      testMatch: `${name}.spec.ts`,
+      use: { baseURL: `http://localhost:${String(app.port)}` },
+    })),
+    ...(selected.some(([name]) => name === "custom-board")
+      ? [
+          {
+            name: "ink-recovery",
+            testMatch: "ink-recovery.spec.ts",
+            use: { baseURL: `http://localhost:${String(APPS["custom-board"].port)}` },
+          },
+        ]
+      : []),
+    // Starts its own API, database connection and apps/web server inside the spec
+    // (web-server.ts). Needs the CBOARD_PG_* variables from test:browser:isolated; fails without.
+    { name: "web", testMatch: "web-evidence.spec.ts" },
+  ],
   webServer: selected.map(([, app]) => ({
     cwd: resolve(import.meta.dirname, "../.."),
     command: `node tests/browser/serve.js ${app.root} ${String(app.port)}`,

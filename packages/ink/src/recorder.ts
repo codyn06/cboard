@@ -84,6 +84,8 @@ export interface RecorderEvents {
   live?(strokeId: string, points: readonly InkPoint[]): void;
   /** A chunk or seal committed; the adapter re-renders that stroke from the store. */
   committed?(strokeId: string): void;
+  /** Points accepted into a stroke before they are durable; feeds the count invariants. */
+  captured?(strokeId: string, accepted: number): void;
   status?(status: SaveStatus): void;
   error(error: unknown): void;
 }
@@ -184,6 +186,7 @@ export class StrokeRecorder implements CaptureSink {
       current.buffer.push(...accepted);
       current.all.push(...accepted);
       this.events.live?.(current.stroke.stroke_id, current.all);
+      this.events.captured?.(current.stroke.stroke_id, accepted.length);
     }
     if (accepted.length < points.length) {
       // Backpressure: interrupt explicitly rather than accept points past the budget.

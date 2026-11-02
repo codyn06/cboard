@@ -8,6 +8,7 @@ export const OPERATION_NAMES = [
   "ReviseClaim",
   "CreateEvidenceRelationship",
   "RecordReview",
+  "AssessRelationship",
   "CreateCard",
   "MoveCard",
   "SubmitProposal",
@@ -16,6 +17,7 @@ export const OPERATION_NAMES = [
   "CreateBoard",
   "CreateFrame",
   "AppendStrokeChunk",
+  "SealStroke",
   "ApplyProposal",
 ] as const;
 export type OperationName = (typeof OPERATION_NAMES)[number];
@@ -78,10 +80,16 @@ export type RejectReasonCode =
   | "TARGET_NOT_APPLIED"
   | "UNSUPPORTED_REF"
   | "STROKE_SEALED"
-  | "PROPOSAL_SUPERSEDED";
+  | "PROPOSAL_SUPERSEDED"
+  | "IDENTITY_CONFLICT"
+  | "STROKE_DIGEST_MISMATCH";
 
 export type ConflictReasonCode =
-  "STALE_PRECONDITION" | "ALREADY_EXISTS" | "APPROVAL_INVALID" | "SERIALIZATION_RETRY_EXHAUSTED";
+  | "STALE_PRECONDITION"
+  | "ALREADY_EXISTS"
+  | "APPROVAL_INVALID"
+  | "SERIALIZATION_RETRY_EXHAUSTED"
+  | "DUPLICATE_SOURCE";
 
 /**
  * Infrastructure outcomes that write no receipt and leave the idempotency key free, so an
@@ -106,6 +114,8 @@ export interface AcceptedReceipt {
   results: { kind: TargetRef["kind"]; id: Uuid; revision: number }[];
   proposal_state?: ProposalState;
   reason_codes?: HandoffReasonCode[];
+  /** AssessRelationship only. */
+  assessment?: AssessmentOutcome;
 }
 
 export interface RejectedReceipt {
@@ -114,6 +124,8 @@ export interface RejectedReceipt {
   reason_code: RejectReasonCode;
   explanation: string;
   repair_report?: import("./validation.js").ValidationReport;
+  /** IDENTITY_CONFLICT: matching sources, only those the caller may read. */
+  identity_conflicts?: SourceMatch[];
 }
 
 export interface ConflictedReceipt {
@@ -121,6 +133,80 @@ export interface ConflictedReceipt {
   operation_id: Uuid;
   reason_code: ConflictReasonCode;
   current_revisions: CurrentRevision[];
+  /** DUPLICATE_SOURCE: the existing source, only when the caller may read it. */
+  duplicate?: SourceMatch;
 }
 
 export type Receipt = AcceptedReceipt | RejectedReceipt | ConflictedReceipt;
+
+/** An existing source that matched an offered identity or content hash. */
+export interface SourceMatch {
+  source_id: Uuid;
+  revision: number;
+  matched: ("doi" | "arxiv" | "url" | "content_hash")[];
+  identical_snapshot_id: Uuid | null;
+}
+
+/** A human acting through an interactive session rather than an operation envelope actor. */
+export interface HumanSession {
+  readonly kind: "human_session";
+  readonly principal_id: Uuid;
+  readonly session_id: string;
+}
+
+export interface SealStrokePayload {
+  stroke_id: Uuid;
+  board_id: Uuid;
+  end_state: "completed" | "interrupted" | "abandoned";
+  expected_chunk_count: number;
+  last_chunk_digest: string;
+}
+
+/**
+ * AssessRelationship payload. Human-only (INV-18, T14). `targets` must carry the relationship
+ * (expected_revision = observed head, which must have assessment_state needs_reassessment) and
+ * the claim (expected_revision = observed claim head). Never writes review_status/review_ids.
+ */
+export interface AssessRelationshipPayload {
+  relationship_id: Uuid;
+  /** Claim revision the human actually assessed the relationship against. */
+  assessed_claim_ref: { id: Uuid; revision: number };
+  comment: string | null;
+}
+
+/**
+ * assessed_current: assessed revision == claim head at commit. A new relationship revision is
+ * appended (claim_ref rebound to the assessed revision, assessment_state current).
+ * assessed_historical: assessed revision < claim head. A relationship revision is appended with
+ * claim_ref bound to the assessed revision; needs_reassessment is NOT cleared and review_status
+ * and review_ids are untouched. relationship_revision is that new revision. The assessor and time
+ * are the revision's created_by/created_at; the comment stays in the request digest.
+ * A claim head that differs from the claim target's expected_revision is CONFLICTED
+ * STALE_PRECONDITION with no writes.
+ */
+export type AssessmentOutcome =
+  | {
+      kind: "assessed_current";
+      relationship_id: Uuid;
+      relationship_revision: number;
+      assessed_claim_revision: number;
+    }
+  | {
+      kind: "assessed_historical";
+      relationship_id: Uuid;
+      relationship_revision: number;
+      assessed_claim_revision: number;
+      claim_head_revision: number;
+    };
+
+export type BatchEntryResult =
+  | { status: "receipt"; receipt: Receipt }
+  | { status: "not_attempted"; blocked_by: Uuid }
+  | { status: "transport_error"; retryable: true };
+
+/** Wire limits (bytes unless noted). */
+export const RAW_CONTENT_MAX_BYTES = 5_242_880;
+export const OPS_BODY_MAX_BYTES = 1_048_576;
+export const BATCH_MAX_ENTRIES = 32;
+export const INGEST_URL_BODY_MAX_BYTES = 16_384;
+export const INGEST_TEXT_BODY_MAX_BYTES = 7_340_032;
