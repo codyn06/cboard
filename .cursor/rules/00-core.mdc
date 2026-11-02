@@ -1,7 +1,0 @@
----
-description: cboard core pointer. Canonical rules are in AGENTS.md
-alwaysApply: true
----
-Follow `AGENTS.md` at the repo root. It is the single source of truth.
-Read `.agents/STATE.md` at session start. Skills are in `.agents/skills/<name>/SKILL.md`.
-Fetch spec text only with `.agents/skills/spec-navigator/scripts/spec-slice.sh <ID>`. Never read or edit whole `docs/` files.
