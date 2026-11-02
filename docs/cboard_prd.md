@@ -2,6 +2,15 @@
 
 Oct 26, 2026 · @Cody
 
+> **Status (2026-11-02): historical PRD for the research-evidence MVP.** Where it conflicts, `product-definition.md` (2026-11-02) supersedes it. Main supersessions:
+>
+> - The product is two whiteboards (human and AI), a shared knowledge graph and Markdown documents, with real-time collaboration, MCP and public sharing.
+> - MCP is near-term product scope, not a post-pilot item.
+> - Public sharing is in scope (read-only for anonymous visitors); editing needs an invitation.
+> - Research jobs, Auto/Manual modes and the 12-step journey are not milestone prerequisites.
+> - "Hosted model" and "local model" wording is replaced by server-side inference; the open-model choice is still pending.
+> - D5 is reversed: Excalidraw 0.18.1 with custom WebSocket sync, not the custom board.
+
 ## Overview
 
 cboard is a shared workspace where people and AI research a question together on a whiteboard, and every conclusion stays traceable to the source passage or computed result behind it.
@@ -31,7 +40,7 @@ The MVP succeeds if a pilot team can reach a decision faster than with their cur
 
 - Full analysis notebook, reactive execution, or arbitrary code from agents
 - Scheduled monitors, dashboards, and published reports
-- External agent marketplaces, A2A federation, or public sharing
+- External agent marketplaces or A2A federation (public sharing is now in scope: `product-definition.md` section 9)
 - Differential privacy and formal disclosure releases
 - Enterprise SSO, fine-grained admin consoles, and billing
 - Native mobile apps (tablet browser is supported)
@@ -194,6 +203,8 @@ Every claim must point to an exact, stored passage or result, and the link betwe
 ## Functional requirements: assistant, research jobs, modes, and review
 
 AI work is bounded and attributable, enters through one pipeline whose authority comes from either a standing Auto policy or a specific approval, and never records human review on anyone's behalf.
+
+> **Update (2026-11-02).** The 2026-11-01 Q&A-first clarification is superseded (backup: `~/.claude/plans/phase2-spec-corrections.patch`). The built-in roles (read-only answering assistant, separate contribution reviewer) are defined in `product-definition.md` section 6; external agents and MCP in section 7. Research jobs (AI-05 to AI-09) and Auto mode (AI-15 to AI-18) are not milestone prerequisites.
 
 ### Workspace assistant
 
@@ -361,7 +372,7 @@ The MVP is a hosted web app for teams of up to eight, covering the twelve-step j
 | Whiteboard | Pen, notes, frames, connectors, explicit cleanup, locks | Cleanup covers rectangle, ellipse, line, arrow only | Draw-and-hold default, handwriting search |
 | Sources | URL, PDF, paste; snapshots; search; DOI detection | English text; simple table parsing | OCR for scanned PDFs, retraction scheduling |
 | Evidence | Excerpts, claims with revisions, evidence relationships, findings, decisions | Independence flags for preprint and syndication only | Entity merges, evidence table |
-| Agents | One built-in research agent; Auto and Manual; job cards; stopping rules | Hosted model only | External agents via MCP, A2A, local model |
+| Agents | See `product-definition.md` sections 6-7 (answering assistant, contribution reviewer, MCP). Research jobs, Auto and Manual, job cards and stopping rules are not milestone prerequisites | Server-side inference; open-model choice pending | A2A; research jobs |
 | Analysis | CSV import, quality checks, built-in descriptive operations, result references | In-browser only | Python cells, charts, verification re-runs |
 | Collaboration | Real-time co-editing, presence, conflicts held | Online-first; brief offline tolerated | Full offline queue |
 | Export | Workspace package with ink; Markdown decision log | — | RO-Crate view, PDF board export |
@@ -377,12 +388,12 @@ The browser keeps ink responsive and runs analysis in a sandbox; the sync server
 | Component | MVP choice | Reason | Revisit when |
 | --- | --- | --- | --- |
 | Client | TypeScript web app | Fastest path to tablet and desktop | Native apps requested |
-| Canvas | Prototype Excalidraw and a custom renderer in week 1–2 (tldraw excluded by the user, 2026-10-26) | Integration work and dependency surface versus custom build cost are unresolved | Decided by ink-preservation prototype |
-| Text and canvas sync | Yjs with an authenticated server | Most mature ecosystem | Large-document benchmarks fail |
+| Canvas | Excalidraw 0.18.1 (D5 reversed by the owner, 2026-11-02; the custom renderer was preserved off the active path) | Original week 1-2 prototype comparison is historical (`decisions/canvas.md`) | Dense-board performance target open |
+| Text and canvas sync | Custom WebSocket sync with server-authoritative element rows (Yjs not adopted, 2026-11-02) | See `research/canvas-and-collaboration.md` | Not yet built |
 | Canonical store | PostgreSQL | Hosted multi-team service; serializable transactions available | — |
 | Authorization | Cedar for actions; relational visibility checks | Analyzable, deny-overrides | Retrieval filtering becomes slow |
 | Analysis | DuckDB-Wasm, external access off | Sandboxed by the browser | Server-side data needed |
-| Agent model | Hosted model API with a declared data boundary | Quality and speed for the pilot | Local model passes workspace benchmarks |
+| Agent model | Server-side inference behind the backend; open-model choice pending (`product-definition.md` sections 6.2, 11) | Credentials never reach browsers | Hosting decision open |
 
 ## MVP data model and contracts
 
@@ -450,7 +461,7 @@ The proposed plan reaches a pilot in about 24 weeks, building Manual approval be
 
 **Phase 0 — Foundations (weeks 1–4): Operations, revisions, Cedar, canvas prototypes.** Gate: invariant tests pass and the canvas framework is chosen.
 
-**After the pilot (v1).** Full notebook with Python or SQL cells, verification re-runs and charts, local model through a desktop companion, external agents through MCP with the Tasks extension, offline queue, evidence table, entity merges, retraction monitoring, and RO-Crate export.
+**After the pilot (v1).** Full notebook with Python or SQL cells, verification re-runs and charts, local model through a desktop companion, external agents through MCP with the Tasks extension (2026-11-02: MCP is near-term product scope, not post-pilot; see `product-definition.md` section 7), offline queue, evidence table, entity merges, retraction monitoring, and RO-Crate export.
 
 ## Risks, open questions, and decisions
 

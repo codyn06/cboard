@@ -1,0 +1,267 @@
+# cboard product definition (canonical)
+
+Status: **canonical, owner-approved requirements as of 2026-11-02.** This document
+supersedes conflicting statements in `cboard_prd.md`, `cboard.research.md`, the
+research-job plan and the Q&A-first Phase 2 plan (see `archive/README.md`). Where the PRD
+and this document disagree, this document wins. Owner answers: `decisions/product-redefinition-2026-11-02.md`.
+Research behind each choice: `research/*.md`. Delivery plan: `plans/local-milestone.md`.
+
+Each statement is tagged: **[Req]** approved requirement, **[Impl]** implemented today,
+**[Choice]** proposed implementation choice (owner-confirmed where noted), **[Deferred]**,
+**[Open]** unresolved decision.
+
+## 1. Product
+
+A browser-based, human–AI collaborative workspace. Each **project** contains:
+
+1. a **human whiteboard**,
+2. a separate **AI whiteboard**,
+3. a shared **knowledge graph** that replaces research, planning and handoff documents
+   (owner D-15) and is written only by agents (D-17),
+4. read-only **document views** generated from the graph (D-16),
+
+with real-time collaboration, external agents through **MCP**, and public sharing. [Req]
+
+One built-in role exists in the milestone: a deterministic, non-model **contribution
+reviewer** (applier). The read-only **answering assistant** is deferred (owner D-13). [Req]
+
+## 2. Devices, hosting and inference boundaries [Req]
+
+| Concern | Requirement |
+| --- | --- |
+| Browser (visitors) | Works in current desktop, tablet and mobile browsers with mouse, keyboard, touch and pen. No GPU, local model, extension or developer tools required. Support baseline: `research/canvas-and-collaboration.md` section 10 (targets, not promises). |
+| Development machine | Runs the local website, PostgreSQL and tests. Its hardware never decides the production model. |
+| Application hosting | Web app, API, collaboration service and MCP endpoint run on the application server. Locally hosted first; hosted later (path in the plan). |
+| Inference hosting | Server-side only, reached through the application backend. Credentials never reach browsers. **No inference in the milestone** (owner D-13, D-14); when revisited: server-side only, credentials never reach browsers, production host **[Open]**, browser-side inference only ever an optional extra. |
+
+## 3. Whiteboards
+
+- **Human whiteboard.** Excalidraw-like canvas (shapes, arrows, text, images, freehand).
+  Editable by authorized humans. External agents can **read only**: scene JSON, a derived
+  digest, and rendered PNG/SVG snapshots. [Req] Enforced in the server and tools, never by
+  prompts (section 8). [Req]
+- **AI whiteboard.** Separate canvas that external agents build using the human whiteboard
+  as input; also editable by authorized humans. Agent edits never touch the human
+  whiteboard. No continuous automatic synchronization between boards. [Req]
+- **Agent edits to the AI whiteboard** apply directly in real time, attributed to the
+  agent. Each agent element edit carries the element version it read; if the element
+  changed since, the server rejects that edit and returns the current element; the agent
+  re-reads. On an exact-version tie a human edit wins. [Req, owner D-7]
+- **Agents can never modify or delete human-authored elements on either board**; humans
+  edit drawings normally. This is the current meaning of INV-2. [Req, owner D-9]
+- **Relationship between boards:** each AI-board element an agent creates may record the
+  human-board element IDs and versions it was derived from (provenance, shown on hover).
+  [Choice] How agents decide *what* to rebuild is up to the agent; the product does not
+  auto-regenerate. [Req]
+- **Collaboration** is real-time with presence, Google-Docs-like; no pull-request workflow;
+  no user-facing version history (internal revisions allowed). Reconnect and resync on
+  unreliable connections; full offline editing not required. [Req]
+- **Implementation:** Excalidraw 0.18.1 + custom WebSocket sync with server-authoritative
+  element rows in PostgreSQL (D5 reversed). [Choice, owner D-8] Not yet built. [Impl: none]
+
+## 4. Knowledge graph (owner D-15..D-18)
+
+**Purpose.** The graph **replaces** research notes, planning (PRD-style) and handoff
+documents. Agents traverse the graph (bounded queries) instead of rereading documents;
+humans see it as a typed graph view and as generated document views (section 5). [Req, D-15]
+
+**Writers.** Humans do **not** edit graph nodes at all; they only view them. The graph is
+written only by (a) external agents through contributions and (b) the code-context
+extractor (below), which submits through the same contribution path under the identity of
+the agent/PAT that runs it (later, the server connector principal). Humans steer through
+the whiteboards and their own agents. [Req, D-17]
+
+**Node types, grouped into layers** (the owner may adjust; confirmation is an open
+decision, section 11). Every node has: type, title, body (Markdown, size-capped), status
+where relevant, provenance, creating agent, revision. [Choice]
+
+| Layer | Node types |
+| --- | --- |
+| Research | Question, Source, Excerpt, Claim/Finding, Evidence link (supports/challenges/qualifies), Hypothesis, Idea |
+| Planning | Requirement, Decision (options, rationale), Plan, Milestone, Task (status, `depends_on`), Risk, Open issue |
+| Handoff/status | Status update, Handoff note (what changed, what is next, blockers); time-stamped and superseding |
+| Whiteboard | Board interpretation (linked to human/AI board elements at versions) |
+| Project context (optional) | Repository, Module, File, Symbol, Dependency, Config |
+
+Relation registry (examples): `supports`, `contradicts`, `qualifies`, `derived_from`,
+`answers`, `implements`, `depends_on`, `blocks`, `supersedes`, `part_of`, `mentions`,
+`contains`, `imports`, `calls`, `references`. Types and relations live in a registry the
+Reviewer validates against. [Choice]
+
+- **Changes only through explicit submissions.** The graph is never rebuilt automatically
+  when a whiteboard changes; it may stay unchanged until an agent updates it. [Req]
+- **Provenance** links every node/edge revision to its sources (excerpt, repository
+  location at a commit, whiteboard element at a version, contribution, URL). [Req]
+- **Contributions auto-apply unless they conflict (owner D-14).** No human approval queue.
+  A conflict rejects the whole contribution (nothing applied) and returns structured,
+  machine-readable conflict details to the submitting agent, which re-reads and resubmits.
+  Conflicts are: stale base/expected revision; duplicate entity (exact normalized
+  label/alias/`client_key` match of the same type, or trigram similarity above a "probable
+  duplicate" threshold); invalid relationship or schema/registry violation; size limit
+  exceeded. [Req]
+- **Structural application is not factual verification.** UI says "structurally checked/applied",
+  never "verified"; views and nodes never present structural checks as verification
+  (INV-9, INV-18, INV-30). [Req]
+- **Disagreement is preserved:** contradictory claims stay as separate nodes linked by a
+  `contradicts` relation. [Req]
+- **Graph view (D-12, extended by D-15).** Humans see the graph as an interactive
+  node-link view: pan, zoom, tap/click a node for detail with provenance, **toggle node
+  types and whole layers on/off**, with a legend; types differ by colour **and** shape/icon
+  (never colour alone); filter by derivation (extracted/inferred/ambiguous); highlight
+  `contradicts` edges. Rendering is bounded to the visible query or neighbourhood.
+  Read-only for everyone; works with mouse, touch and pen. [Req]
+- **Project context (D-18), optional per project.** cboard also serves general research
+  with no code, so the Project context layer exists only if a project uses it. A single
+  deterministic extractor package (`packages/code-context`) parses a repository checkout
+  with tree-sitter (`web-tree-sitter`, WASM, runs in Node) into code nodes (repository,
+  directory/module, file, symbol: function/class/type, config/dependency) and edges
+  (`contains`, `imports`, `calls`, `references`, `implements`, `depends_on`). Each carries
+  provenance {repo, commit, path, line range} and a derivation: `extracted` (read from the
+  AST) or `inferred` (name-resolution heuristics). It uses the idempotent `client_key`
+  scheme (`research/graph-and-contributions.md` section 4). Each sync is a **snapshot per
+  commit**: nodes from older commits that are no longer present are marked superseded, not
+  deleted. This replaces Graphify as the code-knowledge source. [Req, D-18]
+  - **Runner 1 (milestone):** a CLI, `npx cboard-context sync --project <id>`, run by a
+    human or an agent on a local checkout, submitting `submit_contribution`-equivalent
+    batches through the authenticated HTTP API (the same Reviewer path the MCP tool uses)
+    with a PAT. Works for private and local repositories with no server-held credentials.
+    There is no `sync_code_context` MCP tool. [Choice]
+  - **Runner 2 (later, hosted):** an optional server-side repository connector (GitHub App,
+    read-only, per-repository opt-in) running the same extractor on demand or on push.
+    [Deferred]
+  - cboard produces **no semantic/LLM summaries** of code (no inference, D-13). Agents may
+    submit interpretive nodes linked to code nodes.
+  - Repository-derived nodes are **private by default**, even in public projects (section 9).
+- **Implementation:** general revisioned typed graph in PostgreSQL beside the evidence
+  tables; full-text + trigram search; bounded recursive traversal. [Choice, owner D-2]
+  Evidence tables, revisions, proposals and approvals exist. [Impl] Generic graph tables and
+  the extractor do not. [Impl: none]
+
+## 5. Document views (generated, read-only; owner D-16)
+
+- There are **no separate Markdown document records** and no document editing by humans or
+  agents. "Documents" are read-only views rendered from graph nodes. [Req]
+- Views: **Requirements (PRD)** (Requirement, Decision, Risk, Open issue), **Research
+  summary** (Question, Source, Claim/Finding, Evidence link, Hypothesis), **Plan** (Plan,
+  Milestone, Task), **Handoff / status** (latest Handoff note and Status update). Each can
+  be exported as Markdown. [Req]
+- Views are readable by everyone who can read the project; they respect the same visibility
+  rules as nodes (section 9) and carry the same "structurally checked, not verified" wording. [Req]
+- Agents should normally use graph queries. An MCP read tool `render_view(project_id, view)`
+  returns a rendered view (bounded) for agents that want the document form. [Choice]
+- Supersedes the earlier document requirement and the agent document-edit approval rule
+  (D-6, D-10 for documents). [Req]
+
+## 6. Built-in AI roles
+
+### 6.1 Answering assistant [Deferred]
+Removed from the active path "until we find a solution" (owner D-13); the milestone has no
+inference at all. Intended design, kept for later: read-only, answers from supplied graph and
+whiteboard information, labels graph-supported vs general statements, treats retrieved
+content as untrusted, enforced read-only by capability (INV-29 audit logs allowed).
+Reference: `research/models-and-inference.md`.
+
+### 6.2 Contribution reviewer [Req]
+- Separate internal principal (`Reviewer`), distinct from agents, humans and any future
+  assistant. It is a **deterministic, non-model** checker and applier.
+- Validates a contribution (schema, registry types, relationships, size, provenance, base
+  revisions), detects conflicts and, when there are none, applies it in one transaction.
+  Never invents research, ideas or factual material; never alters supplied content; never
+  erases legitimate factual disagreement (disagreement stays as `contradicts` edges).
+- **Auto-apply rules (owner D-14, supersedes D-10 for the graph):** every graph contribution
+  is applied unless it conflicts (section 4). A conflict rejects the whole contribution and
+  returns structured details to the agent. A validation or policy-evaluation error never
+  applies a contribution; it rejects it back to the agent. Humans do not
+  write graph nodes (D-17) and there are no documents to approve (D-16). Approval wording is "structurally
+  checked/applied", never "verified". Details: `research/graph-and-contributions.md` section 5
+  (historical where it conflicts).
+- **Model:** none in the milestone. Model-assisted near-duplicate judgment is deferred.
+  Research is retained (`research/models-and-inference.md`); strict open source (owner D-5)
+  remains binding when inference is revisited. [Deferred]
+
+## 7. MCP
+
+- Part of the near-term product. [Req]
+- Authorized external agents can: read the human whiteboard; read/query the graph; submit
+  graph contributions; render document views; read and write the AI whiteboard. Never
+  write the human whiteboard. [Req]
+- Transport: Streamable HTTP, stateless, single `/mcp` endpoint, MCP revision 2026-07-28,
+  tested against 2025-era clients. [Choice]
+- Auth: local milestone uses per-user personal access tokens bound to a project grant with
+  scopes, checked on every request, revocable. Hosted stage adds OAuth 2.1 resource-server
+  support. [Choice] Identity provider for hosted use [Open].
+- Clients: milestone proves Claude Code, Codex CLI, Cursor and VS Code; claude.ai and
+  ChatGPT follow at the hosted stage. [Req, owner D-4, D-11]
+- A successful connection never implies authorization; each request is checked for that
+  project and action. [Req]
+- Revised tool set (D-15..D-18): `list_projects`, `get_project`, `read_human_board`,
+  `render_board_snapshot`, `read_ai_board`, `apply_ai_board_ops`, `query_graph`,
+  `get_graph_node`, `render_view`, `submit_contribution`, `get_contribution_status`.
+  Removed: `list_documents`, `read_document`, `propose_document_edit`. The code-context CLI
+  submits through `submit_contribution`-equivalent API batches; there is no separate
+  sync tool. Annotations and details: `research/mcp-and-access-control.md` section 6
+  (dated note there lists the changes). [Choice]
+
+## 8. Permission matrix [Req]
+
+R read, W direct write, C contribute (auto-applied by the Reviewer unless conflicting), `-` none.
+
+| Principal | Human board | AI board | Graph | Views | Sharing settings |
+| --- | --- | --- | --- | --- | --- |
+| Anonymous reader of a public project (browser or MCP) | R | R | R (public content only) | R | - |
+| Invited viewer | R | R | R | R | - |
+| Invited editor | R/W | R/W | R | R | - |
+| Owner / admin | R/W | R/W | R | R | R/W |
+| External agent, authorized for a user | R | R/W (version-checked; never alters human-authored elements) | R, C | R | - |
+| Code-context extractor (runs under the agent's PAT; later a server connector principal) | - | - | C (Project context layer only) | - | - |
+| Answering assistant (deferred) | R (as the asking user) | R (as the asking user) | R (as the asking user) | - | - |
+| Contribution reviewer (deterministic) | - | - | R, applies contributions automatically unless conflicting | R | - |
+
+Rules:
+1. Agent writes to the human whiteboard are impossible by design at every layer: no tool,
+   operation-service refusal, Cedar `forbid`, sync-server refusal, optional DB guard.
+2. An agent's effective rights = min(grant scopes, delegating user's rights, visibility).
+3. No principal approves its own contribution; reviewer application is never human review.
+   Contributions need no human approval (D-14).
+4. Humans never write graph nodes (D-17); the graph's writers are agents and the code-context
+   extractor. Owner withdrawal of a bad node is an open question (section 11).
+5. Revocation and permission changes take effect on the next request or sync message.
+   Revoking an agent's token is the owner's tool against a misbehaving writer.
+
+## 9. Sharing [Req]
+
+- Public projects are readable without login, including by MCP agents. Public never grants
+  editing. Editing requires invitation by the owner or admins. Private content stays
+  access-controlled.
+- Making a project public publishes its boards, document views and graph content marked as
+  publishable; it never publishes connected private repositories, credentials, other
+  projects, or repository-derived graph content unless the owner explicitly marks it
+  public. **Repo-derived (Project context) nodes are private by default even in public
+  projects**, and views omit them accordingly. [Choice: allow-list publication,
+  repository-derived content excluded by default]
+- Forks, stars and comments: desired, scheduled after the milestone. [Deferred]
+- User-facing version history and pull requests: out of scope. [Deferred]
+
+## 10. Out of the active path
+
+The answering assistant, inference hosting, Research jobs, Auto/Manual job modes, job cards, stopping rules, analysis notebook,
+export packages, the 12-step research journey, an elaborate Q&A system, social features,
+autonomous research orchestration and a generalized grants framework are **not**
+prerequisites for the milestone. Their requirements remain in the PRD as history or
+later roadmap; none blocks the whiteboard/MCP vertical slice. [Deferred]
+
+## 11. Open decisions
+
+1. [Open later] Answering assistant and inference (deferred, D-13): hosting, budget and data
+   boundary; Olmo licence questions; whether Dolma 3 / Dolci data satisfy strict open source.
+2. Identity provider and login method for hosted use; embedded vs external OAuth
+   authorization server.
+3. Grant granularity (per project vs per account) and graph sub-scopes.
+4. Anonymous MCP rate limits and quotas.
+5. Dense-board performance target for the Excalidraw canvas, and accessibility bar.
+6. Whether image uploads are in the milestone (default: yes, with size/type limits).
+7. (D-17) Whether owners may hide/withdraw a bad node directly. Default: ask an agent to
+   withdraw it; owners can revoke an agent's token.
+8. Timing of the optional server-side GitHub connector (D-18 runner 2): default, after the
+   local milestone, at the hosted stage.
+9. Confirmation of the node type vocabulary and layers (section 4).

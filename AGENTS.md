@@ -1,3 +1,11 @@
+## Product definition
+
+- Canonical requirements: `docs/product-definition.md`. Read it first.
+- Owner decisions: `docs/decisions/product-redefinition-2026-11-02.md`.
+- Delivery plan: `docs/plans/local-milestone.md`. Research: `docs/research/`.
+- `docs/cboard_prd.md` and `docs/cboard.research.md` are historical where they conflict.
+- Superseded work: `docs/archive/README.md`.
+
 ## Agent skills
 
 ### Issue tracker

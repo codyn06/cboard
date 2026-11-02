@@ -1,8 +1,8 @@
 # cboard
 
-Collaborative AI research whiteboard backed by a research graph. Phase 0 builds the
-operation service, revisions, Cedar authorization and canvas prototypes. See
-`AGENTS.md` for conventions and `docs/phase0-contracts.md` for the contracts.
+cboard is a browser-based workspace where people and external AI agents collaborate on a human whiteboard, a separate AI whiteboard, a shared knowledge graph and Markdown documents, with MCP access and public sharing. These are requirements; most are not built yet (Phase 0 and 1 delivered the operation service, revisions, Cedar authorization and an evidence loop).
+
+See `docs/product-definition.md` for requirements, `docs/plans/local-milestone.md` for the plan, and `AGENTS.md` for conventions.
 
 ## Setup
 

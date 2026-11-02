@@ -1,5 +1,22 @@
 # cboard shared state
-Updated: 2026-10-29 by Claude · Branch: feat/phase1-evidence-loop (base 52e7f3c) · Phase 1 accepted with documented exceptions (user, 2026-10-29). Phase 0 closeout notes follow unchanged.
+Updated: 2026-11-02 by Claude · Branch: feat/phase2-grounded-qa · Product redefined; docs refactor uncommitted. Phase 1 and Phase 0 notes follow unchanged.
+
+## Current
+**Product redefined by the owner on 2026-11-02.** Canonical requirements: `docs/product-definition.md`. Decisions: `docs/decisions/product-redefinition-2026-11-02.md`. Plan: `docs/plans/local-milestone.md`. Research: `docs/research/`. Index of superseded work: `docs/archive/README.md`.
+- Owner decisions D-12..D-14 (2026-11-02): visual graph view required (D-12); answering assistant (Ask) removed, milestone has no inference (D-13); graph contributions auto-apply unless conflicting, conflicts return to the agent, no human graph review queue (D-14). Docs updated accordingly. UI designs exist in Figma file pV6Bg2DyPzaFuF9a7Orzcx (page "cboard MVP UI": 5 desktop screens; tablet/phone not built because the Figma MCP Starter-plan call limit was reached). They show the Ask panel and a human review queue for graph changes, which are superseded by D-13/D-14 and need updating.
+- Owner decisions D-15..D-18 (2026-11-02, fourth round): the typed graph REPLACES research/planning/handoff documents (D-15); documents are read-only generated views of the graph with Markdown export (D-16); humans only view the graph, agents and the code-context extractor write it (D-17, owner-withdraw question open); optional `packages/code-context` tree-sitter extractor + `cboard-context` CLI replaces Graphify (D-18, plan task T6c). The Figma designs additionally need a graph view with type/layer toggles and document-view pages; the human review panel is obsolete (no human approval of anything).
+- Stage: research and documentation refactor complete, uncommitted (spec files need `ALLOW_SPEC_EDIT=1` to commit), awaiting owner review.
+- Next: `docs/plans/local-milestone.md` Wave 1 (T1-T3), once the owner authorizes it. Nothing is in progress.
+- NOT authorized yet: implementation, dependency installs, migrations, external model calls, push/PR/merge.
+- SUPERSEDED (do not implement): the 2026-11-01 Q&A-first Phase 2 authorization and plan (`~/.claude/plans/phase2-grounded-qa.md`), and the research-job plan (`~/.claude/plans/pasted-content-id-67fd-move-on-robust-emerson.md`).
+- Environment note: on Windows, `git worktree add` fails on deep evidence paths (long paths). `core.longpaths` was not changed.
+
+### Preserved work
+- Branch `wf/p2qa/checkpoint-a` (worktree `C:\wt\p2qa\checkpoint-a`): `39339d1` Q&A contracts and READ ONLY transaction option; `8bfb7b7` WIP `packages/qa`, unverified. Reusable ideas: `Db.readOnly`, ModelAdapter and stub.
+- Branch `wip/phase2-research-jobs`, `7daac7b`: partial research-job contracts. Superseded, not for merge.
+- Branch `feat/phase2-checkpoint-a`, `de8712e`: obsolete STATE authorization commit.
+- Worktree `C:\Users\nguye\repos\cboard-phase1`.
+- Backup of the 2026-11-01 spec clarifications: `~/.claude/plans/phase2-spec-corrections.patch`.
 
 ## Phase 1 (human evidence loop)
 **A0 (shared contracts and migration 003) is COMPLETE and user-accepted.** Local commits, not pushed: e54fc85 contracts/submitAsHuman/SealStroke; c2706dc migration 003 + preflight; 23be9f7 expected-revision enforcement. Per-commit isolated verification (unit 135/135; PostgreSQL 279, 294, 298 tests; format/lint/typecheck pass) and inherited-vs-rerun evidence: `.agents/handoff/phase1-a0.md`.
@@ -36,9 +53,9 @@ Comparison: docs/decisions/canvas.md. Latest report: docs/decisions/evidence/d5-
 - Commit-review checks (separate from run05): format/lint/typecheck, isolated 134 tests, Excalidraw-specific 16 browser tests, custom-board 51 browser tests, full browser 94 tests, and both production builds passed. npm ci dry-run first exposed missing custom-board lock metadata; two local workspace records corrected it, with no external dependency changes, and the dry-run passed. All 124 preserved evidence files match their starting hashes; JSON and trace archives validate.
 
 ## Approvals and open decisions
-- Approved: npm workspaces and dependency set; TypeScript, local PostgreSQL, Cedar; Yjs deferred; repo-root React 19.3.1 declaration.
+- Approved: npm workspaces and dependency set; TypeScript, local PostgreSQL, Cedar; Yjs deferred (2026-11-02: Yjs not adopted; custom WebSocket sync chosen); repo-root React 19.3.1 declaration.
 - D1: application validators with structured repair reports. D4: conditional single-object updates, Serializable multi-object invariants, bounded 40001 retries. D9: local PostgreSQL only.
-- D5: SELECTED B (user, 2026-10-27). tldraw excluded (952b882).
+- D5: SELECTED B (user, 2026-10-27); REVERSED to A (Excalidraw + custom WebSocket sync) by the owner on 2026-11-02. tldraw excluded (952b882).
 - Migration 002 + schema_migrations are within the approved plan. Untracked tooling (.claude/settings.json, .claude/hooks/graphify-*.sh) is not part of this closeout.
 - CanonicalRef.pinned.revision stays optional in contracts; prototypes narrow by kind (revisioned kinds need a revision, immutable ones pinned by ID).
 
@@ -55,7 +72,7 @@ Comparison: docs/decisions/canvas.md. Latest report: docs/decisions/evidence/d5-
 - Advisories/license: .agents/handoff/slice-d-findings.md (11 package entries, 8 unique GHSAs; katex reachability unknown).
 
 ## Next step
-1. Phase 1 is accepted; nothing is in progress. Follow-up items are recorded (not started) in `docs/decisions/evidence/phase1-closeout-2026-10-29/README.md` section 6: gate evaluation/stall, teardown evidence and other FORCE-drop sites, ink-flake watch, device/browser validation, manual setup, auth and retention, deferred board features. Do not push; no Phase 2 work is authorized.
+1. Phase 1 is accepted; nothing is in progress. Follow-up items are recorded (not started) in `docs/decisions/evidence/phase1-closeout-2026-10-29/README.md` section 6: gate evaluation/stall, teardown evidence and other FORCE-drop sites, ink-flake watch, device/browser validation, manual setup, auth and retention, deferred board features. Do not push. (Superseded 2026-11-01: see the Phase 2 grounded Q&A section.)
 2. Keep cards/frames/connectors deferred (WB-05, WB-10, WB-11, WB-09 formalization outstanding) and real-device, IME, cross-browser, HTTPS-trust and dense-frame validation explicitly outstanding.
 
 ## Lookup

@@ -1,3 +1,5 @@
+> **Status update (2026-11-02): D5 reversed to A** (Excalidraw 0.18.1 with custom WebSocket sync) by the owner. See `product-redefinition-2026-11-02.md` and `../research/canvas-and-collaboration.md`. The rest of this page is historical Phase 0 evidence and is unchanged.
+
 # D5 canvas framework: A vs B prototype comparison (checkpoint 3)
 
 Status: **D5 = B (custom hybrid board), selected by the user on 2026-10-27. The user
