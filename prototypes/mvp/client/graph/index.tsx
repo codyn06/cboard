@@ -292,7 +292,31 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
       if (ev.target === cy) setSelected(null);
     });
     cyRef.current = cy;
+    // Keep the canvas in sync with its box; refit until the user pans or zooms.
+    let userMoved = false;
+    let programmatic = false;
+    const clamp = (): void => {
+      programmatic = true;
+      if (cy.zoom() > 1.2) {
+        cy.zoom(1.2);
+        cy.center();
+      }
+      programmatic = false;
+    };
+    cy.on("layoutstop", clamp);
+    cy.on("dragpan zoom", () => { if (!programmatic) userMoved = true; });
+    const ro = new ResizeObserver(() => {
+      cy.resize();
+      if (!userMoved && cy.nodes().nonempty()) {
+        programmatic = true;
+        cy.fit(undefined, 30);
+        programmatic = false;
+        clamp();
+      }
+    });
+    ro.observe(cyBox.current);
     return () => {
+      ro.disconnect();
       cy.destroy();
       cyRef.current = null;
     };
@@ -312,6 +336,7 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
     const edges = Object.values(data.edges);
     const fresh: cytoscape.NodeSingular[] = [];
     cy.batch(() => {
+      cy.nodes().filter((el) => !(el.id() in data.nodes)).remove();
       for (const n of nodes) {
         const el = cy.getElementById(n.id);
         const d = { id: n.id, label: n.title, type: n.type, derivation: n.derivation ?? "unspecified" };
