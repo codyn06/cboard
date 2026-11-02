@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch server/main.ts",
+    "build": "vite build",
     "start": "tsx server/main.ts",
     "typecheck": "tsc -p . --noEmit",
     "test": "vitest run --config vitest.config.ts",
