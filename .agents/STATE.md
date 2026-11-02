@@ -9,7 +9,7 @@ Updated: 2026-11-02 by Claude · Branch: feat/phase2-grounded-qa · Product rede
 - Next: `docs/plans/local-milestone.md` Wave 1 (T1-T3), once the owner authorizes it. Nothing is in progress.
 - NOT authorized yet: implementation, dependency installs, migrations, external model calls, push/PR/merge.
 - SUPERSEDED (do not implement): the 2026-11-01 Q&A-first Phase 2 authorization and plan (`~/.claude/plans/phase2-grounded-qa.md`), and the research-job plan (`~/.claude/plans/pasted-content-id-67fd-move-on-robust-emerson.md`).
-- Environment note: on Windows, `git worktree add` fails on deep evidence paths (long paths). `core.longpaths` was not changed.
+- Environment note (updated 2026-11-02): `core.longpaths=true` is set in `.git/config`, so worktrees work. Parallel-agent worktrees live in-repo under `.claude/worktrees/<run>/<task>` (gitignored and excluded from ESLint).
 
 ### Preserved work
 - Branch `wf/p2qa/checkpoint-a` (worktree `C:\wt\p2qa\checkpoint-a`): `39339d1` Q&A contracts and READ ONLY transaction option; `8bfb7b7` WIP `packages/qa`, unverified. Reusable ideas: `Db.readOnly`, ModelAdapter and stub.
