@@ -1,7 +1,7 @@
 // Scan a directory of .ts/.tsx files and submit repository/file/symbol nodes plus contains/imports edges
 // as project_context contributions.
 //   npx tsx scripts/code-context.ts --project proj_field --token cbp_dev_private_dana --dir ../.. [--server http://127.0.0.1:5400]
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ContributionEdgeInput, ContributionInput, ContributionNodeInput, ContributionReceipt } from "../shared/types";
 
@@ -22,11 +22,23 @@ const SKIP = new Set(["node_modules", "dist", ".git", ".claude", "data"]);
 const MAX_ITEMS = 200;
 
 function walk(d: string, out: string[] = []): string[] {
-  for (const name of readdirSync(d)) {
+  let names: string[];
+  try {
+    names = readdirSync(d);
+  } catch {
+    return out; // unreadable directory: skip
+  }
+  for (const name of names) {
     if (SKIP.has(name)) continue;
     const p = join(d, name);
-    if (statSync(p).isDirectory()) walk(p, out);
-    else if (/\.tsx?$/.test(name) && !name.endsWith(".d.ts")) out.push(p);
+    try {
+      const st = lstatSync(p); // lstat: symlinks are skipped, never followed
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) walk(p, out);
+      else if (st.isFile() && /\.tsx?$/.test(name) && !name.endsWith(".d.ts")) out.push(p);
+    } catch {
+      /* unreadable entry: skip */
+    }
   }
   return out;
 }
@@ -50,20 +62,29 @@ files.forEach((f, i) => {
 const EXPORT_RE = /^export\s+(?:default\s+)?(?:async\s+)?(function|class|const|interface|type|enum)\s+([A-Za-z_$][\w$]*)/;
 const IMPORT_RE = /(?:import|export)\s[^'"]*?from\s+['"](\.[^'"]+)['"]/g;
 let symCount = 0;
+const seenSymbols = new Set<string>();
 for (const f of files) {
   const rel = relative(root, f).replace(/\\/g, "/");
   const fileRef = fileRefs.get(rel.replace(/\.tsx?$/, ""));
   if (!fileRef) continue;
-  const text = readFileSync(f, "utf8");
+  let text: string;
+  try {
+    text = readFileSync(f, "utf8");
+  } catch {
+    continue; // unreadable file: skip
+  }
   text.split("\n").forEach((line, ln) => {
     const m = EXPORT_RE.exec(line);
     if (!m) return;
+    const symKey = `${rel}#${m[2] ?? ""}`;
+    if (seenSymbols.has(symKey)) return; // overloads / repeated declarations
+    seenSymbols.add(symKey);
     const ref = `s${String(symCount++)}`;
     nodes.push({
       ref,
       clientKey: `symbol:${rel}#${m[2] ?? ""}`,
       type: "symbol",
-      title: `${m[2] ?? ""} (${m[1] ?? ""})`,
+      title: `${m[2] ?? ""} (${m[1] ?? ""}) — ${rel}`,
       provenance: [{ kind: "repo", ref: rel, detail: `line ${String(ln + 1)}` }],
       derivation: "extracted",
     });
@@ -102,15 +123,21 @@ for (let i = 0; i < nodes.length; i += MAX_ITEMS) {
     applied += chunk.length;
     for (const [ref, id] of Object.entries(receipt.createdNodeIds)) idOf.set(ref, id);
   } else {
-    const dup = receipt.conflicts?.filter((c) => c.code === "DUPLICATE_ENTITY") ?? [];
-    const other = (receipt.conflicts?.length ?? 0) - dup.length;
-    if (dup.length > 0) {
+    const conflicts = receipt.conflicts ?? [];
+    const byCode = new Map<string, number>();
+    for (const c of conflicts) byCode.set(c.code, (byCode.get(c.code) ?? 0) + 1);
+    const summary = [...byCode].map(([code, n]) => `${code} x${String(n)}`).join(", ");
+    const keys = new Set(chunk.map((n) => n.clientKey));
+    // "Already present" only when every conflict is a DUPLICATE_ENTITY against an existing node with the same clientKey.
+    const allPresent =
+      conflicts.length > 0 &&
+      conflicts.every((c) => c.code === "DUPLICATE_ENTITY" && c.existing?.clientKey !== undefined && keys.has(c.existing.clientKey));
+    if (allPresent) {
       already += chunk.length;
-      console.log(`chunk at ${String(i)}: already present (${String(dup.length)} DUPLICATE_ENTITY); nothing applied. Re-run on a fresh project to import.`);
-    }
-    if (other > 0) {
+      console.log(`chunk at ${String(i)}: already present (${summary}); nothing applied. Re-run on a fresh project to import.`);
+    } else {
       returned++;
-      console.log(`chunk at ${String(i)}: returned with other conflicts: ${JSON.stringify(receipt.conflicts?.filter((c) => c.code !== "DUPLICATE_ENTITY").slice(0, 3))}`);
+      console.log(`chunk at ${String(i)}: returned (${summary}); nothing applied. First conflicts: ${JSON.stringify(conflicts.slice(0, 3).map((c) => ({ code: c.code, path: c.path, message: c.message })))}`);
     }
   }
 }

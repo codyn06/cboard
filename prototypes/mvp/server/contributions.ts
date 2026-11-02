@@ -345,7 +345,7 @@ function redactReceipt(store: Store, principal: Principal, projectId: string, r:
 function redactConflicts(list: Conflict[]): Conflict[] {
   return list.map((c) => {
     if (c.existing?.layer !== "project_context") return c;
-    const rest = { ...c };
+    const rest = { ...c, message: "Duplicates a private node." };
     delete rest.existing;
     return rest;
   });

@@ -18,11 +18,13 @@ State lives in `prototypes/mvp/data/state.json`; delete it to reseed. Checks: `n
 | User | Role in "Field notes app" (private) | Role in "Urban heat islands study" (public) |
 | --- | --- | --- |
 | Dana | owner | owner |
-| Marco | editor | (not a member; read-only) |
+| Marco | editor | editor |
 | Riya | viewer | viewer |
 | logged out | cannot see it | read-only |
 
 Agent tokens: `cbp_dev_private_dana` (project `proj_field`), `cbp_dev_public_dana` (project `proj_heat`). A token's rights are the minimum of its scopes and Dana's current role. Agents can never write the human board or change sharing.
+
+**Human edits are never overwritten by agents (owner decisions D-7/D-9).** On the AI board an agent may create new elements, but may not update or delete an element that was created by a human or whose latest edit was by a human; such ops are refused with `HUMAN_AUTHORED_ELEMENT` and the current element is returned.
 
 ## MCP
 
@@ -42,7 +44,7 @@ Other clients (from `docs/plans/local-milestone.md` section 5; **unverified**, p
 - Cursor: `.cursor/mcp.json` = `{"mcpServers":{"cboard":{"url":"http://127.0.0.1:5400/mcp","headers":{"Authorization":"Bearer ${env:CBOARD_PAT}"}}}}`
 - VS Code: `.vscode/mcp.json` = `{"servers":{"cboard":{"type":"http","url":"http://127.0.0.1:5400/mcp","headers":{"Authorization":"Bearer ${input:cboard-pat}"}}}}`
 
-Optional code context: `npx tsx scripts/code-context.ts --project proj_field --token cbp_dev_private_dana --dir <path> [--server http://127.0.0.1:5400]` scans `.ts/.tsx` files (regex, no parser) and submits repository/file/symbol nodes with contains/imports edges (layer project_context, members only). Re-running reports "already present" (DUPLICATE_ENTITY).
+Optional code context: `npx tsx scripts/code-context.ts --project proj_field --token cbp_dev_private_dana --dir <path> [--server http://127.0.0.1:5400]` scans `.ts/.tsx` files (regex, no parser) and submits repository/file/symbol nodes with contains/imports edges (layer project_context, members only). It uses the REST contributions endpoint (`POST /api/projects/:id/contributions`) with the same validation and auto-apply path as the MCP `submit_contribution` tool (it does not go through MCP). Symbol titles include the relative file path so same-named symbols in different files do not collide. Re-running reports "already present" only when every conflict is a DUPLICATE_ENTITY against an existing node with the same client key; any other conflict is printed by code.
 
 ## 10-minute demo
 

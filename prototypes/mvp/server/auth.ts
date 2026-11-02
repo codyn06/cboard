@@ -18,7 +18,12 @@ export function parseCookies(header: string | undefined): Record<string, string>
 
 export function bearerFrom(headers: IncomingHttpHeaders, queryToken?: string | null): string | undefined {
   const auth = headers.authorization;
-  if (auth && /^bearer\s+/i.test(auth)) return auth.replace(/^bearer\s+/i, "").trim();
+  if (auth !== undefined) {
+    // A present Authorization header must be a well-formed Bearer credential; never fall back to anonymous.
+    const m = /^bearer\s+(\S+)\s*$/i.exec(auth);
+    if (!m?.[1]) throw new HttpError(401, "TOKEN_INVALID", "Malformed Authorization header; expected 'Bearer <token>'.");
+    return m[1];
+  }
   return queryToken ?? undefined;
 }
 
