@@ -7,7 +7,14 @@ Updated: 2026-11-01 by Claude · Branch: feat/phase2-grounded-qa (base origin/ma
 - external agents through MCP, which contribute only through authorized domain operations.
 
 The research-job plan (`~/.claude/plans/pasted-content-id-67fd-move-on-robust-emerson.md`) and its Checkpoint A authorization are SUPERSEDED. Do not implement them.
-**Authorized now: Q&A Checkpoint A only, with the deterministic stub provider.** Plan: `~/.claude/plans/phase2-grounded-qa.md`. Stop for review before Checkpoint B.
+**STOPPED by the owner on 2026-11-01 ("stop all work and save it"). Nothing is in progress.** Saved:
+- worktree `C:\wt\p2qa\checkpoint-a`, branch `wf/p2qa/checkpoint-a`:
+  - `39339d1`: Q&A contracts and READ ONLY transaction option;
+  - `8bfb7b7`: WIP `packages/qa` and partial QA tests. Unverified; last known state: tsc passed, lint/format/tests not run.
+- uncommitted spec corrections in the main checkout (`docs/cboard_prd.md`, `docs/cboard.research.md`, `docs/invariants.md`). They need `ALLOW_SPEC_EDIT=1` to commit. A backup patch is at `~/.claude/plans/phase2-spec-corrections.patch`.
+
+Resume only on the owner's instruction.
+Previously authorized: Q&A Checkpoint A only, with the deterministic stub provider. Plan: `~/.claude/plans/phase2-grounded-qa.md`. Stop for review before Checkpoint B.
 NOT authorized:
 - SDK install;
 - external model calls;
