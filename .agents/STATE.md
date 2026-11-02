@@ -1,43 +1,22 @@
 # cboard shared state
-Updated: 2026-11-01 by Claude · Branch: feat/phase2-grounded-qa (base origin/main b993978) · Phase 2 = grounded project Q&A, Checkpoint A IN PROGRESS (deterministic stub only). Phase 1 and Phase 0 notes follow unchanged.
+Updated: 2026-11-02 by Claude · Branch: feat/phase2-grounded-qa · Product redefined; docs refactor uncommitted. Phase 1 and Phase 0 notes follow unchanged.
 
-## Phase 2 (grounded project Q&A)
-**Product clarification (owner, 2026-11-01).** There are two agent interactions:
-- built-in read-only project Q&A;
-- external agents through MCP, which contribute only through authorized domain operations.
+## Current
+**Product redefined by the owner on 2026-11-02.** Canonical requirements: `docs/product-definition.md`. Decisions: `docs/decisions/product-redefinition-2026-11-02.md`. Plan: `docs/plans/local-milestone.md`. Research: `docs/research/`. Index of superseded work: `docs/archive/README.md`.
+- Owner decisions D-12..D-14 (2026-11-02): visual graph view required (D-12); answering assistant (Ask) removed, milestone has no inference (D-13); graph contributions auto-apply unless conflicting, conflicts return to the agent, no human graph review queue (D-14). Docs updated accordingly. UI designs exist in Figma file pV6Bg2DyPzaFuF9a7Orzcx (page "cboard MVP UI": 5 desktop screens; tablet/phone not built because the Figma MCP Starter-plan call limit was reached). They show the Ask panel and a human review queue for graph changes, which are superseded by D-13/D-14 and need updating.
+- Owner decisions D-15..D-18 (2026-11-02, fourth round): the typed graph REPLACES research/planning/handoff documents (D-15); documents are read-only generated views of the graph with Markdown export (D-16); humans only view the graph, agents and the code-context extractor write it (D-17, owner-withdraw question open); optional `packages/code-context` tree-sitter extractor + `cboard-context` CLI replaces Graphify (D-18, plan task T6c). The Figma designs additionally need a graph view with type/layer toggles and document-view pages; the human review panel is obsolete (no human approval of anything).
+- Stage: research and documentation refactor complete, uncommitted (spec files need `ALLOW_SPEC_EDIT=1` to commit), awaiting owner review.
+- Next: `docs/plans/local-milestone.md` Wave 1 (T1-T3), once the owner authorizes it. Nothing is in progress.
+- NOT authorized yet: implementation, dependency installs, migrations, external model calls, push/PR/merge.
+- SUPERSEDED (do not implement): the 2026-11-01 Q&A-first Phase 2 authorization and plan (`~/.claude/plans/phase2-grounded-qa.md`), and the research-job plan (`~/.claude/plans/pasted-content-id-67fd-move-on-robust-emerson.md`).
+- Environment note: on Windows, `git worktree add` fails on deep evidence paths (long paths). `core.longpaths` was not changed.
 
-The research-job plan (`~/.claude/plans/pasted-content-id-67fd-move-on-robust-emerson.md`) and its Checkpoint A authorization are SUPERSEDED. Do not implement them.
-**STOPPED by the owner on 2026-11-01 ("stop all work and save it"). Nothing is in progress.** Saved:
-- worktree `C:\wt\p2qa\checkpoint-a`, branch `wf/p2qa/checkpoint-a`:
-  - `39339d1`: Q&A contracts and READ ONLY transaction option;
-  - `8bfb7b7`: WIP `packages/qa` and partial QA tests. Unverified; last known state: tsc passed, lint/format/tests not run.
-- uncommitted spec corrections in the main checkout (`docs/cboard_prd.md`, `docs/cboard.research.md`, `docs/invariants.md`). They need `ALLOW_SPEC_EDIT=1` to commit. A backup patch is at `~/.claude/plans/phase2-spec-corrections.patch`.
-
-Resume only on the owner's instruction.
-Previously authorized: Q&A Checkpoint A only, with the deterministic stub provider. Plan: `~/.claude/plans/phase2-grounded-qa.md`. Stop for review before Checkpoint B.
-NOT authorized:
-- SDK install;
-- external model calls;
-- schema changes;
-- the API route and web UI (Checkpoint B);
-- MCP writes and standing grants (deferred until an explicit decision);
-- research jobs and Auto.
-
-No push, PR or merge.
-Preserved superseded work:
-- branch `wip/phase2-research-jobs`, commit `7daac7b`: partial research-job contracts. Verified: tsc fails with 2 unregistered-op errors, eslint passes, 5 files are unformatted. Not for merge.
-- branch `feat/phase2-checkpoint-a`, commit `de8712e`: an obsolete STATE authorization commit.
-
-SDK verified 2026-11-01, NOT installed:
-- `@anthropic-ai/sdk` 1.3.0, the npm `latest` dist-tag, published 2026-10-23T23:31:47Z, from repo anthropics/anthropic-sdk-typescript (Apache-2.0).
-- Default model `claude-sonnet-5-5` (valid current ID, per the claude-api skill model table cached 2026-10-06).
-
-Docs corrected 2026-11-01:
-- PRD agent section clarification, MVP agents row and MCP release line;
-- research.md INV-29: the retrieval plan is an audit record, not a domain write;
-- invariants.md: Phase 2 implications.
-
-Environment: `npm ci` was run 2026-11-01 because node_modules predated Phase 1 dependencies. It used the committed lockfile and added no new dependencies.
+### Preserved work
+- Branch `wf/p2qa/checkpoint-a` (worktree `C:\wt\p2qa\checkpoint-a`): `39339d1` Q&A contracts and READ ONLY transaction option; `8bfb7b7` WIP `packages/qa`, unverified. Reusable ideas: `Db.readOnly`, ModelAdapter and stub.
+- Branch `wip/phase2-research-jobs`, `7daac7b`: partial research-job contracts. Superseded, not for merge.
+- Branch `feat/phase2-checkpoint-a`, `de8712e`: obsolete STATE authorization commit.
+- Worktree `C:\Users\nguye\repos\cboard-phase1`.
+- Backup of the 2026-11-01 spec clarifications: `~/.claude/plans/phase2-spec-corrections.patch`.
 
 ## Phase 1 (human evidence loop)
 **A0 (shared contracts and migration 003) is COMPLETE and user-accepted.** Local commits, not pushed: e54fc85 contracts/submitAsHuman/SealStroke; c2706dc migration 003 + preflight; 23be9f7 expected-revision enforcement. Per-commit isolated verification (unit 135/135; PostgreSQL 279, 294, 298 tests; format/lint/typecheck pass) and inherited-vs-rerun evidence: `.agents/handoff/phase1-a0.md`.
@@ -74,9 +53,9 @@ Comparison: docs/decisions/canvas.md. Latest report: docs/decisions/evidence/d5-
 - Commit-review checks (separate from run05): format/lint/typecheck, isolated 134 tests, Excalidraw-specific 16 browser tests, custom-board 51 browser tests, full browser 94 tests, and both production builds passed. npm ci dry-run first exposed missing custom-board lock metadata; two local workspace records corrected it, with no external dependency changes, and the dry-run passed. All 124 preserved evidence files match their starting hashes; JSON and trace archives validate.
 
 ## Approvals and open decisions
-- Approved: npm workspaces and dependency set; TypeScript, local PostgreSQL, Cedar; Yjs deferred; repo-root React 19.3.1 declaration.
+- Approved: npm workspaces and dependency set; TypeScript, local PostgreSQL, Cedar; Yjs deferred (2026-11-02: Yjs not adopted; custom WebSocket sync chosen); repo-root React 19.3.1 declaration.
 - D1: application validators with structured repair reports. D4: conditional single-object updates, Serializable multi-object invariants, bounded 40001 retries. D9: local PostgreSQL only.
-- D5: SELECTED B (user, 2026-10-27). tldraw excluded (952b882).
+- D5: SELECTED B (user, 2026-10-27); REVERSED to A (Excalidraw + custom WebSocket sync) by the owner on 2026-11-02. tldraw excluded (952b882).
 - Migration 002 + schema_migrations are within the approved plan. Untracked tooling (.claude/settings.json, .claude/hooks/graphify-*.sh) is not part of this closeout.
 - CanonicalRef.pinned.revision stays optional in contracts; prototypes narrow by kind (revisioned kinds need a revision, immutable ones pinned by ID).
 

@@ -30,3 +30,16 @@ invariants and requirements in `cboard_prd.md` and `cboard.research.md`.
   an `ACCEPTED` operation that moves the proposal to `NEEDS_REVIEW` with a stable
   reason code. It writes nothing to the active graph. A later Manual approval
   goes through `ApproveProposal` and still requires authorization.
+
+## Implications of the 2026-11-02 product definition
+
+Source: `product-definition.md`, owner decisions in `decisions/product-redefinition-2026-11-02.md`. This replaces the 2026-11-01 Phase 2 clarification (backup: `~/.claude/plans/phase2-spec-corrections.patch`).
+
+- **INV-2.** Agents can never modify or delete human-authored whiteboard elements (owner D-9). Original-point immutability is retired from the active path; the older INV-2 text is historical.
+- **Answering assistant (deferred, owner D-13).** Not in the milestone. If revived, it performs no domain writes: no operation, commit, outbox event, canonical record, revision, review, approval or proposal. Audit logs (the INV-29 retrieval record and receipt) are application-managed and are not domain writes. Tests compare domain state before and after a run.
+- **Agent contributions.** Writes by external agents to the graph go through the operation service as proposals. Documents are generated read-only views of the graph (D-16), not writable records.
+- **Graph writers (D-17, D-18).** Humans never write graph nodes. The graph's writers are external agents and the code-context extractor (under the PAT/agent identity that runs it; later a server connector principal).
+- **INV-30 for views.** Document views and nodes never present structural checks as verification.
+- **Reviewer.** The Reviewer is a separate, deterministic (non-model) principal that applies graph contributions automatically unless they conflict (owner D-14). Its application is incorporation authority, never human review (INV-9, INV-18, INV-30).
+- **INV-16 and INV-26** apply to reviewer auto-apply: authority must be valid at commit time, and a validation or policy evaluation error must never apply a contribution; it rejects it back to the agent (no `NEEDS_REVIEW` queue for graph contributions; D-14).
+- **Human whiteboard.** Agents never write it, at any layer (tool, operation service, Cedar, sync server).

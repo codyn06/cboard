@@ -2,6 +2,8 @@
 
 Oct 26, 2026 · @Cody
 
+> **Status (2026-11-02): historical research synthesis.** Current requirements are in `product-definition.md`; research behind current choices is in `research/`. Where this document conflicts (Q&A-first sequencing, Yjs, hosted-model assumptions, D5 = custom board), the product definition wins.
+
 ## Summary
 
 Version 5.0 makes evidence itself reviewable: the relationship between a source and a claim becomes a first-class, versioned assertion, so a reviewer can accept a source while rejecting an agent's reading of it.
@@ -50,7 +52,7 @@ The expanded revision adds eleven areas v4.0 treated lightly and corrects one in
 | INV-4 (revised) | Every number shown as a finding resolves to a typed reference matching its kind: a `ResultReference`, an anchored source excerpt or table cell, or an explicit hypothetical label. |
 | INV-27 | An evidence relationship binds a specific evidence reference to a specific claim revision; revising the claim marks the relationship for reassessment. |
 | INV-28 | A merge never deletes the merged objects' identifiers or provenance, and every merge has a recorded reversal path. |
-| INV-29 | Every assistant answer has a retrieval plan record naming the revisions it read and the material it could not use. |
+| INV-29 | Every assistant answer has a retrieval plan record naming the revisions it read and the material it could not use. (Clarification, updated 2026-11-02: this record is an application-managed audit log, not a domain write (`product-definition.md` section 6.1). It never enters the canonical graph, creates no operation, commit or revision, and is never review. Until durable audit storage is approved, the record is returned with the answer and emitted to an audit sink. Earlier clarification text: `~/.claude/plans/phase2-spec-corrections.patch`.) |
 | INV-30 | Passing structural validation is never displayed as verification of content. |
 
 ## Four distinctions the data model must carry
