@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-non-null-assertion -- test code reads untyped JSON tool results */
+import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -54,8 +55,8 @@ describe("mcp", () => {
     const c = await connect(SEED_TOKENS.private);
     const { tools } = await c.listTools();
     const names = tools.map((t) => t.name);
-    expect(names).toEqual(
-      expect.arrayContaining(["list_projects", "get_project", "read_human_board", "read_ai_board", "apply_ai_board_ops", "query_graph", "get_graph_node", "submit_contribution", "get_contribution_status", "render_view"]),
+    expect([...names].sort()).toEqual(
+      ["list_projects", "get_project", "read_human_board", "read_ai_board", "apply_ai_board_ops", "query_graph", "get_graph_node", "submit_contribution", "get_contribution_status", "render_view"].sort(),
     );
     expect(names.filter((n) => /human/.test(n) && !/^read_/.test(n))).toEqual([]);
     expect(tools.every((t) => t.annotations?.openWorldHint === false)).toBe(true);
@@ -146,5 +147,133 @@ describe("mcp", () => {
     expect(res.status).toBe(401);
     expect(res.headers.get("www-authenticate")).toMatch(/^Bearer/);
     tok.revokedAt = null;
+  });
+
+  it("agent cannot update or delete an element whose latest edit was by a human", async () => {
+    const c = await connect(SEED_TOKENS.private);
+    const created = await call(c, "apply_ai_board_ops", { board_id: AI, ops: [{ op: "create", element: { type: "rectangle", x: 1, y: 1, width: 10, height: 10 } }] });
+    const id: string = created.json.results[0].element_id;
+    const stored = store.boardElements(AI)[id]!;
+    stored.authorKind = "human"; // simulate a human edit of an agent-created element
+    stored.authorId = "dana";
+    for (const op of [
+      { op: "update", element_id: id, base_version: stored.version, patch: { x: 3 } },
+      { op: "delete", element_id: id, base_version: stored.version },
+    ]) {
+      const r = await call(c, "apply_ai_board_ops", { board_id: AI, ops: [op] });
+      expect(r.isError).toBe(true);
+      expect(r.json.results[0].code).toBe("HUMAN_AUTHORED_ELEMENT");
+      expect(r.json.results[0].message).toContain("last edited by a human");
+      expect(r.json.results[0].current.id).toBe(id);
+    }
+    expect(store.boardElements(AI)[id]?.data.isDeleted).toBeFalsy();
+    const fresh = await call(c, "apply_ai_board_ops", { board_id: AI, ops: [{ op: "create", element: { type: "ellipse" } }] });
+    expect(fresh.json.results[0].status).toBe("applied");
+    await c.close();
+  });
+
+  it("anonymous never sees project_context nodes or private-project data", async () => {
+    const c = await connect();
+    const H = SEED_IDS.publicProject;
+    const q = await call(c, "query_graph", { project_id: H, limit: 300 });
+    expect(q.isError).toBe(false);
+    expect(q.text).toContain("UNTRUSTED");
+    expect(q.json.nodes.length).toBeGreaterThan(0);
+    expect(q.json.nodes.some((n: any) => n.layer === "project_context")).toBe(false);
+    const ctxId = store.nodesOf(H).find((n) => n.layer === "project_context")!.id;
+    const node = await call(c, "get_graph_node", { node_id: ctxId });
+    expect(node.isError).toBe(true);
+    expect(node.json.code).toBe("NOT_FOUND");
+    const proj = await call(c, "get_project", { project_id: P });
+    expect(proj.json.code).toBe("NOT_FOUND");
+    const ops = await call(c, "apply_ai_board_ops", { board_id: AI, ops: [{ op: "create", element: { type: "rectangle" } }] });
+    expect(ops.json.code).toBe("NOT_FOUND");
+    const contrib = await call(c, "submit_contribution", { project_id: P, contribution: { nodes: [{ type: "board_interpretation", title: "x" }] } });
+    expect(contrib.json.code).toBe("NOT_FOUND");
+    const pubOps = await call(c, "apply_ai_board_ops", { board_id: SEED_IDS.publicAi, ops: [{ op: "create", element: { type: "rectangle" } }] });
+    expect(pubOps.isError).toBe(true);
+    expect(["AUTH_REQUIRED", "FORBIDDEN"]).toContain(pubOps.json.code);
+    const pubContrib = await call(c, "submit_contribution", { project_id: H, contribution: { nodes: [{ type: "board_interpretation", title: "anon try" }] } });
+    expect(pubContrib.isError).toBe(true);
+    expect(["AUTH_REQUIRED", "FORBIDDEN"]).toContain(pubContrib.json.code);
+    await c.close();
+  });
+
+  it("redacts duplicate messages that would leak project_context nodes to non-members", async () => {
+    const dana = await connect(SEED_TOKENS.public);
+    const H = SEED_IDS.publicProject;
+    const repo = store.nodesOf(H).find((n) => n.layer === "project_context")!;
+    const dup = await call(dana, "submit_contribution", { project_id: H, contribution: { nodes: [{ type: repo.type, title: repo.title }] } });
+    expect(dup.json.status).toBe("returned");
+    expect(dup.json.conflicts[0].message).toContain(repo.title); // members see the detail
+    const anon = await connect();
+    const status = await call(anon, "get_contribution_status", { contribution_id: dup.json.contributionId });
+    expect(status.json.conflicts[0].code).toBe("DUPLICATE_ENTITY");
+    expect(status.json.conflicts[0].existing).toBeUndefined();
+    expect(status.text).not.toContain(repo.title);
+    expect(status.text).not.toContain(repo.id);
+    await anon.close();
+    await dana.close();
+  });
+
+  it("a project-scoped token cannot reach another project's objects", async () => {
+    const c = await connect(SEED_TOKENS.private);
+    const H = SEED_IDS.publicProject;
+    const heatNode = store.nodesOf(H).find((n) => n.layer !== "project_context")!;
+    const node = await call(c, "get_graph_node", { node_id: heatNode.id });
+    expect(node.json.code).toBe("NOT_FOUND");
+    const human = await call(c, "read_human_board", { project_id: H });
+    expect(human.json.code).toBe("NOT_FOUND");
+    const dana = await connect(SEED_TOKENS.public);
+    const sub = await call(dana, "submit_contribution", { project_id: H, contribution: { nodes: [{ type: "board_interpretation", title: "Cross project probe" }] } });
+    expect(sub.json.status).toBe("applied");
+    const status = await call(c, "get_contribution_status", { contribution_id: sub.json.contributionId });
+    expect(status.json.code).toBe("NOT_FOUND");
+    await dana.close();
+    await c.close();
+  });
+
+  it("GET /mcp is 405, a foreign Host header is 403, malformed Authorization is 401", async () => {
+    const get = await fetch(url);
+    expect(get.status).toBe(405);
+    const rawStatus = (host: string): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const req = request({ host: "127.0.0.1", port: url.port, path: "/mcp", method: "POST", headers: { host, "content-type": "application/json", accept: "application/json, text/event-stream" } }, (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on("error", reject);
+        req.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+      });
+    expect(await rawStatus("evil.example.com")).toBe(403);
+    for (const auth of ["Bearer", "Basic abc123"]) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { authorization: auth, "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      expect(res.status).toBe(401);
+      expect((await res.json()).error.code).toBe("TOKEN_INVALID");
+    }
+    const rest = await fetch(new URL("/api/me", url), { headers: { authorization: "Basic abc123" } });
+    expect(rest.status).toBe(401);
+  });
+
+  it("caps node bodies and keeps truncated output valid JSON", async () => {
+    const c = await connect(SEED_TOKENS.public);
+    const H = SEED_IDS.publicProject;
+    const nodes = Array.from({ length: 90 }, (_, i) => ({ type: "claim", title: `Bulk finding number ${String(i)}`, body: "x".repeat(3000) }));
+    const sub = await call(c, "submit_contribution", { project_id: H, contribution: { nodes } });
+    expect(sub.json.status).toBe("applied");
+    const q = await call(c, "query_graph", { project_id: H, limit: 300 });
+    expect(q.json).not.toBeNull(); // parses as JSON
+    expect(q.text.indexOf('"truncated"')).toBeLessThan(q.text.indexOf('"nodes"'));
+    const big = q.json.nodes.filter((n: any) => n.body.length >= 2000);
+    expect(big.length).toBeGreaterThan(0);
+    expect(big.every((n: any) => n.body.length === 2000 && n.bodyTruncated === true)).toBe(true);
+    expect(q.text.length).toBeLessThan(90_300);
+    const one = await call(c, "get_graph_node", { node_id: (Object.values(sub.json.createdNodeIds as Record<string, string>))[0] });
+    expect(one.json.node.bodyTruncated).toBe(true);
+    await c.close();
   });
 });
