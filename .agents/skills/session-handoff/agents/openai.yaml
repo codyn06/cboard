@@ -1,5 +1,0 @@
-interface:
-  display_name: "Session handoff"
-  short_description: "Update .agents/STATE.md before switching agents"
-policy:
-  allow_implicit_invocation: false
