@@ -8,7 +8,7 @@ import type {
   Project,
   Role,
 } from "../shared/types";
-import { normalizeElement } from "./boards";
+import { assignIndex, normalizeElement } from "./boards";
 import { runContribution } from "./contributions";
 import type { Store } from "./store";
 
@@ -49,6 +49,7 @@ function put(
   derivedFrom?: DerivedFrom[],
 ): ExcalidrawElement {
   const data = normalizeElement(partial);
+  assignIndex(store.boardElements(boardId), data);
   const stored = {
     data,
     version: data.version,
@@ -60,6 +61,19 @@ function put(
   };
   store.boardElements(boardId)[data.id] = derivedFrom ? { ...stored, derivedFrom } : stored;
   return data;
+}
+
+function wrapLabel(text: string, max: number): string[] {
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of text.split(" ")) {
+    if (cur && cur.length + 1 + w.length > max) {
+      lines.push(cur);
+      cur = w;
+    } else cur = cur ? `${cur} ${w}` : w;
+  }
+  if (cur) lines.push(cur);
+  return lines.length ? lines : [""];
 }
 
 function labelled(
@@ -74,6 +88,13 @@ function labelled(
   derivedFrom?: DerivedFrom[],
   type = "rectangle",
 ): void {
+  // Wrap at ~16 chars/line (Excalifont 20px is ~13px per char) and size the container to fit.
+  const lines = wrapLabel(label, 16);
+  const longest = Math.max(...lines.map((l) => l.length));
+  const textW = Math.round(longest * 13);
+  const textH = lines.length * 25;
+  const width = Math.max(200, textW + 40);
+  const height = Math.max(90, textH + 40);
   put(
     store,
     boardId,
@@ -82,8 +103,8 @@ function labelled(
       type,
       x,
       y,
-      width: 200,
-      height: 90,
+      width,
+      height,
       backgroundColor: authorKind === "agent" ? "#d0ebff" : "#fff3bf",
       roundness: { type: 3 },
       boundElements: [{ id: `${id}_t`, type: "text" }],
@@ -98,11 +119,11 @@ function labelled(
     {
       id: `${id}_t`,
       type: "text",
-      x: x + 10,
-      y: y + 34,
-      width: 180,
-      height: 25,
-      text: label,
+      x: x + Math.round((width - textW) / 2),
+      y: y + Math.round((height - textH) / 2),
+      width: textW,
+      height: textH,
+      text: lines.join("\n"),
       originalText: label,
       containerId: id,
       textAlign: "center",
@@ -119,7 +140,7 @@ function seedBoards(store: Store, s: BoardSeed): void {
   const [a, b, c] = s.labels;
   const h = (n: string): string => `${s.prefix}_h_${n}`;
   labelled(store, s.humanBoardId, h("a"), 80, 80, a, "human", dana);
-  labelled(store, s.humanBoardId, h("b"), 420, 80, b, "human", dana);
+  labelled(store, s.humanBoardId, h("b"), 480, 80, b, "human", dana);
   labelled(store, s.humanBoardId, h("c"), 250, 280, c, "human", dana);
   put(
     store,
@@ -127,7 +148,7 @@ function seedBoards(store: Store, s: BoardSeed): void {
     {
       id: h("arrow"),
       type: "arrow",
-      x: 280,
+      x: 340,
       y: 125,
       width: 140,
       height: 0,
@@ -147,7 +168,7 @@ function seedBoards(store: Store, s: BoardSeed): void {
     { elementId: h("a"), version: 1 },
     { elementId: h("b"), version: 1 },
   ]);
-  labelled(store, s.aiBoardId, `${s.prefix}_ai_2`, 420, 80, `Open question on: ${c}`, "agent", agentId, [{ elementId: h("c"), version: 1 }], "ellipse");
+  labelled(store, s.aiBoardId, `${s.prefix}_ai_2`, 480, 80, `Open question on: ${c}`, "agent", agentId, [{ elementId: h("c"), version: 1 }], "ellipse");
   labelled(store, s.aiBoardId, `${s.prefix}_ai_human`, 250, 280, s.humanOnAi, "human", dana);
 }
 
