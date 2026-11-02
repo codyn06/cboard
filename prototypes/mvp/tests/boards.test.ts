@@ -46,12 +46,12 @@ describe("agent writes", () => {
 
   it("2. rejects a stale agent edit and returns the current element", async () => {
     const el = await readEl(AI, "fld_ai_1");
-    const ws = await connectWs(srv, AI, { user: "marco" });
-    ws.send({ type: "hello" });
-    await ws.waitFor((m) => m.type === "snapshot");
-    ws.send({ type: "ops", elements: [{ ...el, x: 999, version: el.version + 1, versionNonce: 5 }] });
-    await sleep(100);
-    ws.close();
+    // Another agent write bumps the version first (a human edit would make the element off-limits to agents).
+    const first = await api(srv, `/api/boards/${AI}/agent-ops`, {
+      token: TOKEN,
+      body: { ops: [{ op: "update", elementId: "fld_ai_1", baseVersion: el.version, patch: { x: 999 } }] },
+    });
+    expect(first.json.results[0].status).toBe("applied");
     const r = await api(srv, `/api/boards/${AI}/agent-ops`, {
       token: TOKEN,
       body: { ops: [{ op: "update", elementId: "fld_ai_1", baseVersion: el.version, patch: { x: 5 } }] },
