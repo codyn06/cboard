@@ -2,6 +2,7 @@ export { createApiServer, receiptStatus, type ApiOptions, type HumanSubmitter } 
 export {
   CSRF_HEADER,
   SESSION_COOKIE_NAME,
+  readCookie,
   csrfTokenFor,
   mintSession,
   serializeSessionCookie,

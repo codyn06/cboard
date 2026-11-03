@@ -28,3 +28,4 @@ playwright-report/
 
 # In-repo git worktrees for parallel agents
 .claude/worktrees/
+.local/

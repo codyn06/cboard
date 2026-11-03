@@ -1,0 +1,21 @@
+{
+  "name": "@cboard/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@cboard/mcp": "0.0.0",
+    "@cboard/api": "0.0.0",
+    "@cboard/authorization": "0.0.0",
+    "@cboard/contracts": "0.0.0",
+    "@cboard/operation-service": "0.0.0",
+    "@cboard/postgres": "0.0.0",
+    "pg": "8.23.1"
+  }
+}

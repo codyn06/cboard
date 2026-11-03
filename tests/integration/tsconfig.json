@@ -7,6 +7,11 @@
   },
   "include": ["*.ts"],
   "references": [
+    { "path": "../../packages/code-context" },
+    { "path": "../../packages/access" },
+    { "path": "../../packages/graph" },
+    { "path": "../../packages/mcp" },
+    { "path": "../../apps/server" },
     {
       "path": "../../packages/contracts"
     },

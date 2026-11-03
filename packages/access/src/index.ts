@@ -1,0 +1,163 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type pg from "pg";
+import { evaluateGraphPolicy } from "./policy.js";
+export { evaluateGraphPolicy, GRAPH_POLICIES } from "./policy.js";
+export type GraphPrincipal =
+  | { kind: "anonymous" }
+  | { kind: "human"; id: string }
+  | {
+      kind: "agent";
+      id: string;
+      userId: string;
+      tokenId: string;
+      grantId: string;
+      scopes: string[];
+    };
+export type GraphAction = "graph.read" | "graph.contribute";
+export type ProjectAccess = {
+  id: string;
+  title: string;
+  visibility: "private" | "public";
+  owner_id: string;
+  readContext: boolean;
+};
+export class AccessError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+  ) {
+    super(code);
+    this.name = "AccessError";
+  }
+}
+export function hashAccessToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+/** Trusted provisioning API: returns the secret once; persists only its SHA-256 hash.
+ * Caller must use an owner connection, an existing grant, and a future expiration.
+ */
+export async function issueAccessToken(
+  client: pg.Pool | pg.PoolClient,
+  grantId: string,
+  expiresAt: Date,
+): Promise<{ token: string; tokenId: string }> {
+  if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now())
+    throw new AccessError(400, "invalid_expiration");
+  const token = `cbp_${randomBytes(32).toString("base64url")}`;
+  const tokenId = randomUUID();
+  await client.query(
+    "INSERT INTO access_tokens(id,grant_id,token_hash,expires_at) VALUES($1,$2,$3,$4)",
+    [tokenId, grantId, hashAccessToken(token), expiresAt],
+  );
+  return { token, tokenId };
+}
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type Agent = Extract<GraphPrincipal, { kind: "agent" }>;
+const activeToken = `SELECT c.id, g.user_id AS "userId", t.id AS "tokenId", g.id AS "grantId", g.scopes, g.project_id
+ FROM access_tokens t JOIN agent_grants g ON g.id=t.grant_id
+ JOIN agent_clients c ON c.id=g.client_id AND c.user_id=g.user_id
+ JOIN project_members m ON m.project_id=g.project_id AND m.user_id=g.user_id
+ WHERE t.revoked_at IS NULL AND g.revoked_at IS NULL AND t.expires_at > clock_timestamp() AND m.removed_at IS NULL`;
+export class AccessService {
+  constructor(private readonly pool: pg.Pool) {}
+  async authenticate(authorization: string | undefined): Promise<GraphPrincipal> {
+    if (authorization === undefined) return { kind: "anonymous" };
+    const match = /^Bearer (cbp_[A-Za-z0-9_-]{43})$/i.exec(authorization);
+    if (!match?.[1]) throw new AccessError(401, "invalid_token");
+    const row = (
+      await this.pool.query<Agent>(activeToken + " AND t.token_hash=$1", [
+        hashAccessToken(match[1]),
+      ])
+    ).rows[0];
+    if (!row) throw new AccessError(401, "invalid_token");
+    return {
+      kind: "agent",
+      id: row.id,
+      userId: row.userId,
+      tokenId: row.tokenId,
+      grantId: row.grantId,
+      scopes: row.scopes,
+    };
+  }
+  async authorize(
+    principal: GraphPrincipal,
+    projectId: string,
+    action: GraphAction,
+    client?: pg.PoolClient,
+  ): Promise<ProjectAccess> {
+    const db = client ?? this.pool;
+    if (!uuid.test(projectId)) throw new AccessError(404, "not_found");
+    let scopes: string[] = [];
+    let userId = principal.kind === "human" ? principal.id : null;
+    if (principal.kind === "agent") {
+      if (
+        ![principal.id, principal.userId, principal.tokenId, principal.grantId].every((id) =>
+          uuid.test(id),
+        )
+      )
+        throw new AccessError(401, "invalid_token");
+      const grant = (
+        await db.query<Agent & { project_id: string }>(
+          activeToken + " AND t.id=$1 AND g.id=$2 AND c.id=$3 AND g.user_id=$4",
+          [principal.tokenId, principal.grantId, principal.id, principal.userId],
+        )
+      ).rows[0];
+      if (!grant) throw new AccessError(401, "invalid_token");
+      if (grant.project_id !== projectId) throw new AccessError(404, "not_found");
+      scopes = grant.scopes;
+      userId = grant.userId;
+      // Refresh in place so the contribution layer sees the transaction's current scopes.
+      principal.scopes = [...scopes];
+    }
+    if (userId !== null && !uuid.test(userId)) throw new AccessError(404, "not_found");
+    const row = (
+      await db.query<Omit<ProjectAccess, "readContext"> & { role: string | null }>(
+        `SELECT p.*,m.role FROM projects p LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=$2 AND m.removed_at IS NULL WHERE p.id=$1`,
+        [projectId, userId],
+      )
+    ).rows[0];
+    if (!row) throw new AccessError(404, "not_found");
+    const member = row.role !== null;
+    const allowed = evaluateGraphPolicy({
+      kind: principal.kind,
+      action,
+      public: row.visibility === "public",
+      member,
+      writer: ["owner", "admin", "editor"].includes(row.role ?? ""),
+      scopes,
+    });
+    if (!allowed) {
+      const visible = evaluateGraphPolicy({
+        kind: principal.kind,
+        action: "graph.read",
+        public: row.visibility === "public",
+        member,
+        writer: false,
+        scopes,
+      });
+      throw new AccessError(visible ? 403 : 404, visible ? "forbidden" : "not_found");
+    }
+    return {
+      id: row.id,
+      title: row.title,
+      visibility: row.visibility,
+      owner_id: row.owner_id,
+      readContext:
+        member &&
+        (principal.kind === "human" ||
+          (principal.kind === "agent" && scopes.includes("graph:read"))),
+    };
+  }
+  async listProjects(principal: GraphPrincipal): Promise<ProjectAccess[]> {
+    const rows = await this.pool.query<{ id: string }>("SELECT id FROM projects ORDER BY id");
+    const projects: ProjectAccess[] = [];
+    for (const row of rows.rows) {
+      try {
+        projects.push(await this.authorize(principal, row.id, "graph.read"));
+      } catch (error) {
+        if (!(error instanceof AccessError) || error.status !== 404) throw error;
+      }
+    }
+    return projects;
+  }
+}

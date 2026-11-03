@@ -1,8 +1,12 @@
 # Plan: local milestone (whiteboards + MCP + graph contributions)
 
-Status: **plan, not started** (2026-11-02). Requirements: `../product-definition.md`.
+Status: **graph slice implemented locally; board waves remain planned** (2026-11-03).
+Executed graph checks and remaining limits: `../research/graph-production-2026-11.md`.
+Requirements: `../product-definition.md`.
 Decisions: `../decisions/product-redefinition-2026-11-02.md`. Research: `../research/`.
-Nothing below is implemented or tested unless marked **[exists]**.
+Task bodies describe the complete milestone, including remaining board and manual
+client checks. Imported plan statuses are a source snapshot; agents record current
+execution status and handoff contributions in the production graph.
 
 Goal: a locally hosted website where the owner can test a working human whiteboard, a
 separate AI whiteboard, real-time collaboration, MCP connections from Claude Code / Codex
@@ -10,6 +14,24 @@ CLI / Cursor / VS Code, graph reads and contributions (auto-applied unless confl
 conflicts returned to the agent; owner D-14), an interactive visual graph view with node-type toggles and generated read-only document views (D-12, D-15, D-16; humans only view the graph, D-17), an optional code-context extractor CLI (D-18), the
 permission boundaries, and usable desktop/tablet/mobile layouts. There is **no answering
 assistant and no inference** in the milestone (D-13); the Reviewer is deterministic.
+
+## Graph-first execution order (owner D-23, 2026-11-03)
+
+Execute T1 → graph-only T3 → T6 → T9 → graph-only T11 → T6c → T6b,
+then migrate the cboard documentation/code into the production graph and validate.
+T2/T4/T5/T7/T8 board work follows this slice. The historical wave headings below
+are retained for board planning; this order takes precedence for graph delivery.
+
+Migration 004 now contains project identity and project memberships only, needed
+by graph access; 005 contains clients/grants/PATs; 006 contains the typed graph.
+T2 board tables move to a later migration. Graph-only T3 depends on T1 and project
+identity, **not board tables**. Graph-only T11 depends on T3/T6/T9 and the view
+renderer, **not T7**. T6b's web work follows graph MCP and code-context integration.
+
+Vocabulary/withdrawal follow D-24/D-25: `acceptance_criterion`, `tests`, scoped
+`amends`, edge-only evidence, retained agent-only withdrawal with a reason.
+The Claude Code client/model-service check is deferred by the owner; SDK MCP
+evidence does not replace that future client check. No inference enters the app.
 
 ## 0. Starting point (verified at `a0d1476`, 2026-11-02)
 
@@ -52,7 +74,8 @@ AC: from a clean clone with PostgreSQL 17 and documented env vars, `npm run migr
 dev:seed`, `npm run dev` start the site at `http://127.0.0.1:5393` with API on 5394; a
 smoke script hits `/v1/session` and `/healthz`. Deps: none.
 
-**T2. Migration 004: projects, boards and board elements** — `projects` (id = workspace_id,
+**T2. Migration 007: boards and board elements (after graph slice)** — project identity
+and memberships are already provided by migration 004; retain `projects` (id = workspace_id,
 title, visibility `private|public`, owner), `project_members.role` (`owner|admin|editor|viewer`),
 `boards.surface` (`human|ai`; D-19: one or more human and zero or more AI boards per
 project, new projects get one of each; boards also get `name`, `archived`, `created_by`,
@@ -63,14 +86,15 @@ author_id, last_human_edit_at, derived_from jsonb, seq), `board_seq`, `board_fil
 (content-hash keyed, size/type limits), internal `board_element_log`.
 AC: migration applies in the isolated runner; runtime role cannot UPDATE `surface`; trigger
 rejects an agent-authored write to a `human` board row; existing 001–003 tests still pass.
-Deps: T1 (not strictly; can run alongside).
+Deps: T1, T6b, T6c (D-23: board work follows the graph slice).
 
 **T3. Principals, grants and tokens (migration 005 + Cedar)** — `agent_clients`,
 `agent_grants` (user, project, scopes), `access_tokens` (hashed PAT, grant, expiry,
 revoked_at); `Reviewer` and `Anonymous` principal kinds; Cedar schema adds `surface`, scopes,
 and `forbid (principal is Agent, action, resource) when { resource.surface == "human" && action != read }`.
 AC: unit tests of the policy matrix in `product-definition.md` section 8 (every cell);
-revoked token denied on the next request. Deps: T2.
+revoked token denied on the next request. Deps: T1. Migration 004 provides project
+identity/membership before 005; no board tables are required for graph access.
 
 ### Wave 2: the boards (parallel: T4 ∥ T5)
 
@@ -130,7 +154,7 @@ AC: renders the seeded graph; tap shows detail with provenance; type/layer toggl
 derivation filters work and the legend matches; contradicts edges visible; usable on
 tablet/phone via pinch/pan; anonymous public read works; no write controls for anyone; each
 view page renders from graph data and its Markdown export matches the rendered content.
-Deps: T6.
+Deps: T6, T11, T6c.
 
 **T7. Agent AI-board writes and board reads** — server API used by MCP: `listBoards`, `createAiBoard` (sources optional for agents too, D-22; if given, human boards of the
 project), `readBoard(boardId)`
@@ -165,7 +189,7 @@ AC: running it on this repo produces repository/module/file/symbol nodes with co
 provenance; a rerun at the same commit is idempotent (no new revisions); a later commit
 supersedes removed symbols; resulting nodes are private by default and absent from public
 reads; a batch exceeding the size cap is chunked, and a conflicting batch is reported, not
-partly applied. Deps: T6, T3 (and T9 for the apply path).
+partly applied. Deps: T6, T3, T9, T11 (authenticated contribution API).
 
 ### Wave 4: review and MCP
 
@@ -185,7 +209,7 @@ AC: tests in section 3 rows 6–8. Deps: T6.
 `InferenceProvider` interface with stub and explicit OpenAI-compatible provider; ideas on
 branch `wf/p2qa/checkpoint-a`.
 
-**T11. MCP server** — `packages/mcp` on `@modelcontextprotocol/server` 2.x +
+**T11. MCP server (graph tools first, board tools after T7)** — `packages/mcp` on `@modelcontextprotocol/server` 2.x +
 `@modelcontextprotocol/node` (verify versions at install time), stateless `POST /mcp` on the
 API server, Host/Origin validation, PAT bearer auth, anonymous public reads, 401 +
 `WWW-Authenticate` only for protected tools, tools per `research/mcp-and-access-control.md`
@@ -194,7 +218,8 @@ section 6.2 as revised (`list_projects`, `get_project`, `list_boards`, `read_hum
 `get_graph_node`, `render_view`, `submit_contribution`, `get_contribution_status`; no
 document tools) with explicit annotations, bounded outputs, untrusted-content wrapping.
 AC: section 3 rows 2–4, 9–11; real connections from Claude Code, Codex CLI, Cursor and VS
-Code recorded in an evidence note. Deps: T3, T6, T6b (render_view), T7, T9.
+Code recorded in an evidence note. Graph-slice deps: T3, T6, T9; the view renderer
+ships with graph reads before the T6b web UI. Board tools later depend on T7.
 
 **T12. Answering assistant — DEFERRED (D-13).** Not in the milestone; revisit when a
 solution is found (see `research/models-and-inference.md`).

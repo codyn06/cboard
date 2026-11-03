@@ -1,0 +1,468 @@
+import type pg from "pg";
+import type { AccessService } from "@cboard/access";
+import { GraphError } from "./types.js";
+import type { GraphQuery, GraphResult, GraphNode, GraphEdge } from "./types.js";
+import { nodeFrom, edgeFrom, safeInteger, type Row } from "./rows.js";
+export type GraphPrincipal =
+  | { kind: "anonymous" }
+  | { kind: "human"; id: string }
+  | {
+      kind: "agent";
+      id: string;
+      userId: string;
+      tokenId: string;
+      grantId: string;
+      scopes: string[];
+    };
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function id(value: string): string {
+  if (!uuid.test(value)) throw new GraphError(400, "invalid_id", "Expected UUID");
+  return value;
+}
+function bound(value: number, min: number, max: number): number {
+  if (!Number.isInteger(value) || value < min || value > max)
+    throw new GraphError(400, "invalid_bound", `Expected integer ${String(min)}..${String(max)}`);
+  return value;
+}
+const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v), "utf8");
+// Materialization makes visibility a boundary before search, traversal and aggregation.
+const visible = `WITH n AS MATERIALIZED (
+ SELECT g.*, t.layer, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance
+ FROM graph_nodes g JOIN graph_node_heads h USING(project_id,id,revision) JOIN graph_node_types t USING(type)
+ WHERE g.project_id=$1 AND ($3::boolean OR g.lifecycle='active') AND ($2::boolean OR
+ (t.layer<>'project_context' AND NOT EXISTS (SELECT 1 FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo')))
+), e AS MATERIALIZED (
+ SELECT g.*, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_edge_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance
+ FROM graph_edges g JOIN graph_edge_heads h USING(project_id,id,revision)
+ JOIN n a ON a.id=g.from_id JOIN n b ON b.id=g.to_id
+ WHERE g.project_id=$1 AND ($3::boolean OR g.lifecycle='active') AND ($2::boolean OR NOT EXISTS
+ (SELECT 1 FROM graph_edge_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo'))
+) `;
+type Session = { c: pg.PoolClient; args: unknown[]; revision: number };
+export class GraphReader {
+  constructor(
+    private readonly pool: pg.Pool,
+    private readonly access: AccessService,
+  ) {}
+  private async read<T>(
+    principal: GraphPrincipal,
+    projectId: string,
+    inactive: boolean,
+    fn: (s: Session) => Promise<T>,
+  ): Promise<T> {
+    id(projectId);
+    const c = await this.pool.connect();
+    try {
+      await c.query<Row>("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      await c.query<Row>("SET LOCAL statement_timeout='3000ms'");
+      const access = await this.access.authorize(principal, projectId, "graph.read", c);
+      if (inactive && !access.readContext)
+        throw new GraphError(403, "forbidden", "Inactive graph requires project membership");
+      const head = await c.query<Row>("SELECT revision FROM graph_sequences WHERE project_id=$1", [
+        projectId,
+      ]);
+      const result = await fn({
+        c,
+        args: [projectId, access.readContext, inactive],
+        revision: safeInteger(head.rows[0]?.revision ?? 0),
+      });
+      await c.query<Row>("COMMIT");
+      return result;
+    } catch (error) {
+      await c.query<Row>("ROLLBACK");
+      throw error;
+    } finally {
+      c.release();
+    }
+  }
+  private async edges(
+    s: Session,
+    ids: string[],
+    relations?: string[],
+    direction = "both",
+    frontier?: string[],
+    incident = false,
+  ): Promise<GraphEdge[]> {
+    const r = await s.c.query<Row>(
+      visible +
+        `SELECT * FROM e WHERE ((from_id=ANY($4::uuid[]) AND to_id=ANY($4::uuid[])) OR ($8::boolean AND (from_id=ANY($4::uuid[]) OR to_id=ANY($4::uuid[]))))
+      AND ($5::text[] IS NULL OR type=ANY($5)) AND ($6::uuid[] IS NULL OR
+      ($7<>'in' AND from_id=ANY($6)) OR ($7<>'out' AND to_id=ANY($6))) ORDER BY id LIMIT 601`,
+      [...s.args, ids, relations ?? null, frontier ?? null, direction, incident],
+    );
+    return r.rows.map((r) => edgeFrom(r, r.provenance));
+  }
+  private async query(s: Session, q: GraphQuery): Promise<GraphResult> {
+    const limit = bound(q.limit ?? 100, 1, 300),
+      depth = bound(q.depth ?? 0, 0, 2);
+    if (q.cursor) id(q.cursor);
+    if (q.nodeId) id(q.nodeId);
+    if (q.direction && !["in", "out", "both"].includes(q.direction))
+      throw new GraphError(400, "invalid_direction", "Invalid direction");
+    if (q.text && q.text.length > 1000)
+      throw new GraphError(400, "invalid_search", "Search too long");
+    const neighbourhood = depth > 0;
+    const traversal = neighbourhood
+      ? visible.replace(/^WITH /, "WITH RECURSIVE ") +
+        `, seed_candidates AS (
+      SELECT id FROM n WHERE ($11::uuid IS NOT NULL AND id=$11) OR ($11 IS NULL AND
+      ($4::text IS NULL OR search @@ websearch_to_tsquery('english',$4) OR lower(title) % lower($4) OR strpos(lower(title||' '||body),lower($4))>0)
+      AND ($5::text[] IS NULL OR type=ANY($5)) AND ($6::text[] IS NULL OR layer=ANY($6))
+      AND ($7::text[] IS NULL OR status=ANY($7)) AND ($8::text[] IS NULL OR derivation=ANY($8))
+      AND ($9::text IS NULL OR client_key=$9) AND ($10::text IS NULL OR namespace=$10)) ORDER BY id LIMIT 101
+      ), seeds AS (SELECT id FROM seed_candidates ORDER BY id LIMIT 100),walk(id,depth) AS (
+      SELECT id,0 FROM seeds UNION
+      SELECT CASE WHEN e.from_id=w.id THEN e.to_id ELSE e.from_id END,w.depth+1
+      FROM walk w JOIN e ON (($15<>'in' AND e.from_id=w.id) OR ($15<>'out' AND e.to_id=w.id))
+      WHERE w.depth<$14 AND ($16::text[] IS NULL OR e.type=ANY($16))
+    ) `
+      : visible;
+    const r = await s.c.query<Row>(
+      traversal +
+        `SELECT n.*,${neighbourhood ? "(SELECT count(*) FROM seed_candidates)>100" : "false"} AS seeds_truncated FROM n WHERE ${neighbourhood ? "true" : "($4::text IS NULL OR search @@ websearch_to_tsquery('english',$4) OR lower(title) % lower($4) OR strpos(lower(title||' '||body),lower($4))>0)"}
+      AND ($5::text[] IS NULL OR type=ANY($5)) AND ($6::text[] IS NULL OR layer=ANY($6))
+      AND ($7::text[] IS NULL OR status=ANY($7)) AND ($8::text[] IS NULL OR derivation=ANY($8))
+      AND ${neighbourhood ? "true" : "($9::text IS NULL OR client_key=$9)"} AND ($10::text IS NULL OR namespace=$10) AND ${neighbourhood ? "id IN(SELECT id FROM walk)" : "($11::uuid IS NULL OR id=$11)"}
+      AND ($12::uuid IS NULL OR id>$12) ORDER BY id LIMIT $13`,
+      [
+        ...s.args,
+        q.text ?? null,
+        q.types ?? null,
+        q.layers ?? null,
+        q.statuses ?? null,
+        q.derivations ?? null,
+        q.clientKey ?? null,
+        q.namespace ?? null,
+        q.nodeId ?? null,
+        q.cursor ?? null,
+        limit + 1,
+        ...(neighbourhood ? [depth, q.direction ?? "both", q.relations ?? null] : []),
+      ],
+    );
+    const truncated = r.rows.length > limit;
+    const nodes = r.rows.slice(0, limit).map((r) => nodeFrom(r, r.provenance));
+    const all = await this.edges(
+      s,
+      nodes.map((n) => n.id),
+      q.relations,
+      q.direction,
+      q.nodeId && depth === 0 ? [q.nodeId] : undefined,
+    );
+    const result: GraphResult = {
+      nodes,
+      edges: all.slice(0, 600),
+      revision: s.revision,
+      truncated: truncated || all.length > 600 || !!r.rows[0]?.seeds_truncated,
+      ...(r.rows[0]?.seeds_truncated
+        ? { notice: "Search seed limit reached; narrow the query." }
+        : {}),
+    };
+    // Reserve space for continuation metadata. Never slice serialized JSON.
+    while (bytes(result) > 74000 && (result.edges.length || result.nodes.length)) {
+      result.truncated = true;
+      if (result.edges.length) result.edges.pop();
+      else result.nodes.pop();
+    }
+    if (nodes.length === 0 && r.rows.length > 0)
+      throw new GraphError(413, "node_too_large", "Node exceeds read budget");
+    const kept = new Set(result.nodes.map((n) => n.id));
+    result.edges = result.edges.filter((e) => kept.has(e.from) && kept.has(e.to));
+    if (result.truncated && result.nodes.length)
+      result.nextCursor =
+        result.nodes[Math.min(r.rows.length, result.nodes.length, limit) - 1]?.id ?? "";
+    return result;
+  }
+  /** Document pages use a latest-first stable keyset inside the same authorized snapshot. */
+  viewPage(
+    principal: GraphPrincipal,
+    projectId: string,
+    types: string[],
+    cursor?: string,
+  ): Promise<GraphResult> {
+    if (cursor) id(cursor);
+    return this.read(principal, projectId, false, async (s) => {
+      const r = await s.c.query<Row>(
+        visible +
+          `SELECT * FROM n WHERE type=ANY($4::text[]) AND
+        ($5::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM n WHERE id=$5))
+        ORDER BY created_at DESC,id DESC LIMIT 101`,
+        [...s.args, types, cursor ?? null],
+      );
+      const nodes: GraphNode[] = [];
+      let size = 200;
+      for (const row of r.rows.slice(0, 100)) {
+        const node = nodeFrom(row, row.provenance);
+        if (size + bytes(node) > 50000) break;
+        nodes.push(node);
+        size += bytes(node);
+      }
+      const all = await this.edges(
+        s,
+        nodes.map((n) => n.id),
+        undefined,
+        "both",
+        undefined,
+        true,
+      );
+      const result: GraphResult = {
+        nodes,
+        edges: [],
+        revision: s.revision,
+        truncated: r.rows.length > nodes.length || all.length > 600,
+      };
+      for (const edge of all.slice(0, 600)) {
+        if (bytes(result) + bytes(edge) > 74000) {
+          result.truncated = true;
+          break;
+        }
+        result.edges.push(edge);
+      }
+      if (!nodes.length && r.rows.length)
+        throw new GraphError(413, "node_too_large", "Node exceeds view budget");
+      if (result.truncated && nodes.length) result.nextCursor = nodes.at(-1)?.id ?? "";
+      return result;
+    });
+  }
+  queryGraph(
+    principal: GraphPrincipal,
+    projectId: string,
+    query: GraphQuery,
+  ): Promise<GraphResult> {
+    return this.read(principal, projectId, query.includeInactive ?? false, (s) =>
+      this.query(s, query),
+    );
+  }
+  getNode(
+    principal: GraphPrincipal,
+    projectId: string,
+    nodeId: string,
+    edgeCursor?: string,
+    includeInactive = false,
+  ): Promise<{ node: GraphNode; edges: GraphEdge[]; truncated: boolean; nextEdgeCursor?: string }> {
+    id(nodeId);
+    if (edgeCursor) id(edgeCursor);
+    return this.read(principal, projectId, includeInactive, async (s) => {
+      const r = await s.c.query<Row>(visible + "SELECT * FROM n WHERE id=$4", [...s.args, nodeId]);
+      const row = r.rows[0];
+      if (!row) throw new GraphError(404, "not_found", "Node not found");
+      const node = nodeFrom(row, row.provenance);
+      const e = await s.c.query<Row>(
+        visible +
+          "SELECT * FROM e WHERE (from_id=$4 OR to_id=$4) AND ($5::uuid IS NULL OR id>$5) ORDER BY id LIMIT 301",
+        [...s.args, nodeId, edgeCursor ?? null],
+      );
+      const result: {
+        node: GraphNode;
+        edges: GraphEdge[];
+        truncated: boolean;
+        nextEdgeCursor?: string;
+      } = {
+        node,
+        edges: e.rows.slice(0, 300).map((r) => edgeFrom(r, r.provenance)),
+        truncated: e.rows.length > 300,
+      };
+      while (bytes(result) > 74000 && result.edges.length) {
+        result.edges.pop();
+        result.truncated = true;
+      }
+      const lastEdge = result.edges.at(-1);
+      if (result.truncated && lastEdge) result.nextEdgeCursor = lastEdge.id;
+      if (bytes(result) > 75000)
+        throw new GraphError(413, "node_too_large", "Node exceeds read budget");
+      return result;
+    });
+  }
+  paths(principal: GraphPrincipal, projectId: string, from: string, to: string, maxDepth = 4) {
+    id(from);
+    id(to);
+    bound(maxDepth, 0, 6);
+    return this.read(principal, projectId, false, async (s) => {
+      const seen = new Set<string>();
+      const parent = new Map<string, { id: string; edge: GraphEdge }>();
+      let frontier = [from];
+      let truncated = false;
+      const start = await s.c.query<Row>(visible + "SELECT id FROM n WHERE id=ANY($4::uuid[])", [
+        ...s.args,
+        [from, to],
+      ]);
+      if (new Set(start.rows.map((r) => r.id)).size !== (from === to ? 1 : 2))
+        throw new GraphError(404, "not_found", "Node not found");
+      seen.add(from);
+      for (let d = 0; d < maxDepth && !seen.has(to) && frontier.length; d++) {
+        const r = await s.c.query<Row>(
+          visible +
+            `SELECT * FROM e WHERE from_id=ANY($4::uuid[]) OR to_id=ANY($4::uuid[]) ORDER BY id LIMIT 601`,
+          [...s.args, frontier],
+        );
+        truncated ||= r.rows.length > 600;
+        const next: string[] = [];
+        for (const row of r.rows.slice(0, 600)) {
+          const edge = edgeFrom(row, row.provenance);
+          const prev = frontier.includes(edge.from) ? edge.from : edge.to;
+          const other = prev === edge.from ? edge.to : edge.from;
+          if (!seen.has(other)) {
+            if (seen.size >= 300) {
+              truncated = true;
+              continue;
+            }
+            seen.add(other);
+            parent.set(other, { id: prev, edge });
+            next.push(other);
+          }
+        }
+        frontier = next;
+      }
+      const path: string[] = [],
+        edges: GraphEdge[] = [];
+      if (seen.has(to)) {
+        let at = to;
+        path.push(at);
+        while (at !== from) {
+          const p = parent.get(at);
+          if (!p) throw new GraphError(500, "INVALID_PATH", "Invalid path state.");
+          edges.unshift(p.edge);
+          at = p.id;
+          path.unshift(at);
+        }
+      }
+      const result = { path, edges, revision: s.revision, truncated };
+      if (bytes(result) > 75000)
+        return {
+          path: [] as string[],
+          edges: [] as GraphEdge[],
+          revision: s.revision,
+          truncated: true,
+        };
+      return result;
+    });
+  }
+  changedSince(
+    principal: GraphPrincipal,
+    projectId: string,
+    revision: number,
+    limit = 100,
+    cursor?: string,
+  ) {
+    bound(revision, 0, Number.MAX_SAFE_INTEGER);
+    bound(limit, 1, 300);
+    // Cursor is an offset into a fixed head snapshot; head changes force a fresh scan.
+    let offset = 0,
+      head: number | undefined;
+    if (cursor) {
+      const m = /^(\d+):(\d+)$/.exec(cursor);
+      if (!m) throw new GraphError(400, "invalid_cursor", "Invalid change cursor");
+      head = safeInteger(m[1]);
+      offset = safeInteger(m[2]);
+    }
+    return this.read(principal, projectId, false, async (s) => {
+      if (head !== undefined && head !== s.revision)
+        throw new GraphError(409, "stale_cursor", "Graph changed; restart change scan");
+      const r = await s.c.query<Row>(
+        visible +
+          `SELECT 'node' kind,g.id,g.revision,g.graph_revision,g.lifecycle FROM graph_nodes g JOIN n ON n.id=g.id
+        WHERE g.project_id=$1 AND g.graph_revision>$4 AND
+        ($2::boolean OR NOT EXISTS(SELECT 1 FROM graph_node_provenance p WHERE
+          (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo'))
+        UNION ALL SELECT 'edge',g.id,g.revision,g.graph_revision,g.lifecycle FROM graph_edges g
+        JOIN n a ON a.id=g.from_id JOIN n b ON b.id=g.to_id JOIN e ON e.id=g.id
+        WHERE g.project_id=$1 AND g.graph_revision>$4 AND
+        ($2::boolean OR NOT EXISTS(SELECT 1 FROM graph_edge_provenance p WHERE
+          (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo'))
+        ORDER BY graph_revision,kind,id,revision LIMIT $5 OFFSET $6`,
+        [s.args[0], s.args[1], true, revision, limit + 1, offset],
+      );
+      const changes = r.rows.slice(0, limit).map((r) => ({
+        kind: r.kind,
+        id: r.id,
+        revision: safeInteger(r.revision),
+        graphRevision: safeInteger(r.graph_revision),
+        lifecycle: r.lifecycle,
+      }));
+      const truncated = r.rows.length > limit;
+      return {
+        changes,
+        head: s.revision,
+        revision: s.revision,
+        truncated,
+        ...(truncated
+          ? { nextCursor: `${String(s.revision)}:${String(offset + changes.length)}` }
+          : {}),
+      };
+    });
+  }
+  activity(principal: GraphPrincipal, projectId: string, limit = 30) {
+    bound(limit, 1, 100);
+    return this.read(principal, projectId, false, async (s) => {
+      const r = await s.c.query<Row>(
+        visible +
+          `SELECT c.id AS contribution_id,c.graph_revision,c.created_at,c.receipt->>'status' AS contribution_status,
+          ARRAY(SELECT id FROM n WHERE contribution_id=c.id) AS node_ids,
+          ARRAY(SELECT id FROM e WHERE contribution_id=c.id) AS edge_ids
+          FROM graph_contributions c WHERE c.project_id=$1 AND
+          (($2::boolean AND c.actor_id=$5::uuid) OR EXISTS(SELECT 1 FROM n WHERE contribution_id=c.id) OR EXISTS(SELECT 1 FROM e WHERE contribution_id=c.id))
+          ORDER BY c.created_at DESC,c.id DESC LIMIT $4`,
+        [
+          ...s.args,
+          limit,
+          principal.kind === "agent"
+            ? principal.id
+            : principal.kind === "human"
+              ? principal.id
+              : null,
+        ],
+      );
+      return {
+        revision: s.revision,
+        items: r.rows.map((r) => ({
+          revision: safeInteger(r.graph_revision),
+          contributionId: r.contribution_id,
+          status: r.contribution_status,
+          nodeIds: r.node_ids,
+          edgeIds: r.edge_ids,
+          visibleChanges: r.node_ids.length + r.edge_ids.length,
+          createdAt: new Date(r.created_at).toISOString(),
+          summary:
+            r.contribution_status === "applied"
+              ? "Structurally checked/applied graph contribution"
+              : "Contribution returned with conflicts",
+        })),
+      };
+    });
+  }
+  queryEdges(
+    principal: GraphPrincipal,
+    projectId: string,
+    namespace?: string,
+    cursor?: string,
+    limit = 200,
+    includeInactive = false,
+  ) {
+    bound(limit, 1, 300);
+    if (cursor) id(cursor);
+    return this.read(principal, projectId, includeInactive, async (s) => {
+      const result = await s.c.query<Row>(
+        visible +
+          `SELECT * FROM e WHERE ($4::text IS NULL OR properties->>'contextNamespace'=$4) AND ($5::uuid IS NULL OR id>$5) ORDER BY id LIMIT $6`,
+        [...s.args, namespace ?? null, cursor ?? null, limit + 1],
+      );
+      const edges: GraphEdge[] = [];
+      let size = 200;
+      for (const row of result.rows.slice(0, limit)) {
+        const edge = edgeFrom(row, row.provenance);
+        if (size + bytes(edge) > 74000) break;
+        edges.push(edge);
+        size += bytes(edge);
+      }
+      if (!edges.length && result.rows.length)
+        throw new GraphError(413, "edge_too_large", "Edge exceeds read budget.");
+      const truncated = result.rows.length > edges.length;
+      const last = edges.at(-1);
+      return {
+        edges,
+        revision: s.revision,
+        truncated,
+        ...(truncated && last ? { nextCursor: last.id } : {}),
+      };
+    });
+  }
+}

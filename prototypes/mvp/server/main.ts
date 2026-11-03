@@ -29,7 +29,9 @@ async function run(): Promise<void> {
   host.handler = (await createClientHandler(app, prod)).handler;
   app.listen(port, "127.0.0.1", () => {
     console.log(`cboard MVP prototype on http://127.0.0.1:${String(port)}`);
-    console.log(`seed tokens: ${SEED_TOKENS.private} (private), ${SEED_TOKENS.public} (public)`);
+    console.log(
+      `seed tokens: ${SEED_TOKENS.private} (private), ${SEED_TOKENS.public} (public), ${SEED_TOKENS.cboard} (cboard)`,
+    );
   });
   const stop = (): void => {
     store.flush();

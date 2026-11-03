@@ -7,6 +7,9 @@ export const MIGRATIONS = [
   "001_init.sql",
   "002_review_status_guard.sql",
   "003_source_identities.sql",
+  "004_project_identity.sql",
+  "005_agent_access.sql",
+  "006_typed_graph.sql",
 ] as const;
 
 const BASELINE = "001_init.sql";

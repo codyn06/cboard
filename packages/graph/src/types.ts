@@ -1,0 +1,197 @@
+import { z } from "zod";
+import { NODE_LAYERS, RELATIONS } from "./registry.js";
+
+export const provenanceSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("repo"),
+      repo: z.string().min(1).max(2048),
+      commit: z.string().regex(/^[a-f0-9]{40}$/),
+      path: z.string().min(1).max(2048),
+      startLine: z.number().int().positive(),
+      endLine: z.number().int().positive(),
+    })
+    .strict()
+    .refine((p) => p.endLine >= p.startLine),
+  z.object({ kind: z.literal("url"), ref: z.url().max(4096) }).strict(),
+  z.object({ kind: z.literal("excerpt"), ref: z.uuid() }).strict(),
+  z.object({ kind: z.literal("node"), ref: z.uuid() }).strict(),
+  z.object({ kind: z.literal("contribution"), ref: z.string().min(1).max(200) }).strict(),
+  z
+    .object({
+      kind: z.literal("board_element"),
+      boardId: z.uuid(),
+      elementId: z.string().min(1),
+      version: z.number().int().nonnegative(),
+    })
+    .strict(),
+]);
+const provenance = z.array(provenanceSchema).min(1).max(30);
+const nodeType = z.enum(
+  Object.keys(NODE_LAYERS) as [keyof typeof NODE_LAYERS, ...(keyof typeof NODE_LAYERS)[]],
+);
+const derivation = z.enum(["extracted", "inferred", "ambiguous"]);
+const lifecycle = z.enum(["active", "superseded", "merged_into", "withdrawn"]);
+const fields = {
+  title: z.string().min(1).max(300),
+  body: z.string().max(8192).default(""),
+  status: z.string().max(80).optional(),
+  aliases: z.array(z.string().min(1).max(300)).max(30).default([]),
+  properties: z.record(z.string(), z.unknown()).default({}),
+  provenance,
+  derivation: derivation.default("extracted"),
+};
+export const nodeInputSchema = z
+  .object({
+    ref: z.string().min(1).max(200).optional(),
+    clientKey: z.string().min(1).max(1024).optional(),
+    namespace: z.string().min(1).max(200).default("default"),
+    type: nodeType,
+    ...fields,
+  })
+  .strict();
+export const revisionSchema = z
+  .object({
+    nodeId: z.uuid(),
+    expectedRevision: z.number().int().positive(),
+    title: fields.title.optional(),
+    body: z.string().max(8192).optional(),
+    status: fields.status,
+    aliases: fields.aliases.optional(),
+    properties: fields.properties.optional(),
+    lifecycle: lifecycle.optional(),
+    reason: z.string().min(1).max(2000).optional(),
+    mergedInto: z.uuid().optional(),
+    provenance,
+    derivation: derivation.optional(),
+  })
+  .strict();
+export const edgeInputSchema = z
+  .object({
+    type: z.enum(RELATIONS),
+    from: z.string().min(1),
+    to: z.string().min(1),
+    provenance,
+    derivation: derivation.default("extracted"),
+    properties: z.record(z.string(), z.unknown()).default({}),
+  })
+  .strict();
+export const contributionSchema = z
+  .object({
+    contributionId: z.string().min(1).max(200),
+    summary: z.string().max(2000).default(""),
+    baseRevision: z.number().int().nonnegative().optional(),
+    nodes: z.array(nodeInputSchema).max(200).default([]),
+    edges: z.array(edgeInputSchema).max(200).default([]),
+    revisions: z.array(revisionSchema).max(200).default([]),
+    edgeRevisions: z
+      .array(
+        z
+          .object({
+            edgeId: z.uuid(),
+            expectedRevision: z.number().int().positive(),
+            type: z.enum(RELATIONS).optional(),
+            from: z.uuid().optional(),
+            to: z.uuid().optional(),
+            provenance,
+            properties: fields.properties.optional(),
+            derivation: derivation.optional(),
+            lifecycle: lifecycle.optional(),
+            reason: z.string().min(1).max(2000).optional(),
+          })
+          .strict(),
+      )
+      .max(200)
+      .default([]),
+  })
+  .strict();
+export type Provenance = z.infer<typeof provenanceSchema>;
+export type Contribution = z.infer<typeof contributionSchema>;
+export type Lifecycle = z.infer<typeof lifecycle>;
+export interface GraphNode {
+  id: string;
+  projectId: string;
+  revision: number;
+  type: keyof typeof NODE_LAYERS;
+  layer: string;
+  title: string;
+  body: string;
+  status?: string;
+  aliases: string[];
+  properties: Record<string, unknown>;
+  provenance: Provenance[];
+  derivation: "extracted" | "inferred" | "ambiguous";
+  lifecycle: Lifecycle;
+  clientKey?: string;
+  namespace: string;
+  createdBy: string;
+  contributionId: string;
+  createdAt: string;
+  graphRevision: number;
+  reason?: string;
+  mergedInto?: string;
+}
+export interface GraphEdge {
+  id: string;
+  projectId: string;
+  revision: number;
+  type: (typeof RELATIONS)[number];
+  from: string;
+  to: string;
+  provenance: Provenance[];
+  properties: Record<string, unknown>;
+  derivation: "extracted" | "inferred" | "ambiguous";
+  lifecycle: Lifecycle;
+  createdBy: string;
+  contributionId: string;
+  graphRevision: number;
+  createdAt: string;
+  reason?: string;
+}
+export interface Conflict {
+  code: string;
+  message: string;
+  item?: number;
+  currentRevision?: number;
+}
+export interface ContributionReceipt {
+  contributionId: string;
+  status: "applied" | "returned";
+  conflicts: Conflict[];
+  nodeIds: string[];
+  edgeIds: string[];
+  graphRevision: number;
+}
+export interface GraphQuery {
+  text?: string;
+  types?: string[];
+  layers?: string[];
+  statuses?: string[];
+  nodeId?: string;
+  depth?: number;
+  limit?: number;
+  cursor?: string;
+  relations?: string[];
+  direction?: "in" | "out" | "both";
+  includeInactive?: boolean;
+  derivations?: string[];
+  clientKey?: string;
+  namespace?: string;
+}
+export interface GraphResult {
+  notice?: string;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  revision: number;
+  truncated: boolean;
+  nextCursor?: string;
+}
+export class GraphError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}

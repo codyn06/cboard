@@ -1,0 +1,38 @@
+/* global process, console, setTimeout */
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { loadEnvFile } from "node:process";
+
+if (existsSync(".env")) loadEnvFile(".env");
+const children = new Set();
+let stopping = false;
+function stop(code = 0) {
+  if (stopping) return;
+  stopping = true;
+  process.exitCode = code;
+  for (const child of children) child.kill("SIGTERM");
+  const timer = setTimeout(() => {
+    for (const child of children) child.kill("SIGKILL");
+  }, 7000);
+  timer.unref();
+}
+function run(args, onSuccess) {
+  const child = spawn(process.execPath, args, { stdio: "inherit", windowsHide: true });
+  children.add(child);
+  child.once("error", () => {
+    console.error("Unable to start development child");
+    stop(1);
+  });
+  child.once("exit", (code) => {
+    children.delete(child);
+    if (stopping) return;
+    if (code === 0 && onSuccess) onSuccess();
+    else stop(code || 1);
+  });
+}
+process.once("SIGINT", () => stop());
+process.once("SIGTERM", () => stop());
+run(["node_modules/typescript/bin/tsc", "-b", "apps/server"], () => {
+  run(["apps/server/dist/main.js"]);
+  run(["node_modules/vite/bin/vite.js", "apps/web", "--host", "127.0.0.1"]);
+});

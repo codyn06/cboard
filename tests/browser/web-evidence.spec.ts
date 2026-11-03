@@ -18,7 +18,7 @@ test.afterAll(async () => {
 });
 
 async function signIn(page: Page, member: Member): Promise<void> {
-  await page.goto("/");
+  await page.goto("/legacy");
   await page.getByLabel("Principal id").fill(member.principalId);
   await page.getByLabel("Dev mint token").fill(stack.mintToken);
   await page.getByRole("button", { name: "Sign in" }).click();

@@ -1,0 +1,322 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { Contribution, EdgeInput, Receipt, Result, Snapshot } from "./model.js";
+
+export class ContextApi {
+  private readonly base: string;
+  constructor(
+    server: string,
+    project: string,
+    private readonly token: string,
+  ) {
+    const url = new URL(server);
+    if (
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      !["http:", "https:"].includes(url.protocol)
+    )
+      throw new Error("Invalid server URL");
+    if (url.protocol === "http:" && !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
+      throw new Error("Remote servers require HTTPS");
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(project))
+      throw new Error("Project must be a UUID");
+    this.base = `${server.replace(/\/$/, "")}/v1/graph/projects/${project}`;
+  }
+  private async request<T>(path: string, body?: Contribution): Promise<T> {
+    const response = await fetch(this.base + path, {
+      method: body ? "POST" : "GET",
+      redirect: "error",
+      headers: {
+        authorization: `Bearer ${this.token}`,
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    if (!response.ok) throw new Error(`Graph HTTP ${String(response.status)}`);
+    return (await response.json()) as T;
+  }
+  async query(filters: Record<string, string>): Promise<Result> {
+    return this.request(`/query?${new URLSearchParams(filters)}`);
+  }
+  async all(filters: Record<string, string>): Promise<Result> {
+    const nodes: Result["nodes"] = [];
+    const edges = new Map<string, Result["edges"][number]>();
+    let cursor: string | undefined;
+    let revision: number;
+    const seen = new Set<string>();
+    do {
+      const page = await this.query({ ...filters, limit: "300", ...(cursor ? { cursor } : {}) });
+      nodes.push(...page.nodes);
+      page.edges.forEach((e) => edges.set(e.id, e));
+      revision = page.revision;
+      cursor = page.nextCursor;
+      if (page.truncated && !cursor)
+        throw new Error("Graph response truncated without continuation");
+      if (cursor && seen.has(cursor)) throw new Error("Repeated graph cursor");
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return { nodes, edges: [...edges.values()], revision, truncated: false };
+  }
+  async submit(body: Contribution): Promise<Receipt> {
+    const result = await this.request<Receipt>("/contributions", body);
+    if (result.status !== "applied")
+      throw new Error(
+        `Contribution returned; batch applied nothing: ${JSON.stringify(result.conflicts)}`,
+      );
+    return result;
+  }
+  async nodeEdges(id: string): Promise<Result["edges"]> {
+    const edges: Result["edges"] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.request<{
+        edges: Result["edges"];
+        truncated: boolean;
+        nextEdgeCursor?: string;
+      }>(`/nodes/${id}?include_inactive=true${cursor ? `&edge_cursor=${cursor}` : ""}`);
+      edges.push(...page.edges);
+      if (page.truncated && !page.nextEdgeCursor)
+        throw new Error("Node edges truncated without continuation");
+      cursor = page.nextEdgeCursor;
+    } while (cursor);
+    return edges;
+  }
+  async allEdges(namespace: string): Promise<Result["edges"]> {
+    const edges: Result["edges"] = [];
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    do {
+      const page = await this.request<{
+        edges: Result["edges"];
+        truncated: boolean;
+        nextCursor?: string;
+      }>(
+        `/edges?${new URLSearchParams({ namespace, limit: "300", include_inactive: "true", ...(cursor ? { cursor } : {}) })}`,
+      );
+      edges.push(...page.edges);
+      cursor = page.nextCursor;
+      if (page.truncated && !cursor) throw new Error("Edge list truncated without continuation");
+      if (cursor && seen.has(cursor)) throw new Error("Repeated edge cursor");
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return edges;
+  }
+}
+
+export function chunks<T>(items: T[], make: (items: T[]) => Contribution): T[][] {
+  const result: T[][] = [];
+  let current: T[] = [];
+  for (const item of items) {
+    const candidate = [...current, item];
+    if (candidate.length > 200 || Buffer.byteLength(JSON.stringify(make(candidate))) > 200000) {
+      if (!current.length) throw new Error("Single contribution item exceeds 200KB");
+      result.push(current);
+      current = [item];
+      if (Buffer.byteLength(JSON.stringify(make(current))) > 200000)
+        throw new Error("Single contribution item exceeds 200KB");
+    } else current = candidate;
+  }
+  if (current.length) result.push(current);
+  return result;
+}
+function stable(value: unknown): string {
+  const sort = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(sort)
+      : v && typeof v === "object"
+        ? Object.fromEntries(
+            Object.entries(v)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([k, x]) => [k, sort(x)]),
+          )
+        : v;
+  return JSON.stringify(sort(value));
+}
+const comparable = (n: Snapshot["nodes"][number]) =>
+  stable([
+    n.title,
+    n.body,
+    n.status ?? null,
+    n.properties,
+    n.derivation,
+    n.provenance.map((p) => [p.repo, p.commit, p.path, p.startLine, p.endLine]),
+  ]);
+const edgeKey = (e: Pick<EdgeInput, "type" | "from" | "to" | "properties">) =>
+  stable([
+    e.type,
+    e.from,
+    e.to,
+    e.properties.contextNamespace ?? null,
+    e.type === "amends" ? (e.properties.scope ?? null) : null,
+  ]);
+
+/** Server state is authoritative; local state is never used to skip reconciliation. */
+export async function reconcile(
+  api: ContextApi,
+  snapshot: Snapshot,
+  namespace: string,
+  supersede = true,
+) {
+  const existing = await api.all({ namespace, include_inactive: "true" });
+  const byKey = new Map(existing.nodes.map((n) => [n.clientKey, n]));
+  // Exact lookups also resolve entities imported before namespace adoption.
+  for (const node of snapshot.nodes)
+    if (!byKey.has(node.clientKey)) {
+      const matches = await api.all({ client_key: node.clientKey, include_inactive: "true" });
+      const exact = matches.nodes.filter((n) => n.clientKey === node.clientKey);
+      if (exact.length > 1) throw new Error(`Ambiguous client key ${node.clientKey}`);
+      if (exact[0]) byKey.set(node.clientKey, exact[0]);
+    }
+  const ids = new Map([...byKey].map(([key, n]) => [key, n.id]));
+  const desired = new Set(snapshot.nodes.map((n) => n.clientKey));
+  const revisions: Contribution["revisions"] = [];
+  const fresh = snapshot.nodes.filter((n) => !byKey.has(n.clientKey));
+  for (const n of snapshot.nodes) {
+    const old = byKey.get(n.clientKey);
+    if (old && (comparable(n) !== comparable(old) || old.lifecycle !== "active"))
+      revisions.push({
+        nodeId: old.id,
+        expectedRevision: old.revision,
+        title: n.title,
+        body: n.body,
+        ...(n.status ? { status: n.status } : {}),
+        properties: n.properties,
+        provenance: n.provenance,
+        derivation: n.derivation,
+        lifecycle: "active",
+      });
+  }
+  if (supersede)
+    for (const old of existing.nodes)
+      if (!desired.has(old.clientKey) && old.lifecycle === "active")
+        revisions.push({
+          nodeId: old.id,
+          expectedRevision: old.revision,
+          lifecycle: "superseded",
+          reason: "Absent from repository snapshot",
+          provenance: old.provenance,
+        });
+  let contributions = 0;
+  const empty = (): Contribution => ({
+    contributionId: randomUUID(),
+    summary: "Deterministic repository context sync",
+    nodes: [],
+    edges: [],
+    revisions: [],
+    edgeRevisions: [],
+  });
+  for (const group of chunks(fresh, (nodes) => ({ ...empty(), nodes }))) {
+    const receipt = await api.submit({ ...empty(), nodes: group });
+    contributions++;
+    if (receipt.nodeIds.length !== group.length) throw new Error("Receipt node mapping incomplete");
+    group.forEach((n, i) => {
+      const id = receipt.nodeIds[i];
+      if (!id) throw new Error("Missing node receipt id");
+      ids.set(n.clientKey, id);
+    });
+  }
+  for (const group of chunks(revisions, (revisions) => ({ ...empty(), revisions }))) {
+    await api.submit({ ...empty(), revisions: group });
+    contributions++;
+  }
+  const currentEdges = new Map((await api.allEdges(namespace)).map((e) => [e.id, e]));
+  const desiredEdges = snapshot.edges.map((e) => {
+    const from = ids.get(e.from),
+      to = ids.get(e.to);
+    if (!from || !to) throw new Error("Unresolved edge endpoint");
+    return { ...e, from, to, properties: { ...e.properties, contextNamespace: namespace } };
+  });
+  const grouped = new Map<string, EdgeInput>();
+  for (const edge of desiredEdges) {
+    const key = edgeKey(edge);
+    const old = grouped.get(key);
+    if (old) {
+      if (stable(old.properties) !== stable(edge.properties) || old.derivation !== edge.derivation)
+        throw new Error("Ambiguous duplicate relationship metadata");
+      old.provenance.push(...edge.provenance);
+    } else grouped.set(key, { ...edge, provenance: [...edge.provenance] });
+  }
+  const edges = [...grouped.values()].map((edge) => {
+    const sources = new Map<string, EdgeInput["provenance"][number]>();
+    for (const locator of edge.provenance) {
+      const key = stable([locator.repo, locator.commit, locator.path]);
+      const old = sources.get(key);
+      sources.set(
+        key,
+        old
+          ? {
+              ...locator,
+              startLine: Math.min(old.startLine, locator.startLine),
+              endLine: Math.max(old.endLine, locator.endLine),
+            }
+          : locator,
+      );
+    }
+    return {
+      ...edge,
+      provenance: [...sources.values()].sort((a, b) => stable(a).localeCompare(stable(b))),
+    };
+  });
+  const active = new Set(
+    [...currentEdges.values()].filter((e) => e.lifecycle === "active").map(edgeKey),
+  );
+  const wanted = new Set(edges.map(edgeKey));
+  const missing = edges.filter((e) => !active.has(edgeKey(e)));
+  for (const group of chunks(missing, (edges) => ({ ...empty(), edges }))) {
+    await api.submit({ ...empty(), edges: group });
+    contributions++;
+  }
+  const activeByKey = new Map<string, Result["edges"][number]>();
+  const duplicateIds = new Set<string>();
+  for (const edge of [...currentEdges.values()]
+    .filter((e) => e.lifecycle === "active" && e.properties.contextNamespace === namespace)
+    .sort((a, b) => a.id.localeCompare(b.id))) {
+    const key = edgeKey(edge);
+    if (activeByKey.has(key)) duplicateIds.add(edge.id);
+    else activeByKey.set(key, edge);
+  }
+  const updated: Contribution["edgeRevisions"] = [];
+  for (const edge of edges) {
+    const old = activeByKey.get(edgeKey(edge));
+    if (
+      old &&
+      stable([old.provenance, old.derivation, old.properties]) !==
+        stable([edge.provenance, edge.derivation, edge.properties])
+    )
+      updated.push({
+        edgeId: old.id,
+        expectedRevision: old.revision,
+        provenance: edge.provenance,
+        derivation: edge.derivation,
+        properties: edge.properties,
+        lifecycle: "active",
+        reason: "Repository snapshot metadata changed",
+      });
+  }
+  const edgeRevisions: Contribution["edgeRevisions"] = [...currentEdges.values()]
+    .filter(
+      (e) =>
+        e.lifecycle === "active" &&
+        e.properties.contextNamespace === namespace &&
+        (!wanted.has(edgeKey(e)) || duplicateIds.has(e.id)),
+    )
+    .map((e) => ({
+      edgeId: e.id,
+      expectedRevision: e.revision,
+      provenance: e.provenance,
+      lifecycle: "superseded",
+      reason: duplicateIds.has(e.id)
+        ? "Duplicate relationship consolidated with retained provenance"
+        : "Absent from repository snapshot",
+    }))
+    .concat(updated);
+  for (const group of chunks(edgeRevisions, (edgeRevisions) => ({ ...empty(), edgeRevisions }))) {
+    await api.submit({ ...empty(), edgeRevisions: group });
+    contributions++;
+  }
+  return {
+    contributions,
+    digest: createHash("sha256").update(JSON.stringify(snapshot)).digest("hex"),
+  };
+}

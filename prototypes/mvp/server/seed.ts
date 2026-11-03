@@ -15,6 +15,7 @@ import type { Store } from "./store";
 export const SEED_TOKENS = {
   private: "cbp_dev_private_dana",
   public: "cbp_dev_public_dana",
+  cboard: "cbp_dev_cboard_dana",
 } as const;
 
 export const SEED_IDS = {
@@ -26,6 +27,10 @@ export const SEED_IDS = {
   publicAi: "board_heat_ai",
   privateHuman2: "board_field_human2",
   privateAi2: "board_field_ai2",
+  cboardProject: "proj_cboard",
+  cboardHuman: "board_cboard_human",
+  cboardAi: "board_cboard_ai",
+  cboardToken: "tok_seed_cboard",
   privateToken: "tok_seed_private",
   publicToken: "tok_seed_public",
 } as const;
@@ -657,7 +662,62 @@ function seedHeatGraph(store: Store): void {
   );
 }
 
+/**
+ * Private dogfooding project "cboard" (Dana owner only). Idempotent and run on every start, so an
+ * existing data/state.json gets it added without a reseed; the graph is filled by
+ * scripts/import-docs.ts through MCP, never by the seed.
+ */
+function seedCboardProject(store: Store): void {
+  const s = store.state;
+  if (s.projects[SEED_IDS.cboardProject]) return;
+  const now = new Date().toISOString();
+  if (!("dana" in s.users)) s.users.dana = { id: "dana", name: "Dana", color: "#e03131" };
+  s.projects[SEED_IDS.cboardProject] = {
+    id: SEED_IDS.cboardProject,
+    name: "cboard",
+    description: "cboard's own requirements, decisions and plan, for dogfooding (private).",
+    visibility: "private",
+    createdAt: now,
+  };
+  s.members.push({ projectId: SEED_IDS.cboardProject, userId: "dana", role: "owner" });
+  s.boards[SEED_IDS.cboardHuman] = {
+    id: SEED_IDS.cboardHuman,
+    projectId: SEED_IDS.cboardProject,
+    surface: "human",
+    name: "Product map",
+    archived: false,
+    createdBy: { kind: "human", id: "dana" },
+    createdAt: now,
+  };
+  s.boards[SEED_IDS.cboardAi] = {
+    id: SEED_IDS.cboardAi,
+    projectId: SEED_IDS.cboardProject,
+    surface: "ai",
+    name: "AI: Product map",
+    archived: false,
+    createdBy: { kind: "agent", id: "tok_seed_agent" },
+    createdAt: now,
+    sourceBoardIds: [SEED_IDS.cboardHuman],
+  };
+  s.tokens[SEED_IDS.cboardToken] = {
+    id: SEED_IDS.cboardToken,
+    label: "Claude Code (cboard dogfood)",
+    token: SEED_TOKENS.cboard,
+    userId: "dana",
+    projectId: SEED_IDS.cboardProject,
+    scopes: ["read", "contribute"],
+    createdAt: now,
+    revokedAt: null,
+  };
+  store.save();
+}
+
 export function seedStore(store: Store): void {
+  seedMainProjects(store);
+  seedCboardProject(store);
+}
+
+function seedMainProjects(store: Store): void {
   if (store.state.seeded) return;
   const s = store.state;
   const now = new Date().toISOString();

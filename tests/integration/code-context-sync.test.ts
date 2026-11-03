@@ -1,0 +1,147 @@
+import { randomBytes } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { newId } from "@cboard/contracts";
+import { issueAccessToken } from "@cboard/access";
+import { ContextApi, reconcile, type Snapshot } from "@cboard/code-context";
+import { createGraphHandler } from "@cboard/mcp";
+import { createServer } from "../../apps/server/dist/index.js";
+import { World } from "./harness.js";
+let w: World;
+beforeAll(async () => {
+  w = await World.create();
+});
+afterAll(async () => {
+  await w.close();
+});
+it("syncs through real HTTP idempotently, revises per-commit edge provenance, and retains disappeared symbols", async () => {
+  const project = newId(),
+    user = newId(),
+    agent = newId(),
+    grant = newId(),
+    namespace = "code:integration";
+  await w.owner.query("INSERT INTO projects VALUES($1,'Context integration','private',$2)", [
+    project,
+    user,
+  ]);
+  await w.owner.query("INSERT INTO project_members VALUES($1,$2,'editor',NULL)", [project, user]);
+  await w.owner.query("INSERT INTO agent_clients VALUES($1,$2,'extractor')", [agent, user]);
+  await w.owner.query(
+    "INSERT INTO agent_grants VALUES($1,$2,$3,$4,ARRAY['graph:read','graph:context'],NULL)",
+    [grant, agent, project, user],
+  );
+  const pat = await issueAccessToken(w.owner, grant, new Date(Date.now() + 3600000));
+  const secret = randomBytes(48);
+  const server = createServer({
+    db: w.db,
+    sessionSecret: secret,
+    handler: createGraphHandler({ pool: w.runtimePool, sessionSecret: secret }),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const api = new ContextApi(
+    `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`,
+    project,
+    pat.token,
+  );
+  const provenance = (commit: string) => [
+    {
+      kind: "repo" as const,
+      repo: "context fixture",
+      commit: commit.repeat(40),
+      path: "src/main.ts",
+      startLine: 1,
+      endLine: 4,
+    },
+  ];
+  const snapshot = (commit: string): Snapshot => ({
+    nodes: [
+      {
+        clientKey: "alpha",
+        namespace,
+        type: "symbol",
+        title: "An independent alpha function",
+        body: "function alpha(){}",
+        properties: { longProperty: "one", a: { z: 1, b: 2 } },
+        provenance: provenance(commit),
+        derivation: "extracted",
+      },
+      {
+        clientKey: "omega",
+        namespace,
+        type: "symbol",
+        title: "The distant omega implementation",
+        body: "function omega(){}",
+        properties: {},
+        provenance: provenance(commit),
+        derivation: "extracted",
+      },
+    ],
+    edges: [
+      {
+        type: "calls",
+        from: "alpha",
+        to: "omega",
+        properties: { resolution: "fixture" },
+        provenance: provenance(commit),
+        derivation: "inferred",
+      },
+      {
+        type: "calls",
+        from: "alpha",
+        to: "omega",
+        properties: { resolution: "fixture" },
+        provenance: [
+          {
+            kind: "repo",
+            repo: "context fixture",
+            commit: commit.repeat(40),
+            path: "src/main.ts",
+            startLine: 7,
+            endLine: 9,
+          },
+        ],
+        derivation: "inferred",
+      },
+    ],
+  });
+  try {
+    const first = await reconcile(api, snapshot("a"), namespace);
+    expect(first.contributions).toBe(2);
+    expect((await reconcile(api, snapshot("a"), namespace)).contributions).toBe(0);
+    const other = snapshot("a");
+    other.nodes = other.nodes.map((n) => ({
+      ...n,
+      namespace: "code:unrelated",
+      clientKey: "other-" + n.clientKey,
+      title: "Unrelated " + n.clientKey + " " + newId(),
+    }));
+    other.edges = [];
+    await reconcile(api, other, "code:unrelated");
+    expect((await api.all({ namespace })).nodes).toHaveLength(2);
+    const next = await reconcile(api, snapshot("b"), namespace);
+    expect(next.contributions).toBe(2);
+    const edge = (
+      await w.owner.query<{ revision: number; locator: { commit: string } }>(
+        `SELECT h.revision,p.locator FROM graph_edge_heads h JOIN graph_edge_provenance p USING(project_id,id,revision) WHERE h.project_id=$1`,
+        [project],
+      )
+    ).rows[0];
+    expect(edge?.revision).toBe(2);
+    expect(edge?.locator.commit).toBe("b".repeat(40));
+    const removed = snapshot("c");
+    removed.nodes = removed.nodes.slice(0, 1);
+    removed.edges = [];
+    await reconcile(api, removed, namespace);
+    const all = await api.all({ namespace, include_inactive: "true" });
+    expect(all.nodes.find((n) => n.clientKey === "omega")?.lifecycle).toBe("superseded");
+    expect((await reconcile(api, removed, namespace)).contributions).toBe(0);
+    expect((await api.all({ namespace: "code:unrelated" })).nodes).toHaveLength(2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) =>
+      server.close(() => {
+        resolve();
+      }),
+    );
+  }
+});

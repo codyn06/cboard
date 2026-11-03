@@ -6,7 +6,9 @@ import type { ApiClient, Session } from "../lib/http.js";
  * given the dev mint token (packages/api README). There is no password, SSO or production login.
  */
 export function Login(props: { api: ApiClient; onSession: (session: Session) => void }) {
-  const [principal, setPrincipal] = useState("");
+  const [principal, setPrincipal] = useState(
+    new URLSearchParams(window.location.search).get("principal_id") ?? "",
+  );
   const [token, setToken] = useState("");
   const [error, setError] = useState<string | null>(null);
   return (

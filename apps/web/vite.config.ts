@@ -12,6 +12,6 @@ const api = process.env["CBOARD_API_ORIGIN"] ?? "http://127.0.0.1:5394";
 export default defineConfig({
   // Beside, not over, the declaration output tsc -b writes into dist.
   build: { outDir: "dist/site" },
-  server: { port, strictPort: true, proxy: { "/v1": api } },
-  preview: { port, strictPort: true, proxy: { "/v1": api } },
+  server: { port, strictPort: true, proxy: { "/v1": api, "/mcp": api } },
+  preview: { port, strictPort: true, proxy: { "/v1": api, "/mcp": api } },
 });

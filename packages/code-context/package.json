@@ -1,0 +1,19 @@
+{
+  "name": "@cboard/code-context",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "cboard-context": "./bin/cboard-context.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@vscode/tree-sitter-wasm": "0.3.1",
+    "web-tree-sitter": "0.27.1"
+  }
+}

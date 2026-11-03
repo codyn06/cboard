@@ -13,5 +13,9 @@
     "types": []
   },
   "include": ["src", "vite.config.ts"],
-  "references": [{ "path": "../../packages/contracts" }, { "path": "../../packages/ink" }]
+  "references": [
+    { "path": "../../packages/contracts" },
+    { "path": "../../packages/ink" },
+    { "path": "../../packages/graph" }
+  ]
 }
