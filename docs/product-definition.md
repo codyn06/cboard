@@ -40,24 +40,40 @@ reviewer** (applier). The read-only **answering assistant** is deferred (owner D
   Editable by authorized humans. External agents can **read only**: scene JSON, a derived
   digest, and rendered PNG/SVG snapshots. [Req] Enforced in the server and tools, never by
   prompts (section 8). [Req]
-- **AI whiteboard.** Separate canvas that external agents build using the human whiteboard
-  as input; also editable by authorized humans. Agent edits never touch the human
+- **Multiple boards (owner D-19).** A project has one or more named human boards and zero
+  or more named AI boards; new projects start with one of each. Boards are archived, never
+  deleted; the last human board cannot be archived. Editors, owners and admins create,
+  rename and archive boards of both kinds. Agents may create AI boards only (naming at least
+  one source human board of the same project), may rename only AI boards they created, and
+  never create, rename or archive human boards or archive anything. Humans may create AI
+  boards without sources. [Req, owner D-19]
+- **AI whiteboard.** Separate canvas that external agents build using one or more human
+  boards as input; also editable by authorized humans. Agent edits never touch the human
   whiteboard. No continuous automatic synchronization between boards. [Req]
 - **Agent edits to the AI whiteboard** apply directly in real time, attributed to the
   agent. Each agent element edit carries the element version it read; if the element
   changed since, the server rejects that edit and returns the current element; the agent
   re-reads. On an exact-version tie a human edit wins. [Req, owner D-7]
-- **Agents can never modify or delete human-authored elements on either board**; humans
+- **Agents can never modify or delete human-created elements on either board**; humans
   edit drawings normally. This is the current meaning of INV-2. [Req, owner D-9]
-- **Relationship between boards:** each AI-board element an agent creates may record the
+- **Agents keep control of agent-created elements:** an agent may update or delete an
+  AI-board element any agent created, even after a human edited it, but only with the
+  version it just read; a human edit after that read makes the agent edit stale and the
+  agent must re-read. [Req, owner D-20]
+- **Relationship between boards:** an AI board records the human boards it was built from
+  (`source_board_ids`, board level), shown as its counterpart. [Req, owner D-19] Each
+  AI-board element an agent creates may record the
   human-board element IDs and versions it was derived from (provenance, shown on hover).
-  [Choice] How agents decide *what* to rebuild is up to the agent; the product does not
+  (`derived_from`, element level). [Choice] How agents decide *what* to rebuild is up to the agent; the product does not
   auto-regenerate. [Req]
 - **Collaboration** is real-time with presence, Google-Docs-like; no pull-request workflow;
   no user-facing version history (internal revisions allowed). Reconnect and resync on
   unreliable connections; full offline editing not required. [Req]
 - **Implementation:** Excalidraw 0.18.1 + custom WebSocket sync with server-authoritative
-  element rows in PostgreSQL (D5 reversed). [Choice, owner D-8] Not yet built. [Impl: none]
+  element rows in PostgreSQL (D5 reversed). [Choice, owner D-8] A throwaway prototype exists (branch `prototype/mvp`, `prototypes/mvp/`; JSON-file state,
+  time-based resend; not production code); production is not built. Board sync
+  acknowledges each ops batch (per element accepted/rejected with server seq) and clients
+  resend unacknowledged elements after reconnect. [Req, owner D-21] [Impl: prototype only]
 
 ## 4. Knowledge graph (owner D-15..D-18)
 
@@ -194,12 +210,14 @@ Reference: `research/models-and-inference.md`.
   ChatGPT follow at the hosted stage. [Req, owner D-4, D-11]
 - A successful connection never implies authorization; each request is checked for that
   project and action. [Req]
-- Revised tool set (D-15..D-18): `list_projects`, `get_project`, `read_human_board`,
-  `render_board_snapshot`, `read_ai_board`, `apply_ai_board_ops`, `query_graph`,
+- Revised tool set (D-15..D-18): `list_projects`, `get_project`, `list_boards`,
+  `read_human_board`, `render_board_snapshot`, `read_ai_board`, `create_ai_board`,
+  `apply_ai_board_ops`, `query_graph`,
   `get_graph_node`, `render_view`, `submit_contribution`, `get_contribution_status`.
   Removed: `list_documents`, `read_document`, `propose_document_edit`. The code-context CLI
   submits through `submit_contribution`-equivalent API batches; there is no separate
-  sync tool. Annotations and details: `research/mcp-and-access-control.md` section 6
+  sync tool. Board read/write tools take `board_id`; `create_ai_board` requires at least one
+  source human board (D-19). Annotations and details: `research/mcp-and-access-control.md` section 6
   (dated note there lists the changes). [Choice]
 
 ## 8. Permission matrix [Req]
@@ -212,12 +230,13 @@ R read, W direct write, C contribute (auto-applied by the Reviewer unless confli
 | Invited viewer | R | R | R | R | - |
 | Invited editor | R/W | R/W | R | R | - |
 | Owner / admin | R/W | R/W | R | R | R/W |
-| External agent, authorized for a user | R | R/W (version-checked; never alters human-authored elements) | R, C | R | - |
+| External agent, authorized for a user | R | R/W (version-checked; never alters human-created elements; may create AI boards with sources, D-19) | R, C | R | - |
 | Code-context extractor (runs under the agent's PAT; later a server connector principal) | - | - | C (Project context layer only) | - | - |
 | Answering assistant (deferred) | R (as the asking user) | R (as the asking user) | R (as the asking user) | - | - |
 | Contribution reviewer (deterministic) | - | - | R, applies contributions automatically unless conflicting | R | - |
 
 Rules:
+0. Board management (owner D-19): editors, owners and admins create, rename and archive boards of both kinds; agents create AI boards only (with at least one source human board of the project) and rename only AI boards they created; nobody archives the last human board; agents never archive anything.
 1. Agent writes to the human whiteboard are impossible by design at every layer: no tool,
    operation-service refusal, Cedar `forbid`, sync-server refusal, optional DB guard.
 2. An agent's effective rights = min(grant scopes, delegating user's rights, visibility).

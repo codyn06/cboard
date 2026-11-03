@@ -301,6 +301,15 @@ on `initialize`. Return no 401 for `initialize`, discovery, list, or public-read
 
 ## 6. Tool and resource design
 
+> **Note 2026-11-02 (owner D-19..D-21), multiple boards.** Added `list_boards(project_id)`
+> (boards with id, name, surface, archived, `source_board_ids`) and
+> `create_ai_board(project_id, name, source_board_ids)` (agents must name at least one source
+> human board of the project; humans may create AI boards without sources). Board tools
+> (`read_human_board`, `read_ai_board`, `render_board_snapshot`, `apply_ai_board_ops`) take
+> `board_id`. Agents may update/delete agent-created AI-board elements even after a human
+> edit (D-20) but only with a fresh `base_version`; human-created elements stay untouchable.
+> Sync acknowledgements are specified in D-21.
+>
 > **Note 2026-11-02 (owner D-15..D-18), tool-set changes.** Removed: `list_documents`,
 > `read_document`, `propose_document_edit` and the scopes `docs:read` / `docs:propose`
 > (documents are generated read-only views, D-16). Added: `render_view(project_id, view)`

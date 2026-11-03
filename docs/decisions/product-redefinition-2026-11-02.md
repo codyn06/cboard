@@ -43,6 +43,15 @@ Fourth round (graph redefinition, 2026-11-02):
 | 17 | Human editing of graph nodes | **Humans do not edit graph nodes at all; they only view them.** | The graph is written only by external agents (and by the code-context extractor, D-18). The human-node conflict question is moot. Humans steer through whiteboards and their agents. Whether humans may hide or withdraw a bad node is an open question (default: ask an agent to withdraw it). |
 | 18 | Project context (Graphify replacement) | **Owner delegated the choice ("whatever works best"); repository crawling is now allowed. cboard must also serve general research that is not tied to a code project.** | Recommendation recorded in `product-definition.md`: one deterministic code-context extractor package, run first as an agent/CLI-side tool against a local checkout (milestone) and later by an optional server-side repository connector (hosted). The code layer is optional per project. |
 
+Fifth round (after trying the prototype, 2026-11-02). These came from the throwaway
+prototype on branch `prototype/mvp` (`prototypes/mvp/`); it is not production code.
+
+| # | Decision | Owner answer | Consequence |
+| --- | --- | --- | --- |
+| 19 | Multiple boards per project | A project has **one or more human boards and zero or more AI boards** (new projects start with one of each). Boards have a name and are archived, not deleted; the last human board cannot be archived. An AI board records the human boards it was built from (`source_board_ids`), shown as its counterpart. Editors, owners and admins create, rename and archive boards of both kinds. Agents may create AI boards only and must name at least one source human board of the same project; they may rename only AI boards they created and never create, rename or archive human boards or archive anything. Humans may create AI boards without sources. | Supersedes "exactly one of each per project" in the plan. MCP gains `list_boards` and `create_ai_board`; board read tools take `board_id`. |
+| 20 | Agent control of agent-created elements (refines D-7/D-9) | **Agents keep control of elements agents created:** an agent may update or delete an AI-board element any agent created, even after a human edited it. Agents can never modify or delete **human-created** elements. Every agent edit carries `base_version` and is rejected as stale if the element changed since the agent read it, so a human edit made after the agent's read still wins and the agent must re-read. | The prototype's interim stricter rule ("last edited by a human") is dropped. |
+| 21 | Sync acknowledgements | The real board sync protocol **acknowledges each ops batch**: per element accepted or rejected, with the server seq. The client keeps unacknowledged elements and resends them after reconnect. | Replaces time-window heuristics (the prototype resent after 10 s). Affects T4. |
+
 Owner question answered in conversation (2026-11-02): training a model from scratch is
 impractical; browser-side (WebGPU) inference needs a capable visitor GPU and a multi-GB
 download, so it may only ever be optional; server-side inference is the plan.
