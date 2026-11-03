@@ -27,10 +27,16 @@ describe("visibility", () => {
     const pub = await api(srv, `/api/projects/${SEED_IDS.publicProject}`);
     expect(pub.status).toBe(200);
     expect(pub.json).toMatchObject({ role: null, canEdit: false, canShare: false });
-    expect((await api(srv, `/api/boards/${SEED_IDS.publicHuman}`)).json.elements.length).toBeGreaterThan(3);
+    expect(
+      (await api(srv, `/api/boards/${SEED_IDS.publicHuman}`)).json.elements.length,
+    ).toBeGreaterThan(3);
     srv.store.state.users.eve = { id: "eve", name: "Eve", color: "#000" };
-    expect((await api(srv, `/api/projects/${SEED_IDS.privateProject}`, { user: "eve" })).status).toBe(404);
-    expect((await api(srv, `/api/projects/${SEED_IDS.publicProject}`, { user: "eve" })).json.canEdit).toBe(false);
+    expect(
+      (await api(srv, `/api/projects/${SEED_IDS.privateProject}`, { user: "eve" })).status,
+    ).toBe(404);
+    expect(
+      (await api(srv, `/api/projects/${SEED_IDS.publicProject}`, { user: "eve" })).json.canEdit,
+    ).toBe(false);
   });
 
   it("7b. anonymous graph read omits project_context nodes; members see them", async () => {
@@ -52,49 +58,127 @@ describe("visibility", () => {
 
 describe("tokens and sharing", () => {
   it("8. a revoked token is refused on the next request", async () => {
-    const created = await api(srv, `/api/projects/${SEED_IDS.privateProject}/tokens`, { user: "dana", body: { label: "to revoke" } });
+    const created = await api(srv, `/api/projects/${SEED_IDS.privateProject}/tokens`, {
+      user: "dana",
+      body: { label: "to revoke" },
+    });
     const token = created.json.token as string;
     expect((await api(srv, `/api/boards/${SEED_IDS.privateAi}`, { token })).status).toBe(200);
-    const rev = await api(srv, `/api/projects/${SEED_IDS.privateProject}/tokens/${created.json.id}/revoke`, { user: "dana", body: {} });
+    const rev = await api(
+      srv,
+      `/api/projects/${SEED_IDS.privateProject}/tokens/${created.json.id}/revoke`,
+      { user: "dana", body: {} },
+    );
     expect(rev.json.revokedAt).toBeTruthy();
     const after = await api(srv, `/api/boards/${SEED_IDS.privateAi}`, { token });
     expect(after.status).toBe(401);
     expect(after.json.error.code).toBe("TOKEN_INVALID");
-    expect((await api(srv, `/api/projects/${SEED_IDS.privateProject}/contributions`, { token, body: { nodes: [{ type: "idea", title: "z" }] } })).status).toBe(401);
+    expect(
+      (
+        await api(srv, `/api/projects/${SEED_IDS.privateProject}/contributions`, {
+          token,
+          body: { nodes: [{ type: "idea", title: "z" }] },
+        })
+      ).status,
+    ).toBe(401);
   });
 
   it("limits agents to min(scopes, delegating role) and never lets them share", async () => {
     const P = SEED_IDS.privateProject;
-    const ro = await api(srv, `/api/projects/${P}/tokens`, { user: "dana", body: { label: "ro", scopes: ["read"] } });
+    const ro = await api(srv, `/api/projects/${P}/tokens`, {
+      user: "dana",
+      body: { label: "ro", scopes: ["read"] },
+    });
     const t = ro.json.token as string;
     const op = { ops: [{ op: "create", element: { type: "rectangle" } }] };
     const w = await api(srv, `/api/boards/${SEED_IDS.privateAi}/agent-ops`, { token: t, body: op });
     expect(w.status).toBe(403);
     expect(w.json.error.code).toBe("INSUFFICIENT_SCOPE");
-    expect((await api(srv, `/api/projects/${P}/contributions`, { token: t, body: { nodes: [{ type: "idea", title: "q" }] } })).status).toBe(403);
+    expect(
+      (
+        await api(srv, `/api/projects/${P}/contributions`, {
+          token: t,
+          body: { nodes: [{ type: "idea", title: "q" }] },
+        })
+      ).status,
+    ).toBe(403);
     // Demoting the last owner is refused.
-    const demote = await api(srv, `/api/projects/${P}/members/dana`, { user: "dana", method: "PUT", body: { role: "viewer" } });
+    const demote = await api(srv, `/api/projects/${P}/members/dana`, {
+      user: "dana",
+      method: "PUT",
+      body: { role: "viewer" },
+    });
     expect(demote.status).toBe(409);
     // If the delegating user is a viewer, the full-scope token loses AI-board write immediately.
     srv.store.getMember(P, "dana")!.role = "viewer";
-    const w2 = await api(srv, `/api/boards/${SEED_IDS.privateAi}/agent-ops`, { token: SEED_TOKENS.private, body: op });
+    const w2 = await api(srv, `/api/boards/${SEED_IDS.privateAi}/agent-ops`, {
+      token: SEED_TOKENS.private,
+      body: op,
+    });
     expect(w2.status).toBe(403);
-    expect((await api(srv, `/api/projects/${P}/graph`, { token: SEED_TOKENS.private })).status).toBe(200);
+    expect(
+      (await api(srv, `/api/projects/${P}/graph`, { token: SEED_TOKENS.private })).status,
+    ).toBe(200);
     srv.store.getMember(P, "dana")!.role = "owner";
-    expect((await api(srv, `/api/projects/${P}`, { token: SEED_TOKENS.private, method: "PATCH", body: { visibility: "public" } })).status).toBe(403);
+    expect(
+      (
+        await api(srv, `/api/projects/${P}`, {
+          token: SEED_TOKENS.private,
+          method: "PATCH",
+          body: { visibility: "public" },
+        })
+      ).status,
+    ).toBe(403);
   });
 
   it("only owner/admin manage sharing; CSRF guard on cookie mutations", async () => {
     const P = SEED_IDS.privateProject;
-    expect((await api(srv, `/api/projects/${P}/tokens`, { user: "marco", body: { label: "x" } })).status).toBe(403);
-    expect((await api(srv, `/api/projects/${P}`, { user: "riya", method: "PATCH", body: { visibility: "public" } })).status).toBe(403);
-    expect((await api(srv, `/api/projects/${P}`, { method: "PATCH", body: { visibility: "public" } })).status).toBe(404);
-    expect((await api(srv, `/api/projects/${P}/tokens`, { user: "dana", body: { label: "x" }, origin: "http://evil.example" })).status).toBe(403);
-    expect((await api(srv, `/api/projects/${P}/tokens`, { user: "dana", body: { label: "x" }, origin: null })).status).toBe(403);
-    const pub = await api(srv, `/api/projects/${P}`, { user: "dana", method: "PATCH", body: { visibility: "public" } });
+    expect(
+      (await api(srv, `/api/projects/${P}/tokens`, { user: "marco", body: { label: "x" } })).status,
+    ).toBe(403);
+    expect(
+      (
+        await api(srv, `/api/projects/${P}`, {
+          user: "riya",
+          method: "PATCH",
+          body: { visibility: "public" },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await api(srv, `/api/projects/${P}`, { method: "PATCH", body: { visibility: "public" } }))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await api(srv, `/api/projects/${P}/tokens`, {
+          user: "dana",
+          body: { label: "x" },
+          origin: "http://evil.example",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await api(srv, `/api/projects/${P}/tokens`, {
+          user: "dana",
+          body: { label: "x" },
+          origin: null,
+        })
+      ).status,
+    ).toBe(403);
+    const pub = await api(srv, `/api/projects/${P}`, {
+      user: "dana",
+      method: "PATCH",
+      body: { visibility: "public" },
+    });
     expect(pub.json.project.visibility).toBe("public");
     expect((await api(srv, `/api/projects/${P}`)).status).toBe(200);
-    await api(srv, `/api/projects/${P}`, { user: "dana", method: "PATCH", body: { visibility: "private" } });
+    await api(srv, `/api/projects/${P}`, {
+      user: "dana",
+      method: "PATCH",
+      body: { visibility: "private" },
+    });
     expect((await api(srv, `/api/projects/${P}`)).status).toBe(404);
   });
 

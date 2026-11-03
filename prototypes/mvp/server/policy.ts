@@ -23,8 +23,7 @@ export interface Resource {
 }
 
 export type Decision =
-  | { allow: true }
-  | { allow: false; status: 401 | 403 | 404; code: string; message: string };
+  { allow: true } | { allow: false; status: 401 | 403 | 404; code: string; message: string };
 
 export interface Capabilities {
   visible: boolean;
@@ -99,10 +98,20 @@ export function capabilities(store: Store, principal: Principal, projectId: stri
 
 const NOT_FOUND: Decision = { allow: false, status: 404, code: "NOT_FOUND", message: "Not found." };
 
-export function can(store: Store, principal: Principal, action: Action, resource: Resource): Decision {
+export function can(
+  store: Store,
+  principal: Principal,
+  action: Action,
+  resource: Resource,
+): Decision {
   const caps = capabilities(store, principal, resource.projectId);
   if (caps.tokenInvalid) {
-    return { allow: false, status: 401, code: "TOKEN_REVOKED", message: "Agent token is revoked or unknown." };
+    return {
+      allow: false,
+      status: 401,
+      code: "TOKEN_REVOKED",
+      message: "Agent token is revoked or unknown.",
+    };
   }
   if (!caps.visible) return NOT_FOUND;
 
@@ -120,42 +129,70 @@ export function can(store: Store, principal: Principal, action: Action, resource
     case "view.read":
       return { allow: true };
     case "graph.read_context":
-      return caps.readContext ? { allow: true } : deny(403, "FORBIDDEN", "Project context is private.");
+      return caps.readContext
+        ? { allow: true }
+        : deny(403, "FORBIDDEN", "Project context is private.");
     case "board.manage": {
       // Create/rename (and, for humans, archive) boards. Agents: AI boards only, enforced further in board-admin.
       if (principal.kind === "agent") {
         if (resource.surface === "human") {
-          return deny(403, "HUMAN_BOARD_READ_ONLY", "Agents can never create or change human boards.");
+          return deny(
+            403,
+            "HUMAN_BOARD_READ_ONLY",
+            "Agents can never create or change human boards.",
+          );
         }
-        return caps.writeAi ? { allow: true } : deny(403, "INSUFFICIENT_SCOPE", "Token or user lacks AI board write rights.");
+        return caps.writeAi
+          ? { allow: true }
+          : deny(403, "INSUFFICIENT_SCOPE", "Token or user lacks AI board write rights.");
       }
-      if (principal.kind === "anonymous") return deny(401, "AUTH_REQUIRED", "Log in to manage boards.");
-      return caps.writeHuman ? { allow: true } : deny(403, "READ_ONLY", "You have read-only access.");
+      if (principal.kind === "anonymous")
+        return deny(401, "AUTH_REQUIRED", "Log in to manage boards.");
+      return caps.writeHuman
+        ? { allow: true }
+        : deny(403, "READ_ONLY", "You have read-only access.");
     }
     case "board.write": {
       if (principal.kind === "agent") {
         if (resource.surface === "human") {
           return deny(403, "HUMAN_BOARD_READ_ONLY", "Agents can never write the human board.");
         }
-        if (resource.archived) return deny(403, "BOARD_ARCHIVED", "This board is archived and read-only.");
-        return caps.writeAi ? { allow: true } : deny(403, "INSUFFICIENT_SCOPE", "Token or user lacks AI board write rights.");
+        if (resource.archived)
+          return deny(403, "BOARD_ARCHIVED", "This board is archived and read-only.");
+        return caps.writeAi
+          ? { allow: true }
+          : deny(403, "INSUFFICIENT_SCOPE", "Token or user lacks AI board write rights.");
       }
       if (principal.kind === "anonymous") return deny(401, "AUTH_REQUIRED", "Log in to edit.");
-      if (resource.archived) return deny(403, "BOARD_ARCHIVED", "This board is archived and read-only.");
-      return caps.writeHuman ? { allow: true } : deny(403, "READ_ONLY", "You have read-only access.");
+      if (resource.archived)
+        return deny(403, "BOARD_ARCHIVED", "This board is archived and read-only.");
+      return caps.writeHuman
+        ? { allow: true }
+        : deny(403, "READ_ONLY", "You have read-only access.");
     }
     case "graph.write":
       // Nobody writes graph nodes directly; contributions are the only path.
       if (principal.kind === "human") {
-        return deny(403, "HUMANS_CANNOT_WRITE_GRAPH", "Humans cannot write graph nodes. Ask an agent to contribute.");
+        return deny(
+          403,
+          "HUMANS_CANNOT_WRITE_GRAPH",
+          "Humans cannot write graph nodes. Ask an agent to contribute.",
+        );
       }
       return deny(403, "USE_CONTRIBUTIONS", "Graph writes go through contributions only.");
     case "graph.contribute":
       if (principal.kind === "human") {
-        return deny(403, "HUMANS_CANNOT_WRITE_GRAPH", "Humans cannot write graph nodes. Ask an agent to contribute.");
+        return deny(
+          403,
+          "HUMANS_CANNOT_WRITE_GRAPH",
+          "Humans cannot write graph nodes. Ask an agent to contribute.",
+        );
       }
-      if (principal.kind === "anonymous") return deny(401, "AUTH_REQUIRED", "Agent token required.");
-      return caps.contribute ? { allow: true } : deny(403, "INSUFFICIENT_SCOPE", "Token or user cannot contribute.");
+      if (principal.kind === "anonymous")
+        return deny(401, "AUTH_REQUIRED", "Agent token required.");
+      return caps.contribute
+        ? { allow: true }
+        : deny(403, "INSUFFICIENT_SCOPE", "Token or user cannot contribute.");
     case "project.share":
       if (principal.kind === "anonymous") return deny(401, "AUTH_REQUIRED", "Log in first.");
       return caps.share ? { allow: true } : deny(403, "FORBIDDEN", "Owner or admin required.");

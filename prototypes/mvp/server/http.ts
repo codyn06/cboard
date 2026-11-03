@@ -40,7 +40,12 @@ const ROLES: Role[] = ["owner", "admin", "editor", "viewer"];
 const SCOPES: Scope[] = ["read", "write_ai_board", "contribute"];
 const MAX_BODY = 2 * 1024 * 1024;
 
-function json(res: ServerResponse, status: number, data: unknown, headers: Record<string, string> = {}): void {
+function json(
+  res: ServerResponse,
+  status: number,
+  data: unknown,
+  headers: Record<string, string> = {},
+): void {
   const body = JSON.stringify(data);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -50,7 +55,13 @@ function json(res: ServerResponse, status: number, data: unknown, headers: Recor
   res.end(body);
 }
 
-function must(store: Store, principal: Principal, action: Parameters<typeof can>[2], projectId: string, surface?: "human" | "ai"): void {
+function must(
+  store: Store,
+  principal: Principal,
+  action: Parameters<typeof can>[2],
+  projectId: string,
+  surface?: "human" | "ai",
+): void {
   const d = can(store, principal, action, surface ? { projectId, surface } : { projectId });
   if (!d.allow) throw new HttpError(d.status, d.code, d.message);
 }
@@ -94,7 +105,10 @@ route("GET", "/api/health", () => ({ ok: true }));
 route("POST", "/api/login", async (ctx) => {
   const userId = str((await ctx.body()).userId, "userId");
   if (!ctx.store.getUser(userId)) throw new HttpError(400, "UNKNOWN_USER", "Unknown user.");
-  ctx.res.setHeader("set-cookie", `${COOKIE_NAME}=${encodeURIComponent(userId)}; HttpOnly; SameSite=Lax; Path=/`);
+  ctx.res.setHeader(
+    "set-cookie",
+    `${COOKIE_NAME}=${encodeURIComponent(userId)}; HttpOnly; SameSite=Lax; Path=/`,
+  );
   return { user: ctx.store.getUser(userId) };
 });
 
@@ -120,13 +134,16 @@ route("GET", "/api/projects", (ctx) => {
   return { projects };
 });
 
-route("GET", "/api/projects/:id", (ctx) => projectDetail(ctx.store, ctx.principal, ctx.params[0] ?? ""));
+route("GET", "/api/projects/:id", (ctx) =>
+  projectDetail(ctx.store, ctx.principal, ctx.params[0] ?? ""),
+);
 
 route("PATCH", "/api/projects/:id", async (ctx) => {
   const id = ctx.params[0] ?? "";
   must(ctx.store, ctx.principal, "project.share", id);
   const visibility = (await ctx.body()).visibility;
-  if (visibility !== "public" && visibility !== "private") throw new HttpError(400, "SCHEMA", "visibility must be public or private.");
+  if (visibility !== "public" && visibility !== "private")
+    throw new HttpError(400, "SCHEMA", "visibility must be public or private.");
   const project = ctx.store.getProject(id);
   if (!project) throw new HttpError(404, "NOT_FOUND", "Not found.");
   project.visibility = visibility;
@@ -138,7 +155,8 @@ route("PUT", "/api/projects/:id/members/:userId", async (ctx) => {
   const [id = "", userId = ""] = ctx.params;
   must(ctx.store, ctx.principal, "project.share", id);
   const role = (await ctx.body()).role as Role;
-  if (!ROLES.includes(role)) throw new HttpError(400, "SCHEMA", `role must be one of ${ROLES.join(", ")}.`);
+  if (!ROLES.includes(role))
+    throw new HttpError(400, "SCHEMA", `role must be one of ${ROLES.join(", ")}.`);
   if (!ctx.store.getUser(userId)) throw new HttpError(400, "UNKNOWN_USER", "Unknown user.");
   const actorRole = capabilities(ctx.store, ctx.principal, id).role;
   const existing = ctx.store.getMember(id, userId);
@@ -170,7 +188,8 @@ route("POST", "/api/projects/:id/tokens", async (ctx) => {
   const body = await ctx.body();
   const label = str(body.label, "label");
   const scopes = Array.isArray(body.scopes) ? (body.scopes as Scope[]) : [...SCOPES];
-  if (scopes.some((s) => !SCOPES.includes(s))) throw new HttpError(400, "SCHEMA", `scopes must be within ${SCOPES.join(", ")}.`);
+  if (scopes.some((s) => !SCOPES.includes(s)))
+    throw new HttpError(400, "SCHEMA", `scopes must be within ${SCOPES.join(", ")}.`);
   const token: AgentToken = {
     id: newId("tok"),
     label,
@@ -200,12 +219,23 @@ route("POST", "/api/projects/:id/tokens/:tokenId/revoke", (ctx) => {
 
 route("GET", "/api/projects/:id/boards", (ctx) => {
   const archived = ctx.url.searchParams.get("archived");
-  return { boards: listBoards(ctx.store, ctx.principal, ctx.params[0] ?? "", archived === "1" || archived === "true") };
+  return {
+    boards: listBoards(
+      ctx.store,
+      ctx.principal,
+      ctx.params[0] ?? "",
+      archived === "1" || archived === "true",
+    ),
+  };
 });
 
-route("POST", "/api/projects/:id/boards", async (ctx) => createBoard(ctx.store, ctx.principal, ctx.params[0] ?? "", await ctx.body()));
+route("POST", "/api/projects/:id/boards", async (ctx) =>
+  createBoard(ctx.store, ctx.principal, ctx.params[0] ?? "", await ctx.body()),
+);
 
-route("PATCH", "/api/boards/:boardId", async (ctx) => updateBoard(ctx.store, ctx.principal, ctx.params[0] ?? "", await ctx.body()));
+route("PATCH", "/api/boards/:boardId", async (ctx) =>
+  updateBoard(ctx.store, ctx.principal, ctx.params[0] ?? "", await ctx.body()),
+);
 
 route("GET", "/api/boards/:boardId", (ctx) => {
   const board = ctx.store.getBoard(ctx.params[0] ?? "");
@@ -218,7 +248,11 @@ route("POST", "/api/boards/:boardId/agent-ops", async (ctx) => {
   if (ctx.principal.kind !== "agent") {
     const board = ctx.store.getBoard(ctx.params[0] ?? "");
     if (board) must(ctx.store, ctx.principal, "board.read", board.projectId);
-    throw new HttpError(ctx.principal.kind === "anonymous" ? 401 : 403, "AGENT_REQUIRED", "Bearer agent token required.");
+    throw new HttpError(
+      ctx.principal.kind === "anonymous" ? 401 : 403,
+      "AGENT_REQUIRED",
+      "Bearer agent token required.",
+    );
   }
   const ops = (await ctx.body()).ops as AgentOp[];
   return applyAgentOps(ctx.store, ctx.principal, ctx.params[0] ?? "", ops);
@@ -247,7 +281,9 @@ route("POST", "/api/projects/:id/graph/nodes", (ctx) => {
   must(ctx.store, ctx.principal, "graph.write", ctx.params[0] ?? ""); // always refuses
 });
 
-route("GET", "/api/graph/nodes/:nodeId", (ctx) => getNode(ctx.store, ctx.principal, ctx.params[0] ?? ""));
+route("GET", "/api/graph/nodes/:nodeId", (ctx) =>
+  getNode(ctx.store, ctx.principal, ctx.params[0] ?? ""),
+);
 
 route("GET", "/api/projects/:id/views/:view", (ctx) => {
   const view = ctx.params[1] ?? "";
@@ -268,7 +304,9 @@ route("GET", "/api/projects/:id/activity", (ctx) => ({
   activity: listActivity(ctx.store, ctx.principal, ctx.params[0] ?? ""),
 }));
 
-route("GET", "/api/contributions/:id", (ctx) => getContributionStatus(ctx.store, ctx.principal, ctx.params[0] ?? ""));
+route("GET", "/api/contributions/:id", (ctx) =>
+  getContributionStatus(ctx.store, ctx.principal, ctx.params[0] ?? ""),
+);
 
 route("POST", "/api/projects/:id/contributions", async (ctx) => {
   const body = (await ctx.body()) as ContributionInput;
@@ -289,7 +327,8 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   if (size === 0) return {};
   try {
     const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+      throw new Error("not an object");
     return parsed as Record<string, unknown>;
   } catch {
     throw new HttpError(400, "BAD_JSON", "Body must be a JSON object.");
@@ -297,7 +336,12 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 }
 
 /** Returns true when the request was handled (path starts with /api/). */
-export async function handleApi(store: Store, req: IncomingMessage, res: ServerResponse, options: HttpOptions = {}): Promise<boolean> {
+export async function handleApi(
+  store: Store,
+  req: IncomingMessage,
+  res: ServerResponse,
+  options: HttpOptions = {},
+): Promise<boolean> {
   const url = new URL(req.url ?? "/", "http://localhost");
   if (!url.pathname.startsWith("/api/")) return false;
   const method = req.method ?? "GET";
@@ -329,7 +373,11 @@ export async function handleApi(store: Store, req: IncomingMessage, res: ServerR
       if (!res.headersSent) json(res, 200, out ?? { ok: true });
       return true;
     }
-    throw new HttpError(matched ? 405 : 404, matched ? "METHOD_NOT_ALLOWED" : "NOT_FOUND", "Not found.");
+    throw new HttpError(
+      matched ? 405 : 404,
+      matched ? "METHOD_NOT_ALLOWED" : "NOT_FOUND",
+      "Not found.",
+    );
   } catch (e) {
     if (e instanceof HttpError) {
       const payload: { error: { code: string; message: string; details?: unknown } } = {

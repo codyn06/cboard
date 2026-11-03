@@ -51,9 +51,16 @@ function validProvenance(p: unknown): p is Provenance[] {
   );
 }
 
-export function creatorFor(store: Store, principal: Extract<Principal, { kind: "agent" }>): Creator {
+export function creatorFor(
+  store: Store,
+  principal: Extract<Principal, { kind: "agent" }>,
+): Creator {
   const token = store.getToken(principal.tokenId);
-  return { tokenId: principal.tokenId, label: token?.label ?? principal.tokenId, userId: principal.userId };
+  return {
+    tokenId: principal.tokenId,
+    label: token?.label ?? principal.tokenId,
+    userId: principal.userId,
+  };
 }
 
 /**
@@ -68,17 +75,28 @@ export function runContribution(
   input: ContributionInput,
 ): ContributionReceipt {
   const contributionId =
-    typeof input.contributionId === "string" && input.contributionId ? input.contributionId : newId("contrib");
+    typeof input.contributionId === "string" && input.contributionId
+      ? input.contributionId
+      : newId("contrib");
   const prior = store.state.contributions[contributionId];
   if (prior) {
     if (prior.projectId !== projectId) {
-      throw new HttpError(409, "CONTRIBUTION_ID_IN_USE", "contributionId is used by another project.");
+      throw new HttpError(
+        409,
+        "CONTRIBUTION_ID_IN_USE",
+        "contributionId is used by another project.",
+      );
     }
     return prior.receipt; // idempotent replay
   }
 
   const conflicts: Conflict[] = [];
-  const conflict = (code: Conflict["code"], path: string, message: string, existing?: GraphNode): void => {
+  const conflict = (
+    code: Conflict["code"],
+    path: string,
+    message: string,
+    existing?: GraphNode,
+  ): void => {
     const c: Conflict = { code, path, message };
     if (existing) c.existing = existing;
     conflicts.push(c);
@@ -95,7 +113,11 @@ export function runContribution(
     conflict("SCHEMA", "", "nodes, edges and revisions must be arrays.");
   }
   if (nodes.length + edges.length + revisions.length > MAX_BATCH_ITEMS) {
-    conflict("TOO_LARGE", "", `At most ${String(MAX_BATCH_ITEMS)} nodes+edges+revisions per contribution.`);
+    conflict(
+      "TOO_LARGE",
+      "",
+      `At most ${String(MAX_BATCH_ITEMS)} nodes+edges+revisions per contribution.`,
+    );
   }
   if (nodes.length + edges.length + revisions.length === 0 && conflicts.length === 0) {
     conflict("SCHEMA", "", "Contribution is empty.");
@@ -119,23 +141,37 @@ export function runContribution(
       if (typeof n.type !== "string" || !NODE_TYPE_MAP.has(n.type)) {
         conflict("INVALID_TYPE", `${path}.type`, `Unknown node type ${JSON.stringify(n.type)}.`);
       }
-      if (n.body !== undefined && (typeof n.body !== "string" || byteLength(n.body) > MAX_BODY_BYTES)) {
-        conflict("TOO_LARGE", `${path}.body`, `body must be a string of at most ${String(MAX_BODY_BYTES)} bytes.`);
+      if (
+        n.body !== undefined &&
+        (typeof n.body !== "string" || byteLength(n.body) > MAX_BODY_BYTES)
+      ) {
+        conflict(
+          "TOO_LARGE",
+          `${path}.body`,
+          `body must be a string of at most ${String(MAX_BODY_BYTES)} bytes.`,
+        );
       }
-      if (n.aliases !== undefined && (!Array.isArray(n.aliases) || n.aliases.some((a) => typeof a !== "string"))) {
+      if (
+        n.aliases !== undefined &&
+        (!Array.isArray(n.aliases) || n.aliases.some((a) => typeof a !== "string"))
+      ) {
         conflict("SCHEMA", `${path}.aliases`, "aliases must be an array of strings.");
       }
       if (n.provenance !== undefined && !validProvenance(n.provenance)) {
         conflict("SCHEMA", `${path}.provenance`, "provenance entries need kind and ref.");
       }
       if (n.ref !== undefined) {
-        if (typeof n.ref !== "string" || !n.ref) conflict("SCHEMA", `${path}.ref`, "ref must be a non-empty string.");
-        else if (refs.has(n.ref)) conflict("SCHEMA", `${path}.ref`, `Duplicate ref ${n.ref} in batch.`);
+        if (typeof n.ref !== "string" || !n.ref)
+          conflict("SCHEMA", `${path}.ref`, "ref must be a non-empty string.");
+        else if (refs.has(n.ref))
+          conflict("SCHEMA", `${path}.ref`, `Duplicate ref ${n.ref} in batch.`);
         else refs.set(n.ref, i);
       }
       // Duplicate detection (exact normalized title/alias match of the same type).
       if (typeof n.title === "string" && typeof n.type === "string") {
-        const aliases = Array.isArray(n.aliases) ? n.aliases.filter((a): a is string => typeof a === "string") : [];
+        const aliases = Array.isArray(n.aliases)
+          ? n.aliases.filter((a): a is string => typeof a === "string")
+          : [];
         const keys = keysOf(n.title, aliases);
         const dup = existingNodes.find(
           (e) =>
@@ -144,11 +180,20 @@ export function runContribution(
               (typeof n.clientKey === "string" && e.clientKey === n.clientKey)),
         );
         if (dup) {
-          conflict("DUPLICATE_ENTITY", path, `Same-type node "${dup.title}" (${dup.id}) already exists.`, dup);
+          conflict(
+            "DUPLICATE_ENTITY",
+            path,
+            `Same-type node "${dup.title}" (${dup.id}) already exists.`,
+            dup,
+          );
         }
         const earlier = batchKeys.find((b) => b.type === n.type && intersects(keys, b.keys));
         if (earlier) {
-          conflict("DUPLICATE_ENTITY", path, `Duplicates nodes[${String(earlier.index)}] in the same batch.`);
+          conflict(
+            "DUPLICATE_ENTITY",
+            path,
+            `Duplicates nodes[${String(earlier.index)}] in the same batch.`,
+          );
         }
         batchKeys.push({ type: n.type, keys, index: i });
       }
@@ -168,9 +213,14 @@ export function runContribution(
       }
       for (const end of ["from", "to"] as const) {
         const v = e[end];
-        if (typeof v !== "string" || !v) conflict("SCHEMA", `${path}.${end}`, `${end} is required.`);
+        if (typeof v !== "string" || !v)
+          conflict("SCHEMA", `${path}.${end}`, `${end} is required.`);
         else if (!refs.has(v) && !existingById.has(v)) {
-          conflict("MISSING_ENDPOINT", `${path}.${end}`, `No node or batch ref ${JSON.stringify(v)}.`);
+          conflict(
+            "MISSING_ENDPOINT",
+            `${path}.${end}`,
+            `No node or batch ref ${JSON.stringify(v)}.`,
+          );
         }
       }
     });
@@ -187,18 +237,34 @@ export function runContribution(
         return;
       }
       if (typeof r.expectedRevision !== "number" || r.expectedRevision !== cur.revision) {
-        conflict("STALE_REVISION", path, `Expected revision ${String(r.expectedRevision)}, current is ${String(cur.revision)}.`, cur);
+        conflict(
+          "STALE_REVISION",
+          path,
+          `Expected revision ${String(r.expectedRevision)}, current is ${String(cur.revision)}.`,
+          cur,
+        );
       }
-      if (r.body !== undefined && (typeof r.body !== "string" || byteLength(r.body) > MAX_BODY_BYTES)) {
-        conflict("TOO_LARGE", `${path}.body`, `body must be at most ${String(MAX_BODY_BYTES)} bytes.`);
+      if (
+        r.body !== undefined &&
+        (typeof r.body !== "string" || byteLength(r.body) > MAX_BODY_BYTES)
+      ) {
+        conflict(
+          "TOO_LARGE",
+          `${path}.body`,
+          `body must be at most ${String(MAX_BODY_BYTES)} bytes.`,
+        );
       }
       if (r.title !== undefined && (typeof r.title !== "string" || !r.title.trim())) {
         conflict("SCHEMA", `${path}.title`, "title must be non-empty.");
       }
       if (typeof r.title === "string" || Array.isArray(r.aliases)) {
         const keys = keysOf(r.title ?? cur.title, r.aliases ?? cur.aliases);
-        const dup = existingNodes.find((e) => e.id !== cur.id && e.type === cur.type && intersects(keys, keysOf(e.title, e.aliases)));
-        if (dup) conflict("DUPLICATE_ENTITY", path, `Would duplicate "${dup.title}" (${dup.id}).`, dup);
+        const dup = existingNodes.find(
+          (e) =>
+            e.id !== cur.id && e.type === cur.type && intersects(keys, keysOf(e.title, e.aliases)),
+        );
+        if (dup)
+          conflict("DUPLICATE_ENTITY", path, `Would duplicate "${dup.title}" (${dup.id}).`, dup);
       }
     });
   }
@@ -248,7 +314,9 @@ export function runContribution(
     for (const e of edges) {
       const from = resolve(e.from);
       const to = resolve(e.to);
-      const dup = store.edgesOf(projectId).some((x) => x.type === e.type && x.from === from && x.to === to);
+      const dup = store
+        .edgesOf(projectId)
+        .some((x) => x.type === e.type && x.from === from && x.to === to);
       if (dup) continue; // exact duplicate edge: silently skipped
       const id = newId("e");
       const edge: GraphEdge = {
@@ -316,8 +384,10 @@ export function submitContribution(
 ): ContributionReceipt {
   const d = can(store, principal, "graph.contribute", { projectId });
   if (!d.allow) throw new HttpError(d.status, d.code, d.message);
-  if (principal.kind !== "agent") throw new HttpError(403, "FORBIDDEN", "Agent principal required.");
-  if (typeof input !== "object" || input === null) throw new HttpError(400, "SCHEMA", "Body must be an object.");
+  if (principal.kind !== "agent")
+    throw new HttpError(403, "FORBIDDEN", "Agent principal required.");
+  if (typeof input !== "object" || input === null)
+    throw new HttpError(400, "SCHEMA", "Body must be an object.");
   return runContribution(store, creatorFor(store, principal), projectId, input);
 }
 
@@ -330,14 +400,23 @@ export function getContributionStatus(
   if (!c) throw new HttpError(404, "NOT_FOUND", "Not found.");
   const d = can(store, principal, "graph.read", { projectId: c.projectId });
   if (!d.allow) throw new HttpError(d.status, d.code, d.message);
-  return { ...redactReceipt(store, principal, c.projectId, c.receipt), projectId: c.projectId, at: c.at };
+  return {
+    ...redactReceipt(store, principal, c.projectId, c.receipt),
+    projectId: c.projectId,
+    at: c.at,
+  };
 }
 
 function canReadContext(store: Store, principal: Principal, projectId: string): boolean {
   return can(store, principal, "graph.read_context", { projectId }).allow;
 }
 
-function redactReceipt(store: Store, principal: Principal, projectId: string, r: ContributionReceipt): ContributionReceipt {
+function redactReceipt(
+  store: Store,
+  principal: Principal,
+  projectId: string,
+  r: ContributionReceipt,
+): ContributionReceipt {
   if (canReadContext(store, principal, projectId) || !r.conflicts) return r;
   return { ...r, conflicts: redactConflicts(r.conflicts) };
 }
@@ -351,7 +430,11 @@ function redactConflicts(list: Conflict[]): Conflict[] {
   });
 }
 
-export function listActivity(store: Store, principal: Principal, projectId: string): ActivityEntry[] {
+export function listActivity(
+  store: Store,
+  principal: Principal,
+  projectId: string,
+): ActivityEntry[] {
   const d = can(store, principal, "graph.read", { projectId });
   if (!d.allow) throw new HttpError(d.status, d.code, d.message);
   const ctx = canReadContext(store, principal, projectId);

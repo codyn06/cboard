@@ -64,8 +64,10 @@ function nonce(): number {
 }
 
 export function actorFor(store: Store, principal: Principal): ActorRef {
-  if (principal.kind === "human") return { kind: "human", id: principal.userId, name: principalLabel(store, principal) };
-  if (principal.kind === "agent") return { kind: "agent", id: principal.tokenId, name: principalLabel(store, principal) };
+  if (principal.kind === "human")
+    return { kind: "human", id: principal.userId, name: principalLabel(store, principal) };
+  if (principal.kind === "agent")
+    return { kind: "agent", id: principal.tokenId, name: principalLabel(store, principal) };
   return { kind: "anonymous", id: "anonymous", name: "Anonymous" };
 }
 
@@ -152,7 +154,8 @@ export function applyHumanElements(
   incoming: unknown[],
   originConnId?: string,
 ): HumanApplyResult {
-  if (principal.kind !== "human") throw new HttpError(403, "READ_ONLY", "Only humans write via sync.");
+  if (principal.kind !== "human")
+    throw new HttpError(403, "READ_ONLY", "Only humans write via sync.");
   const els = store.boardElements(boardId);
   const accepted: StoredElement[] = [];
   const rejected: StoredElement[] = [];
@@ -197,14 +200,26 @@ export function applyHumanElements(
 //   delete : same checks; applied as a tombstone (isDeleted true, version+1).
 // Applied ops get version = current+1 and a fresh versionNonce; authorKind = agent.
 // ---------------------------------------------------------------------------
-export function applyAgentOps(store: Store, principal: Principal, boardId: string, ops: AgentOp[]): AgentOpsResponse {
+export function applyAgentOps(
+  store: Store,
+  principal: Principal,
+  boardId: string,
+  ops: AgentOp[],
+): AgentOpsResponse {
   const board = store.getBoard(boardId);
   if (!board) throw new HttpError(404, "NOT_FOUND", "Not found.");
-  const decision = can(store, principal, "board.write", { projectId: board.projectId, surface: board.surface, archived: board.archived });
+  const decision = can(store, principal, "board.write", {
+    projectId: board.projectId,
+    surface: board.surface,
+    archived: board.archived,
+  });
   if (!decision.allow) throw new HttpError(decision.status, decision.code, decision.message);
-  if (principal.kind !== "agent") throw new HttpError(403, "FORBIDDEN", "Agent principal required.");
-  if (!Array.isArray(ops) || ops.length === 0) throw new HttpError(400, "SCHEMA", "ops must be a non-empty array.");
-  if (ops.length > MAX_AGENT_OPS) throw new HttpError(413, "TOO_LARGE", `At most ${String(MAX_AGENT_OPS)} ops per call.`);
+  if (principal.kind !== "agent")
+    throw new HttpError(403, "FORBIDDEN", "Agent principal required.");
+  if (!Array.isArray(ops) || ops.length === 0)
+    throw new HttpError(400, "SCHEMA", "ops must be a non-empty array.");
+  if (ops.length > MAX_AGENT_OPS)
+    throw new HttpError(413, "TOO_LARGE", `At most ${String(MAX_AGENT_OPS)} ops per call.`);
 
   const els = store.boardElements(boardId);
   const results: AgentOpResult[] = [];
@@ -221,7 +236,11 @@ export function applyAgentOps(store: Store, principal: Principal, boardId: strin
       if (current) r.current = current;
       results.push(r);
     };
-    const record = (element: ExcalidrawElement, prev: StoredElement | undefined, derived?: StoredElement["derivedFrom"]): void => {
+    const record = (
+      element: ExcalidrawElement,
+      prev: StoredElement | undefined,
+      derived?: StoredElement["derivedFrom"],
+    ): void => {
       const stored: StoredElement = {
         data: element,
         version: element.version,
@@ -251,7 +270,11 @@ export function applyAgentOps(store: Store, principal: Principal, boardId: strin
         return;
       }
       if (partial.id !== undefined && els[partial.id]) {
-        reject("SCHEMA", `Element id ${partial.id} already exists; use update.`, els[partial.id]?.data);
+        reject(
+          "SCHEMA",
+          `Element id ${partial.id} already exists; use update.`,
+          els[partial.id]?.data,
+        );
         return;
       }
       const el = normalizeElement(partial, now);
@@ -267,11 +290,19 @@ export function applyAgentOps(store: Store, principal: Principal, boardId: strin
         return;
       }
       if (cur.createdByKind === "human") {
-        reject("HUMAN_AUTHORED_ELEMENT", "This element was created by a human; agents cannot modify or delete it. Create a new element instead.", cur.data);
+        reject(
+          "HUMAN_AUTHORED_ELEMENT",
+          "This element was created by a human; agents cannot modify or delete it. Create a new element instead.",
+          cur.data,
+        );
         return;
       }
       if (target.baseVersion !== cur.version) {
-        reject("STALE_ELEMENT", `baseVersion ${String(target.baseVersion)} != current ${String(cur.version)}.`, cur.data);
+        reject(
+          "STALE_ELEMENT",
+          `baseVersion ${String(target.baseVersion)} != current ${String(cur.version)}.`,
+          cur.data,
+        );
         return;
       }
       let next: ExcalidrawElement;
@@ -301,7 +332,10 @@ export function applyAgentOps(store: Store, principal: Principal, boardId: strin
 
 const SHAPES = new Set(["rectangle", "ellipse", "diamond", "text", "arrow", "line"]);
 
-export function normalizeElement(input: Partial<ExcalidrawElement> & { type: string }, now = Date.now()): ExcalidrawElement {
+export function normalizeElement(
+  input: Partial<ExcalidrawElement> & { type: string },
+  now = Date.now(),
+): ExcalidrawElement {
   const type = SHAPES.has(input.type) ? input.type : "rectangle";
   const base: Record<string, unknown> = {
     id: `ag_${String(now)}_${String(nonce())}`,
@@ -358,12 +392,17 @@ export function normalizeElement(input: Partial<ExcalidrawElement> & { type: str
   if (type === "arrow" || type === "line") {
     const w = typeof merged.width === "number" ? merged.width : 160;
     const h = typeof merged.height === "number" ? merged.height : 0;
-    if (!Array.isArray(merged.points)) merged.points = [[0, 0], [w, h]];
+    if (!Array.isArray(merged.points))
+      merged.points = [
+        [0, 0],
+        [w, h],
+      ];
     merged.lastCommittedPoint = merged.lastCommittedPoint ?? null;
     merged.startBinding = merged.startBinding ?? null;
     merged.endBinding = merged.endBinding ?? null;
     merged.startArrowhead = merged.startArrowhead ?? null;
-    merged.endArrowhead = type === "arrow" ? (merged.endArrowhead ?? "arrow") : (merged.endArrowhead ?? null);
+    merged.endArrowhead =
+      type === "arrow" ? (merged.endArrowhead ?? "arrow") : (merged.endArrowhead ?? null);
     if (type === "arrow") merged.elbowed = merged.elbowed ?? false;
   }
   return merged as ExcalidrawElement;
@@ -384,7 +423,8 @@ export function buildDigest(elements: ExcalidrawElement[]): BoardDigest {
   const byId = new Map(elements.map((e) => [e.id, e] as const));
   const labelOf = new Map<string, string>(); // container id -> bound text
   for (const e of elements) {
-    if (e.type === "text" && typeof e.containerId === "string") labelOf.set(e.containerId, str(e.text));
+    if (e.type === "text" && typeof e.containerId === "string")
+      labelOf.set(e.containerId, str(e.text));
   }
   const name = (id: string | undefined): string => {
     if (!id) return "(unattached)";
@@ -393,7 +433,8 @@ export function buildDigest(elements: ExcalidrawElement[]): BoardDigest {
     const label = labelOf.get(id) ?? (e.type === "text" ? str(e.text) : "");
     return label ? `"${label}"` : `[${e.type} ${id}]`;
   };
-  const order = (a: ExcalidrawElement, b: ExcalidrawElement): number => num(a.y) - num(b.y) || num(a.x) - num(b.x);
+  const order = (a: ExcalidrawElement, b: ExcalidrawElement): number =>
+    num(a.y) - num(b.y) || num(a.x) - num(b.x);
   const sorted = [...elements].sort(order);
   const lines: string[] = [];
 
@@ -401,7 +442,9 @@ export function buildDigest(elements: ExcalidrawElement[]): BoardDigest {
   if (shapes.length) {
     lines.push("Shapes:");
     for (const s of shapes) {
-      lines.push(`- ${s.type} ${s.id} at (${String(Math.round(num(s.x)))}, ${String(Math.round(num(s.y)))}) label: ${labelOf.has(s.id) ? JSON.stringify(labelOf.get(s.id)) : "(none)"}`);
+      lines.push(
+        `- ${s.type} ${s.id} at (${String(Math.round(num(s.x)))}, ${String(Math.round(num(s.y)))}) label: ${labelOf.has(s.id) ? JSON.stringify(labelOf.get(s.id)) : "(none)"}`,
+      );
     }
   }
   const arrows = sorted.filter((e) => e.type === "arrow" || e.type === "line");
@@ -416,7 +459,8 @@ export function buildDigest(elements: ExcalidrawElement[]): BoardDigest {
   const frames = sorted.filter((e) => e.type === "frame" || e.type === "magicframe");
   if (frames.length) {
     lines.push("Frames:");
-    for (const f of frames) lines.push(`- ${f.id}${typeof f.name === "string" ? ` "${f.name}"` : ""}`);
+    for (const f of frames)
+      lines.push(`- ${f.id}${typeof f.name === "string" ? ` "${f.name}"` : ""}`);
   }
   const freeTexts = sorted.filter((e) => e.type === "text" && typeof e.containerId !== "string");
   if (freeTexts.length) {

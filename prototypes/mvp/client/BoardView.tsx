@@ -2,7 +2,14 @@ import { CaptureUpdateAction, Excalidraw, reconcileElements } from "@excalidraw/
 import "@excalidraw/excalidraw/index.css";
 import type { Collaborator, ExcalidrawImperativeAPI, SocketId } from "@excalidraw/excalidraw/types";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ClientMessage, DerivedFrom, ElementMeta, ExcalidrawElement, PresenceUser, ServerMessage } from "../shared/types";
+import type {
+  ClientMessage,
+  DerivedFrom,
+  ElementMeta,
+  ExcalidrawElement,
+  PresenceUser,
+  ServerMessage,
+} from "../shared/types";
 
 window.EXCALIDRAW_ASSET_PATH = "/";
 
@@ -23,7 +30,9 @@ interface Props {
   onReadOnly: (readOnly: boolean) => void;
 }
 
-const UI_OPTIONS = { canvasActions: { loadScene: false, saveToActiveFile: false, export: false } } as const;
+const UI_OPTIONS = {
+  canvasActions: { loadScene: false, saveToActiveFile: false, export: false },
+} as const;
 
 function labelOf(el: ExcalidrawElement, boundText?: string): string {
   const text = boundText ?? (typeof el.text === "string" ? el.text : "");
@@ -41,7 +50,9 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
   const sent = useRef(new Map<string, number>());
   const sentAt = useRef(new Map<string, number>());
   const flushTimer = useRef<number | undefined>(undefined);
-  const agentItems = useRef(new Map<string, { el: ExcalidrawElement; derivedFrom: DerivedFrom[] }>());
+  const agentItems = useRef(
+    new Map<string, { el: ExcalidrawElement; derivedFrom: DerivedFrom[] }>(),
+  );
   const collaborators = useRef(new Map<SocketId, Collaborator>());
   const lastCursor = useRef(0);
   const cb = useRef({ onPresence, onAgentItems, onReadOnly });
@@ -51,7 +62,9 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
     flushTimer.current = undefined;
     const ws = wsRef.current;
     if (!api || ws?.readyState !== WebSocket.OPEN || readOnlyRef.current) return;
-    const changed = api.getSceneElementsIncludingDeleted().filter((el) => sent.current.get(el.id) !== el.version);
+    const changed = api
+      .getSceneElementsIncludingDeleted()
+      .filter((el) => sent.current.get(el.id) !== el.version);
     if (changed.length === 0) return;
     const now = Date.now();
     for (const el of changed) {
@@ -74,18 +87,36 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
     let timer: number | undefined;
     let closedAt = Infinity;
 
-    const refreshAgentItems = (elements: ExcalidrawElement[], meta: Record<string, ElementMeta>): void => {
+    const refreshAgentItems = (
+      elements: ExcalidrawElement[],
+      meta: Record<string, ElementMeta>,
+    ): void => {
       let touched = false;
       const emit = (): void => {
         // Containers (rectangles etc.) are labelled with their bound text; the text element itself is folded into it.
         const textOf = new Map<string, string>();
         for (const { el } of agentItems.current.values()) {
-          if (el.type === "text" && typeof el.containerId === "string" && typeof el.text === "string") textOf.set(el.containerId, el.text);
+          if (
+            el.type === "text" &&
+            typeof el.containerId === "string" &&
+            typeof el.text === "string"
+          )
+            textOf.set(el.containerId, el.text);
         }
         const items: AgentItem[] = [];
         for (const { el, derivedFrom } of agentItems.current.values()) {
-          if (el.type === "text" && typeof el.containerId === "string" && agentItems.current.has(el.containerId)) continue;
-          items.push({ id: el.id, type: el.type, label: labelOf(el, textOf.get(el.id)), derivedFrom });
+          if (
+            el.type === "text" &&
+            typeof el.containerId === "string" &&
+            agentItems.current.has(el.containerId)
+          )
+            continue;
+          items.push({
+            id: el.id,
+            type: el.type,
+            label: labelOf(el, textOf.get(el.id)),
+            derivedFrom,
+          });
         }
         cb.current.onAgentItems(items);
       };
@@ -110,16 +141,28 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
       }
     };
 
-    const applyRemote = (elements: ExcalidrawElement[], meta: Record<string, ElementMeta>): void => {
+    const applyRemote = (
+      elements: ExcalidrawElement[],
+      meta: Record<string, ElementMeta>,
+    ): void => {
       const local = new Map(api.getSceneElementsIncludingDeleted().map((e) => [e.id, e] as const));
       // Same rule as Excalidraw's reconcile: the remote element wins when it is newer, or ties with a lower nonce.
       const remoteWins: string[] = [];
       for (const r of elements) {
         const l = local.get(r.id);
-        if (!l || r.version > l.version || (r.version === l.version && r.versionNonce < l.versionNonce)) remoteWins.push(r.id);
+        if (
+          !l ||
+          r.version > l.version ||
+          (r.version === l.version && r.versionNonce < l.versionNonce)
+        )
+          remoteWins.push(r.id);
         else if (r.version === l.version) sent.current.delete(r.id); // local won a tie the server has not seen: resend it
       }
-      const merged = reconcileElements(api.getSceneElementsIncludingDeleted(), elements as unknown as Remote, api.getAppState());
+      const merged = reconcileElements(
+        api.getSceneElementsIncludingDeleted(),
+        elements as unknown as Remote,
+        api.getAppState(),
+      );
       api.updateScene({ elements: merged, captureUpdate: CaptureUpdateAction.NEVER });
       // Reconcile may bump version (for example repairing a missing fractional index) without a real edit;
       // record the post-reconcile version so that is not echoed back as a human edit.
@@ -127,8 +170,14 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
       refreshAgentItems(elements, meta);
     };
 
-    const applySnapshot = (elements: ExcalidrawElement[], meta: Record<string, ElementMeta>): void => {
-      api.updateScene({ elements: elements as unknown as Remote, captureUpdate: CaptureUpdateAction.NEVER });
+    const applySnapshot = (
+      elements: ExcalidrawElement[],
+      meta: Record<string, ElementMeta>,
+    ): void => {
+      api.updateScene({
+        elements: elements as unknown as Remote,
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
       sent.current.clear();
       markSynced(elements.map((e) => e.id));
       agentItems.current.clear();
@@ -180,7 +229,8 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
             break;
           case "presence": {
             const ids = new Set(msg.users.map((u) => u.connId));
-            for (const k of [...collaborators.current.keys()]) if (!ids.has(k)) collaborators.current.delete(k);
+            for (const k of [...collaborators.current.keys()])
+              if (!ids.has(k)) collaborators.current.delete(k);
             api.updateScene({ collaborators: new Map(collaborators.current) });
             cb.current.onPresence(msg.users, null);
             break;
@@ -199,7 +249,8 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
               setRO(true);
               setNotice("You have view-only access; your changes were not saved.");
               // Resync from scratch so local-only edits do not linger.
-              if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "hello" } satisfies ClientMessage));
+              if (ws.readyState === WebSocket.OPEN)
+                ws.send(JSON.stringify({ type: "hello" } satisfies ClientMessage));
             } else setNotice(`${msg.code}: ${msg.message}`);
             break;
         }

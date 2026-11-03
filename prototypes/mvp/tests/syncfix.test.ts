@@ -26,9 +26,13 @@ describe("fractional indices", () => {
 
   it("agent-created and seeded elements have valid, increasing indices; client index is kept", async () => {
     const board = SEED_IDS.privateAi;
-    const seeded = (await api(srv, `/api/boards/${board}`, { user: "dana" })).json.elements as ExcalidrawElement[];
+    const seeded = (await api(srv, `/api/boards/${board}`, { user: "dana" })).json
+      .elements as ExcalidrawElement[];
     expect(seeded.every((e) => typeof e.index === "string")).toBe(true);
-    const max = seeded.map((e) => e.index as string).sort().at(-1) as string;
+    const max = seeded
+      .map((e) => e.index as string)
+      .sort()
+      .at(-1) as string;
     const r = await api(srv, `/api/boards/${board}/agent-ops`, {
       token: SEED_TOKENS.private,
       body: {
@@ -39,7 +43,9 @@ describe("fractional indices", () => {
         ],
       },
     });
-    const [a = "", b = "", c] = (r.json.results as { element: ExcalidrawElement }[]).map((x) => x.element.index as string);
+    const [a = "", b = "", c] = (r.json.results as { element: ExcalidrawElement }[]).map(
+      (x) => x.element.index as string,
+    );
     expect(a > max).toBe(true);
     expect(b > a).toBe(true);
     expect(c).toBe("a0V");
@@ -52,12 +58,20 @@ describe("permissions push", () => {
     ws.send({ type: "hello" });
     const snap = await ws.waitFor((m) => m.type === "snapshot");
     expect((snap as any).readOnly).toBe(false);
-    const put = await api(srv, `/api/projects/${SEED_IDS.privateProject}/members/marco`, { user: "dana", method: "PUT", body: { role: "viewer" } });
+    const put = await api(srv, `/api/projects/${SEED_IDS.privateProject}/members/marco`, {
+      user: "dana",
+      method: "PUT",
+      body: { role: "viewer" },
+    });
     expect(put.status).toBe(200);
     ws.send({ type: "cursor", x: 1, y: 1 });
     const p = await ws.waitFor((m) => m.type === "permissions");
     expect((p as any).readOnly).toBe(true);
-    await api(srv, `/api/projects/${SEED_IDS.privateProject}/members/marco`, { user: "dana", method: "PUT", body: { role: "editor" } });
+    await api(srv, `/api/projects/${SEED_IDS.privateProject}/members/marco`, {
+      user: "dana",
+      method: "PUT",
+      body: { role: "editor" },
+    });
     ws.send({ type: "cursor", x: 2, y: 2 });
     await ws.waitFor((m) => m.type === "permissions" && !m.readOnly);
     ws.close();

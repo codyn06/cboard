@@ -16,13 +16,17 @@ function nameOf(boards: Board[], id: string): string {
 }
 
 function sourcesLabel(boards: Board[], b: Board): string {
-  return b.sourceBoardIds?.length ? `← ${b.sourceBoardIds.map((id) => nameOf(boards, id)).join(", ")}` : "";
+  return b.sourceBoardIds?.length
+    ? `← ${b.sourceBoardIds.map((id) => nameOf(boards, id)).join(", ")}`
+    : "";
 }
 
 /** Board switcher: grouped list on desktop, dropdown + toolbar on tablet/phone (CSS picks which is visible). */
 export function BoardNav({ projectId, boards, currentId, canManage, onSelect, onChanged }: Props) {
   const [showArchived, setShowArchived] = useState(false);
-  const [dialog, setDialog] = useState<{ mode: "create" } | { mode: "rename"; board: Board } | null>(null);
+  const [dialog, setDialog] = useState<
+    { mode: "create" } | { mode: "rename"; board: Board } | null
+  >(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [error, setError] = useState("");
 
@@ -30,7 +34,9 @@ export function BoardNav({ projectId, boards, currentId, canManage, onSelect, on
   const humans = visible.filter((b) => b.surface === "human");
   const ais = visible.filter((b) => b.surface === "ai");
   const lastHuman = (b: Board): boolean =>
-    b.surface === "human" && !b.archived && boards.filter((x) => x.surface === "human" && !x.archived).length <= 1;
+    b.surface === "human" &&
+    !b.archived &&
+    boards.filter((x) => x.surface === "human" && !x.archived).length <= 1;
   const current = boards.find((b) => b.id === currentId);
   const hasArchived = boards.some((b) => b.archived);
 
@@ -81,7 +87,10 @@ export function BoardNav({ projectId, boards, currentId, canManage, onSelect, on
   );
 
   const row = (b: Board) => (
-    <li key={b.id} className={`board-row ${b.id === currentId ? "active" : ""} ${b.archived ? "archived" : ""}`}>
+    <li
+      key={b.id}
+      className={`board-row ${b.id === currentId ? "active" : ""} ${b.archived ? "archived" : ""}`}
+    >
       <button
         className="board-pick"
         data-testid={`board-${b.id}`}
@@ -259,7 +268,13 @@ function BoardDialog({ projectId, boards, currentId, renaming, onClose, onDone }
     setError("");
     const p = renaming
       ? api.patchBoard(renaming.id, { name }).then(() => undefined)
-      : api.createBoard(projectId, { surface, name, ...(surface === "ai" ? { sourceBoardIds: sources } : {}) }).then((b) => b.id);
+      : api
+          .createBoard(projectId, {
+            surface,
+            name,
+            ...(surface === "ai" ? { sourceBoardIds: sources } : {}),
+          })
+          .then((b) => b.id);
     p.then(
       (id) => {
         onDone(id);
@@ -340,7 +355,9 @@ function BoardDialog({ projectId, boards, currentId, renaming, onClose, onDone }
                       type="checkbox"
                       checked={sources.includes(b.id)}
                       onChange={(e) => {
-                        setSources(e.target.checked ? [...sources, b.id] : sources.filter((x) => x !== b.id));
+                        setSources(
+                          e.target.checked ? [...sources, b.id] : sources.filter((x) => x !== b.id),
+                        );
                       }}
                     />{" "}
                     {b.name}
@@ -356,7 +373,12 @@ function BoardDialog({ projectId, boards, currentId, renaming, onClose, onDone }
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary" data-testid="board-submit" disabled={busy || !name.trim()}>
+          <button
+            type="submit"
+            className="primary"
+            data-testid="board-submit"
+            disabled={busy || !name.trim()}
+          >
             {renaming ? "Save" : "Create"}
           </button>
         </div>
@@ -366,7 +388,15 @@ function BoardDialog({ projectId, boards, currentId, renaming, onClose, onDone }
 }
 
 /** Strip above the canvas: AI counterparts of a human board, or the sources of an AI board. */
-export function BoardContext({ boards, board, onSelect }: { boards: Board[]; board: Board; onSelect: (id: string) => void }) {
+export function BoardContext({
+  boards,
+  board,
+  onSelect,
+}: {
+  boards: Board[];
+  board: Board;
+  onSelect: (id: string) => void;
+}) {
   const link = (b: Board) => (
     <button
       key={b.id}
@@ -380,11 +410,23 @@ export function BoardContext({ boards, board, onSelect }: { boards: Board[]; boa
   );
   let body: React.ReactNode;
   if (board.surface === "human") {
-    const ais = boards.filter((b) => b.surface === "ai" && !b.archived && b.sourceBoardIds?.includes(board.id));
-    body = ais.length ? <>AI counterpart: {ais.map(link)}</> : <span className="muted">No AI board built from this yet.</span>;
+    const ais = boards.filter(
+      (b) => b.surface === "ai" && !b.archived && b.sourceBoardIds?.includes(board.id),
+    );
+    body = ais.length ? (
+      <>AI counterpart: {ais.map(link)}</>
+    ) : (
+      <span className="muted">No AI board built from this yet.</span>
+    );
   } else {
-    const srcs = (board.sourceBoardIds ?? []).map((id) => boards.find((b) => b.id === id)).filter((b): b is Board => b !== undefined);
-    body = srcs.length ? <>Built from: {srcs.map(link)}</> : <span className="muted">No source boards.</span>;
+    const srcs = (board.sourceBoardIds ?? [])
+      .map((id) => boards.find((b) => b.id === id))
+      .filter((b): b is Board => b !== undefined);
+    body = srcs.length ? (
+      <>Built from: {srcs.map(link)}</>
+    ) : (
+      <span className="muted">No source boards.</span>
+    );
   }
   return (
     <div className="board-context" data-testid="board-context">

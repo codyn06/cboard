@@ -1,7 +1,22 @@
 // Graph, document views and activity panels. Read-only for everyone: the graph is written by agents over MCP.
 import cytoscape from "cytoscape";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import type { ActivityEntry, GraphResult, NodeDetail, Registry, ViewName, ViewResult } from "../../shared/types";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import type {
+  ActivityEntry,
+  GraphResult,
+  NodeDetail,
+  Registry,
+  ViewName,
+  ViewResult,
+} from "../../shared/types";
 import {
   DERIVATIONS,
   emptyData,
@@ -49,7 +64,11 @@ function useNarrow(ref: React.RefObject<HTMLElement | null>): boolean {
 }
 
 /** Load once and poll; keeps the last good value while a refresh fails. */
-function usePolled<T>(load: () => Promise<T>, deps: unknown[], ms = POLL_MS): { data: T | null; error: string | null; refresh: () => void } {
+function usePolled<T>(
+  load: () => Promise<T>,
+  deps: unknown[],
+  ms = POLL_MS,
+): { data: T | null; error: string | null; refresh: () => void } {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
@@ -80,10 +99,22 @@ function usePolled<T>(load: () => Promise<T>, deps: unknown[], ms = POLL_MS): { 
       clearInterval(id);
     };
   }, [...deps, tick, ms]);
-  return { data, error, refresh: () => { setTick((t) => t + 1); } };
+  return {
+    data,
+    error,
+    refresh: () => {
+      setTick((t) => t + 1);
+    },
+  };
 }
 
-function InlineView({ inl, onNode }: { inl: Inline[]; onNode?: ((id: string) => void) | undefined }): ReactElement {
+function InlineView({
+  inl,
+  onNode,
+}: {
+  inl: Inline[];
+  onNode?: ((id: string) => void) | undefined;
+}): ReactElement {
   return (
     <>
       {inl.map((x, i) => {
@@ -110,21 +141,47 @@ function InlineView({ inl, onNode }: { inl: Inline[]; onNode?: ((id: string) => 
   );
 }
 
-function Markdown({ text, onNode }: { text: string; onNode?: ((id: string) => void) | undefined }): ReactElement {
+function Markdown({
+  text,
+  onNode,
+}: {
+  text: string;
+  onNode?: ((id: string) => void) | undefined;
+}): ReactElement {
   const blocks: Block[] = useMemo(() => parseMarkdown(text), [text]);
   return (
     <div className="gp-md">
       {blocks.map((b, i) => {
-        if (b.t === "p") return <p key={i}><InlineView inl={b.inl} onNode={onNode} /></p>;
-        if (b.t === "h") return <h6 key={i}><InlineView inl={b.inl} onNode={onNode} /></h6>;
-        const items = b.items.map((it, j) => <li key={j}><InlineView inl={it} onNode={onNode} /></li>);
+        if (b.t === "p")
+          return (
+            <p key={i}>
+              <InlineView inl={b.inl} onNode={onNode} />
+            </p>
+          );
+        if (b.t === "h")
+          return (
+            <h6 key={i}>
+              <InlineView inl={b.inl} onNode={onNode} />
+            </h6>
+          );
+        const items = b.items.map((it, j) => (
+          <li key={j}>
+            <InlineView inl={it} onNode={onNode} />
+          </li>
+        ));
         return b.t === "ul" ? <ul key={i}>{items}</ul> : <ol key={i}>{items}</ol>;
       })}
     </div>
   );
 }
 
-function Shell({ children, className = "" }: { children: ReactNode; className?: string }): ReactElement {
+function Shell({
+  children,
+  className = "",
+}: {
+  children: ReactNode;
+  className?: string;
+}): ReactElement {
   return (
     <div className={`gp ${className}`}>
       <style>{CSS}</style>
@@ -158,9 +215,18 @@ function cyStyle(registry: Registry): cytoscape.StylesheetJson {
         shape: "ellipse",
       },
     },
-    { selector: "node[derivation = 'inferred']", style: { "border-style": "dotted", "border-width": 3 } },
-    { selector: "node[derivation = 'ambiguous']", style: { "border-style": "dashed", "border-width": 3 } },
-    { selector: "node:selected", style: { "border-width": 4, "border-color": "#ff00aa", "border-style": "solid" } },
+    {
+      selector: "node[derivation = 'inferred']",
+      style: { "border-style": "dotted", "border-width": 3 },
+    },
+    {
+      selector: "node[derivation = 'ambiguous']",
+      style: { "border-style": "dashed", "border-width": 3 },
+    },
+    {
+      selector: "node:selected",
+      style: { "border-width": 4, "border-color": "#ff00aa", "border-style": "solid" },
+    },
     {
       selector: "edge",
       style: {
@@ -203,7 +269,10 @@ function cyStyle(registry: Registry): cytoscape.StylesheetJson {
   return style;
 }
 
-function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: Registry }): ReactElement {
+function GraphPanelInner({
+  projectId,
+  registry,
+}: GraphPanelProps & { registry: Registry }): ReactElement {
   const rootRef = useRef<HTMLDivElement>(null);
   const cyBox = useRef<HTMLDivElement>(null);
   const cyRef = useRef<cytoscape.Core | null>(null);
@@ -251,7 +320,9 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
       const qs = new URLSearchParams();
       if (query) qs.set("text", query);
       qs.set("limit", "300");
-      getJson<GraphResult>(`/api/projects/${encodeURIComponent(projectId)}/graph?${qs.toString()}`).then(
+      getJson<GraphResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/graph?${qs.toString()}`,
+      ).then(
         (r) => {
           if (!alive) return;
           setData((d) => mergeData(d, r.nodes, r.edges));
@@ -304,7 +375,9 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
       programmatic = false;
     };
     cy.on("layoutstop", clamp);
-    cy.on("dragpan zoom", () => { if (!programmatic) userMoved = true; });
+    cy.on("dragpan zoom", () => {
+      if (!programmatic) userMoved = true;
+    });
     const ro = new ResizeObserver(() => {
       cy.resize();
       if (!userMoved && cy.nodes().nonempty()) {
@@ -322,7 +395,10 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
     };
   }, [registry]);
 
-  const typeInfo = useMemo(() => new Map(registry.nodeTypes.map((t) => [t.type, t] as const)), [registry]);
+  const typeInfo = useMemo(
+    () => new Map(registry.nodeTypes.map((t) => [t.type, t] as const)),
+    [registry],
+  );
 
   // sync data into cytoscape
   const laidOut = useRef(false);
@@ -336,10 +412,17 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
     const edges = Object.values(data.edges);
     const fresh: cytoscape.NodeSingular[] = [];
     cy.batch(() => {
-      cy.nodes().filter((el) => !(el.id() in data.nodes)).remove();
+      cy.nodes()
+        .filter((el) => !(el.id() in data.nodes))
+        .remove();
       for (const n of nodes) {
         const el = cy.getElementById(n.id);
-        const d = { id: n.id, label: n.title, type: n.type, derivation: n.derivation ?? "unspecified" };
+        const d = {
+          id: n.id,
+          label: n.title,
+          type: n.type,
+          derivation: n.derivation ?? "unspecified",
+        };
         if (el.empty()) {
           const added = cy.add({ group: "nodes", data: d });
           fresh.push(added);
@@ -349,8 +432,18 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
       }
       for (const e of edges) {
         const el = cy.getElementById(e.id);
-        const d = { id: e.id, source: e.from, target: e.to, type: e.type, label: e.type.replace(/_/g, " ") };
-        if (el.empty() && cy.getElementById(e.from).nonempty() && cy.getElementById(e.to).nonempty()) {
+        const d = {
+          id: e.id,
+          source: e.from,
+          target: e.to,
+          type: e.type,
+          label: e.type.replace(/_/g, " "),
+        };
+        if (
+          el.empty() &&
+          cy.getElementById(e.from).nonempty() &&
+          cy.getElementById(e.to).nonempty()
+        ) {
           cy.add({ group: "edges", data: d });
         }
       }
@@ -367,14 +460,18 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
       const ext = cy.extent();
       const anchor = nb.nodes()[0];
       const base = anchor ? anchor.position() : { x: ext.x1 + ext.w / 2, y: ext.y1 + ext.h / 2 };
-      node.position({ x: base.x + (Math.random() - 0.5) * 140, y: base.y + (Math.random() - 0.5) * 140 });
+      node.position({
+        x: base.x + (Math.random() - 0.5) * 140,
+        y: base.y + (Math.random() - 0.5) * 140,
+      });
     }
   }, [data]);
 
   // re-run layout when kind changes
   useEffect(() => {
     const cy = cyRef.current;
-    if (cy && laidOut.current) cy.elements(":visible").layout(layoutOptions(layoutKind, false)).run();
+    if (cy && laidOut.current)
+      cy.elements(":visible").layout(layoutOptions(layoutKind, false)).run();
   }, [layoutKind]);
 
   // filters -> hidden class
@@ -424,7 +521,9 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
   const expand = useCallback(
     (id: string) => {
       const qs = new URLSearchParams({ nodeId: id, depth: "1", limit: "300" });
-      getJson<GraphResult>(`/api/projects/${encodeURIComponent(projectId)}/graph?${qs.toString()}`).then(
+      getJson<GraphResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/graph?${qs.toString()}`,
+      ).then(
         (r) => {
           setData((d) => mergeData(d, r.nodes, r.edges));
         },
@@ -474,7 +573,13 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
   const sidebar = (
     <aside className={`gp-side${narrow ? " overlay" : ""}`} aria-label="Graph filters and legend">
       {narrow && (
-        <button type="button" className="x" onClick={() => { setPanelOpen(false); }}>
+        <button
+          type="button"
+          className="x"
+          onClick={() => {
+            setPanelOpen(false);
+          }}
+        >
           Close
         </button>
       )}
@@ -492,19 +597,38 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
       <h4>Derivation</h4>
       {DERIVATIONS.map((d) => (
         <label key={d}>
-          <input type="checkbox" checked={filters.derivations.has(d)} onChange={() => { toggleDerivation(d); }} /> {d}
+          <input
+            type="checkbox"
+            checked={filters.derivations.has(d)}
+            onChange={() => {
+              toggleDerivation(d);
+            }}
+          />{" "}
+          {d}
         </label>
       ))}
       <h4>Layers and types (shape and colour)</h4>
       {registry.layers.map((l) => (
         <div key={l.layer}>
           <label className="layer">
-            <input type="checkbox" checked={!filters.hiddenLayers.has(l.layer)} onChange={() => { toggle("hiddenLayers", l.layer); }} />
+            <input
+              type="checkbox"
+              checked={!filters.hiddenLayers.has(l.layer)}
+              onChange={() => {
+                toggle("hiddenLayers", l.layer);
+              }}
+            />
             {l.label}
           </label>
           {l.nodeTypes.map((t) => (
             <label key={t.type} className="typ">
-              <input type="checkbox" checked={!filters.hiddenTypes.has(t.type)} onChange={() => { toggle("hiddenTypes", t.type); }} />
+              <input
+                type="checkbox"
+                checked={!filters.hiddenTypes.has(t.type)}
+                onChange={() => {
+                  toggle("hiddenTypes", t.type);
+                }}
+              />
               <ShapeIcon shape={t.shape} color={t.color} />
               {t.label} ({counts.get(t.type) ?? 0})
             </label>
@@ -513,8 +637,28 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
       ))}
       <h4>Edges</h4>
       <div className="gp-legend">
-        <span><svg width="28" height="10" aria-hidden="true"><line x1="0" y1="5" x2="22" y2="5" stroke="#9aa0aa" strokeWidth="1.5" /><polygon points="22,1 28,5 22,9" fill="#9aa0aa" /></svg> relation (grey, labelled)</span>
-        <span><svg width="28" height="10" aria-hidden="true"><line x1="0" y1="5" x2="22" y2="5" stroke="#d32f2f" strokeWidth="3.5" strokeDasharray="4 3" /><polygon points="22,1 28,5 22,9" fill="#d32f2f" /></svg> contradicts (red, dashed)</span>
+        <span>
+          <svg width="28" height="10" aria-hidden="true">
+            <line x1="0" y1="5" x2="22" y2="5" stroke="#9aa0aa" strokeWidth="1.5" />
+            <polygon points="22,1 28,5 22,9" fill="#9aa0aa" />
+          </svg>{" "}
+          relation (grey, labelled)
+        </span>
+        <span>
+          <svg width="28" height="10" aria-hidden="true">
+            <line
+              x1="0"
+              y1="5"
+              x2="22"
+              y2="5"
+              stroke="#d32f2f"
+              strokeWidth="3.5"
+              strokeDasharray="4 3"
+            />
+            <polygon points="22,1 28,5 22,9" fill="#d32f2f" />
+          </svg>{" "}
+          contradicts (red, dashed)
+        </span>
         <span>Border: dotted = inferred, dashed = ambiguous</span>
       </div>
     </aside>
@@ -526,30 +670,83 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
       <div className="gp-note">{NOTE}</div>
       <div className="gp-bar">
         {narrow && (
-          <button type="button" aria-expanded={panelOpen} onClick={() => { setPanelOpen((o) => !o); }}>
+          <button
+            type="button"
+            aria-expanded={panelOpen}
+            onClick={() => {
+              setPanelOpen((o) => !o);
+            }}
+          >
             Filters and legend
           </button>
         )}
-        <input type="search" aria-label="Search graph" placeholder="Search nodes" value={text} onChange={(e) => { setText(e.target.value); }} />
-        <button type="button" onClick={() => { setTick((t) => t + 1); }}>Refresh</button>
-        <button type="button" onClick={() => { cyRef.current?.fit(undefined, 30); }}>Fit</button>
+        <input
+          type="search"
+          aria-label="Search graph"
+          placeholder="Search nodes"
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => {
+            setTick((t) => t + 1);
+          }}
+        >
+          Refresh
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            cyRef.current?.fit(undefined, 30);
+          }}
+        >
+          Fit
+        </button>
         <span className="gp-row">{total} nodes</span>
       </div>
       <div className="gp-body">
         {(!narrow || panelOpen) && sidebar}
         <div className="gp-canvas">
           <div ref={cyBox} className="gp-cy" role="img" aria-label="Knowledge graph" />
-          {error && <div className="gp-empty gp-err" role="alert">{error}</div>}
-          {!error && loaded && total === 0 && <div className="gp-empty">{query ? "No nodes match this search." : "No graph yet. Agents add nodes over MCP."}</div>}
+          {error && (
+            <div className="gp-empty gp-err" role="alert">
+              {error}
+            </div>
+          )}
+          {!error && loaded && total === 0 && (
+            <div className="gp-empty">
+              {query ? "No nodes match this search." : "No graph yet. Agents add nodes over MCP."}
+            </div>
+          )}
           {!error && !loaded && <div className="gp-empty">Loading graph...</div>}
-          {truncated && <div className="gp-badge">Truncated to 300 nodes. Narrow the search to see the rest.</div>}
+          {truncated && (
+            <div className="gp-badge">
+              Truncated to 300 nodes. Narrow the search to see the rest.
+            </div>
+          )}
         </div>
         {selected && (
           <aside className={`gp-drawer${narrow ? " sheet" : ""}`} aria-label="Node details">
-            <button type="button" className="x" onClick={() => { setSelected(null); }}>Close</button>
+            <button
+              type="button"
+              className="x"
+              onClick={() => {
+                setSelected(null);
+              }}
+            >
+              Close
+            </button>
             {detailError && <p className="gp-err">{detailError}</p>}
             {detail && detail.node.id === selected && (
-              <NodeDrawer detail={detail} typeLabel={typeInfo.get(detail.node.type)?.label ?? detail.node.type} onNavigate={navigate} onExpand={expand} />
+              <NodeDrawer
+                detail={detail}
+                typeLabel={typeInfo.get(detail.node.type)?.label ?? detail.node.type}
+                onNavigate={navigate}
+                onExpand={expand}
+              />
             )}
             {!detail && !detailError && <p className="gp-msg">Loading...</p>}
           </aside>
@@ -560,8 +757,17 @@ function GraphPanelInner({ projectId, registry }: GraphPanelProps & { registry: 
 }
 
 function layoutOptions(kind: "cose" | "breadthfirst", randomize: boolean): cytoscape.LayoutOptions {
-  if (kind === "breadthfirst") return { name: "breadthfirst", animate: false, fit: true, padding: 30, spacingFactor: 1.1 };
-  return { name: "cose", animate: false, randomize, fit: true, padding: 30, nodeRepulsion: () => 12000, idealEdgeLength: () => 90 };
+  if (kind === "breadthfirst")
+    return { name: "breadthfirst", animate: false, fit: true, padding: 30, spacingFactor: 1.1 };
+  return {
+    name: "cose",
+    animate: false,
+    randomize,
+    fit: true,
+    padding: 30,
+    nodeRepulsion: () => 12000,
+    idealEdgeLength: () => 90,
+  };
 }
 
 function NodeDrawer({
@@ -580,40 +786,90 @@ function NodeDrawer({
     <div>
       <h3>{node.title}</h3>
       <dl>
-        <dt>Type</dt><dd>{typeLabel}</dd>
-        <dt>Layer</dt><dd>{node.layer.replace(/_/g, " ")}</dd>
-        <dt>Status</dt><dd>{node.status ? <span className="gp-chip status">{node.status}</span> : "none"}</dd>
-        <dt>Derivation</dt><dd>{node.derivation ?? "unspecified"}</dd>
-        <dt>Created by</dt><dd>{node.createdBy.label} (for {node.createdBy.userId})</dd>
-        <dt>Revision</dt><dd>{node.revision}</dd>
-        <dt>Updated</dt><dd>{formatTime(node.updatedAt)}</dd>
-        <dt>Id</dt><dd><code>{node.id}</code></dd>
-        {node.aliases.length > 0 && (<><dt>Aliases</dt><dd>{node.aliases.join(", ")}</dd></>)}
+        <dt>Type</dt>
+        <dd>{typeLabel}</dd>
+        <dt>Layer</dt>
+        <dd>{node.layer.replace(/_/g, " ")}</dd>
+        <dt>Status</dt>
+        <dd>{node.status ? <span className="gp-chip status">{node.status}</span> : "none"}</dd>
+        <dt>Derivation</dt>
+        <dd>{node.derivation ?? "unspecified"}</dd>
+        <dt>Created by</dt>
+        <dd>
+          {node.createdBy.label} (for {node.createdBy.userId})
+        </dd>
+        <dt>Revision</dt>
+        <dd>{node.revision}</dd>
+        <dt>Updated</dt>
+        <dd>{formatTime(node.updatedAt)}</dd>
+        <dt>Id</dt>
+        <dd>
+          <code>{node.id}</code>
+        </dd>
+        {node.aliases.length > 0 && (
+          <>
+            <dt>Aliases</dt>
+            <dd>{node.aliases.join(", ")}</dd>
+          </>
+        )}
       </dl>
-      {node.body.trim() && (<><h5>Body</h5><Markdown text={node.body} onNode={onNavigate} /></>)}
+      {node.body.trim() && (
+        <>
+          <h5>Body</h5>
+          <Markdown text={node.body} onNode={onNavigate} />
+        </>
+      )}
       <h5>Provenance</h5>
-      {node.provenance.length === 0 ? <p className="gp-row">None recorded.</p> : (
+      {node.provenance.length === 0 ? (
+        <p className="gp-row">None recorded.</p>
+      ) : (
         <ul>
           {node.provenance.map((p, i) => (
             <li key={i}>
-              {p.kind}: {/^https?:\/\//i.test(p.ref) ? <a href={p.ref} target="_blank" rel="noopener noreferrer">{p.ref}</a> : p.ref}
+              {p.kind}:{" "}
+              {/^https?:\/\//i.test(p.ref) ? (
+                <a href={p.ref} target="_blank" rel="noopener noreferrer">
+                  {p.ref}
+                </a>
+              ) : (
+                p.ref
+              )}
               {p.detail ? ` (${p.detail})` : ""}
             </li>
           ))}
         </ul>
       )}
       <h5>Connections ({edges.length})</h5>
-      {edges.length === 0 ? <p className="gp-row">No edges.</p> : (
+      {edges.length === 0 ? (
+        <p className="gp-row">No edges.</p>
+      ) : (
         <ul>
           {edges.map((e) => (
             <li key={e.id}>
-              {e.direction === "out" ? `${e.type.replace(/_/g, " ")} → ` : `← ${e.type.replace(/_/g, " ")} `}
-              <button type="button" className="gp-link" onClick={() => { onNavigate(e.otherId); }}>{e.otherTitle}</button>
+              {e.direction === "out"
+                ? `${e.type.replace(/_/g, " ")} → `
+                : `← ${e.type.replace(/_/g, " ")} `}
+              <button
+                type="button"
+                className="gp-link"
+                onClick={() => {
+                  onNavigate(e.otherId);
+                }}
+              >
+                {e.otherTitle}
+              </button>
             </li>
           ))}
         </ul>
       )}
-      <button type="button" onClick={() => { onExpand(node.id); }}>Expand neighbours</button>
+      <button
+        type="button"
+        onClick={() => {
+          onExpand(node.id);
+        }}
+      >
+        Expand neighbours
+      </button>
     </div>
   );
 }
@@ -623,7 +879,12 @@ export function GraphPanel({ projectId }: GraphPanelProps): ReactElement {
   if (!reg.data) {
     return (
       <Shell>
-        <div className={`gp-msg${reg.error ? " gp-err" : ""}`} role={reg.error ? "alert" : undefined}>{reg.error ?? "Loading graph..."}</div>
+        <div
+          className={`gp-msg${reg.error ? " gp-err" : ""}`}
+          role={reg.error ? "alert" : undefined}
+        >
+          {reg.error ?? "Loading graph..."}
+        </div>
       </Shell>
     );
   }
@@ -659,21 +920,29 @@ export function DocsPanel({ projectId }: GraphPanelProps): ReactElement {
     void navigator.clipboard.writeText(id).then(
       () => {
         setCopied(id);
-        setTimeout(() => { setCopied(null); }, 1500);
+        setTimeout(() => {
+          setCopied(null);
+        }, 1500);
       },
-      () => { /* clipboard unavailable */ },
+      () => {
+        /* clipboard unavailable */
+      },
     );
   };
   const exportMd = (): void => {
     if (!data) return;
-    const url = URL.createObjectURL(new Blob([data.markdown], { type: "text/markdown;charset=utf-8" }));
+    const url = URL.createObjectURL(
+      new Blob([data.markdown], { type: "text/markdown;charset=utf-8" }),
+    );
     const a = document.createElement("a");
     a.href = url;
     a.download = `${view}.md`;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => { URL.revokeObjectURL(url); }, 1000);
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 1000);
   };
   const jump = (id: string): void => {
     setOpen((o) => new Set(o).add(id));
@@ -682,11 +951,22 @@ export function DocsPanel({ projectId }: GraphPanelProps): ReactElement {
 
   return (
     <Shell>
-      <div className="gp-note">Structurally checked, not verified. Generated from the graph; read-only.</div>
+      <div className="gp-note">
+        Structurally checked, not verified. Generated from the graph; read-only.
+      </div>
       <div className="gp-bar">
         <div className="gp-tabs" role="group" aria-label="Document view">
           {VIEWS.map((v) => (
-            <button key={v.id} type="button" aria-pressed={view === v.id} onClick={() => { setView(v.id); }}>{v.label}</button>
+            <button
+              key={v.id}
+              type="button"
+              aria-pressed={view === v.id}
+              onClick={() => {
+                setView(v.id);
+              }}
+            >
+              {v.label}
+            </button>
           ))}
         </div>
         <a
@@ -697,11 +977,17 @@ export function DocsPanel({ projectId }: GraphPanelProps): ReactElement {
             exportMd();
           }}
         >
-          <button type="button" disabled={!data}>Export Markdown</button>
+          <button type="button" disabled={!data}>
+            Export Markdown
+          </button>
         </a>
       </div>
       <div className="gp-scroll">
-        {error && <p className="gp-msg gp-err" role="alert">{error}</p>}
+        {error && (
+          <p className="gp-msg gp-err" role="alert">
+            {error}
+          </p>
+        )}
         {!data && !error && <p className="gp-msg">Loading...</p>}
         {data && (
           <>
@@ -717,9 +1003,24 @@ export function DocsPanel({ projectId }: GraphPanelProps): ReactElement {
                     </h4>
                     <div className="gp-row">
                       <code>{n.id}</code>
-                      <button type="button" className="gp-link" onClick={() => { copy(n.id); }}>{copied === n.id ? "Copied" : "Copy id"}</button>
+                      <button
+                        type="button"
+                        className="gp-link"
+                        onClick={() => {
+                          copy(n.id);
+                        }}
+                      >
+                        {copied === n.id ? "Copied" : "Copy id"}
+                      </button>
                       {n.body.trim() && (
-                        <button type="button" className="gp-link" aria-expanded={open.has(n.id)} onClick={() => { toggleOpen(n.id); }}>
+                        <button
+                          type="button"
+                          className="gp-link"
+                          aria-expanded={open.has(n.id)}
+                          onClick={() => {
+                            toggleOpen(n.id);
+                          }}
+                        >
                           {open.has(n.id) ? "Hide details" : "Show details"}
                         </button>
                       )}
@@ -730,8 +1031,19 @@ export function DocsPanel({ projectId }: GraphPanelProps): ReactElement {
                       <ul>
                         {n.related.map((r, i) => (
                           <li key={i}>
-                            {r.direction === "out" ? r.relation.replace(/_/g, " ") : `${r.relation.replace(/_/g, " ")} (incoming)`}:{" "}
-                            <button type="button" className="gp-link" onClick={() => { jump(r.nodeId); }}>{r.title}</button>{" "}
+                            {r.direction === "out"
+                              ? r.relation.replace(/_/g, " ")
+                              : `${r.relation.replace(/_/g, " ")} (incoming)`}
+                            :{" "}
+                            <button
+                              type="button"
+                              className="gp-link"
+                              onClick={() => {
+                                jump(r.nodeId);
+                              }}
+                            >
+                              {r.title}
+                            </button>{" "}
                             <code>{r.nodeId}</code>
                           </li>
                         ))}
@@ -757,7 +1069,11 @@ export function ActivityPanel({ projectId }: GraphPanelProps): ReactElement {
     <Shell>
       <div className="gp-note">{NOTE} Contributions apply automatically unless they conflict.</div>
       <div className="gp-scroll">
-        {error && <p className="gp-msg gp-err" role="alert">{error}</p>}
+        {error && (
+          <p className="gp-msg gp-err" role="alert">
+            {error}
+          </p>
+        )}
         {!data && !error && <p className="gp-msg">Loading...</p>}
         {data?.length === 0 && <p className="gp-msg">No contributions yet.</p>}
         {data?.map((a) => {
@@ -765,9 +1081,13 @@ export function ActivityPanel({ projectId }: GraphPanelProps): ReactElement {
           return (
             <article key={a.contributionId} className="gp-card">
               <div className="gp-row">
-                <span className={`gp-chip ${a.status}`}>{a.status === "applied" ? "Applied" : "Returned to agent"}</span>
+                <span className={`gp-chip ${a.status}`}>
+                  {a.status === "applied" ? "Applied" : "Returned to agent"}
+                </span>
                 <time dateTime={a.at}>{formatTime(a.at)}</time>
-                <span>{a.agentLabel} for {a.userName}</span>
+                <span>
+                  {a.agentLabel} for {a.userName}
+                </span>
               </div>
               <h4 style={{ marginTop: 6 }}>{a.summary || "(no summary)"}</h4>
               <div className="gp-row">
@@ -788,7 +1108,8 @@ export function ActivityPanel({ projectId }: GraphPanelProps): ReactElement {
                       });
                     }}
                   >
-                    {isOpen ? "Hide" : "Show"} {a.conflicts.length} conflict{a.conflicts.length === 1 ? "" : "s"}
+                    {isOpen ? "Hide" : "Show"} {a.conflicts.length} conflict
+                    {a.conflicts.length === 1 ? "" : "s"}
                   </button>
                 )}
               </div>
@@ -796,8 +1117,14 @@ export function ActivityPanel({ projectId }: GraphPanelProps): ReactElement {
                 <ul>
                   {a.conflicts.map((c, i) => (
                     <li key={i}>
-                      <strong>{c.code}</strong> at <code>{c.path || "(contribution)"}</code>: {c.message}
-                      {c.existing && <> Existing: {c.existing.title} (<code>{c.existing.id}</code>)</>}
+                      <strong>{c.code}</strong> at <code>{c.path || "(contribution)"}</code>:{" "}
+                      {c.message}
+                      {c.existing && (
+                        <>
+                          {" "}
+                          Existing: {c.existing.title} (<code>{c.existing.id}</code>)
+                        </>
+                      )}
                     </li>
                   ))}
                 </ul>

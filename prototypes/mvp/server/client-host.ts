@@ -23,7 +23,10 @@ const TYPES: Record<string, string> = {
  * Client hosting for the single-port server. Dev: Vite in middleware mode (HMR socket shares the
  * HTTP server). Production (NODE_ENV=production or --prod): static files from dist/ (npm run build).
  */
-export async function createClientHandler(httpServer: Server, prod: boolean): Promise<{ handler: RawHandler; close: () => Promise<void> }> {
+export async function createClientHandler(
+  httpServer: Server,
+  prod: boolean,
+): Promise<{ handler: RawHandler; close: () => Promise<void> }> {
   if (!prod) {
     const vite = await createViteServer({
       root,
@@ -40,7 +43,10 @@ export async function createClientHandler(httpServer: Server, prod: boolean): Pr
         // Belt and braces next to fs.deny: server-only trees are never served (data/state.json holds tokens).
         let pathname: string;
         try {
-          pathname = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/").replaceAll("\\", "/");
+          pathname = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/").replaceAll(
+            "\\",
+            "/",
+          );
         } catch {
           res.writeHead(400);
           res.end();
@@ -65,7 +71,8 @@ export async function createClientHandler(httpServer: Server, prod: boolean): Pr
       const path = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/");
       let file = resolve(dist, "." + path);
       const rel = relative(dist, file);
-      if (rel.startsWith("..") || isAbsolute(rel) || !existsSync(file) || !statSync(file).isFile()) file = join(dist, "index.html");
+      if (rel.startsWith("..") || isAbsolute(rel) || !existsSync(file) || !statSync(file).isFile())
+        file = join(dist, "index.html");
       if (!existsSync(file)) {
         res.writeHead(404, { "content-type": "text/plain" });
         res.end("Client not built. Run `npm run build -w @cboard/proto-mvp`.");

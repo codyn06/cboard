@@ -3,16 +3,24 @@
 //   npx tsx scripts/code-context.ts --project proj_field --token cbp_dev_private_dana --dir ../.. [--server http://127.0.0.1:5400]
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import type { ContributionEdgeInput, ContributionInput, ContributionNodeInput, ContributionReceipt } from "../shared/types";
+import type {
+  ContributionEdgeInput,
+  ContributionInput,
+  ContributionNodeInput,
+  ContributionReceipt,
+} from "../shared/types";
 
 const args = new Map<string, string>();
-for (let i = 2; i < process.argv.length; i += 2) args.set((process.argv[i] ?? "").replace(/^--/, ""), process.argv[i + 1] ?? "");
+for (let i = 2; i < process.argv.length; i += 2)
+  args.set((process.argv[i] ?? "").replace(/^--/, ""), process.argv[i + 1] ?? "");
 const project = args.get("project");
 const token = args.get("token");
 const dir = args.get("dir");
 const server = args.get("server") ?? "http://127.0.0.1:5400";
 if (!project || !token || !dir) {
-  console.error("usage: tsx scripts/code-context.ts --project <id> --token <pat> --dir <path> [--server url]");
+  console.error(
+    "usage: tsx scripts/code-context.ts --project <id> --token <pat> --dir <path> [--server url]",
+  );
   process.exit(2);
 }
 const root = resolve(dir);
@@ -46,7 +54,14 @@ function walk(d: string, out: string[] = []): string[] {
 const files = walk(root);
 const repoRef = "repo";
 const nodes: ContributionNodeInput[] = [
-  { ref: repoRef, clientKey: `repo:${basename(root)}`, type: "repository", title: basename(root), provenance: [{ kind: "repo", ref: "." }], derivation: "extracted" },
+  {
+    ref: repoRef,
+    clientKey: `repo:${basename(root)}`,
+    type: "repository",
+    title: basename(root),
+    provenance: [{ kind: "repo", ref: "." }],
+    derivation: "extracted",
+  },
 ];
 const edges: ContributionEdgeInput[] = [];
 const fileRefs = new Map<string, string>(); // relative path (no ext) -> ref
@@ -55,11 +70,19 @@ files.forEach((f, i) => {
   const rel = relative(root, f).replace(/\\/g, "/");
   const ref = `f${String(i)}`;
   fileRefs.set(rel.replace(/\.tsx?$/, ""), ref);
-  nodes.push({ ref, clientKey: `file:${rel}`, type: "file", title: rel, provenance: [{ kind: "repo", ref: rel }], derivation: "extracted" });
+  nodes.push({
+    ref,
+    clientKey: `file:${rel}`,
+    type: "file",
+    title: rel,
+    provenance: [{ kind: "repo", ref: rel }],
+    derivation: "extracted",
+  });
   edges.push({ type: "contains", from: repoRef, to: ref });
 });
 
-const EXPORT_RE = /^export\s+(?:default\s+)?(?:async\s+)?(function|class|const|interface|type|enum)\s+([A-Za-z_$][\w$]*)/;
+const EXPORT_RE =
+  /^export\s+(?:default\s+)?(?:async\s+)?(function|class|const|interface|type|enum)\s+([A-Za-z_$][\w$]*)/;
 const IMPORT_RE = /(?:import|export)\s[^'"]*?from\s+['"](\.[^'"]+)['"]/g;
 let symCount = 0;
 const seenSymbols = new Set<string>();
@@ -92,9 +115,13 @@ for (const f of files) {
   });
   for (const m of text.matchAll(IMPORT_RE)) {
     const target = resolve(dirname(f), m[1] ?? "");
-    const key = relative(root, target).replace(/\\/g, "/").replace(/\.(tsx?|js)$/, "").replace(/\/index$/, "");
+    const key = relative(root, target)
+      .replace(/\\/g, "/")
+      .replace(/\.(tsx?|js)$/, "")
+      .replace(/\/index$/, "");
     const to = fileRefs.get(key) ?? fileRefs.get(`${key}/index`);
-    if (to && to !== fileRef) edges.push({ type: "imports", from: fileRef, to, provenance: [{ kind: "repo", ref: rel }] });
+    if (to && to !== fileRef)
+      edges.push({ type: "imports", from: fileRef, to, provenance: [{ kind: "repo", ref: rel }] });
   }
 }
 
@@ -107,8 +134,10 @@ async function post(body: ContributionInput): Promise<ContributionReceipt> {
     headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  const json = (await res.json()) as ContributionReceipt | { error: { code: string; message: string } };
-  if ("error" in json) throw new Error(`${String(res.status)} ${json.error.code}: ${json.error.message}`);
+  const json = (await res.json()) as
+    ContributionReceipt | { error: { code: string; message: string } };
+  if ("error" in json)
+    throw new Error(`${String(res.status)} ${json.error.code}: ${json.error.message}`);
   return json;
 }
 
@@ -118,7 +147,10 @@ let already = 0;
 let returned = 0;
 for (let i = 0; i < nodes.length; i += MAX_ITEMS) {
   const chunk = nodes.slice(i, i + MAX_ITEMS);
-  const receipt = await post({ summary: `code-context nodes ${String(i)}-${String(i + chunk.length)}`, nodes: chunk });
+  const receipt = await post({
+    summary: `code-context nodes ${String(i)}-${String(i + chunk.length)}`,
+    nodes: chunk,
+  });
   if (receipt.status === "applied") {
     applied += chunk.length;
     for (const [ref, id] of Object.entries(receipt.createdNodeIds)) idOf.set(ref, id);
@@ -131,22 +163,38 @@ for (let i = 0; i < nodes.length; i += MAX_ITEMS) {
     // "Already present" only when every conflict is a DUPLICATE_ENTITY against an existing node with the same clientKey.
     const allPresent =
       conflicts.length > 0 &&
-      conflicts.every((c) => c.code === "DUPLICATE_ENTITY" && c.existing?.clientKey !== undefined && keys.has(c.existing.clientKey));
+      conflicts.every(
+        (c) =>
+          c.code === "DUPLICATE_ENTITY" &&
+          c.existing?.clientKey !== undefined &&
+          keys.has(c.existing.clientKey),
+      );
     if (allPresent) {
       already += chunk.length;
-      console.log(`chunk at ${String(i)}: already present (${summary}); nothing applied. Re-run on a fresh project to import.`);
+      console.log(
+        `chunk at ${String(i)}: already present (${summary}); nothing applied. Re-run on a fresh project to import.`,
+      );
     } else {
       returned++;
-      console.log(`chunk at ${String(i)}: returned (${summary}); nothing applied. First conflicts: ${JSON.stringify(conflicts.slice(0, 3).map((c) => ({ code: c.code, path: c.path, message: c.message })))}`);
+      console.log(
+        `chunk at ${String(i)}: returned (${summary}); nothing applied. First conflicts: ${JSON.stringify(conflicts.slice(0, 3).map((c) => ({ code: c.code, path: c.path, message: c.message })))}`,
+      );
     }
   }
 }
 let edgesApplied = 0;
 const resolvable = edges.filter((e) => idOf.has(e.from) && idOf.has(e.to));
 for (let i = 0; i < resolvable.length; i += MAX_ITEMS) {
-  const chunk = resolvable.slice(i, i + MAX_ITEMS).map((e) => ({ ...e, from: idOf.get(e.from) ?? e.from, to: idOf.get(e.to) ?? e.to }));
-  const receipt = await post({ summary: `code-context edges ${String(i)}-${String(i + chunk.length)}`, edges: chunk });
+  const chunk = resolvable
+    .slice(i, i + MAX_ITEMS)
+    .map((e) => ({ ...e, from: idOf.get(e.from) ?? e.from, to: idOf.get(e.to) ?? e.to }));
+  const receipt = await post({
+    summary: `code-context edges ${String(i)}-${String(i + chunk.length)}`,
+    edges: chunk,
+  });
   if (receipt.status === "applied") edgesApplied += chunk.length;
   else returned++;
 }
-console.log(`files ${String(files.length)}, nodes applied ${String(applied)}, already present ${String(already)}, edges applied ${String(edgesApplied)}, returned chunks ${String(returned)}`);
+console.log(
+  `files ${String(files.length)}, nodes applied ${String(applied)}, already present ${String(already)}, edges applied ${String(edgesApplied)}, returned chunks ${String(returned)}`,
+);

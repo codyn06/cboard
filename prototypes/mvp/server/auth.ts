@@ -16,12 +16,20 @@ export function parseCookies(header: string | undefined): Record<string, string>
   return out;
 }
 
-export function bearerFrom(headers: IncomingHttpHeaders, queryToken?: string | null): string | undefined {
+export function bearerFrom(
+  headers: IncomingHttpHeaders,
+  queryToken?: string | null,
+): string | undefined {
   const auth = headers.authorization;
   if (auth !== undefined) {
     // A present Authorization header must be a well-formed Bearer credential; never fall back to anonymous.
     const m = /^bearer\s+(\S+)\s*$/i.exec(auth);
-    if (!m?.[1]) throw new HttpError(401, "TOKEN_INVALID", "Malformed Authorization header; expected 'Bearer <token>'.");
+    if (!m?.[1])
+      throw new HttpError(
+        401,
+        "TOKEN_INVALID",
+        "Malformed Authorization header; expected 'Bearer <token>'.",
+      );
     return m[1];
   }
   return queryToken ?? undefined;
@@ -37,7 +45,11 @@ export interface AuthResult {
  * Resolve the caller. A bearer token wins over a cookie. An unknown or revoked
  * bearer token is an error (never silently downgraded to anonymous).
  */
-export function authenticate(store: Store, headers: IncomingHttpHeaders, queryToken?: string | null): AuthResult {
+export function authenticate(
+  store: Store,
+  headers: IncomingHttpHeaders,
+  queryToken?: string | null,
+): AuthResult {
   const bearer = bearerFrom(headers, queryToken);
   if (bearer) {
     const token = store.getTokenByValue(bearer);
@@ -45,7 +57,12 @@ export function authenticate(store: Store, headers: IncomingHttpHeaders, queryTo
       throw new HttpError(401, "TOKEN_INVALID", "Unknown or revoked agent token.");
     }
     return {
-      principal: { kind: "agent", tokenId: token.id, userId: token.userId, projectId: token.projectId },
+      principal: {
+        kind: "agent",
+        tokenId: token.id,
+        userId: token.userId,
+        projectId: token.projectId,
+      },
       viaBearer: true,
     };
   }

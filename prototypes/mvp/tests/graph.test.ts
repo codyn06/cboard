@@ -14,12 +14,16 @@ afterAll(async () => {
 
 const P = SEED_IDS.privateProject;
 const TOKEN = SEED_TOKENS.private;
-const contribute = (body: unknown, token = TOKEN, project = P) => api(srv, `/api/projects/${project}/contributions`, { token, body });
+const contribute = (body: unknown, token = TOKEN, project = P) =>
+  api(srv, `/api/projects/${project}/contributions`, { token, body });
 
 describe("graph boundary", () => {
   it("5. humans cannot write graph nodes (route and function)", async () => {
     for (const user of ["dana", "marco", "riya"]) {
-      const r = await api(srv, `/api/projects/${P}/graph/nodes`, { user, body: { type: "claim", title: "x" } });
+      const r = await api(srv, `/api/projects/${P}/graph/nodes`, {
+        user,
+        body: { type: "claim", title: "x" },
+      });
       expect(r.status).toBe(403);
       expect(r.json.error.code).toBe("HUMANS_CANNOT_WRITE_GRAPH");
     }
@@ -30,11 +34,15 @@ describe("graph boundary", () => {
     expect(viaContrib.status).toBe(403);
     expect(viaContrib.json.error.code).toBe("HUMANS_CANNOT_WRITE_GRAPH");
     const before = srv.store.nodesOf(P).length;
-    expect(() => submitContribution(srv.store, { kind: "human", userId: "dana" }, P, { nodes: [{ type: "claim", title: "h" }] })).toThrow(
-      /Humans cannot/,
-    );
+    expect(() =>
+      submitContribution(srv.store, { kind: "human", userId: "dana" }, P, {
+        nodes: [{ type: "claim", title: "h" }],
+      }),
+    ).toThrow(/Humans cannot/);
     expect(srv.store.nodesOf(P).length).toBe(before);
-    const anon = await api(srv, `/api/projects/${SEED_IDS.publicProject}/contributions`, { body: { nodes: [] } });
+    const anon = await api(srv, `/api/projects/${SEED_IDS.publicProject}/contributions`, {
+      body: { nodes: [] },
+    });
     expect(anon.status).toBe(401);
   });
 });
@@ -45,7 +53,11 @@ describe("contributions", () => {
     const bad = await contribute({
       contributionId: "t-1",
       nodes: [
-        { ref: "a", type: "claim", title: "  Researchers prefer VOICE memos over typing in the field. " },
+        {
+          ref: "a",
+          type: "claim",
+          title: "  Researchers prefer VOICE memos over typing in the field. ",
+        },
         { ref: "b", type: "claim", title: "A brand new valid claim" },
       ],
       edges: [{ type: "supports", from: "b", to: "a" }],
@@ -62,13 +74,24 @@ describe("contributions", () => {
     const good = await contribute({
       contributionId: "t-2",
       summary: "corrected",
-      nodes: [{ ref: "b", type: "claim", title: "A brand new valid claim", provenance: [{ kind: "url", ref: "https://x.test" }] }],
+      nodes: [
+        {
+          ref: "b",
+          type: "claim",
+          title: "A brand new valid claim",
+          provenance: [{ kind: "url", ref: "https://x.test" }],
+        },
+      ],
       edges: [{ type: "supports", from: "b", to: existing }],
     });
     expect(good.json.status).toBe("applied");
     const id = good.json.createdNodeIds.b as string;
     const node = (await api(srv, `/api/graph/nodes/${id}`, { user: "dana" })).json;
-    expect(node.node).toMatchObject({ revision: 1, layer: "research", createdBy: { label: "Claude Code (seed)" } });
+    expect(node.node).toMatchObject({
+      revision: 1,
+      layer: "research",
+      createdBy: { label: "Claude Code (seed)" },
+    });
     expect(node.node.provenance.at(-1)).toEqual({ kind: "contribution", ref: "t-2" });
     expect(node.edges).toHaveLength(1);
     expect(node.edges[0].otherId).toBe(existing);
@@ -83,14 +106,26 @@ describe("contributions", () => {
         { type: "claim", title: "Totally original idea" },
       ],
     });
-    expect(dup.json.conflicts.map((c: any) => `${c.code}@${c.path}`)).toEqual(["DUPLICATE_ENTITY@nodes[1]"]);
-    const alias = await contribute({ nodes: [{ type: "idea", title: "Something else", aliases: ["Photo-first capture with later annotation"] }] });
+    expect(dup.json.conflicts.map((c: any) => `${c.code}@${c.path}`)).toEqual([
+      "DUPLICATE_ENTITY@nodes[1]",
+    ]);
+    const alias = await contribute({
+      nodes: [
+        {
+          type: "idea",
+          title: "Something else",
+          aliases: ["Photo-first capture with later annotation"],
+        },
+      ],
+    });
     expect(alias.json.conflicts[0].code).toBe("DUPLICATE_ENTITY");
   });
 
   it("returns stale revision, invalid relation, missing endpoint, schema, invalid type, too large", async () => {
     const q = srv.store.nodesOf(P).find((n) => n.type === "question")!;
-    const stale = await contribute({ revisions: [{ nodeId: q.id, expectedRevision: 7, body: "x" }] });
+    const stale = await contribute({
+      revisions: [{ nodeId: q.id, expectedRevision: 7, body: "x" }],
+    });
     expect(stale.json.conflicts[0]).toMatchObject({ code: "STALE_REVISION", path: "revisions[0]" });
     expect(stale.json.conflicts[0].existing.revision).toBe(1);
 
@@ -101,25 +136,46 @@ describe("contributions", () => {
         { type: "supports", from: "z", to: "n_doesnotexist" },
       ],
     });
-    expect(rel.json.conflicts.map((c: any) => c.code)).toEqual(["INVALID_RELATION", "MISSING_ENDPOINT"]);
+    expect(rel.json.conflicts.map((c: any) => c.code)).toEqual([
+      "INVALID_RELATION",
+      "MISSING_ENDPOINT",
+    ]);
 
     const misc = await contribute({
-      nodes: [{ type: "banana", title: "x" }, { type: "idea" }, { type: "idea", title: "Big", body: "x".repeat(9000) }],
+      nodes: [
+        { type: "banana", title: "x" },
+        { type: "idea" },
+        { type: "idea", title: "Big", body: "x".repeat(9000) },
+      ],
     });
-    expect(misc.json.conflicts.map((c: any) => c.code).sort()).toEqual(["INVALID_TYPE", "SCHEMA", "TOO_LARGE"]);
+    expect(misc.json.conflicts.map((c: any) => c.code).sort()).toEqual([
+      "INVALID_TYPE",
+      "SCHEMA",
+      "TOO_LARGE",
+    ]);
 
-    const big = await contribute({ nodes: Array.from({ length: 201 }, (_, i) => ({ type: "idea", title: `bulk ${String(i)}` })) });
+    const big = await contribute({
+      nodes: Array.from({ length: 201 }, (_, i) => ({ type: "idea", title: `bulk ${String(i)}` })),
+    });
     expect(big.json.conflicts[0].code).toBe("TOO_LARGE");
 
-    const ok = await contribute({ revisions: [{ nodeId: q.id, expectedRevision: 1, body: "Updated body" }] });
+    const ok = await contribute({
+      revisions: [{ nodeId: q.id, expectedRevision: 1, body: "Updated body" }],
+    });
     expect(ok.json.status).toBe("applied");
     expect(srv.store.state.nodes[q.id]).toMatchObject({ revision: 2, body: "Updated body" });
-    const again = await contribute({ revisions: [{ nodeId: q.id, expectedRevision: 1, body: "again" }] });
+    const again = await contribute({
+      revisions: [{ nodeId: q.id, expectedRevision: 1, body: "again" }],
+    });
     expect(again.json.status).toBe("returned");
   });
 
   it("is idempotent per contributionId and exposes status and activity", async () => {
-    const body = { contributionId: "idem-1", summary: "once", nodes: [{ type: "idea", title: "Idempotent idea" }] };
+    const body = {
+      contributionId: "idem-1",
+      summary: "once",
+      nodes: [{ type: "idea", title: "Idempotent idea" }],
+    };
     const a = await contribute(body);
     const b = await contribute(body);
     expect(b.json).toEqual(a.json);
@@ -127,7 +183,10 @@ describe("contributions", () => {
     const st = await api(srv, "/api/contributions/idem-1", { token: TOKEN });
     expect(st.json.status).toBe("applied");
     const act = (await api(srv, `/api/projects/${P}/activity`, { user: "riya" })).json.activity;
-    expect(act.find((x: any) => x.contributionId === "idem-1")).toMatchObject({ status: "applied", agentLabel: "Claude Code (seed)" });
+    expect(act.find((x: any) => x.contributionId === "idem-1")).toMatchObject({
+      status: "applied",
+      agentLabel: "Claude Code (seed)",
+    });
     expect(act.some((x: any) => x.status === "returned")).toBe(true);
   });
 });
@@ -157,7 +216,9 @@ describe("views, registry, queries", () => {
   it("queries the graph with text and neighbourhood filters", async () => {
     const r = (await api(srv, `/api/projects/${P}/graph?text=sqlite`, { user: "dana" })).json;
     expect(r.nodes.map((n: any) => n.type)).toEqual(["decision"]);
-    const hood = (await api(srv, `/api/projects/${P}/graph?nodeId=${r.nodes[0].id}&depth=2`, { user: "dana" })).json;
+    const hood = (
+      await api(srv, `/api/projects/${P}/graph?nodeId=${r.nodes[0].id}&depth=2`, { user: "dana" })
+    ).json;
     expect(hood.nodes.length).toBeGreaterThan(1);
     expect(hood.edges.length).toBeGreaterThan(0);
   });

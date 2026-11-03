@@ -4,10 +4,14 @@ import type { GraphNode } from "../shared/types";
 
 describe("graph client helpers", () => {
   it("parses paragraphs, lists, bold and links, dropping unsafe hrefs", () => {
-    const blocks = parseMarkdown("Hello **world**\n\n- a\n- b\n\n1. one\n\n[x](javascript:alert(1)) [ok](https://e.com)");
+    const blocks = parseMarkdown(
+      "Hello **world**\n\n- a\n- b\n\n1. one\n\n[x](javascript:alert(1)) [ok](https://e.com)",
+    );
     expect(blocks.map((b) => b.t)).toEqual(["p", "ul", "ol", "p"]);
     const last = blocks[3];
-    expect(last?.t === "p" && last.inl.filter((i) => i.t === "link")).toEqual([{ t: "link", v: "ok", href: "https://e.com" }]);
+    expect(last?.t === "p" && last.inl.filter((i) => i.t === "link")).toEqual([
+      { t: "link", v: "ok", href: "https://e.com" },
+    ]);
     expect(safeHref("#node:n1")).toBe("#node:n1");
     expect(safeHref("data:text/html,x")).toBeNull();
   });

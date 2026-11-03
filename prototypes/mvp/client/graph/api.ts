@@ -39,13 +39,18 @@ export function fetchRegistry(): Promise<Registry> {
 }
 
 export function fetchActivity(projectId: string): Promise<ActivityEntry[]> {
-  return getJson<{ activity: ActivityEntry[] }>(`/api/projects/${encodeURIComponent(projectId)}/activity`).then(
-    (r) => r.activity,
-  );
+  return getJson<{ activity: ActivityEntry[] }>(
+    `/api/projects/${encodeURIComponent(projectId)}/activity`,
+  ).then((r) => r.activity);
 }
 
 export type DerivationFilter = Derivation | "unspecified";
-export const DERIVATIONS: DerivationFilter[] = ["extracted", "inferred", "ambiguous", "unspecified"];
+export const DERIVATIONS: DerivationFilter[] = [
+  "extracted",
+  "inferred",
+  "ambiguous",
+  "unspecified",
+];
 
 export function derivationOf(n: Pick<GraphNode, "derivation">): DerivationFilter {
   return n.derivation ?? "unspecified";
@@ -75,13 +80,20 @@ export interface Filters {
 }
 
 export function isNodeVisible(n: GraphNode, f: Filters): boolean {
-  return !f.hiddenLayers.has(n.layer) && !f.hiddenTypes.has(n.type) && f.derivations.has(derivationOf(n));
+  return (
+    !f.hiddenLayers.has(n.layer) && !f.hiddenTypes.has(n.type) && f.derivations.has(derivationOf(n))
+  );
 }
 
 export function formatTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 // ---- minimal Markdown ------------------------------------------------------

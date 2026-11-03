@@ -90,7 +90,8 @@ export function ShareDialog({ detail, onChange, onClose }: Props) {
     reload();
   }, [reload]);
 
-  const memberRole = (userId: string): Role | "" => detail.members.find((m) => m.userId === userId)?.role ?? "";
+  const memberRole = (userId: string): Role | "" =>
+    detail.members.find((m) => m.userId === userId)?.role ?? "";
   const snippet = (t: string): string =>
     `claude mcp add --transport http cboard ${location.origin}/mcp --header "Authorization: Bearer ${t}"`;
   const doCopy = (key: string, text: string): void => {
@@ -150,7 +151,9 @@ export function ShareDialog({ detail, onChange, onClose }: Props) {
                     u.id === meId &&
                     memberRole(u.id) === "owner" &&
                     e.target.value !== "owner" &&
-                    !window.confirm("You are demoting yourself from owner. You may lose the ability to manage sharing. Continue?")
+                    !window.confirm(
+                      "You are demoting yourself from owner. You may lose the ability to manage sharing. Continue?",
+                    )
                   ) {
                     e.target.value = "owner";
                     return;
@@ -201,7 +204,11 @@ export function ShareDialog({ detail, onChange, onClose }: Props) {
                     doCopy(t.id, t.token);
                   }}
                 >
-                  {copied === t.id ? "Copied" : copied === `failed:${t.id}` ? "Copy failed" : "Copy token"}
+                  {copied === t.id
+                    ? "Copied"
+                    : copied === `failed:${t.id}`
+                      ? "Copy failed"
+                      : "Copy token"}
                 </button>
                 <button
                   onClick={() => {
@@ -219,7 +226,11 @@ export function ShareDialog({ detail, onChange, onClose }: Props) {
                     doCopy(`${t.id}-cmd`, snippet(t.token));
                   }}
                 >
-                  {copied === `${t.id}-cmd` ? "Copied" : copied === `failed:${t.id}-cmd` ? "Copy failed" : "Copy command"}
+                  {copied === `${t.id}-cmd`
+                    ? "Copied"
+                    : copied === `failed:${t.id}-cmd`
+                      ? "Copy failed"
+                      : "Copy command"}
                 </button>
               </div>
             </li>

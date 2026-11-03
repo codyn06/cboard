@@ -16,7 +16,16 @@ import { HttpError } from "./errors";
 import { can } from "./policy";
 import type { BoardChange, Store } from "./store";
 
-const PALETTE = ["#e03131", "#2f9e44", "#1971c2", "#f08c00", "#9c36b5", "#0c8599", "#c2255c", "#5c940d"];
+const PALETTE = [
+  "#e03131",
+  "#2f9e44",
+  "#1971c2",
+  "#f08c00",
+  "#9c36b5",
+  "#0c8599",
+  "#c2255c",
+  "#5c940d",
+];
 
 interface Conn {
   id: string;
@@ -64,7 +73,9 @@ export function originAllowed(req: IncomingMessage, extraPorts: number[]): boole
 }
 
 function reject(socket: Duplex, status: number, message: string): void {
-  socket.write(`HTTP/1.1 ${String(status)} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  socket.write(
+    `HTTP/1.1 ${String(status)} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+  );
   socket.destroy();
 }
 
@@ -98,12 +109,23 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
     const seq = store.boardSeq(change.boardId);
     for (const c of room) {
       if (c.id === change.originConnId) continue;
-      send(c, { type: "delta", elements: change.elements.map((s) => s.data), meta, seq, by: change.by });
+      send(c, {
+        type: "delta",
+        elements: change.elements.map((s) => s.data),
+        meta,
+        seq,
+        by: change.by,
+      });
     }
   });
 
   const readOnlyFor = (board: Board, principal: Principal): boolean =>
-    principal.kind === "agent" || !can(store, principal, "board.write", { projectId: board.projectId, surface: board.surface, archived: board.archived }).allow;
+    principal.kind === "agent" ||
+    !can(store, principal, "board.write", {
+      projectId: board.projectId,
+      surface: board.surface,
+      archived: board.archived,
+    }).allow;
 
   /** Re-evaluate access for one connection; closes it if read access is lost, pushes `permissions` on change. */
   const recheck = (conn: Conn, board: Board): boolean => {
@@ -143,7 +165,12 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
         reject(socket, 403, "Forbidden");
         return;
       }
-      if (!auth.viaBearer && principal.kind === "anonymous" && req.headers.origin && !originAllowed(req, extraPorts)) {
+      if (
+        !auth.viaBearer &&
+        principal.kind === "anonymous" &&
+        req.headers.origin &&
+        !originAllowed(req, extraPorts)
+      ) {
         // Anonymous browser from a foreign origin may still read public data, but be strict anyway.
         reject(socket, 403, "Forbidden");
         return;
@@ -162,7 +189,10 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
     wss.handleUpgrade(req, socket, head, (ws) => {
       const id = randomBytes(4).toString("hex");
       const user = principal.kind === "human" ? store.getUser(principal.userId) : undefined;
-      const name = principal.kind === "anonymous" ? `Anonymous ${id.slice(0, 3)}` : principalLabel(store, principal);
+      const name =
+        principal.kind === "anonymous"
+          ? `Anonymous ${id.slice(0, 3)}`
+          : principalLabel(store, principal);
       const conn: Conn = {
         id,
         ws,
@@ -170,7 +200,8 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
         principal,
         name,
         color: user?.color ?? hashColor(name + id),
-        kind: principal.kind === "human" ? "human" : principal.kind === "agent" ? "agent" : "anonymous",
+        kind:
+          principal.kind === "human" ? "human" : principal.kind === "agent" ? "agent" : "anonymous",
         userId: principal.kind === "anonymous" ? null : principal.userId,
         readOnly: readOnlyFor(board, principal),
       };
@@ -216,24 +247,53 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
           const { elements, meta } = elementsSince(store, conn.boardId, last, true);
           const by: ActorRef = { kind: "human", id: "server", name: "server" };
           // Resume reply: a delta that also carries readOnly + you (only on this reply).
-          send(conn, { type: "delta", elements, meta, seq: current, by, readOnly, you: presenceOf(conn) });
+          send(conn, {
+            type: "delta",
+            elements,
+            meta,
+            seq: current,
+            by,
+            readOnly,
+            you: presenceOf(conn),
+          });
           return;
         }
         const { elements, meta } = elementsSince(store, conn.boardId, 0, false);
-        send(conn, { type: "snapshot", elements, meta, seq: current, readOnly, you: presenceOf(conn) });
+        send(conn, {
+          type: "snapshot",
+          elements,
+          meta,
+          seq: current,
+          readOnly,
+          you: presenceOf(conn),
+        });
         return;
       }
       case "ops": {
         if (readOnly) {
-          store.log("ws.ops.dropped", { boardId: conn.boardId, principal: conn.principal, count: msg.elements.length });
-          send(conn, { type: "error", code: "READ_ONLY", message: "You have read-only access to this board." });
+          store.log("ws.ops.dropped", {
+            boardId: conn.boardId,
+            principal: conn.principal,
+            count: msg.elements.length,
+          });
+          send(conn, {
+            type: "error",
+            code: "READ_ONLY",
+            message: "You have read-only access to this board.",
+          });
           return;
         }
         if (!Array.isArray(msg.elements)) {
           send(conn, { type: "error", code: "BAD_MESSAGE", message: "elements must be an array." });
           return;
         }
-        const result = applyHumanElements(store, conn.boardId, conn.principal, msg.elements, conn.id);
+        const result = applyHumanElements(
+          store,
+          conn.boardId,
+          conn.principal,
+          msg.elements,
+          conn.id,
+        );
         if (result.rejected.length > 0) {
           // Let the sender converge on the server's winning versions.
           const meta: Record<string, ReturnType<typeof metaOf>> = {};
@@ -253,7 +313,15 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
         const room = rooms.get(conn.boardId);
         if (!room) return;
         for (const c of room) {
-          if (c !== conn) send(c, { type: "cursor", connId: conn.id, name: conn.name, color: conn.color, x: msg.x, y: msg.y });
+          if (c !== conn)
+            send(c, {
+              type: "cursor",
+              connId: conn.id,
+              name: conn.name,
+              color: conn.color,
+              x: msg.x,
+              y: msg.y,
+            });
         }
         return;
       }

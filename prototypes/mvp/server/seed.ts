@@ -154,7 +154,10 @@ function seedBoards(store: Store, s: BoardSeed): void {
       y: 125,
       width: 140,
       height: 0,
-      points: [[0, 0], [140, 0]],
+      points: [
+        [0, 0],
+        [140, 0],
+      ],
       startBinding: { elementId: h("a"), focus: 0, gap: 4 },
       endBinding: { elementId: h("b"), focus: 0, gap: 4 },
       endArrowhead: "arrow",
@@ -162,7 +165,21 @@ function seedBoards(store: Store, s: BoardSeed): void {
     "human",
     dana,
   );
-  put(store, s.humanBoardId, { id: h("note"), type: "text", x: 80, y: 420, text: s.note, originalText: s.note, fontSize: 20 }, "human", dana);
+  put(
+    store,
+    s.humanBoardId,
+    {
+      id: h("note"),
+      type: "text",
+      x: 80,
+      y: 420,
+      text: s.note,
+      originalText: s.note,
+      fontSize: 20,
+    },
+    "human",
+    dana,
+  );
 
   // AI board: two agent-created elements derived from human elements + one human-created element.
   const agentId = "tok_seed_agent";
@@ -170,7 +187,18 @@ function seedBoards(store: Store, s: BoardSeed): void {
     { elementId: h("a"), version: 1 },
     { elementId: h("b"), version: 1 },
   ]);
-  labelled(store, s.aiBoardId, `${s.prefix}_ai_2`, 480, 80, `Open question on: ${c}`, "agent", agentId, [{ elementId: h("c"), version: 1 }], "ellipse");
+  labelled(
+    store,
+    s.aiBoardId,
+    `${s.prefix}_ai_2`,
+    480,
+    80,
+    `Open question on: ${c}`,
+    "agent",
+    agentId,
+    [{ elementId: h("c"), version: 1 }],
+    "ellipse",
+  );
   labelled(store, s.aiBoardId, `${s.prefix}_ai_human`, 250, 280, s.humanOnAi, "human", dana);
 }
 
@@ -187,7 +215,10 @@ function contrib(
 }
 
 type N = [ref: string, type: string, title: string, body: string, status?: string | undefined];
-const node = ([ref, type, title, body, status]: N, extra: Partial<ContributionNodeInput> = {}): ContributionNodeInput => ({
+const node = (
+  [ref, type, title, body, status]: N,
+  extra: Partial<ContributionNodeInput> = {},
+): ContributionNodeInput => ({
   ref,
   type,
   title,
@@ -195,11 +226,17 @@ const node = ([ref, type, title, body, status]: N, extra: Partial<ContributionNo
   ...(status ? { status } : {}),
   ...extra,
 });
-const edge = (type: string, from: string, to: string): ContributionEdgeInput => ({ type, from, to });
+const edge = (type: string, from: string, to: string): ContributionEdgeInput => ({
+  type,
+  from,
+  to,
+});
 
 function seedFieldGraph(store: Store): void {
   const p = SEED_IDS.privateProject;
-  const url = (u: string): { provenance: { kind: "url"; ref: string }[]; derivation: "extracted" } => ({
+  const url = (
+    u: string,
+  ): { provenance: { kind: "url"; ref: string }[]; derivation: "extracted" } => ({
     provenance: [{ kind: "url", ref: u }],
     derivation: "extracted",
   });
@@ -209,16 +246,80 @@ function seedFieldGraph(store: Store): void {
     "seed-field-1",
     "Initial research on offline note capture",
     [
-      node(["q1", "question", "How do field researchers capture notes offline?", "Scope: ethnographers and ecologists working without reliable connectivity."]),
+      node([
+        "q1",
+        "question",
+        "How do field researchers capture notes offline?",
+        "Scope: ethnographers and ecologists working without reliable connectivity.",
+      ]),
       node(["q2", "question", "Which sync model fits unreliable rural connectivity?", ""]),
-      node(["s1", "source", "Interview study of ethnographers' note-taking habits", "Semi-structured interviews, n=14.", undefined], url("https://example.org/field-notes-study")),
-      node(["s2", "source", "Survey of CRDT-based sync approaches", "Overview of operation-based and state-based CRDTs.", undefined], url("https://example.org/crdt-survey")),
-      node(["ex1", "excerpt", "Excerpt: typing slows observation", "\"I stop watching when I type.\" (participant 7)"], { provenance: [{ kind: "excerpt", ref: "s1#p7" }] }),
-      node(["c1", "claim", "Researchers prefer voice memos over typing in the field", "Reported by 9 of 14 interviewees.", "disputed"], { derivation: "extracted" }),
-      node(["c2", "claim", "Researchers prefer typed notes over voice memos in the field", "Reported by 5 of 14 interviewees; privacy concerns with audio.", "disputed"], { derivation: "inferred" }),
-      node(["c3", "claim", "Last-write-wins sync loses edits on poor connections", "Documented in the CRDT survey, section 3."]),
-      node(["h1", "hypothesis", "Offline-first with background sync improves note completeness", "To be tested in the pilot."]),
-      node(["i1", "idea", "Photo-first capture with later annotation", "Take a photo, add text or voice later."]),
+      node(
+        [
+          "s1",
+          "source",
+          "Interview study of ethnographers' note-taking habits",
+          "Semi-structured interviews, n=14.",
+          undefined,
+        ],
+        url("https://example.org/field-notes-study"),
+      ),
+      node(
+        [
+          "s2",
+          "source",
+          "Survey of CRDT-based sync approaches",
+          "Overview of operation-based and state-based CRDTs.",
+          undefined,
+        ],
+        url("https://example.org/crdt-survey"),
+      ),
+      node(
+        [
+          "ex1",
+          "excerpt",
+          "Excerpt: typing slows observation",
+          '"I stop watching when I type." (participant 7)',
+        ],
+        { provenance: [{ kind: "excerpt", ref: "s1#p7" }] },
+      ),
+      node(
+        [
+          "c1",
+          "claim",
+          "Researchers prefer voice memos over typing in the field",
+          "Reported by 9 of 14 interviewees.",
+          "disputed",
+        ],
+        { derivation: "extracted" },
+      ),
+      node(
+        [
+          "c2",
+          "claim",
+          "Researchers prefer typed notes over voice memos in the field",
+          "Reported by 5 of 14 interviewees; privacy concerns with audio.",
+          "disputed",
+        ],
+        { derivation: "inferred" },
+      ),
+      node([
+        "c3",
+        "claim",
+        "Last-write-wins sync loses edits on poor connections",
+        "Documented in the CRDT survey, section 3.",
+      ]),
+      node([
+        "h1",
+        "hypothesis",
+        "Offline-first with background sync improves note completeness",
+        "To be tested in the pilot.",
+      ]),
+      node([
+        "i1",
+        "idea",
+        "Photo-first capture with later annotation",
+        "Take a photo, add text or voice later.",
+      ]),
     ],
     [
       edge("supports", "s1", "c1"),
@@ -237,7 +338,14 @@ function seedFieldGraph(store: Store): void {
     p,
     "seed-field-dup",
     "Add claim about voice memos (retry)",
-    [node(["dup", "claim", "Researchers prefer VOICE memos over typing in the field!", "Same claim, resubmitted."])],
+    [
+      node([
+        "dup",
+        "claim",
+        "Researchers prefer VOICE memos over typing in the field!",
+        "Same claim, resubmitted.",
+      ]),
+    ],
     [],
     { tokenId: "tok_seed_private", label: "Claude Code (seed)", userId: "dana" },
   );
@@ -247,11 +355,41 @@ function seedFieldGraph(store: Store): void {
     "seed-field-2",
     "Requirements, decisions and plan",
     [
-      node(["r1", "requirement", "Notes can be created without a connection", "Creating, editing and deleting a note must work fully offline.", "accepted"]),
-      node(["r2", "requirement", "Sync resumes automatically when connectivity returns", "", "accepted"]),
-      node(["d1", "decision", "Use a local SQLite store with a change log", "Options: SQLite + log, IndexedDB, CRDT library. Chosen for simplicity and debuggability.", "decided"]),
-      node(["k1", "risk", "Merge conflicts frustrate users", "Mitigate with per-field merge and a visible conflict inbox.", "open"]),
-      node(["o1", "open_issue", "Is voice transcription in scope for v1?", "Depends on the voice vs typing finding.", "open"]),
+      node([
+        "r1",
+        "requirement",
+        "Notes can be created without a connection",
+        "Creating, editing and deleting a note must work fully offline.",
+        "accepted",
+      ]),
+      node([
+        "r2",
+        "requirement",
+        "Sync resumes automatically when connectivity returns",
+        "",
+        "accepted",
+      ]),
+      node([
+        "d1",
+        "decision",
+        "Use a local SQLite store with a change log",
+        "Options: SQLite + log, IndexedDB, CRDT library. Chosen for simplicity and debuggability.",
+        "decided",
+      ]),
+      node([
+        "k1",
+        "risk",
+        "Merge conflicts frustrate users",
+        "Mitigate with per-field merge and a visible conflict inbox.",
+        "open",
+      ]),
+      node([
+        "o1",
+        "open_issue",
+        "Is voice transcription in scope for v1?",
+        "Depends on the voice vs typing finding.",
+        "open",
+      ]),
       node(["p1", "plan", "Pilot plan: offline capture", "Two milestones over six weeks."]),
       node(["m1", "milestone", "M1: Local capture works offline", "", "in_progress"]),
       node(["m2", "milestone", "M2: Background sync", "", "todo"]),
@@ -279,11 +417,34 @@ function seedFieldGraph(store: Store): void {
     "seed-field-3",
     "Handoff and whiteboard interpretation",
     [
-      node(["u1", "status_update", "Status: M1 half done", "Local store finished; change log in progress.", "current"]),
-      node(["hn1", "handoff_note", "Handoff: next agent picks up the change log", "What changed: local store merged. Next: change log, then sync worker. Blockers: none.", "current"]),
+      node([
+        "u1",
+        "status_update",
+        "Status: M1 half done",
+        "Local store finished; change log in progress.",
+        "current",
+      ]),
+      node([
+        "hn1",
+        "handoff_note",
+        "Handoff: next agent picks up the change log",
+        "What changed: local store merged. Next: change log, then sync worker. Blockers: none.",
+        "current",
+      ]),
       node(
-        ["bi1", "board_interpretation", "Human board: capture feeds sync feeds review", "Three boxes: Capture, Sync and Review, with an arrow from Capture to Sync.", undefined],
-        { provenance: [{ kind: "board_element", ref: `${SEED_IDS.privateHuman}/fld_h_a`, detail: "v1" }, { kind: "board_element", ref: `${SEED_IDS.privateHuman}/fld_h_arrow`, detail: "v1" }] },
+        [
+          "bi1",
+          "board_interpretation",
+          "Human board: capture feeds sync feeds review",
+          "Three boxes: Capture, Sync and Review, with an arrow from Capture to Sync.",
+          undefined,
+        ],
+        {
+          provenance: [
+            { kind: "board_element", ref: `${SEED_IDS.privateHuman}/fld_h_a`, detail: "v1" },
+            { kind: "board_element", ref: `${SEED_IDS.privateHuman}/fld_h_arrow`, detail: "v1" },
+          ],
+        },
       ),
     ],
     [edge("mentions", "bi1", r1)],
@@ -300,13 +461,69 @@ function seedHeatGraph(store: Store): void {
     [
       node(["q1", "question", "Which interventions reduce street-level temperature most?", ""]),
       node(["q2", "question", "How is the urban heat island effect measured?", ""]),
-      node(["s1", "source", "Satellite land-surface temperature dataset", "Landsat-derived, 30 m resolution.", undefined], { provenance: [{ kind: "url", ref: "https://example.org/lst-dataset" }], derivation: "extracted" }),
-      node(["s2", "source", "Review of green roof field trials", "Meta-analysis of 31 trials.", undefined], { provenance: [{ kind: "url", ref: "https://example.org/green-roofs" }], derivation: "extracted" }),
-      node(["ex1", "excerpt", "Excerpt: tree canopy cooling", "Street trees reduced afternoon air temperature by 1-2 C on average.", undefined], { provenance: [{ kind: "excerpt", ref: "s2#table-4" }] }),
-      node(["c1", "claim", "Street trees cool neighbourhoods more than reflective roofs", "Based on pedestrian-level measurements.", "disputed"]),
-      node(["c2", "claim", "Reflective roofs cool neighbourhoods more than street trees", "Based on rooftop and satellite measurements.", "disputed"]),
-      node(["c3", "claim", "Satellite surface temperature overstates pedestrian-level heat", "Surface and air temperature differ.", undefined]),
-      node(["h1", "hypothesis", "Canopy cover above 30 percent keeps blocks under the city heat threshold", ""]),
+      node(
+        [
+          "s1",
+          "source",
+          "Satellite land-surface temperature dataset",
+          "Landsat-derived, 30 m resolution.",
+          undefined,
+        ],
+        {
+          provenance: [{ kind: "url", ref: "https://example.org/lst-dataset" }],
+          derivation: "extracted",
+        },
+      ),
+      node(
+        [
+          "s2",
+          "source",
+          "Review of green roof field trials",
+          "Meta-analysis of 31 trials.",
+          undefined,
+        ],
+        {
+          provenance: [{ kind: "url", ref: "https://example.org/green-roofs" }],
+          derivation: "extracted",
+        },
+      ),
+      node(
+        [
+          "ex1",
+          "excerpt",
+          "Excerpt: tree canopy cooling",
+          "Street trees reduced afternoon air temperature by 1-2 C on average.",
+          undefined,
+        ],
+        { provenance: [{ kind: "excerpt", ref: "s2#table-4" }] },
+      ),
+      node([
+        "c1",
+        "claim",
+        "Street trees cool neighbourhoods more than reflective roofs",
+        "Based on pedestrian-level measurements.",
+        "disputed",
+      ]),
+      node([
+        "c2",
+        "claim",
+        "Reflective roofs cool neighbourhoods more than street trees",
+        "Based on rooftop and satellite measurements.",
+        "disputed",
+      ]),
+      node([
+        "c3",
+        "claim",
+        "Satellite surface temperature overstates pedestrian-level heat",
+        "Surface and air temperature differ.",
+        undefined,
+      ]),
+      node([
+        "h1",
+        "hypothesis",
+        "Canopy cover above 30 percent keeps blocks under the city heat threshold",
+        "",
+      ]),
       node(["i1", "idea", "Pair satellite data with a low-cost sensor network", ""]),
     ],
     [
@@ -325,7 +542,14 @@ function seedHeatGraph(store: Store): void {
     p,
     "seed-heat-dup",
     "Add canopy claim (retry)",
-    [node(["dup", "claim", "street trees cool neighbourhoods more than reflective roofs", "Resubmitted."])],
+    [
+      node([
+        "dup",
+        "claim",
+        "street trees cool neighbourhoods more than reflective roofs",
+        "Resubmitted.",
+      ]),
+    ],
     [],
     { tokenId: "tok_seed_public", label: "Claude Code (seed)", userId: "dana" },
   );
@@ -335,9 +559,21 @@ function seedHeatGraph(store: Store): void {
     "seed-heat-2",
     "Requirements, decisions and plan",
     [
-      node(["r1", "requirement", "Report must compare at least three interventions", "", "accepted"]),
+      node([
+        "r1",
+        "requirement",
+        "Report must compare at least three interventions",
+        "",
+        "accepted",
+      ]),
       node(["r2", "requirement", "All figures cite a dataset", "", "accepted"]),
-      node(["d1", "decision", "Use pedestrian-level measurements as the primary metric", "Surface temperature kept as a secondary metric.", "decided"]),
+      node([
+        "d1",
+        "decision",
+        "Use pedestrian-level measurements as the primary metric",
+        "Surface temperature kept as a secondary metric.",
+        "decided",
+      ]),
       node(["k1", "risk", "Sensor data may be too sparse in some districts", "", "open"]),
       node(["o1", "open_issue", "Which districts to sample first?", "", "open"]),
       node(["p1", "plan", "Study plan", "Data gathering, analysis, report."]),
@@ -365,15 +601,57 @@ function seedHeatGraph(store: Store): void {
     "seed-heat-3",
     "Handoff, whiteboard interpretation and repository context",
     [
-      node(["u1", "status_update", "Status: data collection under way", "Satellite tiles downloaded; sensors being calibrated.", "current"]),
-      node(["hn1", "handoff_note", "Handoff: analysis notebook is next", "What changed: tiles ready. Next: notebook. Blockers: sensor calibration.", "current"]),
+      node([
+        "u1",
+        "status_update",
+        "Status: data collection under way",
+        "Satellite tiles downloaded; sensors being calibrated.",
+        "current",
+      ]),
+      node([
+        "hn1",
+        "handoff_note",
+        "Handoff: analysis notebook is next",
+        "What changed: tiles ready. Next: notebook. Blockers: sensor calibration.",
+        "current",
+      ]),
       node(
-        ["bi1", "board_interpretation", "Human board: sources feed analysis feeds report", "Three boxes with an arrow from Sources to Analysis.", undefined],
-        { provenance: [{ kind: "board_element", ref: `${SEED_IDS.publicHuman}/heat_h_a`, detail: "v1" }] },
+        [
+          "bi1",
+          "board_interpretation",
+          "Human board: sources feed analysis feeds report",
+          "Three boxes with an arrow from Sources to Analysis.",
+          undefined,
+        ],
+        {
+          provenance: [
+            { kind: "board_element", ref: `${SEED_IDS.publicHuman}/heat_h_a`, detail: "v1" },
+          ],
+        },
       ),
-      node(["repo", "repository", "heat-analysis (git)", "Private analysis repository; hidden from anonymous readers.", undefined], { provenance: [{ kind: "repo", ref: "git@example.org:team/heat-analysis.git", detail: "abc1234" }], derivation: "extracted" }),
-      node(["f1", "file", "analysis/notebook.py", "Entry point for the analysis.", undefined], { provenance: [{ kind: "repo", ref: "analysis/notebook.py", detail: "abc1234:1-120" }], derivation: "extracted" }),
-      node(["f2", "file", "analysis/sensors.py", "Sensor calibration helpers.", undefined], { provenance: [{ kind: "repo", ref: "analysis/sensors.py", detail: "abc1234:1-80" }], derivation: "extracted" }),
+      node(
+        [
+          "repo",
+          "repository",
+          "heat-analysis (git)",
+          "Private analysis repository; hidden from anonymous readers.",
+          undefined,
+        ],
+        {
+          provenance: [
+            { kind: "repo", ref: "git@example.org:team/heat-analysis.git", detail: "abc1234" },
+          ],
+          derivation: "extracted",
+        },
+      ),
+      node(["f1", "file", "analysis/notebook.py", "Entry point for the analysis.", undefined], {
+        provenance: [{ kind: "repo", ref: "analysis/notebook.py", detail: "abc1234:1-120" }],
+        derivation: "extracted",
+      }),
+      node(["f2", "file", "analysis/sensors.py", "Sensor calibration helpers.", undefined], {
+        provenance: [{ kind: "repo", ref: "analysis/sensors.py", detail: "abc1234:1-80" }],
+        derivation: "extracted",
+      }),
     ],
     [edge("contains", "repo", "f1"), edge("contains", "repo", "f2"), edge("imports", "f1", "f2")],
   );
@@ -389,12 +667,28 @@ export function seedStore(store: Store): void {
     riya: { id: "riya", name: "Riya", color: "#2f9e44" },
   };
   const projects: Project[] = [
-    { id: SEED_IDS.privateProject, name: "Field notes app", description: "Offline-first note capture for field researchers (private).", visibility: "private", createdAt: now },
-    { id: SEED_IDS.publicProject, name: "Urban heat islands study", description: "What cools cities most? (public, read-only for visitors).", visibility: "public", createdAt: now },
+    {
+      id: SEED_IDS.privateProject,
+      name: "Field notes app",
+      description: "Offline-first note capture for field researchers (private).",
+      visibility: "private",
+      createdAt: now,
+    },
+    {
+      id: SEED_IDS.publicProject,
+      name: "Urban heat islands study",
+      description: "What cools cities most? (public, read-only for visitors).",
+      visibility: "public",
+      createdAt: now,
+    },
   ];
   for (const p of projects) {
     s.projects[p.id] = p;
-    const roles: [string, Role][] = [["dana", "owner"], ["marco", "editor"], ["riya", "viewer"]];
+    const roles: [string, Role][] = [
+      ["dana", "owner"],
+      ["marco", "editor"],
+      ["riya", "viewer"],
+    ];
     for (const [userId, role] of roles) s.members.push({ projectId: p.id, userId, role });
   }
   const boards: [string, string, "human" | "ai"][] = [
@@ -416,7 +710,10 @@ export function seedStore(store: Store): void {
     [SEED_IDS.publicAi]: SEED_IDS.publicHuman,
     [SEED_IDS.privateAi2]: SEED_IDS.privateHuman2,
   };
-  boards.push([SEED_IDS.privateHuman2, SEED_IDS.privateProject, "human"], [SEED_IDS.privateAi2, SEED_IDS.privateProject, "ai"]);
+  boards.push(
+    [SEED_IDS.privateHuman2, SEED_IDS.privateProject, "human"],
+    [SEED_IDS.privateAi2, SEED_IDS.privateProject, "ai"],
+  );
   for (const [id, projectId, surface] of boards) {
     const src = sources[id];
     s.boards[id] = {
@@ -425,7 +722,10 @@ export function seedStore(store: Store): void {
       surface,
       name: names[id] ?? id,
       archived: false,
-      createdBy: surface === "human" ? { kind: "human", id: "dana" } : { kind: "agent", id: "tok_seed_agent" },
+      createdBy:
+        surface === "human"
+          ? { kind: "human", id: "dana" }
+          : { kind: "agent", id: "tok_seed_agent" },
       createdAt: now,
       ...(src ? { sourceBoardIds: [src] } : {}),
     };
@@ -474,7 +774,16 @@ export function seedStore(store: Store): void {
   // Second board pair for the private project.
   const iv = (n: string): string => `fldiv_h_${n}`;
   const ivH = SEED_IDS.privateHuman2;
-  labelled(store, ivH, iv("a"), 80, 80, "Participant 7 stops watching when typing", "human", "dana");
+  labelled(
+    store,
+    ivH,
+    iv("a"),
+    80,
+    80,
+    "Participant 7 stops watching when typing",
+    "human",
+    "dana",
+  );
   labelled(store, ivH, iv("b"), 480, 80, "Voice memos feel awkward in public", "human", "marco");
   labelled(store, ivH, iv("c"), 250, 280, "Photos are the fastest capture", "human", "dana");
   const iA = SEED_IDS.privateAi2;
@@ -482,7 +791,18 @@ export function seedStore(store: Store): void {
     { elementId: iv("a"), version: 1 },
     { elementId: iv("b"), version: 1 },
   ]);
-  labelled(store, iA, "fldiv_ai_2", 480, 80, "Idea: photo-first capture", "agent", "tok_seed_agent", [{ elementId: iv("c"), version: 1 }], "ellipse");
+  labelled(
+    store,
+    iA,
+    "fldiv_ai_2",
+    480,
+    80,
+    "Idea: photo-first capture",
+    "agent",
+    "tok_seed_agent",
+    [{ elementId: iv("c"), version: 1 }],
+    "ellipse",
+  );
 
   seedFieldGraph(store);
   seedHeatGraph(store);

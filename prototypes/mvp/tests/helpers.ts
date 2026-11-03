@@ -53,7 +53,8 @@ export async function api(
   if (opts.user) headers.cookie = `mvp_user=${opts.user}`;
   if (opts.token) headers.authorization = `Bearer ${opts.token}`;
   const method = opts.method ?? (opts.body === undefined ? "GET" : "POST");
-  if (method !== "GET" && !opts.token && opts.origin !== null) headers.origin = opts.origin ?? srv.base;
+  if (method !== "GET" && !opts.token && opts.origin !== null)
+    headers.origin = opts.origin ?? srv.base;
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(srv.base + path, {
     method,
@@ -78,13 +79,20 @@ export interface WsClient {
   close: () => void;
 }
 
-export async function connectWs(srv: TestServer, boardId: string, opts: { user?: string; token?: string } = {}): Promise<WsClient> {
+export async function connectWs(
+  srv: TestServer,
+  boardId: string,
+  opts: { user?: string; token?: string } = {},
+): Promise<WsClient> {
   const headers: Record<string, string> = { origin: srv.base };
   if (opts.user) headers.cookie = `mvp_user=${opts.user}`;
   const query = opts.token ? `?token=${opts.token}` : "";
-  const ws = new WebSocket(`ws://127.0.0.1:${String(srv.port)}/ws/boards/${boardId}${query}`, { headers });
+  const ws = new WebSocket(`ws://127.0.0.1:${String(srv.port)}/ws/boards/${boardId}${query}`, {
+    headers,
+  });
   const messages: ServerMessage[] = [];
-  const waiters: { pred: (m: ServerMessage) => boolean; resolve: (m: ServerMessage) => void }[] = [];
+  const waiters: { pred: (m: ServerMessage) => boolean; resolve: (m: ServerMessage) => void }[] =
+    [];
   ws.on("message", (raw) => {
     const msg = JSON.parse(String(raw)) as ServerMessage;
     messages.push(msg);

@@ -34,7 +34,8 @@ function parseHash(): Route {
 
 function hashOf(r: Route): string {
   if (!r.projectId) return "#/";
-  if (r.tab === "boards") return r.boardId ? `#/p/${r.projectId}/b/${r.boardId}` : `#/p/${r.projectId}`;
+  if (r.tab === "boards")
+    return r.boardId ? `#/p/${r.projectId}/b/${r.boardId}` : `#/p/${r.projectId}`;
   return `#/p/${r.projectId}/${r.tab}`;
 }
 
@@ -154,7 +155,11 @@ export function App() {
           <option value="anonymous">Anonymous</option>
         </select>
       </header>
-      {route.projectId ? <ProjectPage key={route.projectId} id={route.projectId} route={route} go={go} /> : <ProjectList />}
+      {route.projectId ? (
+        <ProjectPage key={route.projectId} id={route.projectId} route={route} go={go} />
+      ) : (
+        <ProjectList />
+      )}
     </div>
   );
 }
@@ -193,7 +198,11 @@ function ProjectList() {
       <ul className="cards">
         {projects?.map((d) => (
           <li key={d.project.id}>
-            <a className="card" href={`#/p/${d.project.id}`} data-testid={`project-${d.project.id}`}>
+            <a
+              className="card"
+              href={`#/p/${d.project.id}`}
+              data-testid={`project-${d.project.id}`}
+            >
               <strong>{d.project.name}</strong>
               <span>{d.project.description}</span>
               <span className="row">
@@ -247,7 +256,8 @@ function ProjectPage({ id, route, go }: { id: string; route: Route; go: Go }) {
   // Old-style or board-less URLs land on the first board.
   useEffect(() => {
     if (!detail || !boardTab || route.boardId) return;
-    const first = (surface: Surface): Board | undefined => detail.boards.find((b) => b.surface === surface && !b.archived);
+    const first = (surface: Surface): Board | undefined =>
+      detail.boards.find((b) => b.surface === surface && !b.archived);
     const target = first(route.legacy ?? "human") ?? first("human");
     if (target) go({ projectId: id, tab: "boards", boardId: target.id }, true);
   }, [detail, boardTab, route.boardId, route.legacy, id, go]);
@@ -292,7 +302,12 @@ function ProjectPage({ id, route, go }: { id: string; route: Route; go: Go }) {
         <span className="grow" />
         <div className="avatars" data-testid="presence">
           {users.map((u) => (
-            <span key={u.connId} className="avatar sm" title={u.name} style={{ background: u.color }}>
+            <span
+              key={u.connId}
+              className="avatar sm"
+              title={u.name}
+              style={{ background: u.color }}
+            >
               {u.kind === "anonymous" ? "?" : initials(u.name)}
             </span>
           ))}
@@ -313,7 +328,11 @@ function ProjectPage({ id, route, go }: { id: string; route: Route; go: Go }) {
             key={t.id}
             className={t.id === tab ? "active" : ""}
             onClick={() => {
-              go({ projectId: id, tab: t.id, ...(t.id === "boards" && boardId ? { boardId } : {}) });
+              go({
+                projectId: id,
+                tab: t.id,
+                ...(t.id === "boards" && boardId ? { boardId } : {}),
+              });
             }}
           >
             {t.label}
@@ -337,7 +356,13 @@ function ProjectPage({ id, route, go }: { id: string; route: Route; go: Go }) {
                   <>
                     <BoardContext boards={detail.boards} board={board} onSelect={selectBoard} />
                     <div className="board-canvas">
-                      <BoardView key={board.id} boardId={board.id} onPresence={onPresence} onAgentItems={onItems} onReadOnly={setReadOnly} />
+                      <BoardView
+                        key={board.id}
+                        boardId={board.id}
+                        onPresence={onPresence}
+                        onAgentItems={onItems}
+                        onReadOnly={setReadOnly}
+                      />
                     </div>
                   </>
                 ) : (
@@ -368,12 +393,7 @@ function ProjectPage({ id, route, go }: { id: string; route: Route; go: Go }) {
             <p>{detail.project.description}</p>
             <p>
               Your role: <strong>{detail.role ?? "none (public viewer)"}</strong>
-              {boardTab && board && (
-                <>
-                  {" "}
-                  · {readOnly ? "view only" : "can edit"}
-                </>
-              )}
+              {boardTab && board && <> · {readOnly ? "view only" : "can edit"}</>}
             </p>
             {board && (
               <p>
@@ -405,7 +425,12 @@ function ProjectPage({ id, route, go }: { id: string; route: Route; go: Go }) {
                     <li key={a.id}>
                       <strong>{a.label}</strong> <span className="muted">({a.type})</span>
                       {a.derivedFrom.length > 0 && (
-                        <div className="muted">derived from {a.derivedFrom.map((d) => `${d.elementId}@v${String(d.version)}`).join(", ")}</div>
+                        <div className="muted">
+                          derived from{" "}
+                          {a.derivedFrom
+                            .map((d) => `${d.elementId}@v${String(d.version)}`)
+                            .join(", ")}
+                        </div>
                       )}
                     </li>
                   ))}

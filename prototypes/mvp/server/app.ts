@@ -21,7 +21,9 @@ export interface App extends Server {
 
 export function createApp(options: AppOptions): App {
   const { store } = options;
-  const apiOptions = options.allowedOriginPorts ? { allowedOriginPorts: options.allowedOriginPorts } : {};
+  const apiOptions = options.allowedOriginPorts
+    ? { allowedOriginPorts: options.allowedOriginPorts }
+    : {};
   const server = createServer((req, res) => {
     void (async () => {
       try {
@@ -46,7 +48,11 @@ export function createApp(options: AppOptions): App {
       }
     })();
   }) as App;
-  server.sync = attachSync(server, store, options.allowedOriginPorts ? { allowedOriginPorts: options.allowedOriginPorts } : {});
+  server.sync = attachSync(
+    server,
+    store,
+    options.allowedOriginPorts ? { allowedOriginPorts: options.allowedOriginPorts } : {},
+  );
   server.on("close", () => {
     server.sync.close();
   });

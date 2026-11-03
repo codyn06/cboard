@@ -110,7 +110,11 @@ export interface BoardRead {
 }
 
 export type AgentOp =
-  | { op: "create"; element: Partial<ExcalidrawElement> & { type: string }; derivedFrom?: DerivedFrom[] }
+  | {
+      op: "create";
+      element: Partial<ExcalidrawElement> & { type: string };
+      derivedFrom?: DerivedFrom[];
+    }
   | {
       op: "update";
       elementId: string;
@@ -335,7 +339,13 @@ export interface ActorRef {
 export type ClientMessage =
   | { type: "hello"; lastSeq?: number }
   | { type: "ops"; elements: ExcalidrawElement[] }
-  | { type: "cursor"; x: number; y: number; tool?: string; selectedElementIds?: Record<string, boolean> };
+  | {
+      type: "cursor";
+      x: number;
+      y: number;
+      tool?: string;
+      selectedElementIds?: Record<string, boolean>;
+    };
 
 export type ServerMessage =
   | {

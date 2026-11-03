@@ -15,13 +15,22 @@ const POLY: Record<string, string> = {
 };
 
 /** Small SVG approximating a Cytoscape node shape (legend). */
-export function ShapeIcon({ shape, color, size = 16 }: { shape: string; color: string; size?: number }): ReactElement {
+export function ShapeIcon({
+  shape,
+  color,
+  size = 16,
+}: {
+  shape: string;
+  color: string;
+  size?: number;
+}): ReactElement {
   const common = { fill: color, stroke: "rgba(0,0,0,.45)", strokeWidth: 1 };
   let el: ReactElement;
   const poly = POLY[shape];
   if (poly) el = <polygon points={poly} {...common} />;
   else if (shape === "ellipse") el = <ellipse cx="8" cy="8" rx="7" ry="5.5" {...common} />;
-  else if (shape === "round-rectangle") el = <rect x="1" y="3" width="14" height="10" rx="3" {...common} />;
+  else if (shape === "round-rectangle")
+    el = <rect x="1" y="3" width="14" height="10" rx="3" {...common} />;
   else if (shape === "barrel") el = <rect x="1" y="3" width="14" height="10" rx="5" {...common} />;
   else el = <rect x="1" y="3" width="14" height="10" {...common} />;
   return (

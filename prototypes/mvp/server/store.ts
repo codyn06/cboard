@@ -84,7 +84,10 @@ export class Store {
     this.debounceMs = options.debounceMs ?? 400;
     this.state = emptyState();
     if (this.file && existsSync(this.file)) {
-      this.state = { ...emptyState(), ...(JSON.parse(readFileSync(this.file, "utf8")) as Partial<State>) };
+      this.state = {
+        ...emptyState(),
+        ...(JSON.parse(readFileSync(this.file, "utf8")) as Partial<State>),
+      };
       this.migrateBoards();
     }
   }

@@ -32,26 +32,92 @@ const LAYER_LABELS: Record<Layer, string> = {
 const NODE_TYPES: NodeTypeInfo[] = [
   { type: "question", layer: "research", label: "Question", shape: "ellipse", color: "#1f77b4" },
   { type: "source", layer: "research", label: "Source", shape: "rectangle", color: "#17becf" },
-  { type: "excerpt", layer: "research", label: "Excerpt", shape: "cut-rectangle", color: "#6baed6" },
+  {
+    type: "excerpt",
+    layer: "research",
+    label: "Excerpt",
+    shape: "cut-rectangle",
+    color: "#6baed6",
+  },
   { type: "claim", layer: "research", label: "Claim", shape: "round-rectangle", color: "#3182bd" },
-  { type: "evidence_link", layer: "research", label: "Evidence link", shape: "tag", color: "#08519c" },
-  { type: "hypothesis", layer: "research", label: "Hypothesis", shape: "diamond", color: "#5b9bd5" },
+  {
+    type: "evidence_link",
+    layer: "research",
+    label: "Evidence link",
+    shape: "tag",
+    color: "#08519c",
+  },
+  {
+    type: "hypothesis",
+    layer: "research",
+    label: "Hypothesis",
+    shape: "diamond",
+    color: "#5b9bd5",
+  },
   { type: "idea", layer: "research", label: "Idea", shape: "star", color: "#9ecae1" },
-  { type: "requirement", layer: "planning", label: "Requirement", shape: "rectangle", color: "#2ca02c" },
+  {
+    type: "requirement",
+    layer: "planning",
+    label: "Requirement",
+    shape: "rectangle",
+    color: "#2ca02c",
+  },
   { type: "decision", layer: "planning", label: "Decision", shape: "hexagon", color: "#238b45" },
   { type: "plan", layer: "planning", label: "Plan", shape: "octagon", color: "#74c476" },
   { type: "milestone", layer: "planning", label: "Milestone", shape: "triangle", color: "#a1d99b" },
   { type: "task", layer: "planning", label: "Task", shape: "round-rectangle", color: "#41ab5d" },
   { type: "risk", layer: "planning", label: "Risk", shape: "vee", color: "#d62728" },
-  { type: "open_issue", layer: "planning", label: "Open issue", shape: "pentagon", color: "#ff7f0e" },
-  { type: "status_update", layer: "handoff", label: "Status update", shape: "barrel", color: "#9467bd" },
-  { type: "handoff_note", layer: "handoff", label: "Handoff note", shape: "rhomboid", color: "#7b4ea3" },
-  { type: "board_interpretation", layer: "whiteboard", label: "Board interpretation", shape: "concave-hexagon", color: "#e6a700" },
-  { type: "repository", layer: "project_context", label: "Repository", shape: "barrel", color: "#7f7f7f" },
-  { type: "module", layer: "project_context", label: "Module", shape: "cut-rectangle", color: "#8c8c8c" },
+  {
+    type: "open_issue",
+    layer: "planning",
+    label: "Open issue",
+    shape: "pentagon",
+    color: "#ff7f0e",
+  },
+  {
+    type: "status_update",
+    layer: "handoff",
+    label: "Status update",
+    shape: "barrel",
+    color: "#9467bd",
+  },
+  {
+    type: "handoff_note",
+    layer: "handoff",
+    label: "Handoff note",
+    shape: "rhomboid",
+    color: "#7b4ea3",
+  },
+  {
+    type: "board_interpretation",
+    layer: "whiteboard",
+    label: "Board interpretation",
+    shape: "concave-hexagon",
+    color: "#e6a700",
+  },
+  {
+    type: "repository",
+    layer: "project_context",
+    label: "Repository",
+    shape: "barrel",
+    color: "#7f7f7f",
+  },
+  {
+    type: "module",
+    layer: "project_context",
+    label: "Module",
+    shape: "cut-rectangle",
+    color: "#8c8c8c",
+  },
   { type: "file", layer: "project_context", label: "File", shape: "rectangle", color: "#a0a0a0" },
   { type: "symbol", layer: "project_context", label: "Symbol", shape: "ellipse", color: "#b4b4b4" },
-  { type: "dependency", layer: "project_context", label: "Dependency", shape: "tag", color: "#696969" },
+  {
+    type: "dependency",
+    layer: "project_context",
+    label: "Dependency",
+    shape: "tag",
+    color: "#696969",
+  },
   { type: "config", layer: "project_context", label: "Config", shape: "diamond", color: "#595959" },
 ];
 
@@ -98,20 +164,35 @@ export function getRegistry(): Registry {
 // Reads
 // ---------------------------------------------------------------------------
 
-function requireGraphRead(store: Store, principal: Principal, projectId: string): { readContext: boolean } {
+function requireGraphRead(
+  store: Store,
+  principal: Principal,
+  projectId: string,
+): { readContext: boolean } {
   const d = can(store, principal, "graph.read", { projectId });
   if (!d.allow) throw new HttpError(d.status, d.code, d.message);
   return { readContext: can(store, principal, "graph.read_context", { projectId }).allow };
 }
 
-function visibleGraph(store: Store, projectId: string, readContext: boolean): { nodes: GraphNode[]; edges: GraphEdge[] } {
-  const nodes = store.nodesOf(projectId).filter((n) => readContext || n.layer !== "project_context");
+function visibleGraph(
+  store: Store,
+  projectId: string,
+  readContext: boolean,
+): { nodes: GraphNode[]; edges: GraphEdge[] } {
+  const nodes = store
+    .nodesOf(projectId)
+    .filter((n) => readContext || n.layer !== "project_context");
   const ids = new Set(nodes.map((n) => n.id));
   const edges = store.edgesOf(projectId).filter((e) => ids.has(e.from) && ids.has(e.to));
   return { nodes, edges };
 }
 
-export function queryGraph(store: Store, principal: Principal, projectId: string, q: GraphQuery = {}): GraphResult {
+export function queryGraph(
+  store: Store,
+  principal: Principal,
+  projectId: string,
+  q: GraphQuery = {},
+): GraphResult {
   const { readContext } = requireGraphRead(store, principal, projectId);
   const { nodes, edges } = visibleGraph(store, projectId, readContext);
   const limit = Math.min(Math.max(q.limit ?? 200, 1), 300);
@@ -124,7 +205,10 @@ export function queryGraph(store: Store, principal: Principal, projectId: string
     for (let d = 0; d < depth; d++) {
       const next: string[] = [];
       for (const e of edges) {
-        for (const [a, b] of [[e.from, e.to], [e.to, e.from]] as const) {
+        for (const [a, b] of [
+          [e.from, e.to],
+          [e.to, e.from],
+        ] as const) {
           if (frontier.includes(a) && !reach.has(b)) {
             reach.add(b);
             next.push(b);
@@ -156,14 +240,20 @@ export function getNode(store: Store, principal: Principal, nodeId: string): Nod
   const node = store.state.nodes[nodeId];
   if (!node) throw new HttpError(404, "NOT_FOUND", "Not found.");
   const { readContext } = requireGraphRead(store, principal, node.projectId);
-  if (!readContext && node.layer === "project_context") throw new HttpError(404, "NOT_FOUND", "Not found.");
+  if (!readContext && node.layer === "project_context")
+    throw new HttpError(404, "NOT_FOUND", "Not found.");
   const edges: NodeDetail["edges"] = [];
   for (const e of store.edgesOf(node.projectId)) {
     if (e.from !== nodeId && e.to !== nodeId) continue;
     const otherId = e.from === nodeId ? e.to : e.from;
     const other = store.state.nodes[otherId];
     if (!other || (!readContext && other.layer === "project_context")) continue;
-    edges.push({ ...e, direction: e.from === nodeId ? "out" : "in", otherId, otherTitle: other.title });
+    edges.push({
+      ...e,
+      direction: e.from === nodeId ? "out" : "in",
+      otherId,
+      otherTitle: other.title,
+    });
   }
   return { node, edges };
 }
@@ -183,14 +273,21 @@ export function isViewName(v: string): v is ViewName {
   return v === "prd" || v === "research" || v === "plan" || v === "handoff";
 }
 
-export function renderView(store: Store, principal: Principal, projectId: string, view: ViewName): ViewResult {
+export function renderView(
+  store: Store,
+  principal: Principal,
+  projectId: string,
+  view: ViewName,
+): ViewResult {
   const d = can(store, principal, "view.read", { projectId });
   if (!d.allow) throw new HttpError(d.status, d.code, d.message);
   // Views never include project_context nodes (private by default).
   const { nodes, edges } = visibleGraph(store, projectId, false);
   const byId = new Map(nodes.map((n) => [n.id, n] as const));
   const ofType = (t: string): GraphNode[] =>
-    nodes.filter((n) => n.type === t).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    nodes
+      .filter((n) => n.type === t)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
 
   const related = (n: GraphNode, relations: string[]): ViewRelated[] => {
     const out: ViewRelated[] = [];
@@ -210,7 +307,8 @@ export function renderView(store: Store, principal: Principal, projectId: string
     heading,
     nodes: list.map((n) => (relations ? { ...n, related: related(n, relations) } : n)),
   });
-  const newestFirst = (list: GraphNode[]): GraphNode[] => [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const newestFirst = (list: GraphNode[]): GraphNode[] =>
+    [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   let sections: ViewSection[];
   switch (view) {

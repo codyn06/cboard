@@ -49,12 +49,16 @@ describe("agent writes", () => {
     // Another agent write bumps the version first (a human edit would make the element off-limits to agents).
     const first = await api(srv, `/api/boards/${AI}/agent-ops`, {
       token: TOKEN,
-      body: { ops: [{ op: "update", elementId: "fld_ai_1", baseVersion: el.version, patch: { x: 999 } }] },
+      body: {
+        ops: [{ op: "update", elementId: "fld_ai_1", baseVersion: el.version, patch: { x: 999 } }],
+      },
     });
     expect(first.json.results[0].status).toBe("applied");
     const r = await api(srv, `/api/boards/${AI}/agent-ops`, {
       token: TOKEN,
-      body: { ops: [{ op: "update", elementId: "fld_ai_1", baseVersion: el.version, patch: { x: 5 } }] },
+      body: {
+        ops: [{ op: "update", elementId: "fld_ai_1", baseVersion: el.version, patch: { x: 5 } }],
+      },
     });
     expect(r.status).toBe(200);
     const res = r.json.results[0];
@@ -65,7 +69,16 @@ describe("agent writes", () => {
     // Retrying with the fresh version works and bumps the version.
     const ok = await api(srv, `/api/boards/${AI}/agent-ops`, {
       token: TOKEN,
-      body: { ops: [{ op: "update", elementId: "fld_ai_1", baseVersion: res.current.version, patch: { x: 5 } }] },
+      body: {
+        ops: [
+          {
+            op: "update",
+            elementId: "fld_ai_1",
+            baseVersion: res.current.version,
+            patch: { x: 5 },
+          },
+        ],
+      },
     });
     expect(ok.json.results[0].status).toBe("applied");
     expect(ok.json.results[0].element.version).toBe(res.current.version + 1);
@@ -82,7 +95,10 @@ describe("agent writes", () => {
         ],
       },
     });
-    expect(r.json.results.map((x: any) => x.code)).toEqual(["HUMAN_AUTHORED_ELEMENT", "HUMAN_AUTHORED_ELEMENT"]);
+    expect(r.json.results.map((x: any) => x.code)).toEqual([
+      "HUMAN_AUTHORED_ELEMENT",
+      "HUMAN_AUTHORED_ELEMENT",
+    ]);
     expect(await readEl(AI, el.id)).toEqual(el);
   });
 
@@ -94,7 +110,11 @@ describe("agent writes", () => {
       token: TOKEN,
       body: {
         ops: [
-          { op: "create", element: { type: "text", text: "hi", x: 10, y: 10 }, derivedFrom: [{ elementId: "fld_h_a", version: 1 }] },
+          {
+            op: "create",
+            element: { type: "text", text: "hi", x: 10, y: 10 },
+            derivedFrom: [{ elementId: "fld_h_a", version: 1 }],
+          },
           { op: "create", element: { type: "arrow", x: 0, y: 0, width: 50, height: 10 } },
         ],
       },
@@ -107,7 +127,10 @@ describe("agent writes", () => {
       [0, 0],
       [50, 10],
     ]);
-    const delta = (await ws.waitFor((m) => m.type === "delta")) as Extract<ServerMessage, { type: "delta" }>;
+    const delta = (await ws.waitFor((m) => m.type === "delta")) as Extract<
+      ServerMessage,
+      { type: "delta" }
+    >;
     expect(delta.by.kind).toBe("agent");
     expect(delta.elements).toHaveLength(2);
     const board = (await api(srv, `/api/boards/${AI}`, { user: "dana" })).json;
@@ -134,27 +157,41 @@ describe("websocket sync", () => {
 
     const viewer = await connectWs(srv, HUMAN, { user: "riya" });
     viewer.send({ type: "hello" });
-    const snap = (await viewer.waitFor((m) => m.type === "snapshot")) as Extract<ServerMessage, { type: "snapshot" }>;
+    const snap = (await viewer.waitFor((m) => m.type === "snapshot")) as Extract<
+      ServerMessage,
+      { type: "snapshot" }
+    >;
     expect(snap.readOnly).toBe(true);
     viewer.send({ type: "ops", elements: [mutated] });
-    const err = (await viewer.waitFor((m) => m.type === "error")) as Extract<ServerMessage, { type: "error" }>;
+    const err = (await viewer.waitFor((m) => m.type === "error")) as Extract<
+      ServerMessage,
+      { type: "error" }
+    >;
     expect(err.code).toBe("READ_ONLY");
 
     const anon = await connectWs(srv, SEED_IDS.publicHuman);
     anon.send({ type: "hello" });
-    const asnap = (await anon.waitFor((m) => m.type === "snapshot")) as Extract<ServerMessage, { type: "snapshot" }>;
+    const asnap = (await anon.waitFor((m) => m.type === "snapshot")) as Extract<
+      ServerMessage,
+      { type: "snapshot" }
+    >;
     expect(asnap.readOnly).toBe(true);
     anon.send({ type: "ops", elements: [{ ...asnap.elements[0], version: 99, x: 1 }] });
     expect(((await anon.waitFor((m) => m.type === "error")) as any).code).toBe("READ_ONLY");
 
-    expect((await api(srv, `/api/boards/${HUMAN}`, { user: "dana" })).json.elements).toEqual(before.elements);
+    expect((await api(srv, `/api/boards/${HUMAN}`, { user: "dana" })).json.elements).toEqual(
+      before.elements,
+    );
     expect(srv.store.audit.some((a) => a.kind === "ws.ops.dropped")).toBe(true);
 
     const editor = await connectWs(srv, HUMAN, { user: "marco" });
     editor.send({ type: "hello" });
     expect(((await editor.waitFor((m) => m.type === "snapshot")) as any).readOnly).toBe(false);
     editor.send({ type: "ops", elements: [mutated] });
-    const delta = (await viewer.waitFor((m) => m.type === "delta")) as Extract<ServerMessage, { type: "delta" }>;
+    const delta = (await viewer.waitFor((m) => m.type === "delta")) as Extract<
+      ServerMessage,
+      { type: "delta" }
+    >;
     expect(delta.elements[0]?.x).toBe(1234);
     expect(delta.by).toMatchObject({ kind: "human", id: "marco" });
     expect((await readEl(HUMAN, "fld_h_a")).x).toBe(1234);
@@ -165,7 +202,10 @@ describe("websocket sync", () => {
     const board = (await api(srv, `/api/boards/${HUMAN}`, { user: "dana" })).json;
     const c = await connectWs(srv, HUMAN, { user: "dana" });
     c.send({ type: "hello", lastSeq: board.seq - 1 });
-    const d = (await c.waitFor((m) => m.type === "delta")) as Extract<ServerMessage, { type: "delta" }>;
+    const d = (await c.waitFor((m) => m.type === "delta")) as Extract<
+      ServerMessage,
+      { type: "delta" }
+    >;
     expect(d.elements.length).toBeGreaterThanOrEqual(1);
     expect(d.you?.userId).toBe("dana");
     expect(d.readOnly).toBe(false);
@@ -190,7 +230,10 @@ describe("websocket sync", () => {
   });
 
   it("closes the socket with 4403 after access is lost (token revoked)", async () => {
-    const tmp = await api(srv, `/api/projects/${SEED_IDS.privateProject}/tokens`, { user: "dana", body: { label: "tmp" } });
+    const tmp = await api(srv, `/api/projects/${SEED_IDS.privateProject}/tokens`, {
+      user: "dana",
+      body: { label: "tmp" },
+    });
     expect(tmp.status).toBe(200);
     const c = await connectWs(srv, AI, { token: tmp.json.token });
     c.send({ type: "hello" });
@@ -200,7 +243,10 @@ describe("websocket sync", () => {
         resolve(code);
       }),
     );
-    await api(srv, `/api/projects/${SEED_IDS.privateProject}/tokens/${tmp.json.id}/revoke`, { user: "dana", body: {} });
+    await api(srv, `/api/projects/${SEED_IDS.privateProject}/tokens/${tmp.json.id}/revoke`, {
+      user: "dana",
+      body: {},
+    });
     c.send({ type: "cursor", x: 1, y: 1 });
     expect(await closed).toBe(4403);
   });
@@ -211,7 +257,9 @@ describe("accept / tie rule", () => {
     const el = await readEl(AI, "fld_ai_2");
     const r = await api(srv, `/api/boards/${AI}/agent-ops`, {
       token: TOKEN,
-      body: { ops: [{ op: "update", elementId: el.id, baseVersion: el.version, patch: { x: 700 } }] },
+      body: {
+        ops: [{ op: "update", elementId: el.id, baseVersion: el.version, patch: { x: 700 } }],
+      },
     });
     const agentEl = r.json.results[0].element as ExcalidrawElement;
     expect(agentEl.version).toBe(el.version + 1);
@@ -219,12 +267,17 @@ describe("accept / tie rule", () => {
     ws.send({ type: "hello" });
     await ws.waitFor((m) => m.type === "snapshot");
     // Same version as the agent edit, any nonce: the human wins.
-    ws.send({ type: "ops", elements: [{ ...el, x: 42, version: agentEl.version, versionNonce: 2 ** 31 - 2 }] });
+    ws.send({
+      type: "ops",
+      elements: [{ ...el, x: 42, version: agentEl.version, versionNonce: 2 ** 31 - 2 }],
+    });
     await sleep(150);
     expect((await readEl(AI, el.id)).x).toBe(42);
     // A lower version is rejected and the sender is told the winning version.
     ws.send({ type: "ops", elements: [{ ...el, x: 1, version: 1, versionNonce: 1 }] });
-    await ws.waitFor((m) => m.type === "delta" && m.elements.some((e) => e.id === el.id && e.x === 42));
+    await ws.waitFor(
+      (m) => m.type === "delta" && m.elements.some((e) => e.id === el.id && e.x === 42),
+    );
     expect((await readEl(AI, el.id)).x).toBe(42);
     ws.close();
   });
@@ -239,7 +292,13 @@ describe("accept / tie rule", () => {
       createdByKind: "human" as const,
       seq: 1,
     };
-    const inc = (v: number, n: number): ExcalidrawElement => ({ id: "x", type: "rectangle", version: v, versionNonce: n, isDeleted: false });
+    const inc = (v: number, n: number): ExcalidrawElement => ({
+      id: "x",
+      type: "rectangle",
+      version: v,
+      versionNonce: n,
+      isDeleted: false,
+    });
     expect(humanAccepts(inc(3, 49), cur)).toBe(true);
     expect(humanAccepts(inc(3, 51), cur)).toBe(false);
     expect(humanAccepts(inc(3, 50), cur)).toBe(false);

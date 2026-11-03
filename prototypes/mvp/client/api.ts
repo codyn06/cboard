@@ -17,8 +17,15 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     init.body = JSON.stringify(body);
   }
   const res = await fetch(path, init);
-  const data = (await res.json().catch(() => ({}))) as { error?: { code: string; message: string } };
-  if (!res.ok) throw new ApiFailure(res.status, data.error?.code ?? "ERROR", data.error?.message ?? res.statusText);
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: { code: string; message: string };
+  };
+  if (!res.ok)
+    throw new ApiFailure(
+      res.status,
+      data.error?.code ?? "ERROR",
+      data.error?.message ?? res.statusText,
+    );
   return data as T;
 }
 
@@ -29,13 +36,21 @@ export const api = {
   logout: () => call<{ ok: true }>("POST", "/api/logout"),
   projects: () => call<{ projects: ProjectDetail[] }>("GET", "/api/projects"),
   project: (id: string) => call<ProjectDetail>("GET", `/api/projects/${id}`),
-  setVisibility: (id: string, visibility: Visibility) => call<ProjectDetail>("PATCH", `/api/projects/${id}`, { visibility }),
-  setMember: (id: string, userId: string, role: Role) => call<ProjectDetail>("PUT", `/api/projects/${id}/members/${userId}`, { role }),
-  createBoard: (id: string, body: { surface: "human" | "ai"; name: string; sourceBoardIds?: string[] }) => call<Board>("POST", `/api/projects/${id}/boards`, body),
-  patchBoard: (boardId: string, body: { name?: string; archived?: boolean }) => call<Board>("PATCH", `/api/boards/${boardId}`, body),
+  setVisibility: (id: string, visibility: Visibility) =>
+    call<ProjectDetail>("PATCH", `/api/projects/${id}`, { visibility }),
+  setMember: (id: string, userId: string, role: Role) =>
+    call<ProjectDetail>("PUT", `/api/projects/${id}/members/${userId}`, { role }),
+  createBoard: (
+    id: string,
+    body: { surface: "human" | "ai"; name: string; sourceBoardIds?: string[] },
+  ) => call<Board>("POST", `/api/projects/${id}/boards`, body),
+  patchBoard: (boardId: string, body: { name?: string; archived?: boolean }) =>
+    call<Board>("PATCH", `/api/boards/${boardId}`, body),
   tokens: (id: string) => call<{ tokens: AgentToken[] }>("GET", `/api/projects/${id}/tokens`),
-  createToken: (id: string, label: string) => call<AgentToken>("POST", `/api/projects/${id}/tokens`, { label }),
-  revokeToken: (id: string, tokenId: string) => call<AgentToken>("POST", `/api/projects/${id}/tokens/${tokenId}/revoke`),
+  createToken: (id: string, label: string) =>
+    call<AgentToken>("POST", `/api/projects/${id}/tokens`, { label }),
+  revokeToken: (id: string, tokenId: string) =>
+    call<AgentToken>("POST", `/api/projects/${id}/tokens/${tokenId}/revoke`),
 };
 
 export function initials(name: string): string {
