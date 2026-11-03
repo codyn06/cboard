@@ -92,7 +92,7 @@ export class Store {
   /** State files from before multi-board support lack names; give them defaults. */
   private migrateBoards(): void {
     const at = new Date().toISOString();
-    for (const b of Object.values(this.state.boards) as Partial<Board>[] as Board[]) {
+    for (const b of Object.values(this.state.boards) as Partial<Board>[]) {
       b.name ||= b.surface === "human" ? "Human board" : "AI board";
       b.archived ??= false;
       b.createdBy ??= { kind: "system", id: "migration" };

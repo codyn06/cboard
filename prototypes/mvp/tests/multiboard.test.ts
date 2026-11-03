@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-explicit-any -- test code reads untyped JSON responses */
+/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument, @typescript-eslint/restrict-template-expressions -- test code reads untyped JSON responses */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SEED_IDS, SEED_TOKENS } from "../server/seed";
 import { api, connectWs, startServer, type TestServer } from "./helpers";

@@ -62,6 +62,7 @@ export function createBoard(store: Store, principal: Principal, projectId: strin
   if (surface !== "human" && surface !== "ai") throw new HttpError(400, "SCHEMA", "surface must be human or ai.");
   must(store, principal, "board.manage", projectId, surface);
   if (principal.kind === "anonymous") throw new HttpError(401, "AUTH_REQUIRED", "Log in to manage boards.");
+  const createdBy: Board["createdBy"] = principal.kind === "agent" ? { kind: "agent", id: principal.tokenId } : { kind: "human", id: principal.userId };
   const name = cleanName(input.name);
   if (store.boardsOf(projectId).length >= MAX_BOARDS) throw new HttpError(409, "TOO_MANY_BOARDS", "Too many boards in this project.");
 
@@ -81,7 +82,7 @@ export function createBoard(store: Store, principal: Principal, projectId: strin
     surface,
     name,
     archived: false,
-    createdBy: principal.kind === "agent" ? { kind: "agent", id: principal.tokenId } : { kind: "human", id: principal.kind === "human" ? principal.userId : "" },
+    createdBy,
     createdAt: new Date().toISOString(),
   };
   if (sources) board.sourceBoardIds = sources;
