@@ -25,9 +25,10 @@ interface Props {
 
 const UI_OPTIONS = { canvasActions: { loadScene: false, saveToActiveFile: false, export: false } } as const;
 
-function labelOf(el: ExcalidrawElement): string {
-  const text = typeof el.text === "string" ? el.text : "";
-  return text ? text.slice(0, 40) : el.type;
+function labelOf(el: ExcalidrawElement, boundText?: string): string {
+  const text = boundText ?? (typeof el.text === "string" ? el.text : "");
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat ? flat.slice(0, 40) : el.type;
 }
 
 export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Props) {
@@ -40,7 +41,7 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
   const sent = useRef(new Map<string, number>());
   const sentAt = useRef(new Map<string, number>());
   const flushTimer = useRef<number | undefined>(undefined);
-  const agentItems = useRef(new Map<string, AgentItem>());
+  const agentItems = useRef(new Map<string, { el: ExcalidrawElement; derivedFrom: DerivedFrom[] }>());
   const collaborators = useRef(new Map<SocketId, Collaborator>());
   const lastCursor = useRef(0);
   const cb = useRef({ onPresence, onAgentItems, onReadOnly });
@@ -75,16 +76,29 @@ export function BoardView({ boardId, onPresence, onAgentItems, onReadOnly }: Pro
 
     const refreshAgentItems = (elements: ExcalidrawElement[], meta: Record<string, ElementMeta>): void => {
       let touched = false;
+      const emit = (): void => {
+        // Containers (rectangles etc.) are labelled with their bound text; the text element itself is folded into it.
+        const textOf = new Map<string, string>();
+        for (const { el } of agentItems.current.values()) {
+          if (el.type === "text" && typeof el.containerId === "string" && typeof el.text === "string") textOf.set(el.containerId, el.text);
+        }
+        const items: AgentItem[] = [];
+        for (const { el, derivedFrom } of agentItems.current.values()) {
+          if (el.type === "text" && typeof el.containerId === "string" && agentItems.current.has(el.containerId)) continue;
+          items.push({ id: el.id, type: el.type, label: labelOf(el, textOf.get(el.id)), derivedFrom });
+        }
+        cb.current.onAgentItems(items);
+      };
       for (const el of elements) {
         const m = meta[el.id];
         if (el.isDeleted) {
           touched = agentItems.current.delete(el.id) || touched;
         } else if (m?.createdByKind === "agent") {
-          agentItems.current.set(el.id, { id: el.id, type: el.type, label: labelOf(el), derivedFrom: m.derivedFrom ?? [] });
+          agentItems.current.set(el.id, { el, derivedFrom: m.derivedFrom ?? [] });
           touched = true;
         }
       }
-      if (touched) cb.current.onAgentItems([...agentItems.current.values()]);
+      if (touched) emit();
     };
 
     /** Record scene versions for ids the server already has (so they are not echoed back as edits). */

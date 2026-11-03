@@ -1,6 +1,6 @@
 # cboard MVP prototype (throwaway)
 
-A working, local-only slice of the product in `docs/product-definition.md`: projects with a **human board** (humans edit, agents read only) and an **AI board** (agents and editors edit), both real-time Excalidraw; a typed knowledge graph that only agents write (via MCP, contributions auto-apply unless they conflict) and humans only view; generated document views; token sharing. There is no built-in AI.
+A working, local-only slice of the product in `docs/product-definition.md`: projects with one or more **human boards** (humans edit, agents read only) and zero or more **AI boards** (agents and editors edit), each built from human boards and all real-time Excalidraw; a typed knowledge graph that only agents write (via MCP, contributions auto-apply unless they conflict) and humans only view; generated document views; token sharing. There is no built-in AI.
 
 **Faked vs `docs/plans/local-milestone.md`:** login is a dropdown/cookie (`POST /api/login {userId}`, no passwords); state is one JSON file (`data/state.json`), no database, no migrations; single process, no auth hardening beyond loopback Host/Origin checks; "tokens" are plain strings in the state file; MCP is stateless Streamable HTTP with no OAuth; no tests of the browser UI. Delete anything here freely.
 
@@ -11,7 +11,7 @@ npm ci                              # at the repo root
 npm run dev -w @cboard/proto-mvp    # http://127.0.0.1:5400 (override with CBOARD_MVP_PORT)
 ```
 
-State lives in `prototypes/mvp/data/state.json`; delete it to reseed. Checks: `npx tsc -p . --noEmit`, `npx vitest run --config vitest.config.ts` (in `prototypes/mvp`).
+State lives in `prototypes/mvp/data/state.json`; delete it to reseed. State files from before multi-board support are migrated on load (boards get default names "Human board" / "AI board"); delete the file to get the new seed boards. Checks: `npx tsc -p . --noEmit`, `npx vitest run --config vitest.config.ts` (in `prototypes/mvp`).
 
 ## Seeded users and tokens
 
@@ -30,7 +30,9 @@ Agent tokens: `cbp_dev_private_dana` (project `proj_field`), `cbp_dev_public_dan
 
 Endpoint: `http://127.0.0.1:5400/mcp` (POST only, JSON responses, bearer token or anonymous; loopback Host/Origin only; revoked or unknown token returns 401).
 
-Tools: `list_projects`, `get_project`, `read_human_board`, `read_ai_board`, `apply_ai_board_ops`, `query_graph`, `get_graph_node`, `submit_contribution`, `get_contribution_status`, `render_view`. There is deliberately no tool that writes the human board.
+Tools (12): `list_projects()`, `get_project(project_id)`, `list_boards(project_id, include_archived?)`, `create_ai_board(project_id, name, source_board_ids)`, `read_human_board(board_id | project_id)`, `read_ai_board(board_id | project_id)`, `apply_ai_board_ops(board_id, ops)`, `query_graph(project_id, ...)`, `get_graph_node(node_id)`, `submit_contribution(project_id, contribution)`, `get_contribution_status(contribution_id)`, `render_view(project_id, view)`. There is deliberately no tool that writes, creates, renames or archives a human board, and none that archives anything. The read tools take `board_id` (preferred); with only `project_id` they read the first non-archived board of that surface, and they refuse a board of the wrong surface (`WRONG_SURFACE`).
+
+**Boards model.** A project has at least one human board and any number of AI boards. Each board has a name, `archived`, creator, and (AI boards) `sourceBoardIds`, the human boards it was built from. Humans with editor+ create, rename and archive boards of both surfaces (REST: `GET/POST /api/projects/:id/boards`, `PATCH /api/boards/:boardId {name?, archived?}`); the last non-archived human board cannot be archived; archived boards are hidden by default, readable by id and never writable. Agents (token with `write_ai_board`, delegating user at least editor) may only create AI boards, must give `source_board_ids` that are existing non-archived human boards of the same project, may rename only AI boards they created, and can never archive. Open clients pick up board changes by polling project detail every 5 s.
 
 Claude Code:
 
@@ -48,12 +50,12 @@ Optional code context: `npx tsx scripts/code-context.ts --project proj_field --t
 
 ## 10-minute demo
 
-The UI has tabs Human board / AI board / Graph / Documents / Activity and a Share button (built separately; this describes the intended behaviour).
+The UI has tabs Boards / Graph / Documents / Activity and a Share button. The Boards tab has a board switcher (grouped list on desktop, dropdown on tablet/phone); URLs are `#/p/:projectId/b/:boardId` (old `#/p/:id/human|ai` redirect to the first board). Seeded boards: Field notes app has "Product flow", "Interview notes" (human) and "AI: Product flow", "AI: Interview notes"; Urban heat has "Study design" and "AI: Study design".
 
-1. **Live editing.** Open two browser windows, log in as Dana and as Marco, open "Field notes app" > Human board. Draw in one; it appears in the other with the other person's cursor.
+1. **Live editing.** Open two browser windows, log in as Dana and as Marco, open "Field notes app" > Boards > Product flow (or add a board with "+ New board"; the other window sees it within 5 s). Draw in one; it appears in the other with the other person's cursor.
 2. **View only.** Log in as Riya in a third window: the board is visible but not editable.
 3. **Public vs private.** In a logged-out window only "Urban heat islands study" is listed and readable (no editing, no project-context graph nodes); "Field notes app" is invisible.
-4. **Agent loop.** Add the MCP server to Claude Code (above) and ask it to: read the human board of `proj_field`; add a few shapes to the AI board with `derived_from` set (they appear live in the AI board tab); try `apply_ai_board_ops` on the human board id (refused with `HUMAN_BOARD_READ_ONLY`); submit a `board_interpretation` contribution (appears in the Graph tab and as "Applied" in Activity); submit the same node again (comes back `returned` with `DUPLICATE_ENTITY`, shown as "Returned to agent", nothing applied).
+4. **Agent loop.** Add the MCP server to Claude Code (above) and ask it to: read a human board of `proj_field` by `board_id`; call `list_boards`, then `create_ai_board` with `source_board_ids` (or reuse the AI board built from that human board), and add a few shapes with `derived_from` set (they appear live in that AI board); try `apply_ai_board_ops` on a human board id (refused with `HUMAN_BOARD_READ_ONLY`); submit a `board_interpretation` contribution (appears in the Graph tab and as "Applied" in Activity); submit the same node again (comes back `returned` with `DUPLICATE_ENTITY`, shown as "Returned to agent", nothing applied).
 5. **Revocation.** As Dana open Share, revoke the token, then ask Claude Code to call any cboard tool again: it fails with 401.
 
 ## Dependencies

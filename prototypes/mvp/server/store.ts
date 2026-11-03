@@ -85,6 +85,18 @@ export class Store {
     this.state = emptyState();
     if (this.file && existsSync(this.file)) {
       this.state = { ...emptyState(), ...(JSON.parse(readFileSync(this.file, "utf8")) as Partial<State>) };
+      this.migrateBoards();
+    }
+  }
+
+  /** State files from before multi-board support lack names; give them defaults. */
+  private migrateBoards(): void {
+    const at = new Date().toISOString();
+    for (const b of Object.values(this.state.boards) as Partial<Board>[]) {
+      b.name ||= b.surface === "human" ? "Human board" : "AI board";
+      b.archived ??= false;
+      b.createdBy ??= { kind: "system", id: "migration" };
+      b.createdAt ||= at;
     }
   }
 

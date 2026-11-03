@@ -56,7 +56,7 @@ describe("mcp", () => {
     const { tools } = await c.listTools();
     const names = tools.map((t) => t.name);
     expect([...names].sort()).toEqual(
-      ["list_projects", "get_project", "read_human_board", "read_ai_board", "apply_ai_board_ops", "query_graph", "get_graph_node", "submit_contribution", "get_contribution_status", "render_view"].sort(),
+      ["list_projects", "get_project", "list_boards", "create_ai_board", "read_human_board", "read_ai_board", "apply_ai_board_ops", "query_graph", "get_graph_node", "submit_contribution", "get_contribution_status", "render_view"].sort(),
     );
     expect(names.filter((n) => /human/.test(n) && !/^read_/.test(n))).toEqual([]);
     expect(tools.every((t) => t.annotations?.openWorldHint === false)).toBe(true);
@@ -274,6 +274,36 @@ describe("mcp", () => {
     expect(q.text.length).toBeLessThan(90_300);
     const one = await call(c, "get_graph_node", { node_id: (Object.values(sub.json.createdNodeIds as Record<string, string>))[0] });
     expect(one.json.node.bodyTruncated).toBe(true);
+    await c.close();
+  });
+
+  it("list_boards / create_ai_board / read by board_id", async () => {
+    const c = await connect(SEED_TOKENS.private);
+    const lb = await call(c, "list_boards", { project_id: P });
+    expect(lb.json.boards.map((b: any) => b.name)).toEqual(expect.arrayContaining(["Product flow", "AI: Product flow", "Interview notes", "AI: Interview notes"]));
+    expect(lb.json.boards.find((b: any) => b.id === HUMAN).ai_board_ids).toEqual([AI]);
+    const ok = await call(c, "create_ai_board", { project_id: P, name: "AI: scratch", source_board_ids: [HUMAN] });
+    expect(ok.isError).toBe(false);
+    const newId = ok.json.board.id as string;
+    const ops = await call(c, "apply_ai_board_ops", { board_id: newId, ops: [{ op: "create", element: { type: "rectangle", x: 0, y: 0, width: 50, height: 50 } }] });
+    expect(ops.isError).toBe(false);
+    const rd = await call(c, "read_ai_board", { board_id: newId });
+    expect(rd.json.elements).toHaveLength(1);
+    expect(rd.json.source_board_ids).toEqual([HUMAN]);
+    expect((await call(c, "read_ai_board", { board_id: HUMAN })).json.code).toBe("WRONG_SURFACE");
+    expect((await call(c, "read_human_board", { board_id: AI })).json.code).toBe("WRONG_SURFACE");
+    expect((await call(c, "read_human_board", { project_id: P })).json.board_id).toBe(HUMAN);
+    expect((await call(c, "create_ai_board", { project_id: P, name: "x", source_board_ids: [AI] })).json.code).toBe("SCHEMA");
+    expect((await call(c, "create_ai_board", { project_id: P, name: "x", source_board_ids: [SEED_IDS.publicHuman] })).json.code).toBe("NOT_FOUND");
+    expect((await call(c, "create_ai_board", { project_id: P, name: "x", source_board_ids: [] })).isError).toBe(true);
+    await c.close();
+  });
+
+  it("anonymous list_boards: public ok, private NOT_FOUND", async () => {
+    const c = await connect();
+    expect((await call(c, "list_boards", { project_id: SEED_IDS.publicProject })).json.boards).toHaveLength(2);
+    expect((await call(c, "list_boards", { project_id: P })).json.code).toBe("NOT_FOUND");
+    expect((await call(c, "create_ai_board", { project_id: SEED_IDS.publicProject, name: "x", source_board_ids: [SEED_IDS.publicHuman] })).isError).toBe(true);
     await c.close();
   });
 });

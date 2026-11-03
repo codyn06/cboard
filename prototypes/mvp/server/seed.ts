@@ -24,6 +24,8 @@ export const SEED_IDS = {
   privateAi: "board_field_ai",
   publicHuman: "board_heat_human",
   publicAi: "board_heat_ai",
+  privateHuman2: "board_field_human2",
+  privateAi2: "board_field_ai2",
   privateToken: "tok_seed_private",
   publicToken: "tok_seed_public",
 } as const;
@@ -401,7 +403,33 @@ export function seedStore(store: Store): void {
     [SEED_IDS.publicHuman, SEED_IDS.publicProject, "human"],
     [SEED_IDS.publicAi, SEED_IDS.publicProject, "ai"],
   ];
-  for (const [id, projectId, surface] of boards) s.boards[id] = { id, projectId, surface };
+  const names: Record<string, string> = {
+    [SEED_IDS.privateHuman]: "Product flow",
+    [SEED_IDS.privateAi]: "AI: Product flow",
+    [SEED_IDS.publicHuman]: "Study design",
+    [SEED_IDS.publicAi]: "AI: Study design",
+    [SEED_IDS.privateHuman2]: "Interview notes",
+    [SEED_IDS.privateAi2]: "AI: Interview notes",
+  };
+  const sources: Record<string, string> = {
+    [SEED_IDS.privateAi]: SEED_IDS.privateHuman,
+    [SEED_IDS.publicAi]: SEED_IDS.publicHuman,
+    [SEED_IDS.privateAi2]: SEED_IDS.privateHuman2,
+  };
+  boards.push([SEED_IDS.privateHuman2, SEED_IDS.privateProject, "human"], [SEED_IDS.privateAi2, SEED_IDS.privateProject, "ai"]);
+  for (const [id, projectId, surface] of boards) {
+    const src = sources[id];
+    s.boards[id] = {
+      id,
+      projectId,
+      surface,
+      name: names[id] ?? id,
+      archived: false,
+      createdBy: surface === "human" ? { kind: "human", id: "dana" } : { kind: "agent", id: "tok_seed_agent" },
+      createdAt: now,
+      ...(src ? { sourceBoardIds: [src] } : {}),
+    };
+  }
 
   s.tokens[SEED_IDS.privateToken] = {
     id: SEED_IDS.privateToken,
@@ -442,6 +470,19 @@ export function seedStore(store: Store): void {
     aiLabel: "Sources to analysis",
     humanOnAi: "Dana: sampling districts TBD",
   });
+
+  // Second board pair for the private project.
+  const iv = (n: string): string => `fldiv_h_${n}`;
+  const ivH = SEED_IDS.privateHuman2;
+  labelled(store, ivH, iv("a"), 80, 80, "Participant 7 stops watching when typing", "human", "dana");
+  labelled(store, ivH, iv("b"), 480, 80, "Voice memos feel awkward in public", "human", "marco");
+  labelled(store, ivH, iv("c"), 250, 280, "Photos are the fastest capture", "human", "dana");
+  const iA = SEED_IDS.privateAi2;
+  labelled(store, iA, "fldiv_ai_1", 80, 80, "Theme: capture friction", "agent", "tok_seed_agent", [
+    { elementId: iv("a"), version: 1 },
+    { elementId: iv("b"), version: 1 },
+  ]);
+  labelled(store, iA, "fldiv_ai_2", 480, 80, "Idea: photo-first capture", "agent", "tok_seed_agent", [{ elementId: iv("c"), version: 1 }], "ellipse");
 
   seedFieldGraph(store);
   seedHeatGraph(store);

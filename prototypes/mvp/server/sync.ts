@@ -103,7 +103,7 @@ export function attachSync(server: Server, store: Store, options: SyncOptions = 
   });
 
   const readOnlyFor = (board: Board, principal: Principal): boolean =>
-    principal.kind === "agent" || !can(store, principal, "board.write", { projectId: board.projectId, surface: board.surface }).allow;
+    principal.kind === "agent" || !can(store, principal, "board.write", { projectId: board.projectId, surface: board.surface, archived: board.archived }).allow;
 
   /** Re-evaluate access for one connection; closes it if read access is lost, pushes `permissions` on change. */
   const recheck = (conn: Conn, board: Board): boolean => {
