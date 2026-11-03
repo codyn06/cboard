@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import type { PresenceUser, ProjectDetail, User } from "../shared/types";
+import type { Board, PresenceUser, ProjectDetail, Surface, User } from "../shared/types";
 import { api, initials } from "./api";
+import { BoardContext, BoardNav } from "./BoardNav";
 import { BoardView, type AgentItem } from "./BoardView";
 import { ActivityPanel, DocsPanel, GraphPanel } from "./graph/index";
 import { ShareDialog } from "./ShareDialog";
 
-type Tab = "human" | "ai" | "graph" | "docs" | "activity";
+type Tab = "boards" | "graph" | "docs" | "activity";
 const TABS: { id: Tab; label: string }[] = [
-  { id: "human", label: "Human board" },
-  { id: "ai", label: "AI board" },
+  { id: "boards", label: "Boards" },
   { id: "graph", label: "Graph" },
   { id: "docs", label: "Documents" },
   { id: "activity", label: "Activity" },
@@ -17,16 +17,30 @@ const TABS: { id: Tab; label: string }[] = [
 interface Route {
   projectId: string | null;
   tab: Tab;
+  boardId?: string;
+  /** Old-style #/p/:id/human|ai: redirected to the first board of that surface. */
+  legacy?: Surface;
 }
 
 function parseHash(): Route {
-  const m = /^#\/p\/([^/]+)(?:\/(\w+))?/.exec(location.hash);
-  if (!m?.[1]) return { projectId: null, tab: "human" };
-  const tab = TABS.find((t) => t.id === m[2])?.id ?? "human";
-  return { projectId: m[1], tab };
+  const m = /^#\/p\/([^/]+)(?:\/(\w+)(?:\/([^/]+))?)?/.exec(location.hash);
+  if (!m?.[1]) return { projectId: null, tab: "boards" };
+  const projectId = decodeURIComponent(m[1]);
+  if (m[2] === "b" && m[3]) return { projectId, tab: "boards", boardId: decodeURIComponent(m[3]) };
+  if (m[2] === "human" || m[2] === "ai") return { projectId, tab: "boards", legacy: m[2] };
+  const tab = TABS.find((t) => t.id === m[2])?.id ?? "boards";
+  return { projectId, tab };
 }
 
-function useRoute(): [Route, (r: Route) => void] {
+function hashOf(r: Route): string {
+  if (!r.projectId) return "#/";
+  if (r.tab === "boards") return r.boardId ? `#/p/${r.projectId}/b/${r.boardId}` : `#/p/${r.projectId}`;
+  return `#/p/${r.projectId}/${r.tab}`;
+}
+
+type Go = (r: Route, replace?: boolean) => void;
+
+function useRoute(): [Route, Go] {
   const [route, setRoute] = useState(parseHash);
   useEffect(() => {
     const on = (): void => {
@@ -37,12 +51,11 @@ function useRoute(): [Route, (r: Route) => void] {
       window.removeEventListener("hashchange", on);
     };
   }, []);
-  return [
-    route,
-    (r) => {
-      location.hash = r.projectId ? `#/p/${r.projectId}/${r.tab}` : "#/";
-    },
-  ];
+  const go = useCallback<Go>((r, replace) => {
+    if (replace) location.replace(hashOf(r));
+    else location.hash = hashOf(r);
+  }, []);
+  return [route, go];
 }
 
 export function App() {
@@ -141,7 +154,7 @@ export function App() {
           <option value="anonymous">Anonymous</option>
         </select>
       </header>
-      {route.projectId ? <ProjectPage key={route.projectId} id={route.projectId} tab={route.tab} go={go} /> : <ProjectList />}
+      {route.projectId ? <ProjectPage key={route.projectId} id={route.projectId} route={route} go={go} /> : <ProjectList />}
     </div>
   );
 }
@@ -180,7 +193,7 @@ function ProjectList() {
       <ul className="cards">
         {projects?.map((d) => (
           <li key={d.project.id}>
-            <a className="card" href={`#/p/${d.project.id}/human`} data-testid={`project-${d.project.id}`}>
+            <a className="card" href={`#/p/${d.project.id}`} data-testid={`project-${d.project.id}`}>
               <strong>{d.project.name}</strong>
               <span>{d.project.description}</span>
               <span className="row">
@@ -195,7 +208,8 @@ function ProjectList() {
   );
 }
 
-function ProjectPage({ id, tab, go }: { id: string; tab: Tab; go: (r: Route) => void }) {
+function ProjectPage({ id, route, go }: { id: string; route: Route; go: Go }) {
+  const tab = route.tab;
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState("");
   const [share, setShare] = useState(false);
@@ -205,14 +219,38 @@ function ProjectPage({ id, tab, go }: { id: string; tab: Tab; go: (r: Route) => 
   const [agentItems, setAgentItems] = useState<AgentItem[]>([]);
   const [readOnly, setReadOnly] = useState(true);
 
-  useEffect(() => {
-    api.project(id).then(setDetail, (e: unknown) => {
-      setError(e instanceof Error ? e.message : String(e));
-    });
+  const refresh = useCallback(async (): Promise<void> => {
+    try {
+      const d = await api.project(id);
+      // Keep the same object when nothing changed so polling does not re-render the page.
+      setDetail((prev) => (prev && JSON.stringify(prev) === JSON.stringify(d) ? prev : d));
+    } catch (e: unknown) {
+      setError((prev) => prev || (e instanceof Error ? e.message : String(e)));
+    }
   }, [id]);
 
-  const boardTab = tab === "human" || tab === "ai";
-  const boardId = detail?.boards.find((b) => b.surface === tab)?.id;
+  useEffect(() => {
+    void refresh();
+    // Boards created, renamed or archived by others reach open clients through this poll.
+    const t = window.setInterval(() => {
+      void refresh();
+    }, 5000);
+    return () => {
+      window.clearInterval(t);
+    };
+  }, [refresh]);
+
+  const boardTab = tab === "boards";
+  const board = detail && boardTab ? detail.boards.find((b) => b.id === route.boardId) : undefined;
+  const boardId = board?.id;
+
+  // Old-style or board-less URLs land on the first board.
+  useEffect(() => {
+    if (!detail || !boardTab || route.boardId) return;
+    const first = (surface: Surface): Board | undefined => detail.boards.find((b) => b.surface === surface && !b.archived);
+    const target = first(route.legacy ?? "human") ?? first("human");
+    if (target) go({ projectId: id, tab: "boards", boardId: target.id }, true);
+  }, [detail, boardTab, route.boardId, route.legacy, id, go]);
   const onPresence = useCallback((u: PresenceUser[], y: PresenceUser | null) => {
     if (y) setYou(y);
     else setUsers(u);
@@ -224,7 +262,14 @@ function ProjectPage({ id, tab, go }: { id: string; tab: Tab; go: (r: Route) => 
   useEffect(() => {
     setAgentItems([]);
     setUsers([]);
-  }, [tab]);
+  }, [tab, boardId]);
+
+  const selectBoard = useCallback(
+    (bid: string) => {
+      go({ projectId: id, tab: "boards", boardId: bid });
+    },
+    [go, id],
+  );
 
   if (error) {
     return (
@@ -268,7 +313,7 @@ function ProjectPage({ id, tab, go }: { id: string; tab: Tab; go: (r: Route) => 
             key={t.id}
             className={t.id === tab ? "active" : ""}
             onClick={() => {
-              go({ projectId: id, tab: t.id });
+              go({ projectId: id, tab: t.id, ...(t.id === "boards" && boardId ? { boardId } : {}) });
             }}
           >
             {t.label}
@@ -277,8 +322,33 @@ function ProjectPage({ id, tab, go }: { id: string; tab: Tab; go: (r: Route) => 
       </nav>
       <div className="project-body">
         <section className="main">
-          {boardTab && boardId && (
-            <BoardView key={boardId} boardId={boardId} onPresence={onPresence} onAgentItems={onItems} onReadOnly={setReadOnly} />
+          {boardTab && (
+            <div className="boards-tab">
+              <BoardNav
+                projectId={id}
+                boards={detail.boards}
+                currentId={boardId}
+                canManage={detail.canEdit}
+                onSelect={selectBoard}
+                onChanged={refresh}
+              />
+              <div className="board-area">
+                {board ? (
+                  <>
+                    <BoardContext boards={detail.boards} board={board} onSelect={selectBoard} />
+                    <div className="board-canvas">
+                      <BoardView key={board.id} boardId={board.id} onPresence={onPresence} onAgentItems={onItems} onReadOnly={setReadOnly} />
+                    </div>
+                  </>
+                ) : (
+                  route.boardId && (
+                    <p className="error pad" data-testid="board-missing">
+                      Board not found.
+                    </p>
+                  )
+                )}
+              </div>
+            </div>
           )}
           {tab === "graph" && <GraphPanel projectId={id} />}
           {tab === "docs" && <DocsPanel projectId={id} />}
@@ -298,13 +368,18 @@ function ProjectPage({ id, tab, go }: { id: string; tab: Tab; go: (r: Route) => 
             <p>{detail.project.description}</p>
             <p>
               Your role: <strong>{detail.role ?? "none (public viewer)"}</strong>
-              {boardTab && (
+              {boardTab && board && (
                 <>
                   {" "}
                   · {readOnly ? "view only" : "can edit"}
                 </>
               )}
             </p>
+            {board && (
+              <p>
+                Board: <strong>{board.name}</strong>
+              </p>
+            )}
             <h3>Members</h3>
             <ul className="plain">
               {detail.members.map((m) => (

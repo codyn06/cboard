@@ -1,4 +1,4 @@
-import type { AgentToken, ProjectDetail, Role, User, Visibility } from "../shared/types";
+import type { AgentToken, Board, ProjectDetail, Role, User, Visibility } from "../shared/types";
 
 export class ApiFailure extends Error {
   constructor(
@@ -31,6 +31,8 @@ export const api = {
   project: (id: string) => call<ProjectDetail>("GET", `/api/projects/${id}`),
   setVisibility: (id: string, visibility: Visibility) => call<ProjectDetail>("PATCH", `/api/projects/${id}`, { visibility }),
   setMember: (id: string, userId: string, role: Role) => call<ProjectDetail>("PUT", `/api/projects/${id}/members/${userId}`, { role }),
+  createBoard: (id: string, body: { surface: "human" | "ai"; name: string; sourceBoardIds?: string[] }) => call<Board>("POST", `/api/projects/${id}/boards`, body),
+  patchBoard: (boardId: string, body: { name?: string; archived?: boolean }) => call<Board>("PATCH", `/api/boards/${boardId}`, body),
   tokens: (id: string) => call<{ tokens: AgentToken[] }>("GET", `/api/projects/${id}/tokens`),
   createToken: (id: string, label: string) => call<AgentToken>("POST", `/api/projects/${id}/tokens`, { label }),
   revokeToken: (id: string, tokenId: string) => call<AgentToken>("POST", `/api/projects/${id}/tokens/${tokenId}/revoke`),
