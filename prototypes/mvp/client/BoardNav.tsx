@@ -18,7 +18,7 @@ function nameOf(boards: Board[], id: string): string {
 function sourcesLabel(boards: Board[], b: Board): string {
   return b.sourceBoardIds?.length
     ? `← ${b.sourceBoardIds.map((id) => nameOf(boards, id)).join(", ")}`
-    : "";
+    : "agent's own";
 }
 
 /** Board switcher: grouped list on desktop, dropdown + toolbar on tablet/phone (CSS picks which is visible). */
@@ -425,7 +425,7 @@ export function BoardContext({
     body = srcs.length ? (
       <>Built from: {srcs.map(link)}</>
     ) : (
-      <span className="muted">No source boards.</span>
+      <span className="muted">Agent's own board (no source boards).</span>
     );
   }
   return (

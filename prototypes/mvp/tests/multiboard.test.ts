@@ -69,9 +69,14 @@ describe("multiple boards", () => {
     });
     expect(ok.status).toBe(200);
     expect(ok.json.createdBy.kind).toBe("agent");
-    expect(
-      (await api(srv, url, { token: tok, body: { surface: "ai", name: "x" } })).json.error.code,
-    ).toBe("SCHEMA");
+    const own = await api(srv, url, { token: tok, body: { surface: "ai", name: "AI: own" } });
+    expect(own.status).toBe(200);
+    expect(own.json.sourceBoardIds ?? []).toEqual([]);
+    const own2 = await api(srv, url, {
+      token: tok,
+      body: { surface: "ai", name: "AI: own2", sourceBoardIds: [] },
+    });
+    expect(own2.status).toBe(200);
     expect(
       (
         await api(srv, url, {
