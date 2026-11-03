@@ -10,6 +10,7 @@ import type {
   Scope,
 } from "../shared/types";
 import { authenticate, COOKIE_NAME } from "./auth";
+import { createBoard, listBoards, updateBoard } from "./board-admin";
 import { applyAgentOps, readBoard } from "./boards";
 import { getContributionStatus, listActivity, submitContribution } from "./contributions";
 import { HttpError } from "./errors";
@@ -196,6 +197,15 @@ route("POST", "/api/projects/:id/tokens/:tokenId/revoke", (ctx) => {
 });
 
 // ---- boards --------------------------------------------------------------
+
+route("GET", "/api/projects/:id/boards", (ctx) => {
+  const archived = ctx.url.searchParams.get("archived");
+  return { boards: listBoards(ctx.store, ctx.principal, ctx.params[0] ?? "", archived === "1" || archived === "true") };
+});
+
+route("POST", "/api/projects/:id/boards", async (ctx) => createBoard(ctx.store, ctx.principal, ctx.params[0] ?? "", await ctx.body()));
+
+route("PATCH", "/api/boards/:boardId", async (ctx) => updateBoard(ctx.store, ctx.principal, ctx.params[0] ?? "", await ctx.body()));
 
 route("GET", "/api/boards/:boardId", (ctx) => {
   const board = ctx.store.getBoard(ctx.params[0] ?? "");

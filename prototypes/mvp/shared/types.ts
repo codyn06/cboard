@@ -45,6 +45,13 @@ export interface Board {
   id: string;
   projectId: string;
   surface: Surface;
+  name: string;
+  /** Archived boards are hidden from lists by default, readable by id, never writable. */
+  archived: boolean;
+  createdBy: { kind: "human" | "agent" | "system"; id: string };
+  createdAt: string;
+  /** AI boards only: ids of the human boards it was built from. */
+  sourceBoardIds?: string[];
 }
 
 // ---- Board elements -------------------------------------------------------

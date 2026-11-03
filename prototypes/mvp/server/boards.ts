@@ -200,7 +200,7 @@ export function applyHumanElements(
 export function applyAgentOps(store: Store, principal: Principal, boardId: string, ops: AgentOp[]): AgentOpsResponse {
   const board = store.getBoard(boardId);
   if (!board) throw new HttpError(404, "NOT_FOUND", "Not found.");
-  const decision = can(store, principal, "board.write", { projectId: board.projectId, surface: board.surface });
+  const decision = can(store, principal, "board.write", { projectId: board.projectId, surface: board.surface, archived: board.archived });
   if (!decision.allow) throw new HttpError(decision.status, decision.code, decision.message);
   if (principal.kind !== "agent") throw new HttpError(403, "FORBIDDEN", "Agent principal required.");
   if (!Array.isArray(ops) || ops.length === 0) throw new HttpError(400, "SCHEMA", "ops must be a non-empty array.");

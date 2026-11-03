@@ -7,6 +7,7 @@ export type Action =
   | "project.read"
   | "board.read"
   | "board.write"
+  | "board.manage"
   | "graph.read"
   | "graph.read_context"
   | "graph.write"
@@ -17,6 +18,8 @@ export type Action =
 export interface Resource {
   projectId: string;
   surface?: Surface;
+  /** board.write only: writes to an archived board are refused. */
+  archived?: boolean;
 }
 
 export type Decision =
@@ -118,14 +121,27 @@ export function can(store: Store, principal: Principal, action: Action, resource
       return { allow: true };
     case "graph.read_context":
       return caps.readContext ? { allow: true } : deny(403, "FORBIDDEN", "Project context is private.");
+    case "board.manage": {
+      // Create/rename (and, for humans, archive) boards. Agents: AI boards only, enforced further in board-admin.
+      if (principal.kind === "agent") {
+        if (resource.surface === "human") {
+          return deny(403, "HUMAN_BOARD_READ_ONLY", "Agents can never create or change human boards.");
+        }
+        return caps.writeAi ? { allow: true } : deny(403, "INSUFFICIENT_SCOPE", "Token or user lacks AI board write rights.");
+      }
+      if (principal.kind === "anonymous") return deny(401, "AUTH_REQUIRED", "Log in to manage boards.");
+      return caps.writeHuman ? { allow: true } : deny(403, "READ_ONLY", "You have read-only access.");
+    }
     case "board.write": {
       if (principal.kind === "agent") {
         if (resource.surface === "human") {
           return deny(403, "HUMAN_BOARD_READ_ONLY", "Agents can never write the human board.");
         }
+        if (resource.archived) return deny(403, "BOARD_ARCHIVED", "This board is archived and read-only.");
         return caps.writeAi ? { allow: true } : deny(403, "INSUFFICIENT_SCOPE", "Token or user lacks AI board write rights.");
       }
       if (principal.kind === "anonymous") return deny(401, "AUTH_REQUIRED", "Log in to edit.");
+      if (resource.archived) return deny(403, "BOARD_ARCHIVED", "This board is archived and read-only.");
       return caps.writeHuman ? { allow: true } : deny(403, "READ_ONLY", "You have read-only access.");
     }
     case "graph.write":
