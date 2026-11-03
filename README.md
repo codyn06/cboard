@@ -1,8 +1,19 @@
 # cboard
 
-cboard is a browser-based workspace where people and external AI agents collaborate on a human whiteboard, a separate AI whiteboard, a shared knowledge graph and Markdown documents, with MCP access and public sharing. These are requirements; most are not built yet (Phase 0 and 1 delivered the operation service, revisions, Cedar authorization and an evidence loop).
+cboard is a browser-based workspace where people and external AI agents collaborate. Each project has one or more human whiteboards, AI whiteboards that agents build from them, and a typed knowledge graph written only by agents (humans view it and read generated document views: PRD, research summary, plan, handoff). External agents connect over MCP; public projects are readable by anyone. These are requirements; most are not built yet (Phase 0 and 1 delivered the operation service, revisions, Cedar authorization and an evidence loop).
 
-See `docs/product-definition.md` for requirements, `docs/plans/local-milestone.md` for the plan, and `AGENTS.md` for conventions.
+See `docs/product-definition.md` for requirements, `docs/decisions/product-redefinition-2026-11-02.md` for owner decisions (D-1..D-21), `docs/plans/local-milestone.md` for the plan, and `AGENTS.md` for conventions.
+
+## Try the prototype
+
+`prototypes/mvp/` is a throwaway, end-to-end prototype of the product (Excalidraw boards with live sync, multiple human/AI boards, graph view, document views, contributions and an MCP endpoint), built to check the flows before the real milestone build. It needs no PostgreSQL:
+
+```sh
+npm install
+npm run dev -w @cboard/proto-mvp   # http://127.0.0.1:5400 (web, REST, WebSocket and /mcp)
+```
+
+Seeded users, tokens, the Claude Code connection command and a 10-minute demo script are in `prototypes/mvp/README.md`. It is not production code; the plan rebuilds each part properly.
 
 ## Setup
 
@@ -64,3 +75,4 @@ terminate its own server process tree; a restricted sandbox can leave teardown w
 | `packages/authorization`     | Cedar policy set and evaluator (cedar-wasm) behind an interface   |
 | `packages/postgres`          | Migrations, append-only store, transaction adapter (private)      |
 | `packages/operation-service` | The only semantic writer: the 15 named operations                 |
+| `prototypes/mvp`             | Throwaway MVP prototype (not production; see its README)          |
