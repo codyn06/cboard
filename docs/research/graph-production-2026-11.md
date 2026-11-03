@@ -62,9 +62,55 @@ approved acceptance/amendment vocabulary.
   inference, paid service, model download, global MCP config edit or Claude Code
   restart was performed.
 
-Production documentation/code import and the saved ten-question SDK transcript
-are the next validation step after committing the source snapshot. They must not
-be presented as completed until their results are recorded here.
+## Real import and idempotency (2026-11-03)
+
+Both importers ran through the authenticated API, as a scoped agent PAT, against
+the private dev project `019a4000-0000-7000-8000-000000000011` on the persistent
+local cluster. The source was commit `bd81fda` with a clean tracked tree. No graph
+table was written directly; the inventory below came from read-only SQL.
+
+| Run                    | Result                                               |
+| ---------------------- | ---------------------------------------------------- |
+| Docs migration, first  | 3 contributions (digest `c0fb5f76…b124`)             |
+| Code sync, first       | 1,793 nodes, 3,422 extracted edges, 30 contributions |
+| Docs migration, repeat | **0 contributions**, identical digest                |
+| Code sync, repeat      | **0 contributions** at the same commit               |
+
+Earlier history: docs were first imported at `96bfe46` (171 nodes, 162 edges), and
+code at `eec9a95` (1,789 nodes, 3,413 edges). The first code repeat failed
+atomically with `INVALID_TARGET` on repeated same-ID edge revisions. `bd81fda`
+fixes this, and the real repeat at that commit now succeeds.
+
+Graph state after the runs (graph revision 65; 1,965 node heads; 3,589 edge heads):
+
+- Active nodes: 1,793 code, 171 docs, 1 handoff note.
+- Active edges: 3,417 code and 162 docs. There are no active edges that duplicate
+  another's type, source and target.
+- Retained, non-active edge heads: 5 code `imports` edges superseded with the
+  reason "Duplicate relationship consolidated with retained provenance". These
+  are the duplicate repair: one canonical edge kept and the extra owned edges
+  superseded. Also 5 docs edges (2 `qualifies`, 3 `supersedes`) superseded as
+  "Absent from repository snapshot". Historical amendments now map to the
+  approved scoped `amends` (6 active). Prior revisions remain retained
+  (3,925 node and 7,164 edge revisions).
+- Every active node and edge head has provenance, and all 3,579 active edge
+  provenance locators cite commit `bd81fda`.
+
+Task statuses in the imported documents are planning snapshots. They are not
+live implementation status.
+
+## SDK evidence
+
+`evidence/graph-production-2026-11/run.mjs` was rerun after the import. The
+results are saved in `mcp-transcript.json`. It is a local MCP SDK client
+over loopback with the PAT supplied from the environment, not a Claude Code
+session. The ten Phase A questions (Q1–Q10) were answered with bounded read
+calls (`query_graph`, `get_graph_node`, `graph_paths`, `graph_activity`,
+`graph_changed_since`), and no response was truncated. The handoff and
+duplicate submissions replayed their stored receipts. The handoff
+`graph-first-production-handoff-v1` was applied at revision 32. The duplicate
+`graph-first-production-handoff-duplicate-v1` was returned with
+`DUPLICATE_ENTITY` and `SUPERSESSION_REQUIRED`. The graph head did not change.
 
 ## Limits and next work
 
