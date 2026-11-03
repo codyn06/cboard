@@ -8,6 +8,8 @@
   },
   "include": ["*.ts"],
   "references": [
+    { "path": "../../packages/access" },
+    { "path": "../../packages/code-context" },
     {
       "path": "../../packages/contracts"
     },

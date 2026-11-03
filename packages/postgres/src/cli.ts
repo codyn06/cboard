@@ -1,7 +1,10 @@
 import pg from "pg";
+import { existsSync } from "node:fs";
+import { loadEnvFile } from "node:process";
 import { migrate } from "./migrate.js";
 import { preflightMig003 } from "./mig003.js";
 
+if (existsSync(".env")) loadEnvFile(".env");
 const url = process.env["CBOARD_PG_OWNER_URL"];
 if (!url) throw new Error("CBOARD_PG_OWNER_URL (migration owner connection string) is required");
 const args = process.argv.slice(2);

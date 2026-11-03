@@ -8,6 +8,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "cytoscape": "3.34.4",
     "@cboard/contracts": "0.0.0",
     "@cboard/ink": "0.0.0",
     "react": "19.3.1",
