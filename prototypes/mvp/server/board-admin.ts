@@ -98,17 +98,7 @@ export function createBoard(
 
   let sources: string[] | undefined;
   if (surface === "ai") {
-    if (
-      principal.kind === "agent" &&
-      (input.sourceBoardIds === undefined ||
-        (Array.isArray(input.sourceBoardIds) && input.sourceBoardIds.length === 0))
-    ) {
-      throw new HttpError(
-        400,
-        "SCHEMA",
-        "sourceBoardIds is required: list the human board(s) this AI board is built from.",
-      );
-    }
+    // Sources are optional for everyone (D-22): an AI board may be the agent's own.
     sources = cleanSources(store, projectId, input.sourceBoardIds ?? []);
   } else if (
     input.sourceBoardIds !== undefined &&

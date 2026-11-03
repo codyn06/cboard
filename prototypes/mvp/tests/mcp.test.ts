@@ -438,10 +438,14 @@ describe("mcp", () => {
         })
       ).json.code,
     ).toBe("NOT_FOUND");
-    expect(
-      (await call(c, "create_ai_board", { project_id: P, name: "x", source_board_ids: [] }))
-        .isError,
-    ).toBe(true);
+    const none = await call(c, "create_ai_board", { project_id: P, name: "own" });
+    expect(none.isError).toBeFalsy();
+    const empty = await call(c, "create_ai_board", {
+      project_id: P,
+      name: "own2",
+      source_board_ids: [],
+    });
+    expect(empty.isError).toBeFalsy();
     await c.close();
   });
 
