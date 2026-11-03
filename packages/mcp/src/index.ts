@@ -164,6 +164,25 @@ export function createGraphHandler(options: GraphHandlerOptions) {
         ),
     );
     server.registerTool(
+      "query_graph_edges",
+      {
+        description:
+          "Bounded visibility-filtered relationships, optionally scoped to an importer namespace.",
+        inputSchema: z.object({
+          ...project,
+          namespace: z.string().max(200).optional(),
+          cursor: z.uuid().optional(),
+          limit: z.number().int().min(1).max(300).default(200),
+          include_inactive: z.boolean().default(false),
+        }),
+        annotations: READ,
+      },
+      ({ project_id, namespace, cursor, limit, include_inactive }) =>
+        guarded(() =>
+          reader.queryEdges(principal, project_id, namespace, cursor, limit, include_inactive),
+        ),
+    );
+    server.registerTool(
       "graph_paths",
       {
         inputSchema: z.object({
@@ -328,6 +347,21 @@ export function createGraphHandler(options: GraphHandlerOptions) {
             projectId,
             parts[5],
             url.searchParams.get("edge_cursor") ?? undefined,
+            url.searchParams.get("include_inactive") === "true",
+          ),
+        );
+        return true;
+      }
+      if (parts[4] === "edges" && parts.length === 5) {
+        send(
+          res,
+          200,
+          await reader.queryEdges(
+            principal,
+            projectId,
+            url.searchParams.get("namespace") ?? undefined,
+            url.searchParams.get("cursor") ?? undefined,
+            Number(url.searchParams.get("limit") ?? 200),
             url.searchParams.get("include_inactive") === "true",
           ),
         );

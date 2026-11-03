@@ -153,6 +153,7 @@ describe("code context batching and reconciliation", () => {
     const submitted: Contribution[] = [];
     const api = {
       nodeEdges: async () => [],
+      allEdges: async () => [],
       all: async (filters: Record<string, string>) => ({
         nodes: filters.namespace ? existing : [],
         edges: [],
@@ -199,6 +200,7 @@ describe("code context batching and reconciliation", () => {
     const n = { ...node("same"), id: "id", revision: 1, lifecycle: "active" };
     const api = {
       nodeEdges: async () => [],
+      allEdges: async () => [],
       all: async () => ({ nodes: [n], edges: [], revision: 1, truncated: false }),
       submit: async () => {
         calls++;
@@ -213,6 +215,7 @@ describe("code context batching and reconciliation", () => {
     let calls = 0;
     const api = {
       nodeEdges: async () => [],
+      allEdges: async () => [],
       all: async () => ({ nodes: [], edges: [], revision: 1, truncated: false }),
       submit: async () => {
         calls++;

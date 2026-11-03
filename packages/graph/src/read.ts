@@ -429,4 +429,40 @@ export class GraphReader {
       };
     });
   }
+  queryEdges(
+    principal: GraphPrincipal,
+    projectId: string,
+    namespace?: string,
+    cursor?: string,
+    limit = 200,
+    includeInactive = false,
+  ) {
+    bound(limit, 1, 300);
+    if (cursor) id(cursor);
+    return this.read(principal, projectId, includeInactive, async (s) => {
+      const result = await s.c.query<Row>(
+        visible +
+          `SELECT * FROM e WHERE ($4::text IS NULL OR properties->>'contextNamespace'=$4) AND ($5::uuid IS NULL OR id>$5) ORDER BY id LIMIT $6`,
+        [...s.args, namespace ?? null, cursor ?? null, limit + 1],
+      );
+      const edges: GraphEdge[] = [];
+      let size = 200;
+      for (const row of result.rows.slice(0, limit)) {
+        const edge = edgeFrom(row, row.provenance);
+        if (size + bytes(edge) > 74000) break;
+        edges.push(edge);
+        size += bytes(edge);
+      }
+      if (!edges.length && result.rows.length)
+        throw new GraphError(413, "edge_too_large", "Edge exceeds read budget.");
+      const truncated = result.rows.length > edges.length;
+      const last = edges.at(-1);
+      return {
+        edges,
+        revision: s.revision,
+        truncated,
+        ...(truncated && last ? { nextCursor: last.id } : {}),
+      };
+    });
+  }
 }

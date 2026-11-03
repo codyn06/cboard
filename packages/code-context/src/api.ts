@@ -82,6 +82,26 @@ export class ContextApi {
     } while (cursor);
     return edges;
   }
+  async allEdges(namespace: string): Promise<Result["edges"]> {
+    const edges: Result["edges"] = [];
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    do {
+      const page = await this.request<{
+        edges: Result["edges"];
+        truncated: boolean;
+        nextCursor?: string;
+      }>(
+        `/edges?${new URLSearchParams({ namespace, limit: "300", include_inactive: "true", ...(cursor ? { cursor } : {}) })}`,
+      );
+      edges.push(...page.edges);
+      cursor = page.nextCursor;
+      if (page.truncated && !cursor) throw new Error("Edge list truncated without continuation");
+      if (cursor && seen.has(cursor)) throw new Error("Repeated edge cursor");
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return edges;
+  }
 }
 
 export function chunks<T>(items: T[], make: (items: T[]) => Contribution): T[][] {
@@ -122,8 +142,14 @@ const comparable = (n: Snapshot["nodes"][number]) =>
     n.derivation,
     n.provenance.map((p) => [p.repo, p.commit, p.path, p.startLine, p.endLine]),
   ]);
-const edgeKey = (e: Pick<EdgeInput, "type" | "from" | "to">) =>
-  JSON.stringify([e.type, e.from, e.to]);
+const edgeKey = (e: Pick<EdgeInput, "type" | "from" | "to" | "properties">) =>
+  stable([
+    e.type,
+    e.from,
+    e.to,
+    e.properties.contextNamespace ?? null,
+    e.type === "amends" ? (e.properties.scope ?? null) : null,
+  ]);
 
 /** Server state is authoritative; local state is never used to skip reconciliation. */
 export async function reconcile(
@@ -194,17 +220,43 @@ export async function reconcile(
     await api.submit({ ...empty(), revisions: group });
     contributions++;
   }
-  // Fetch each source neighbourhood: namespace listing alone may omit edges.
-  const currentEdges = new Map(existing.edges.map((e) => [e.id, e]));
-  for (const id of ids.values()) {
-    const edges = await api.nodeEdges(id);
-    edges.forEach((e) => currentEdges.set(e.id, e));
-  }
-  const edges = snapshot.edges.map((e) => {
+  const currentEdges = new Map((await api.allEdges(namespace)).map((e) => [e.id, e]));
+  const desiredEdges = snapshot.edges.map((e) => {
     const from = ids.get(e.from),
       to = ids.get(e.to);
     if (!from || !to) throw new Error("Unresolved edge endpoint");
     return { ...e, from, to, properties: { ...e.properties, contextNamespace: namespace } };
+  });
+  const grouped = new Map<string, EdgeInput>();
+  for (const edge of desiredEdges) {
+    const key = edgeKey(edge);
+    const old = grouped.get(key);
+    if (old) {
+      if (stable(old.properties) !== stable(edge.properties) || old.derivation !== edge.derivation)
+        throw new Error("Ambiguous duplicate relationship metadata");
+      old.provenance.push(...edge.provenance);
+    } else grouped.set(key, { ...edge, provenance: [...edge.provenance] });
+  }
+  const edges = [...grouped.values()].map((edge) => {
+    const sources = new Map<string, EdgeInput["provenance"][number]>();
+    for (const locator of edge.provenance) {
+      const key = stable([locator.repo, locator.commit, locator.path]);
+      const old = sources.get(key);
+      sources.set(
+        key,
+        old
+          ? {
+              ...locator,
+              startLine: Math.min(old.startLine, locator.startLine),
+              endLine: Math.max(old.endLine, locator.endLine),
+            }
+          : locator,
+      );
+    }
+    return {
+      ...edge,
+      provenance: [...sources.values()].sort((a, b) => stable(a).localeCompare(stable(b))),
+    };
   });
   const active = new Set(
     [...currentEdges.values()].filter((e) => e.lifecycle === "active").map(edgeKey),
@@ -215,11 +267,15 @@ export async function reconcile(
     await api.submit({ ...empty(), edges: group });
     contributions++;
   }
-  const activeByKey = new Map(
-    [...currentEdges.values()]
-      .filter((e) => e.lifecycle === "active" && e.properties.contextNamespace === namespace)
-      .map((e) => [edgeKey(e), e]),
-  );
+  const activeByKey = new Map<string, Result["edges"][number]>();
+  const duplicateIds = new Set<string>();
+  for (const edge of [...currentEdges.values()]
+    .filter((e) => e.lifecycle === "active" && e.properties.contextNamespace === namespace)
+    .sort((a, b) => a.id.localeCompare(b.id))) {
+    const key = edgeKey(edge);
+    if (activeByKey.has(key)) duplicateIds.add(edge.id);
+    else activeByKey.set(key, edge);
+  }
   const updated: Contribution["edgeRevisions"] = [];
   for (const edge of edges) {
     const old = activeByKey.get(edgeKey(edge));
@@ -241,17 +297,18 @@ export async function reconcile(
   const edgeRevisions: Contribution["edgeRevisions"] = [...currentEdges.values()]
     .filter(
       (e) =>
-        supersede &&
         e.lifecycle === "active" &&
         e.properties.contextNamespace === namespace &&
-        !wanted.has(edgeKey(e)),
+        (!wanted.has(edgeKey(e)) || duplicateIds.has(e.id)),
     )
     .map((e) => ({
       edgeId: e.id,
       expectedRevision: e.revision,
       provenance: e.provenance,
       lifecycle: "superseded",
-      reason: "Absent from repository snapshot",
+      reason: duplicateIds.has(e.id)
+        ? "Duplicate relationship consolidated with retained provenance"
+        : "Absent from repository snapshot",
     }))
     .concat(updated);
   for (const group of chunks(edgeRevisions, (edgeRevisions) => ({ ...empty(), edgeRevisions }))) {

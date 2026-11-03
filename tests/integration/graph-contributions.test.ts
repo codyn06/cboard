@@ -233,11 +233,34 @@ describe("production graph contributions and MCP", () => {
     ];
     const context = await f.service.submitContribution(f.principal, f.project, {
       contributionId: newId(),
-      nodes: [{ ...node("Repository file"), type: "file", provenance: privateSource }],
+      nodes: [
+        { ...node("Repository file"), ref: "a", type: "file", provenance: privateSource },
+        {
+          ...node("Unrelated helper module source"),
+          ref: "b",
+          type: "file",
+          provenance: privateSource,
+        },
+      ],
+      edges: [
+        {
+          type: "imports",
+          from: "a",
+          to: "b",
+          provenance: privateSource,
+          properties: { contextNamespace: "test-context" },
+        },
+      ],
     });
     expect(context.status).toBe("applied");
     expect((await f.reader.queryGraph({ kind: "anonymous" }, f.project, {})).nodes).toHaveLength(0);
-    expect((await f.reader.queryGraph(f.principal, f.project, {})).nodes).toHaveLength(1);
+    expect((await f.reader.queryGraph(f.principal, f.project, {})).nodes).toHaveLength(2);
+    expect(
+      (await f.reader.queryEdges({ kind: "anonymous" }, f.project, "test-context")).edges,
+    ).toHaveLength(0);
+    expect((await f.reader.queryEdges(f.principal, f.project, "test-context")).edges).toHaveLength(
+      1,
+    );
   });
   it("serializes simultaneous duplicates so only one contribution applies", async () => {
     const f = await fixture();

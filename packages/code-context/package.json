@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "bin": {
-    "cboard-context": "./dist/cli.js"
+    "cboard-context": "./bin/cboard-context.js"
   },
   "exports": {
     ".": {

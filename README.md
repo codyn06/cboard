@@ -148,7 +148,7 @@ PAT through the environment. Do not commit a token-bearing `.mcp.json`:
 ```
 
 Read tools: `list_projects`, `get_project`, `query_graph`, `get_graph_node`,
-`graph_paths`, `graph_changed_since`, `graph_activity`, `render_view`.
+`query_graph_edges`, `graph_paths`, `graph_changed_since`, `graph_activity`, `render_view`.
 Contribution tools: `submit_contribution`, `get_contribution_status`. Queries
 support status/type/layer/derivation filters, exact namespace/client keys,
 direction/relation filters and bounded continuation. Graph/detail/view results

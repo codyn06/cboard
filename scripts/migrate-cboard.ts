@@ -29,16 +29,27 @@ export function migration(files: DocFile[], identity: ReturnType<typeof reposito
   }));
   const edges: Snapshot["edges"] = parsed.edges.map((e) => {
     const acceptance = e.type === "references" && e.to.includes("#AT-");
-    const amendment = e.type === "qualifies" && e.from.endsWith("#D-22") && e.to.endsWith("#D-19");
+    const fromDecision = Number(/#D-(\d+)$/.exec(e.from)?.[1]);
+    const toDecision = Number(/#D-(\d+)$/.exec(e.to)?.[1]);
+    const scope =
+      fromDecision === 22 && toDecision === 19
+        ? "AI board sources"
+        : fromDecision === 14 && toDecision === 10
+          ? "graph contributions"
+          : fromDecision === 16 && [6, 10].includes(toDecision)
+            ? "generated documents"
+            : fromDecision === 20 && [7, 9].includes(toDecision)
+              ? "agent-created element control"
+              : undefined;
+    const amendment = scope !== undefined && ["qualifies", "supersedes"].includes(e.type);
     return {
       type: amendment ? "amends" : acceptance ? "tests" : e.type,
       from: acceptance ? e.to : e.from,
       to: acceptance ? e.from : e.to,
       properties: amendment
         ? {
-            scope: "AI board sources",
-            rationale:
-              "D-22 permits agents to create AI boards without source human boards; other D-19 board management rules remain in force.",
+            scope,
+            rationale: `D-${String(fromDecision)} changes only this part of D-${String(toDecision)}; unaffected rules remain in force. See the linked decision's owner answer.`,
           }
         : {},
       provenance: provenance(e.path, e.line),

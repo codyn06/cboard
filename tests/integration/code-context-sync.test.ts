@@ -85,6 +85,23 @@ it("syncs through real HTTP idempotently, revises per-commit edge provenance, an
         provenance: provenance(commit),
         derivation: "inferred",
       },
+      {
+        type: "calls",
+        from: "alpha",
+        to: "omega",
+        properties: { resolution: "fixture" },
+        provenance: [
+          {
+            kind: "repo",
+            repo: "context fixture",
+            commit: commit.repeat(40),
+            path: "src/main.ts",
+            startLine: 7,
+            endLine: 9,
+          },
+        ],
+        derivation: "inferred",
+      },
     ],
   });
   try {
