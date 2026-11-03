@@ -31,7 +31,7 @@ No code is deleted in this stage. Superseded branches and plans stay preserved.
 - **Permission changes are pushed to open sockets**, not only checked on the next connect.
 - The dev server must **not serve state or secrets** (JSON state file, tokens).
 - Agents need a way to put a **text label inside a shape** (bound text) in `apply_ai_board_ops`.
-- Owner decisions D-19 (multiple boards), D-20 (agent control of agent-created elements) and
+- Owner decisions D-19 (multiple boards; D-22: AI-board sources optional), D-20 (agent control of agent-created elements) and
   D-21 (sync acknowledgements) apply to T2, T4, T5, T7 and T11 below.
 
 ## 1. Dependency-ordered tasks
@@ -56,7 +56,7 @@ smoke script hits `/v1/session` and `/healthz`. Deps: none.
 title, visibility `private|public`, owner), `project_members.role` (`owner|admin|editor|viewer`),
 `boards.surface` (`human|ai`; D-19: one or more human and zero or more AI boards per
 project, new projects get one of each; boards also get `name`, `archived`, `created_by`,
-`source_board_ids` for AI boards; constraint: at least one non-archived human board per
+optional `source_board_ids` for AI boards; constraint: at least one non-archived human board per
 project), `board_elements`
 (board_id, element_id, version, version_nonce, index, is_deleted, data jsonb, author_kind,
 author_id, last_human_edit_at, derived_from jsonb, seq), `board_seq`, `board_files`
@@ -132,7 +132,7 @@ tablet/phone via pinch/pan; anonymous public read works; no write controls for a
 view page renders from graph data and its Markdown export matches the rendered content.
 Deps: T6.
 
-**T7. Agent AI-board writes and board reads** — server API used by MCP: `listBoards`, `createAiBoard` (agents: at least one source human board of the
+**T7. Agent AI-board writes and board reads** — server API used by MCP: `listBoards`, `createAiBoard` (sources optional for agents too, D-22; if given, human boards of the
 project), `readBoard(boardId)`
 (scene JSON + digest: texts, arrows as edges, frames, reading order, untrusted flags),
 `applyAiBoardOps` (per-op `base_version`; stale → current element; refuses human-created
@@ -224,7 +224,7 @@ and tablet (owner); write `docs/decisions/evidence/local-milestone-<date>/`.
 | 2 | External agent reads the human board (scene + digest; snapshot if T8 done) | MCP integration + real client |
 | 3 | Agent write to the human board is impossible: no tool; direct API call refused; Cedar denies; DB trigger refuses | Integration |
 | 4 | Agent and human edit the AI board; stale agent edit rejected with current state; human-created elements untouchable by agents; agent can update its own element after a human edit using the fresh version (D-20) | Integration + MCP |
-| 4b | Multi-board permissions (D-19): editor creates/renames/archives human and AI boards; last human board cannot be archived; agent creates an AI board only with at least one source human board of the project, renames only its own AI boards, cannot create/rename/archive human boards or archive anything | Integration + MCP |
+| 4b | Multi-board permissions (D-19): editor creates/renames/archives human and AI boards; last human board cannot be archived; agent creates an AI board with zero or more source human boards of the project (D-22; invalid sources refused), renames only its own AI boards, cannot create/rename/archive human boards or archive anything | Integration + MCP |
 | 4c | Sync acknowledgements (D-21): each ops batch acked per element with seq; a dropped connection mid-batch leaves elements unacknowledged and the client resends them after reconnect with no loss or duplication | Integration |
 | 5 | `query_graph`/`get_graph_node` return bounded, visibility-filtered results; contribution creates nodes with provenance | Integration + MCP |
 | 6 | Non-conflicting contribution auto-applies via `Reviewer` (no human approval step) | Integration |
@@ -274,7 +274,7 @@ Exact syntax must be re-verified against each client's docs at implementation ti
 - Anonymous public test: same URL without the header; only public-project read tools succeed.
 
 Smoke script for each: `get_project` → `list_boards` → `read_human_board(board_id)` → `create_ai_board`
-(with `source_board_ids`) or reuse an AI board → `apply_ai_board_ops` (create one
+(optionally with `source_board_ids`) or reuse an AI board → `apply_ai_board_ops` (create one
 text element) → `submit_contribution` (one node) → `get_contribution_status`; then attempt
 a human-board write by calling `apply_ai_board_ops` with the human board id and confirm refusal.
 
