@@ -149,26 +149,25 @@ describe("mcp", () => {
     tok.revokedAt = null;
   });
 
-  it("agent cannot update or delete an element whose latest edit was by a human", async () => {
+  it("agent keeps control of its own element after a human edit, but stale versions are refused", async () => {
     const c = await connect(SEED_TOKENS.private);
     const created = await call(c, "apply_ai_board_ops", { board_id: AI, ops: [{ op: "create", element: { type: "rectangle", x: 1, y: 1, width: 10, height: 10 } }] });
     const id: string = created.json.results[0].element_id;
     const stored = store.boardElements(AI)[id]!;
-    stored.authorKind = "human"; // simulate a human edit of an agent-created element
+    const readVersion = stored.version;
+    // simulate a human edit after the agent's read
+    stored.authorKind = "human";
     stored.authorId = "dana";
-    for (const op of [
-      { op: "update", element_id: id, base_version: stored.version, patch: { x: 3 } },
-      { op: "delete", element_id: id, base_version: stored.version },
-    ]) {
-      const r = await call(c, "apply_ai_board_ops", { board_id: AI, ops: [op] });
-      expect(r.isError).toBe(true);
-      expect(r.json.results[0].code).toBe("HUMAN_AUTHORED_ELEMENT");
-      expect(r.json.results[0].message).toContain("last edited by a human");
-      expect(r.json.results[0].current.id).toBe(id);
-    }
-    expect(store.boardElements(AI)[id]?.data.isDeleted).toBeFalsy();
-    const fresh = await call(c, "apply_ai_board_ops", { board_id: AI, ops: [{ op: "create", element: { type: "ellipse" } }] });
-    expect(fresh.json.results[0].status).toBe("applied");
+    stored.version = readVersion + 1;
+    stored.data = { ...stored.data, version: readVersion + 1 };
+    const stale = await call(c, "apply_ai_board_ops", { board_id: AI, ops: [{ op: "update", element_id: id, base_version: readVersion, patch: { x: 3 } }] });
+    expect(stale.json.results[0].code).toBe("STALE_ELEMENT");
+    expect(stale.json.results[0].current.id).toBe(id);
+    const ok = await call(c, "apply_ai_board_ops", { board_id: AI, ops: [{ op: "update", element_id: id, base_version: readVersion + 1, patch: { x: 3 } }] });
+    expect(ok.json.results[0].status).toBe("applied");
+    const del = await call(c, "apply_ai_board_ops", { board_id: AI, ops: [{ op: "delete", element_id: id, base_version: readVersion + 2 }] });
+    expect(del.json.results[0].status).toBe("applied");
+    expect(store.boardElements(AI)[id]?.data.isDeleted).toBe(true);
     await c.close();
   });
 

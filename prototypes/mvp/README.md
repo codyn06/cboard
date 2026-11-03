@@ -24,7 +24,7 @@ State lives in `prototypes/mvp/data/state.json`; delete it to reseed. State file
 
 Agent tokens: `cbp_dev_private_dana` (project `proj_field`), `cbp_dev_public_dana` (project `proj_heat`). A token's rights are the minimum of its scopes and Dana's current role. Agents can never write the human board or change sharing.
 
-**Human edits are never overwritten by agents (owner decisions D-7/D-9).** On the AI board an agent may create new elements, but may not update or delete an element that was created by a human or whose latest edit was by a human; such ops are refused with `HUMAN_AUTHORED_ELEMENT` and the current element is returned.
+**Human edits are never overwritten by agents (owner decisions D-7/D-9).** On the AI board an agent may create new elements, but may not update or delete an element that was created by a human (`HUMAN_AUTHORED_ELEMENT`, current element returned). Agents keep control of agent-created elements even after a human edited them (owner D-20), but every update/delete carries `base_version`; if the element changed since the agent read it, the op is refused as `STALE_ELEMENT` with the current element, so a later human edit wins and the agent must re-read.
 
 ## MCP
 

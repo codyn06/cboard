@@ -192,7 +192,7 @@ export function applyHumanElements(
 // Otherwise the batch is PER-OP (not all-or-nothing): each op gets a result, in order.
 // Later ops in a batch see earlier applied ops.
 //   create : element is normalised (defaults filled). If element.id already exists -> SCHEMA.
-//   update : target missing/deleted -> NOT_FOUND; created by a human OR last edited by a human -> HUMAN_AUTHORED_ELEMENT;
+//   update : target missing/deleted -> NOT_FOUND; created by a human -> HUMAN_AUTHORED_ELEMENT (owner D-20: agents keep control of agent-created elements even after a human edit; staleness protects human edits);
 //            baseVersion != current.version -> STALE_ELEMENT (current element returned).
 //   delete : same checks; applied as a tombstone (isDeleted true, version+1).
 // Applied ops get version = current+1 and a fresh versionNonce; authorKind = agent.
@@ -266,9 +266,8 @@ export function applyAgentOps(store: Store, principal: Principal, boardId: strin
         reject("NOT_FOUND", `Element ${target.elementId} not found.`);
         return;
       }
-      if (cur.createdByKind === "human" || cur.authorKind === "human") {
-        const why = cur.createdByKind === "human" ? "was created by a human" : "was last edited by a human";
-        reject("HUMAN_AUTHORED_ELEMENT", `This element ${why}; agents cannot modify or delete it (human edits are never overwritten by agents). Create a new element instead.`, cur.data);
+      if (cur.createdByKind === "human") {
+        reject("HUMAN_AUTHORED_ELEMENT", "This element was created by a human; agents cannot modify or delete it. Create a new element instead.", cur.data);
         return;
       }
       if (target.baseVersion !== cur.version) {
