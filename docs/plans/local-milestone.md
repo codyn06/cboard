@@ -23,6 +23,17 @@ assistant and no inference** in the milestone (D-13); the Reviewer is determinis
 
 No code is deleted in this stage. Superseded branches and plans stay preserved.
 
+### Prototype findings to carry over (throwaway prototype, `prototypes/mvp/`)
+
+- Agent-created elements need **server-assigned fractional indices**; otherwise Excalidraw's
+  reconcile bumps their versions and clients echo agent elements back as human edits (a real
+  bug found in the prototype).
+- **Permission changes are pushed to open sockets**, not only checked on the next connect.
+- The dev server must **not serve state or secrets** (JSON state file, tokens).
+- Agents need a way to put a **text label inside a shape** (bound text) in `apply_ai_board_ops`.
+- Owner decisions D-19 (multiple boards), D-20 (agent control of agent-created elements) and
+  D-21 (sync acknowledgements) apply to T2, T4, T5, T7 and T11 below.
+
 ## 1. Dependency-ordered tasks
 
 Each task lists affected components, acceptance criteria (AC) and dependencies. Tasks in
@@ -43,7 +54,10 @@ smoke script hits `/v1/session` and `/healthz`. Deps: none.
 
 **T2. Migration 004: projects, boards and board elements** — `projects` (id = workspace_id,
 title, visibility `private|public`, owner), `project_members.role` (`owner|admin|editor|viewer`),
-`boards.surface` (`human|ai`, exactly one of each per project), `board_elements`
+`boards.surface` (`human|ai`; D-19: one or more human and zero or more AI boards per
+project, new projects get one of each; boards also get `name`, `archived`, `created_by`,
+`source_board_ids` for AI boards; constraint: at least one non-archived human board per
+project), `board_elements`
 (board_id, element_id, version, version_nonce, index, is_deleted, data jsonb, author_kind,
 author_id, last_human_edit_at, derived_from jsonb, seq), `board_seq`, `board_files`
 (content-hash keyed, size/type limits), internal `board_element_log`.
@@ -62,15 +76,17 @@ revoked token denied on the next request. Deps: T2.
 
 **T4. Board sync service** — new `packages/board-sync` (`ws` 8.x): authenticated upgrade
 (session cookie + Origin allowlist, or anonymous for public read), `hello{lastSeq}` →
-snapshot/delta, per-element accept rule (higher version; exact tie → human wins), read-only
-connections' ops dropped and logged, presence messages, server-assigned `seq`, close codes
+snapshot/delta, per-element accept rule (higher version; exact tie → human wins), each ops
+batch acknowledged (per element accepted/rejected plus server seq; D-21) and unacknowledged
+elements resent by the client after reconnect, permission changes pushed per connection,
+read-only connections' ops dropped and logged, presence messages, server-assigned `seq`, close codes
 4400–4499 for auth failures, permission re-check per message batch.
 AC: integration tests with two editor sockets + one viewer + one revoked user against
 PostgreSQL: concurrent edits converge; viewer updates dropped; revoked user disconnected
 within one message; reconnect after 30 s offline resyncs without loss. Deps: T2, T3.
 
 **T5. Excalidraw boards in the web app** — add `@excalidraw/excalidraw` 0.18.1 to `apps/web`;
-project page with Human / AI board tabs; client binding (batch changed elements every ~40 ms,
+project page with a board switcher (all non-archived human and AI boards, names, an AI board's source boards) and per-board routes; client binding (batch changed elements every ~40 ms,
 apply deltas via `updateScene` + `reconcileElements`); presence cursors; read-only mode for
 viewers and anonymous; responsive layout (phone: tabs + full-screen board; tablet; desktop
 with side panel). Self-host fonts. Triage `npm audit` advisories with overrides.
@@ -116,13 +132,15 @@ tablet/phone via pinch/pan; anonymous public read works; no write controls for a
 view page renders from graph data and its Markdown export matches the rendered content.
 Deps: T6.
 
-**T7. Agent AI-board writes and board reads** — server API used by MCP: `readBoard(surface)`
+**T7. Agent AI-board writes and board reads** — server API used by MCP: `listBoards`, `createAiBoard` (agents: at least one source human board of the
+project), `readBoard(boardId)`
 (scene JSON + digest: texts, arrows as edges, frames, reading order, untrusted flags),
-`applyAiBoardOps` (per-op `base_version`; stale → current element; refuses human-authored
-elements; refuses `surface=human`; provenance from the authenticated principal; broadcast
+`applyAiBoardOps` (per-op `base_version`; stale → current element; refuses human-created
+elements but lets agents update/delete agent-created ones even after a human edit (D-20); refuses `surface=human`; provenance from the authenticated principal; broadcast
 through T4).
-AC: tests: agent edit stale after human edit is rejected with current state; agent cannot
-delete a human-authored element on the AI board; any call naming the human board is
+AC: tests: agent edit stale after human edit is rejected with current state; agent with the fresh
+version can update its own element after a human edit; agent cannot
+delete a human-created element on the AI board; any call naming the human board is
 refused at three layers (API, Cedar, DB trigger). Deps: T4.
 
 **T8. Snapshot renderer** — headless Chromium (Playwright already a dev dependency; a runtime
@@ -171,8 +189,8 @@ branch `wf/p2qa/checkpoint-a`.
 `@modelcontextprotocol/node` (verify versions at install time), stateless `POST /mcp` on the
 API server, Host/Origin validation, PAT bearer auth, anonymous public reads, 401 +
 `WWW-Authenticate` only for protected tools, tools per `research/mcp-and-access-control.md`
-section 6.2 as revised (`list_projects`, `get_project`, `read_human_board`,
-`render_board_snapshot`, `read_ai_board`, `apply_ai_board_ops`, `query_graph`,
+section 6.2 as revised (`list_projects`, `get_project`, `list_boards`, `read_human_board`,
+`render_board_snapshot`, `read_ai_board`, `create_ai_board`, `apply_ai_board_ops`, `query_graph`,
 `get_graph_node`, `render_view`, `submit_contribution`, `get_contribution_status`; no
 document tools) with explicit annotations, bounded outputs, untrusted-content wrapping.
 AC: section 3 rows 2–4, 9–11; real connections from Claude Code, Codex CLI, Cursor and VS
@@ -205,7 +223,9 @@ and tablet (owner); write `docs/decisions/evidence/local-milestone-<date>/`.
 | 1 | Two humans edit the human board; changes and cursors appear in the other browser; reconnect after network drop resyncs | Playwright + integration |
 | 2 | External agent reads the human board (scene + digest; snapshot if T8 done) | MCP integration + real client |
 | 3 | Agent write to the human board is impossible: no tool; direct API call refused; Cedar denies; DB trigger refuses | Integration |
-| 4 | Agent and human edit the AI board; stale agent edit rejected with current state; human-authored elements untouchable by agents | Integration + MCP |
+| 4 | Agent and human edit the AI board; stale agent edit rejected with current state; human-created elements untouchable by agents; agent can update its own element after a human edit using the fresh version (D-20) | Integration + MCP |
+| 4b | Multi-board permissions (D-19): editor creates/renames/archives human and AI boards; last human board cannot be archived; agent creates an AI board only with at least one source human board of the project, renames only its own AI boards, cannot create/rename/archive human boards or archive anything | Integration + MCP |
+| 4c | Sync acknowledgements (D-21): each ops batch acked per element with seq; a dropped connection mid-batch leaves elements unacknowledged and the client resends them after reconnect with no loss or duplication | Integration |
 | 5 | `query_graph`/`get_graph_node` return bounded, visibility-filtered results; contribution creates nodes with provenance | Integration + MCP |
 | 6 | Non-conflicting contribution auto-applies via `Reviewer` (no human approval step) | Integration |
 | 7 | Conflicting contribution (stale base, duplicate, invalid relation, oversize) is rejected whole with structured conflict details and nothing applied; the agent resubmits and it applies | Integration + MCP |
@@ -253,7 +273,8 @@ Exact syntax must be re-verified against each client's docs at implementation ti
 - **VS Code:** `.vscode/mcp.json` → `{"servers":{"cboard":{"type":"http","url":"http://127.0.0.1:5394/mcp","headers":{"Authorization":"Bearer ${input:cboard-pat}"}}}}`
 - Anonymous public test: same URL without the header; only public-project read tools succeed.
 
-Smoke script for each: `get_project` → `read_human_board` → `apply_ai_board_ops` (create one
+Smoke script for each: `get_project` → `list_boards` → `read_human_board(board_id)` → `create_ai_board`
+(with `source_board_ids`) or reuse an AI board → `apply_ai_board_ops` (create one
 text element) → `submit_contribution` (one node) → `get_contribution_status`; then attempt
 a human-board write by calling `apply_ai_board_ops` with the human board id and confirm refusal.
 
