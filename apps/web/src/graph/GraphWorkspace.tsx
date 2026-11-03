@@ -411,7 +411,7 @@ export function GraphWorkspace() {
             ))}
           </details>
           <details open={window.innerWidth > 650}>
-            <summary>Types & legend</summary>
+            <summary>Types &amp; legend</summary>
             <div className="graph-legend">
               {registry.nodeTypes.map((t) => (
                 <label className="graph-check" key={t.type}>
