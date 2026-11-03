@@ -730,13 +730,79 @@ function parseResearch(c: Collector, file: DocFile): void {
 }
 
 // ---------------------------------------------------------------------------
+// docs/invariants.md
+// ---------------------------------------------------------------------------
+
+const INVARIANTS = "docs/invariants.md";
+const CURRENT_INVARIANT_SECTION = /^## Implications of the 2026-11-02 product definition/;
+
+export function invRefs(s: string): string[] {
+  return [...s.matchAll(/\bINV-(\d+)\b/g)].map((m) => `INV-${m[1] ?? ""}`);
+}
+
+/** Definitions table plus the current 2026-11-02 implications; other sections are Phase 0 history. */
+function parseInvariants(c: Collector, file: DocFile): void {
+  const lines = splitLines(file.text);
+  const h2 = lines.flatMap((l, i) => (/^## /.test(l) ? [i] : []));
+  const firstH2 = h2[0] ?? lines.length;
+  for (const u of splitUnits(lines, 0, firstH2)) {
+    if (u.kind !== "row") continue;
+    const [id = "", definition = ""] = splitCells(u.lines[0] ?? "");
+    if (!/^INV-\d+$/.test(id)) continue;
+    c.add({
+      key: `doc:${file.path}#${id}`,
+      type: "requirement",
+      title: `${id} ${truncWords(stripMd(definition), 70)}`,
+      body: `Definition: ${definition}`,
+      status: "req",
+      path: file.path,
+      startLine: u.start + 1,
+      endLine: u.end + 1,
+    });
+  }
+  h2.forEach((start, k) => {
+    const end = h2[k + 1] ?? lines.length;
+    const heading = lines[start] ?? "";
+    if (!CURRENT_INVARIANT_SECTION.test(heading)) {
+      c.notes.push(
+        `${file.path}: section "${heading.replace(/^## /, "")}" is historical and not imported.`,
+      );
+      return;
+    }
+    for (const u of splitUnits(lines, start + 1, end)) {
+      if (u.kind !== "bullet") continue;
+      const text = unitText(u);
+      const own = /^\*\*(INV-\d+)\.\*\*\s*(.*)$/s.exec(text);
+      const id = own?.[1];
+      const defines = id !== undefined && !c.get(`doc:${file.path}#${id}`);
+      const lead = leadOf(text);
+      c.add({
+        key: defines ? `doc:${file.path}#${id}` : `doc:${file.path}#implication-${slug(lead)}`,
+        type: "requirement",
+        title: defines
+          ? `${id} ${truncWords(stripMd(own?.[2] ?? ""), 70)}`
+          : `INV implication: ${lead}`,
+        body: text,
+        status: /\bdeferred\b/i.test(lead) ? "deferred" : "req",
+        path: file.path,
+        startLine: u.start + 1,
+        endLine: u.end + 1,
+      });
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
 function crossReferences(c: Collector): void {
   const taskKeys = new Map<string, string>();
   const decisionKeys = new Map<number, string>();
+  const invariantKeys = new Map<string, string>();
   for (const n of c.nodes) {
+    const inv = n.key.startsWith(`doc:${INVARIANTS}#`) && /#(INV-\d+)$/.exec(n.key)?.[1];
+    if (inv) invariantKeys.set(inv, n.key);
     if (n.type === "task") {
       const id = /^(T\d+[bc]?)\b/.exec(n.title)?.[1];
       if (id) taskKeys.set(id, n.key);
@@ -754,6 +820,7 @@ function crossReferences(c: Collector): void {
     const targets = [
       ...dRefs(text).flatMap((d) => decisionKeys.get(d) ?? []),
       ...tRefs(text).flatMap((t) => taskKeys.get(t) ?? []),
+      ...invRefs(text).flatMap((i) => invariantKeys.get(i) ?? []),
     ];
     for (const to of new Set(targets)) {
       if (to === n.key || c.hasEdgeBetween(n.key, to)) continue;
@@ -777,6 +844,8 @@ export function parseDocs(files: DocFile[]): ParsedDocs {
   const plan = find("docs/plans/local-milestone.md");
   if (plan) parsePlan(c, plan);
   for (const f of sorted) if (/^docs\/research\/[^/]+\.md$/.test(f.path)) parseResearch(c, f);
+  const inv = find(INVARIANTS);
+  if (inv) parseInvariants(c, inv);
   crossReferences(c);
   if (c.nodes.some((n) => n.type === "requirement"))
     c.notes.push(
