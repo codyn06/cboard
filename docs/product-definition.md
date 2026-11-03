@@ -88,22 +88,36 @@ extractor (below), which submits through the same contribution path under the id
 the agent/PAT that runs it (later, the server connector principal). Humans steer through
 the whiteboards and their own agents. [Req, D-17]
 
-**Node types, grouped into layers** (the owner may adjust; confirmation is an open
-decision, section 11). Every node has: type, title, body (Markdown, size-capped), status
+**Node types, grouped into layers** (owner-confirmed 2026-11-03, D-24).
+Every node has: type, title, body (Markdown, size-capped), status
 where relevant, provenance, creating agent, revision. [Choice]
 
 | Layer | Node types |
 | --- | --- |
-| Research | Question, Source, Excerpt, Claim/Finding, Evidence link (supports/challenges/qualifies), Hypothesis, Idea |
-| Planning | Requirement, Decision (options, rationale), Plan, Milestone, Task (status, `depends_on`), Risk, Open issue |
+| Research | Question, Source, Excerpt, Claim/Finding, Hypothesis, Idea |
+| Planning | Requirement, Acceptance criterion, Decision (options, rationale), Plan, Milestone, Task (status, `depends_on`), Risk, Open issue |
 | Handoff/status | Status update, Handoff note (what changed, what is next, blockers); time-stamped and superseding |
 | Whiteboard | Board interpretation (linked to human/AI board elements at versions) |
 | Project context (optional) | Repository, Module, File, Symbol, Dependency, Config |
 
 Relation registry (examples): `supports`, `contradicts`, `qualifies`, `derived_from`,
 `answers`, `implements`, `depends_on`, `blocks`, `supersedes`, `part_of`, `mentions`,
-`contains`, `imports`, `calls`, `references`. Types and relations live in a registry the
-Reviewer validates against. [Choice]
+`contains`, `imports`, `calls`, `references`, `tests`, `amends`. Evidence links are
+provenance-bearing edges (`supports`, `contradicts`, `qualifies`), not separate nodes.
+An acceptance criterion `tests` a task deliverable or requirement. `amends` points
+from newer to older decision with required scope and rationale; `supersedes` is
+reserved for complete replacement. Types and relations live in a registry the
+Reviewer validates against. [Req, D-24]
+
+Lifecycle (`active`, `superseded`, `merged_into`, `withdrawn`) is separate from
+type-specific progress status. Agents may withdraw with a required reason through
+contributions. Withdrawn revisions remain stored and are hidden by default;
+authorized readers may explicitly include them. Humans never write graph records.
+[Req, D-25]
+
+**Delivery order (D-23):** startup, graph access, typed graph, Reviewer, graph MCP,
+code context, graph/document views, then board work. Project identity/membership
+is migration 004; agent access is 005; graph is 006. Board schema follows later.
 
 - **Changes only through explicit submissions.** The graph is never rebuilt automatically
   when a whiteboard changes; it may stay unchanged until an agent updates it. [Req]
@@ -151,16 +165,18 @@ Reviewer validates against. [Choice]
   - Repository-derived nodes are **private by default**, even in public projects (section 9).
 - **Implementation:** general revisioned typed graph in PostgreSQL beside the evidence
   tables; full-text + trigram search; bounded recursive traversal. [Choice, owner D-2]
-  Evidence tables, revisions, proposals and approvals exist. [Impl] Generic graph tables and
-  the extractor do not. [Impl: none]
+  Evidence tables, revisions, proposals and approvals exist. [Impl] The graph-first
+  implementation on `feat/graph-first` adds generic graph revisions, scoped access,
+  the deterministic Reviewer, graph MCP, code context and graph/document views;
+  evidence is recorded in `research/graph-production-2026-11.md`. [Impl: local]
 
 ## 5. Document views (generated, read-only; owner D-16)
 
 - There are **no separate Markdown document records** and no document editing by humans or
   agents. "Documents" are read-only views rendered from graph nodes. [Req]
-- Views: **Requirements (PRD)** (Requirement, Decision, Risk, Open issue), **Research
-  summary** (Question, Source, Claim/Finding, Evidence link, Hypothesis), **Plan** (Plan,
-  Milestone, Task), **Handoff / status** (latest Handoff note and Status update). Each can
+- Views: **Requirements (PRD)** (Requirement, Acceptance criterion, Decision, Risk, Open issue), **Research
+  summary** (Question, Source, Excerpt, Claim/Finding, evidence edges, Hypothesis, Idea), **Plan** (Plan,
+  Milestone, Task, Acceptance criterion, Risk), **Handoff / status** (latest Handoff note and Status update). Each can
   be exported as Markdown. [Req]
 - Views are readable by everyone who can read the project; they respect the same visibility
   rules as nodes (section 9) and carry the same "structurally checked, not verified" wording. [Req]
@@ -244,7 +260,7 @@ Rules:
 3. No principal approves its own contribution; reviewer application is never human review.
    Contributions need no human approval (D-14).
 4. Humans never write graph nodes (D-17); the graph's writers are agents and the code-context
-   extractor. Owner withdrawal of a bad node is an open question (section 11).
+   extractor. Withdrawal is agent-only with a retained reasoned revision (D-25).
 5. Revocation and permission changes take effect on the next request or sync message.
    Revoking an agent's token is the owner's tool against a misbehaving writer.
 
@@ -280,8 +296,8 @@ later roadmap; none blocks the whiteboard/MCP vertical slice. [Deferred]
 4. Anonymous MCP rate limits and quotas.
 5. Dense-board performance target for the Excalidraw canvas, and accessibility bar.
 6. Whether image uploads are in the milestone (default: yes, with size/type limits).
-7. (D-17) Whether owners may hide/withdraw a bad node directly. Default: ask an agent to
-   withdraw it; owners can revoke an agent's token.
+7. [Resolved, D-25] Agents withdraw with a reason; records are retained and hidden
+   by default. Owners ask agents and can revoke tokens.
 8. Timing of the optional server-side GitHub connector (D-18 runner 2): default, after the
    local milestone, at the hosted stage.
-9. Confirmation of the node type vocabulary and layers (section 4).
+9. [Resolved, D-24] Node vocabulary and layers confirmed; see section 4.

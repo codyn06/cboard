@@ -58,6 +58,17 @@ Sixth round (2026-11-02).
 |---|---|---|---|
 | 22 | AI boards without sources (amends D-19) | "The AI does not need to have a source whiteboard from a human; it can make its own whiteboard." Agents may create AI boards with no source human board (their own boards). Sources are optional for everyone; if given they must be existing, non-archived human boards of the same project (an AI board as source is `SCHEMA`; missing or other-project is `NOT_FOUND`). Everything else in D-19/D-20 stands. | `create_ai_board.source_board_ids` is optional (0-10) for agents. |
 
+Seventh round (2026-11-03, after Phase A graph dogfood; owner confirmed in chat):
+
+| # | Decision | Owner answer | Effect |
+|---|---|---|---|
+| 23 | Graph-first milestone order | Approved: build local startup, graph access, typed graph, deterministic Reviewer, graph MCP, code context and graph/document views before board tasks T2/T4/T5/T7/T8. | Extract project identity/membership into migration 004, agent access into 005 and typed graph into 006. Board tables follow in a later migration. No board service is a prerequisite for graph access. |
+| 24 | Final graph vocabulary | Approved the Phase A report: add `acceptance_criterion`, `tests` and scoped `amends`; represent evidence links as provenance-bearing edges, using `contradicts` for challenges. | Keep five layers and remaining node/relation types. Criteria `tests` a task deliverable or requirement; amendments carry scope/rationale. Structural application never means factual verification. |
+| 25 | Withdrawal | Approved: agents withdraw with a required reason; records remain stored and hidden by default. | Withdrawal creates a retained revision through contributions; authorized readers may include withdrawn records. Humans request changes through agents and may revoke tokens, preserving D-17. |
+
+Owner deferred the separate Claude Code/model-service dogfood check on 2026-11-03.
+Local SDK/MCP evidence is retained; no successful Claude Code client run is claimed.
+
 Owner question answered in conversation (2026-11-02): training a model from scratch is
 impractical; browser-side (WebGPU) inference needs a capable visitor GPU and a multi-GB
 download, so it may only ever be optional; server-side inference is the plan.
