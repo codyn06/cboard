@@ -294,8 +294,11 @@ later roadmap; none blocks the whiteboard/MCP vertical slice. [Deferred]
    authorization server.
 3. Grant granularity (per project vs per account) and graph sub-scopes.
 4. Anonymous MCP rate limits and quotas.
-5. Dense-board performance target for the Excalidraw canvas, and accessibility bar.
-6. Whether image uploads are in the milestone (default: yes, with size/type limits).
+5. [Resolved, owner 2026-11-03] Dense-board performance target and accessibility bar:
+   tiered canvas gate in `plans/local-milestone.md` T5 (500 in view gated; 2,000 dense
+   recorded only; axe-core no serious/critical on non-canvas UI).
+6. [Resolved, owner 2026-11-03] Image uploads are in the milestone: sha256-keyed,
+   png/jpeg/webp/gif only, at most 5 MB per file and 50 MB per project.
 7. [Resolved, D-25] Agents withdraw with a reason; records are retained and hidden
    by default. Owners ask agents and can revoke tokens.
 8. Timing of the optional server-side GitHub connector (D-18 runner 2): default, after the
