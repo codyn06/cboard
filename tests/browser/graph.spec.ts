@@ -214,3 +214,71 @@ test("polls new contributions and renders their provenance without write control
     page.getByRole("button", { name: /create node|edit node|delete node/i }),
   ).toHaveCount(0);
 });
+
+// Acceptance row 19 clauses not covered above: the legend, a distinct shape per node type, a
+// visible contradicts edge, and a node tap on the canvas itself. The canvas is read through
+// Cytoscape's registry on its container (`_cyreg.cy`), so no test hook is added to the app.
+interface CyNode {
+  id(): string;
+  data(key: string): string;
+  style(key: string): string;
+  renderedPosition(): { x: number; y: number };
+}
+interface CyEdge {
+  data(key: string): string;
+  style(key: string): string;
+  visible(): boolean;
+}
+type Registry = { _cyreg?: { cy?: { nodes(): CyNode[]; edges(): CyEdge[] } } };
+test("legend, per-type shapes, the contradicts edge and a canvas tap", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  // Earlier tests may contribute more nodes (e.g. a task); only the fixture requirement and claim are asserted.
+  await expect(page.locator(".graph-canvas-label")).toHaveText(/ 1 relationships /);
+  const legend = page.locator(".graph-legend");
+  const glyph = (type: string) =>
+    legend.locator("label", { hasText: new RegExp(`^.?${type}$`) }).locator(".graph-legend-symbol");
+  await expect(glyph("requirement")).toHaveCount(1);
+  await expect(glyph("claim")).toHaveCount(1);
+  expect(await glyph("requirement").textContent()).not.toBe(await glyph("claim").textContent());
+  // Cytoscape lays out asynchronously; wait until both nodes have shapes.
+  const canvas = () =>
+    page.evaluate(() => {
+      const cy = (document.querySelector(".graph-canvas") as Registry | null)?._cyreg?.cy;
+      if (!cy) return null;
+      return {
+        nodes: cy.nodes().map((n) => ({
+          id: n.id(),
+          type: n.data("type"),
+          shape: n.style("shape"),
+          at: n.renderedPosition(),
+        })),
+        edges: cy.edges().map((e) => ({
+          type: e.data("label"),
+          lineStyle: e.style("line-style"),
+          visible: e.visible(),
+        })),
+      };
+    });
+  await expect
+    .poll(
+      async () =>
+        (await canvas())?.nodes.filter((n) => ["requirement", "claim"].includes(n.type)).length,
+    )
+    .toBe(2);
+  const drawn = await canvas();
+  if (!drawn) throw new Error("no graph instance");
+  const shapeOf = (type: string) => drawn.nodes.find((n) => n.type === type)?.shape;
+  expect(shapeOf("requirement")).toBeTruthy();
+  expect(shapeOf("claim")).toBeTruthy();
+  expect(shapeOf("requirement")).not.toBe(shapeOf("claim"));
+  expect(drawn.edges).toEqual([{ type: "contradicts", lineStyle: "dashed", visible: true }]);
+  const requirement = drawn.nodes.find((n) => n.type === "requirement");
+  if (!requirement) throw new Error("no requirement node");
+  const box = await page.locator(".graph-canvas").boundingBox();
+  if (!box) throw new Error("no graph canvas");
+  await page.mouse.click(box.x + requirement.at.x, box.y + requirement.at.y);
+  const details = page.getByRole("complementary", { name: "Node details" });
+  await expect(details).toContainText("Protect the human whiteboard");
+  await expect(details).toContainText("https://example.org/graph-acceptance");
+});

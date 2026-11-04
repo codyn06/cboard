@@ -92,6 +92,44 @@ test.describe("boards: sync and permissions", () => {
     await b.context.close();
   });
 
+  // Acceptance row 1: the peer's cursor reaches the other browser. Presence arrives as
+  // Excalidraw collaborators with a pointer in scene coordinates, which Excalidraw draws.
+  test("a peer's cursor appears in the other context", async ({ browser }) => {
+    const a = await openAs(browser, "editor-a", "h-sketch");
+    const b = await openAs(browser, "editor-b", "h-sketch");
+    await expect(a.page.getByTestId("peer-count")).toHaveText("1");
+    const box = await b.page.locator("canvas.interactive").boundingBox();
+    if (!box) throw new Error("no canvas");
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await b.page.mouse.move(at.x - 40, at.y - 40);
+    await b.page.mouse.move(at.x, at.y, { steps: 5 });
+    const bScene = await b.page.evaluate(({ x, y }) => {
+      const s = window.__cboardBoard?.api.getAppState();
+      const rect = document.querySelector("canvas.interactive")?.getBoundingClientRect();
+      if (!s || !rect) throw new Error("no board");
+      return {
+        x: (x - rect.left) / s.zoom.value - s.scrollX,
+        y: (y - rect.top) / s.zoom.value - s.scrollY,
+      };
+    }, at);
+    const peerPointer = () =>
+      a.page.evaluate(() => {
+        const peers = [...(window.__cboardBoard?.api.getAppState().collaborators.values() ?? [])];
+        return peers.find((p) => p.pointer)?.pointer ?? null;
+      });
+    // Presence is throttled, so earlier points of the move may arrive first; wait for the last.
+    await expect
+      .poll(async () => {
+        const pointer = await peerPointer();
+        return pointer
+          ? Math.max(Math.abs(pointer.x - bScene.x), Math.abs(pointer.y - bScene.y))
+          : Infinity;
+      })
+      .toBeLessThan(2);
+    await a.context.close();
+    await b.context.close();
+  });
+
   test("a viewer cannot edit: read-only UI and no ops sent", async ({ browser }) => {
     const v = await openAs(browser, "viewer", "h-sketch");
     await expect(v.page.getByTestId("access-mode")).toHaveText("View only");

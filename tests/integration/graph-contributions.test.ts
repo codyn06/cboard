@@ -550,3 +550,135 @@ describe("production graph contributions and MCP", () => {
     ).rejects.toMatchObject({ code: "23000" });
   });
 });
+
+/**
+ * Acceptance row 8: the checker never alters supplied content. Seeded random valid
+ * contributions (no extra dependency); each applied record must read back equal to what was
+ * submitted apart from server-assigned IDs and metadata. Text deliberately includes
+ * non-NFC, fullwidth and Markdown so normalization used for duplicate checks cannot leak
+ * into stored content. Failures print the seed.
+ */
+describe("acceptance row 8: applied records equal submitted ones", () => {
+  const rng = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const NODE_TYPES = ["claim", "idea", "requirement", "question", "decision", "risk"] as const;
+  const EDGE_TYPES = ["supports", "qualifies", "mentions", "references", "contradicts"] as const;
+  const PIECES = ["é", "Ｆｕｌｌ", "**bold**", "  spaced  ", "α", "日本", "\n", "-", "Ω"];
+  function gen(seed: number) {
+    const r = rng(seed);
+    const pick = <T>(xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!;
+    const word = () =>
+      Array.from({ length: 4 + Math.floor(r() * 6) }, () =>
+        String.fromCharCode(97 + Math.floor(r() * 26)),
+      ).join("");
+    // Distinct random words keep titles far below the probable-duplicate threshold.
+    const title = () =>
+      Array.from({ length: 3 + Math.floor(r() * 3) }, word).join(" ") +
+      (r() < 0.5 ? " " + pick(PIECES).trim() : "");
+    const text = () =>
+      Array.from({ length: Math.floor(r() * 8) }, () => (r() < 0.4 ? pick(PIECES) : word())).join(
+        " ",
+      );
+    const value = (depth: number): unknown => {
+      const k = r();
+      if (depth > 1 || k < 0.25) return Math.floor(r() * 2000) - 1000;
+      if (k < 0.45) return text();
+      if (k < 0.55) return r() < 0.5;
+      if (k < 0.6) return null;
+      if (k < 0.8) return Array.from({ length: Math.floor(r() * 3) }, () => value(depth + 1));
+      return Object.fromEntries(
+        Array.from({ length: Math.floor(r() * 3) }, () => [word(), value(depth + 1)]),
+      );
+    };
+    const provenance = () =>
+      r() < 0.5
+        ? [{ kind: "url" as const, ref: `https://example.org/${word()}/${word()}` }]
+        : [
+            {
+              kind: "repo" as const,
+              repo: "property-fixture",
+              commit: Array.from(
+                { length: 40 },
+                () => "0123456789abcdef"[Math.floor(r() * 16)],
+              ).join(""),
+              path: `src/${word()}.ts`,
+              startLine: 1 + Math.floor(r() * 50),
+              endLine: 60 + Math.floor(r() * 50),
+            },
+          ];
+    const nodes = Array.from({ length: 1 + Math.floor(r() * 4) }, (_, i) => ({
+      ref: `n${String(i)}`,
+      type: pick(NODE_TYPES),
+      title: title(),
+      body: text(),
+      aliases: r() < 0.3 ? [title()] : [],
+      properties: Object.fromEntries(
+        Array.from({ length: Math.floor(r() * 3) }, () => [word(), value(0)]),
+      ),
+      derivation: pick(["extracted", "inferred", "ambiguous"] as const),
+      provenance: provenance(),
+    }));
+    const pairs = nodes.flatMap((a) => nodes.filter((b) => b !== a).map((b) => [a.ref, b.ref]));
+    const edges = pairs
+      .filter(() => r() < 0.4)
+      .map(([from, to]) => ({
+        type: pick(EDGE_TYPES),
+        from: from!,
+        to: to!,
+        properties: r() < 0.5 ? { note: text() } : {},
+        derivation: pick(["extracted", "inferred", "ambiguous"] as const),
+        provenance: provenance(),
+      }));
+    return { contributionId: newId(), nodes, edges };
+  }
+
+  it("holds for 30 seeded random contributions", async () => {
+    for (let seed = 1; seed <= 30; seed++) {
+      const f = await fixture();
+      const input = gen(seed);
+      const receipt = await f.service.submitContribution(f.principal, f.project, input);
+      expect(receipt.status, `seed ${String(seed)}: ${JSON.stringify(receipt.conflicts)}`).toBe(
+        "applied",
+      );
+      const ids = new Map(input.nodes.map((n, i) => [n.ref, receipt.nodeIds[i]!]));
+      const stored = new Map<string, Awaited<ReturnType<typeof f.reader.getNode>>>();
+      for (const [i, submitted] of input.nodes.entries()) {
+        const saved = await f.reader.getNode(f.principal, f.project, receipt.nodeIds[i]!);
+        stored.set(submitted.ref, saved);
+        const content: Partial<typeof submitted> = { ...submitted };
+        delete content.ref;
+        expect(
+          {
+            type: saved.node.type,
+            title: saved.node.title,
+            body: saved.node.body,
+            aliases: saved.node.aliases,
+            properties: saved.node.properties,
+            derivation: saved.node.derivation,
+            provenance: saved.node.provenance,
+          },
+          `seed ${String(seed)} node ${submitted.ref}`,
+        ).toEqual(content);
+      }
+      const savedEdges = [...stored.values()].flatMap((s) => s.edges);
+      for (const [i, submitted] of input.edges.entries()) {
+        const saved = savedEdges.find((e) => e.id === receipt.edgeIds[i]);
+        expect(
+          saved && {
+            type: saved.type,
+            from: saved.from,
+            to: saved.to,
+            properties: saved.properties,
+            derivation: saved.derivation,
+            provenance: saved.provenance,
+          },
+          `seed ${String(seed)} edge ${String(i)}`,
+        ).toEqual({ ...submitted, from: ids.get(submitted.from), to: ids.get(submitted.to) });
+      }
+    }
+  });
+});
