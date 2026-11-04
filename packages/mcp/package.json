@@ -17,6 +17,7 @@
     "@modelcontextprotocol/node": "2.1.2",
     "zod": "4.6.7",
     "pg": "8.23.1",
-    "@cboard/board-sync": "0.0.0"
+    "@cboard/board-sync": "0.0.0",
+    "@cboard/board-snapshot": "0.0.0"
   }
 }

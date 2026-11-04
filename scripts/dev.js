@@ -1,5 +1,6 @@
 /* global process, console, setTimeout */
 import { spawn } from "node:child_process";
+import { ensureSnapshotPage } from "./snapshot-page.js";
 import { existsSync } from "node:fs";
 import { loadEnvFile } from "node:process";
 
@@ -33,6 +34,7 @@ function run(args, onSuccess) {
 process.once("SIGINT", () => stop());
 process.once("SIGTERM", () => stop());
 run(["node_modules/typescript/bin/tsc", "-b", "apps/server"], () => {
+  ensureSnapshotPage();
   run(["apps/server/dist/main.js"]);
   run(["node_modules/vite/bin/vite.js", "apps/web", "--host", "127.0.0.1"]);
 });

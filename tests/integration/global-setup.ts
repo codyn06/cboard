@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { migrate } from "@cboard/postgres";
 import pg from "pg";
@@ -27,6 +28,8 @@ function sameServer(a: string, b: string): boolean {
 
 /** Normal tests validate pre-provisioned direct logins; they never mutate roles. */
 export default async function setup(): Promise<() => Promise<void>> {
+  // Snapshot renderer tests (T8) load the built page; build it when missing or stale.
+  execFileSync(process.execPath, ["scripts/snapshot-page.js", "--quiet"], { windowsHide: true });
   const adminUrl = required("CBOARD_PG_ADMIN_URL");
   const ownerBase = required("CBOARD_PG_OWNER_URL");
   const runtimeBase = required("CBOARD_PG_RUNTIME_URL");

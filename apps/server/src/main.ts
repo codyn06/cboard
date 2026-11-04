@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import { Db } from "@cboard/postgres";
 import { createGraphHandler } from "@cboard/mcp";
 import { createBoardSync } from "@cboard/board-sync";
+import { createSnapshotRenderer } from "@cboard/board-snapshot";
 import { createServer } from "./index.js";
 
 async function main() {
@@ -22,6 +23,16 @@ async function main() {
     const devMintToken = process.env["CBOARD_API_DEV_MINT_TOKEN"];
     const allowedOrigins = [process.env["CBOARD_WEB_ORIGIN"] ?? "http://127.0.0.1:5393"];
     const boards = createBoardSync({ pool: db.pool, sessionSecret, allowedOrigins });
+    // Local-only (2026-11-04): Playwright's installed Chromium, launched on first snapshot.
+    // CBOARD_SNAPSHOTS=off disables it; a missing browser or page answers SNAPSHOT_UNAVAILABLE.
+    const snapshots =
+      process.env["CBOARD_SNAPSHOTS"] === "off"
+        ? undefined
+        : createSnapshotRenderer({
+            ...(process.env["CBOARD_SNAPSHOT_CHROMIUM"]
+              ? { executablePath: process.env["CBOARD_SNAPSHOT_CHROMIUM"] }
+              : {}),
+          });
     server = createServer({
       db,
       sessionSecret,
@@ -30,6 +41,7 @@ async function main() {
         pool: db.pool,
         sessionSecret,
         notifyBoardChanged: (boardId) => boards.notifyChanged(boardId),
+        ...(snapshots ? { snapshots } : {}),
       }),
       allowedOrigins,
       ...(devMintToken ? { devMintToken } : {}),
@@ -41,6 +53,7 @@ async function main() {
       closing = true;
       const deadline = setTimeout(() => server?.closeAllConnections(), 5000);
       deadline.unref();
+      void snapshots?.close().catch(() => undefined);
       server?.close(() => {
         clearTimeout(deadline);
         void db.close().catch(() => {
