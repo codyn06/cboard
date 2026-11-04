@@ -30,6 +30,14 @@ import {
 } from "./store.js";
 
 export { modeFor } from "./store.js";
+export {
+  AgentBoardService,
+  agentBoardOpSchema,
+  agentBoardOpsSchema,
+  boardReadSchema,
+  createAiBoardSchema,
+  type AgentBoardOp,
+} from "./agent.js";
 
 /**
  * Board sync server (T4): WebSocket relay over Postgres element rows plus the board HTTP
