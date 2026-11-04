@@ -8,6 +8,11 @@ import {
   parseClientMessage,
   parseServerMessage,
   type ServerMessage,
+  BoardList,
+  FileUploadResult,
+  boardFilePath,
+  boardSocketPath,
+  projectBoardsPath,
 } from "@cboard/board-protocol";
 
 const element = (id: string, version = 1, extra: Record<string, unknown> = {}) => ({
@@ -189,5 +194,36 @@ describe("board protocol: accept rule (D-21, human wins exact ties)", () => {
     expect(decideAccept(stored(3, 4, "human"), { version: 3, versionNonce: 4 }, "human")).toBe(
       "duplicate",
     );
+  });
+});
+
+describe("board protocol: HTTP shapes", () => {
+  it("validates board lists and upload results", () => {
+    expect(
+      BoardList.safeParse({
+        projectId: "p",
+        boards: [
+          {
+            id: "b",
+            projectId: "p",
+            surface: "ai",
+            name: "AI board",
+            sourceBoardIds: ["h"],
+            mode: "edit",
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      FileUploadResult.safeParse({
+        sha256: "a".repeat(64),
+        mime: "image/svg+xml",
+        byteSize: 1,
+        existed: false,
+      }).success,
+    ).toBe(false);
+    expect(boardFilePath("b 1", "f")).toBe("/v1/boards/b%201/files/f");
+    expect(boardSocketPath("b")).toBe("/ws/boards/b");
+    expect(projectBoardsPath("p")).toBe("/v1/projects/p/boards");
   });
 });

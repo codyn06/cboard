@@ -52,12 +52,8 @@ export const CLOSE = {
 } as const;
 export type CloseCode = (typeof CLOSE)[keyof typeof CLOSE];
 
-export const Mode = z.enum(["read", "edit"]);
-export type Mode = z.infer<typeof Mode>;
-export const Surface = z.enum(["human", "ai"]);
-export type Surface = z.infer<typeof Surface>;
-export const AuthorKind = z.enum(["human", "agent"]);
-export type AuthorKind = z.infer<typeof AuthorKind>;
+import { AuthorKind, Mode, Surface } from "./enums.js";
+export { AuthorKind, Mode, Surface } from "./enums.js";
 
 const seq = z.number().int().nonnegative();
 
@@ -227,3 +223,4 @@ export function decideAccept(
   if (incomingKind !== stored.lastEditorKind) return incomingKind === "human" ? "accept" : "stale";
   return incoming.versionNonce < stored.versionNonce ? "accept" : "stale";
 }
+export * from "./http.js";
