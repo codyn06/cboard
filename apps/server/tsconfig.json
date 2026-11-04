@@ -13,6 +13,7 @@
     {
       "path": "../../packages/authorization"
     },
+    { "path": "../../packages/board-sync" },
     {
       "path": "../../packages/contracts"
     },
