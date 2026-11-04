@@ -127,7 +127,7 @@ test.describe("boards: canvas gate (production build)", () => {
       for (let run = 0; run < RUNS; run++) {
         const page = await open(
           browser,
-          `${s.webOrigin}/projects/${PROJECT}/boards/${tier.board}?test=1`,
+          `${s.webOrigin}/projects/${PROJECT}/boards/${tier.board}`,
           {},
           "viewer",
         );
@@ -186,6 +186,7 @@ test.describe("boards: canvas gate (production build)", () => {
       const p50 = median(runs.map((r) => r.stats.p50));
       const evidence = {
         gate: "T5 canvas gate (owner 2026-11-03): median over runs of per-run p95/p50",
+        mode: "viewer: read-only view mode (viewModeEnabled), socket connected, no edits",
         tier: tier.name,
         elements: tier.grid.count,
         layout: tier.grid,
@@ -232,9 +233,7 @@ test.describe("boards: sync measurements", () => {
   }) => {
     test.setTimeout(300_000);
     const s = syncTarget ? null : requireStack();
-    const url = syncTarget
-      ? `${syncTarget}${syncTarget.includes("?") ? "&" : "?"}test=1`
-      : `${s?.webOrigin ?? ""}/projects/${PROJECT}/boards/h-sync?test=1`;
+    const url = syncTarget ? syncTarget : `${s?.webOrigin ?? ""}/projects/${PROJECT}/boards/h-sync`;
     const options: BrowserContextOptions = syncState ? { storageState: syncState } : {};
     const a = await open(browser, url, options, "editor-a");
     const b = await open(browser, url, options, "editor-b");

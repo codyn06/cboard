@@ -1,6 +1,6 @@
 /**
  * The part of apps/web's board test hook (`window.__cboardBoard`, BoardCanvas.tsx; enabled in
- * the Vite dev server or with `?test=1`) that the board specs use, typed structurally so this
+ * the Vite dev server or a build made with VITE_CBOARD_TEST_HOOK=1) that the board specs use, typed structurally so this
  * project does not compile Excalidraw's declaration files.
  */
 export interface HookElement {

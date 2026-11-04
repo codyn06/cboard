@@ -49,6 +49,13 @@ import {
  * sent or received (`known`). Sent elements stay in `unacked` until an `ack` covers their
  * version; after a reconnect they are resent from the current scene.
  *
+ * Known limitation (no protocol change now): after a reconnect the server answers with
+ * everything newer than `lastSeq`, and the client MERGES it into the scene; the protocol has no
+ * "removed" marker other than tombstones. If the server compacted tombstones past our cursor it
+ * sends a full snapshot, which is still merged (to keep unacknowledged local edits), so elements
+ * deleted and compacted while we were offline can remain as local "ghosts" until reload. A
+ * reload gets a clean `replace-all` snapshot.
+ *
  * Remote changes: snapshot and delta elements are restored and merged with
  * `reconcileElements`; `ack.rejected[].current` and tie-bumped `ack.accepted[].element` replace
  * the local copy outright (the server is authoritative there). After every remote apply, the
@@ -136,6 +143,7 @@ export class BoardSync {
   private pendingPresence: ClientMessage | null = null;
   private lastSeq: number | null = null;
   private retryFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly fileTimers = new Set<ReturnType<typeof setTimeout>>();
   private lastHash = 0;
   private lastFiles: BinaryFiles | null = null;
   private opCounter = 0;
@@ -190,6 +198,8 @@ export class BoardSync {
       if (timer !== null) clearTimeout(timer);
     }
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
+    for (const timer of this.fileTimers) clearTimeout(timer);
+    this.fileTimers.clear();
     const socket = this.socket;
     this.socket = null;
     socket?.close(1000);
@@ -295,6 +305,12 @@ export class BoardSync {
         this.lastSeq = message.seq;
         this.ready = true;
         this.lastHash = hashElementsVersion(this.options.api.getSceneElementsIncludingDeleted());
+        // Images added while disconnected have not been uploaded yet.
+        if (message.mode === "edit")
+          this.uploadNewFiles(
+            this.options.api.getSceneElementsIncludingDeleted(),
+            this.options.api.getFiles(),
+          );
         this.emit({ connection: "open", mode: message.mode, surface: message.surface });
         this.resendUnacked();
         // Edits made while disconnected are not in `unacked` yet.
@@ -364,6 +380,17 @@ export class BoardSync {
         continue;
       }
       this.unacked.delete(rejected.id);
+      if (rejected.reason === "stale") {
+        // The user may have edited the element again after this batch was sent (a newer,
+        // not yet flushed version). Keep that edit: it is unknown to the server, so the next
+        // flush resends it; if it loses again its own rejection decides.
+        const local = this.sceneById().get(rejected.id);
+        const sentVersion = sent?.versions.get(rejected.id);
+        if (local && sentVersion !== undefined && local.version > sentVersion) {
+          this.scheduleFlush();
+          continue;
+        }
+      }
       if (rejected.current) replace.push(rejected.current);
       else remove.push(rejected.id);
     }
@@ -598,7 +625,7 @@ export class BoardSync {
       const checked = checkImage(mime, bytes.byteLength);
       target = await sha256Hex(bytes.buffer as ArrayBuffer);
       if (target !== fileId) this.rekeyFile(fileId, target, checked, file);
-      await uploadFile(this.options.boardId, target, checked, bytes, this.options.csrf());
+      await this.putWithCsrf(target, checked, bytes);
       this.fileState.set(target, "uploaded");
       this.scheduleFlush();
     } catch (error) {
@@ -606,6 +633,22 @@ export class BoardSync {
       this.emit({
         error: `Image not shared: ${error instanceof Error ? error.message : String(error)}`,
       });
+    }
+  }
+
+  /**
+   * The CSRF token arrives with the session response, which may be a moment behind the socket:
+   * wait briefly for it, and retry once on 403 with a freshly read token.
+   */
+  private async putWithCsrf(sha256: string, mime: FileMimeType, bytes: Uint8Array): Promise<void> {
+    for (let waited = 0; this.options.csrf() === null && waited < 3000; waited += 100)
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    try {
+      await uploadFile(this.options.boardId, sha256, mime, bytes, this.options.csrf());
+    } catch (error) {
+      if (!(error instanceof FileHttpError) || error.status !== 403) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await uploadFile(this.options.boardId, sha256, mime, bytes, this.options.csrf());
     }
   }
 
@@ -646,6 +689,7 @@ export class BoardSync {
   private async fetchFile(fileId: string, attempt: number): Promise<void> {
     try {
       const { mime, dataUrl } = await downloadFile(this.options.boardId, fileId);
+      if (this.stopped) return;
       this.options.api.addFiles([
         {
           id: fileId as BinaryFileData["id"],
@@ -658,7 +702,14 @@ export class BoardSync {
     } catch (error) {
       // The uploader may still be sending the bytes; retry a few times on 404.
       if (error instanceof FileHttpError && error.status === 404 && attempt < 5 && !this.stopped) {
-        setTimeout(() => void this.fetchFile(fileId, attempt + 1), 500 * 2 ** attempt);
+        const timer = setTimeout(
+          () => {
+            this.fileTimers.delete(timer);
+            void this.fetchFile(fileId, attempt + 1);
+          },
+          500 * 2 ** attempt,
+        );
+        this.fileTimers.add(timer);
         return;
       }
       this.fileState.set(fileId, "fetch-failed");

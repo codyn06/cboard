@@ -27,7 +27,10 @@ async function idForFile(file: File): Promise<string> {
   return sha256Hex(await file.arrayBuffer());
 }
 
-/** Test and measurement hook; only with `?test=1` or in the Vite dev server. */
+/**
+ * Test and measurement hook; only in the Vite dev server or in a build made with
+ * VITE_CBOARD_TEST_HOOK=1 (never switchable from a URL).
+ */
 export interface BoardTestHook {
   api: ExcalidrawImperativeAPI;
   sync: BoardSync;
@@ -40,8 +43,27 @@ declare global {
     __cboardBoard?: BoardTestHook;
   }
 }
-const testHookEnabled = () =>
-  import.meta.env.DEV || new URLSearchParams(location.search).get("test") === "1";
+const testHookEnabled = () => import.meta.env.DEV || import.meta.env.VITE_CBOARD_TEST_HOOK === "1";
+
+/**
+ * Link policy. Board content (including remote and agent elements) is untrusted: only plain
+ * http(s) links open, in a new context without opener or referrer.
+ */
+function openLinkSafely(
+  element: { link: string | null },
+  event: CustomEvent<{ nativeEvent: MouseEvent | React.PointerEvent<HTMLCanvasElement> }>,
+): void {
+  event.preventDefault();
+  if (!element.link) return;
+  let url: URL;
+  try {
+    url = new URL(element.link, location.href);
+  } catch {
+    return;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
+  window.open(url.href, "_blank", "noopener,noreferrer");
+}
 
 export default function BoardCanvas(props: {
   boardId: string;
@@ -118,6 +140,8 @@ export default function BoardCanvas(props: {
         isCollaborating
         UIOptions={UI_OPTIONS}
         generateIdForFile={idForFile}
+        validateEmbeddable={false}
+        onLinkOpen={openLinkSafely}
         onChange={(elements, _appState, files) => {
           sync.current?.sceneChanged(elements, files);
         }}
