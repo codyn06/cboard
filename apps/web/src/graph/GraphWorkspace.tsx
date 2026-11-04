@@ -395,6 +395,11 @@ export function GraphWorkspace() {
           <p className="graph-subtle">
             {activeProject?.visibility ?? "Public projects appear without signing in."}
           </p>
+          {activeProject ? (
+            <p className="graph-subtle">
+              <a href={`/projects/${encodeURIComponent(activeProject.id)}/boards`}>Open boards</a>
+            </p>
+          ) : null}
           <details open={window.innerWidth > 650} className="graph-layers">
             <summary>Layers</summary>
             {[...new Set(registry.nodeTypes.map((t) => t.layer))].map((layer) => (
