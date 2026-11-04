@@ -84,6 +84,10 @@ project), `board_elements`
 (board_id, element_id, version, version_nonce, index, is_deleted, data jsonb, author_kind,
 author_id, last_human_edit_at, derived_from jsonb, seq), `board_seq`, `board_files`
 (content-hash keyed, size/type limits), internal `board_element_log`.
+Table names (owner, 2026-11-03): migration 001 already owns legacy Phase-0 `boards` tables, so
+007 uses `whiteboards`, `whiteboard_elements`, `whiteboard_seq`, `whiteboard_files` and
+`whiteboard_element_log`; docs keep saying "boards". Uploads (owner, 2026-11-03): in scope,
+sha256-keyed, png/jpeg/webp/gif only (no SVG), at most 5 MB per file and 50 MB per project.
 AC: migration applies in the isolated runner; runtime role cannot UPDATE `surface`; trigger
 rejects an agent-authored write to a `human` board row; existing 001–003 tests still pass.
 Deps: T1, T6b, T6c (D-23: board work follows the graph slice).
@@ -116,6 +120,14 @@ viewers and anonymous; responsive layout (phone: tabs + full-screen board; table
 with side panel). Self-host fonts. Triage `npm audit` advisories with overrides.
 AC: Playwright two-context test: edits appear in the other context; viewer cannot edit;
 layouts at 390×844, 820×1180 and 1440×900 have no horizontal scroll and usable toolbars.
+Canvas gate (owner, 2026-11-03, tiered): Playwright perf spec in headless Chromium at
+1440×900 and DPR 1 on the dev host, 3 runs, gate = median of per-run p95, JSON evidence in
+`docs/decisions/evidence/local-milestone-<date>/`. 500 elements in view: pan frame interval
+p95 ≤ 33 ms and p50 ≤ 17 ms. 2,000 elements, mostly offscreen: pan p95 ≤ 33 ms. 2,000 dense:
+recorded, not gated; UI warning above 2,000 elements. Sync: server ack of a ≤ 50-element ops
+batch p95 ≤ 150 ms; edit visible in a second context p95 ≤ 500 ms; 0 lost edits over 1,000
+synthetic ops. Accessibility: axe-core reports no serious or critical violations on the
+non-canvas UI; toolbar and board switcher are keyboard-reachable.
 Deps: T4 protocol types (agree first), T1.
 
 ### Wave 3: graph, document views, agent writes (parallel: T6 ∥ T7 ∥ T8; T6b and T6c follow T6)
