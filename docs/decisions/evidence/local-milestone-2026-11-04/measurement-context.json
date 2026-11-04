@@ -1,0 +1,25 @@
+{
+  "source_commit": "0ea75f041150d30f45d8fb486059e55c28392389",
+  "branch": "feat/boards-sync-web",
+  "canvas": {
+    "frontend": "Production build served by Vite preview, with the explicit measurement hook enabled",
+    "backend": "In-process fake board server",
+    "runs_per_tier": 3,
+    "dense_tier": "Recorded only; no pass threshold"
+  },
+  "sync_external": {
+    "frontend": "Existing local Vite development server on port 5393",
+    "backend": "Real local application server and PostgreSQL on the same host",
+    "identity": "Development editor session, shared by two independent browser contexts",
+    "reload_check": "A third fresh browser context reads back all final element versions",
+    "limitation": "Local development measurement; does not establish production deployment or wide-area network performance"
+  },
+  "legacy_dense_failures": {
+    "source": "Claude session 210044a2-3a91-4ae7-8c45-63e039b30bc7, November 3, 2026",
+    "test": "PERF_dense_2000_objects",
+    "projects": ["excalidraw", "custom-board"],
+    "comparison_commit": "2a01589",
+    "observation": "Claude reproduced both failures on the T4 branch before T5; this session inspected that recorded result and did not repeat the legacy performance tests",
+    "scope": "No changes to the deferred prototype implementations or their thresholds"
+  }
+}
