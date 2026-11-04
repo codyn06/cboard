@@ -722,4 +722,45 @@ describe("paged graph reads with incident edges", () => {
     expect(incident.nodes.size).toBe(3);
     expect([...incident.edges].sort()).toEqual([...applied.edgeIds].sort());
   });
+  it("trims nodes before edges when a page with incident edges exceeds the byte budget", async () => {
+    const f = await fixture();
+    // Twelve near-limit bodies (about 96 KB) cannot fit one 74 KB page.
+    const words = ["amber", "basil", "cedar", "delta", "ember", "fjord", "garnet", "harbor"];
+    const nodes = Array.from({ length: 12 }, (_, i) => ({
+      ref: `big-${String(i)}`,
+      type: "claim",
+      title: `Budget node ${newId()}`,
+      body: Array.from({ length: 1300 }, (_, j) => words[(i + j) % words.length]).join(" "),
+      provenance: source,
+    }));
+    const applied = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes,
+      edges: nodes.slice(1).map((n, i) => ({
+        type: "supports",
+        from: nodes[i]?.ref ?? "",
+        to: n.ref,
+        provenance: source,
+      })),
+    });
+    expect(applied.status).toBe("applied");
+    const seen = new Set<string>();
+    const edges = new Set<string>();
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const page = await f.reader.queryGraph(f.principal, f.project, {
+        limit: 300,
+        incidentEdges: true,
+        ...(cursor ? { cursor } : {}),
+      });
+      pages++;
+      for (const n of page.nodes) seen.add(n.id);
+      for (const e of page.edges) edges.add(e.id);
+      cursor = page.nextCursor;
+    } while (cursor && pages < 20);
+    expect(pages).toBeGreaterThan(1);
+    expect(seen.size).toBe(12);
+    expect([...edges].sort()).toEqual([...applied.edgeIds].sort());
+  });
 });

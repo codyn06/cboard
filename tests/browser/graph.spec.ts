@@ -162,11 +162,13 @@ for (const width of [390, 834, 1440])
     );
     await page.getByRole("button", { name: "Expand neighbours" }).click();
     await page.getByRole("button", { name: "Close details" }).click();
-    const layer = page.locator(".graph-layers").getByLabel("planning", { exact: true });
-    if (!(await layer.isVisible())) await page.locator(".graph-layers summary").click();
-    await layer.uncheck();
+    const layer = page
+      .getByRole("group", { name: "Layers" })
+      .getByRole("button", { name: "Planning", exact: true });
+    await expect(layer).toHaveAttribute("aria-pressed", "true");
+    await layer.click();
     await expect(page.locator(".graph-canvas-label")).toContainText("1 nodes");
-    await layer.check();
+    await layer.click();
     await page.getByLabel("Derivation", { exact: true }).selectOption("inferred");
     await expect(page.locator(".graph-canvas-label")).toContainText("1 nodes");
     await page.getByLabel("Derivation", { exact: true }).selectOption("all");
@@ -307,9 +309,10 @@ test("larger graphs keep a force-directed layout and code nodes start hidden", a
   expect(applied.status).toBe("applied");
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
-  const codeLayer = page.locator(".graph-layers").getByLabel("project context", { exact: true });
-  if (!(await codeLayer.isVisible())) await page.locator(".graph-layers summary").click();
-  await expect(codeLayer).not.toBeChecked();
+  const codeLayer = page
+    .getByRole("group", { name: "Layers" })
+    .getByRole("button", { name: "Project context", exact: true });
+  await expect(codeLayer).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator(".graph-canvas-label")).toHaveText(/ 60 relationships /, {
     timeout: 10000,
   });

@@ -161,7 +161,13 @@ export class GraphReader {
     // Reserve space for continuation metadata. Never slice serialized JSON.
     while (bytes(result) > 74000 && (result.edges.length || result.nodes.length)) {
       result.truncated = true;
-      if (result.edges.length) result.edges.pop();
+      if (q.incidentEdges && result.nodes.length > 1) {
+        // Paged readers resume at nextCursor, so drop trailing nodes (and edges that touch
+        // only them) rather than edges: the next page brings those nodes and their edges.
+        result.nodes.pop();
+        const keptIds = new Set(result.nodes.map((n) => n.id));
+        result.edges = result.edges.filter((e) => keptIds.has(e.from) || keptIds.has(e.to));
+      } else if (result.edges.length) result.edges.pop();
       else result.nodes.pop();
     }
     if (nodes.length === 0 && r.rows.length > 0)
