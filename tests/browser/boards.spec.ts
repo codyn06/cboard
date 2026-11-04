@@ -1,3 +1,4 @@
+import type {} from "./board-hook.js";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { LIMITS } from "@cboard/board-protocol";
@@ -181,6 +182,23 @@ test.describe("boards: sync and permissions", () => {
     await a.context.close();
   });
 
+  test("rate_limited rejections keep the local element and resend it", async ({ browser }) => {
+    const a = await openAs(browser, "editor-a", "h-ratelimit");
+    const hellosBefore = stack.fake.hellos();
+    expect(hellosBefore).toBeGreaterThanOrEqual(1);
+    stack.fake.rateLimitNext("editor-a", 1);
+    await drawRectangle(a.page);
+    // The first send is rejected with current: null; the element must not be deleted locally
+    // and must reach the server on the retry.
+    await expect.poll(() => stack.fake.elements("h-ratelimit").length, { timeout: 15_000 }).toBe(1);
+    expect((await scene(a.page)).filter((e) => e.type === "rectangle")).toHaveLength(1);
+    await expect
+      .poll(() => a.page.evaluate(() => window.__cboardBoard?.sync.currentStatus().unacked))
+      .toBe(0);
+    expect(stack.fake.hellos()).toBe(hellosBefore);
+    await a.context.close();
+  });
+
   test("agent elements are not echoed back as local edits", async ({ browser }) => {
     const a = await openAs(browser, "editor-a", "ai-summary");
     const [withIndex, withoutIndex] = shapeGrid({
@@ -260,6 +278,32 @@ test.describe("boards: sync and permissions", () => {
     await expect(a.page.getByTestId("size-warning")).toContainText("2,001 elements");
     await a.context.close();
   });
+
+  test("audit overrides keep Excalidraw's Mermaid conversion working", async ({ browser }) => {
+    // package.json overrides lodash-es (4.18.1) and Excalidraw's nanoid (3.3.20); both are used
+    // by @excalidraw/mermaid-to-excalidraw (Excalidraw's "Text to diagram"). Run it for real.
+    const { context, page } = await openAs(browser, "editor-a", "h-sketch");
+    const result = await page.evaluate(async () => {
+      const url = "/@id/@excalidraw/mermaid-to-excalidraw";
+      const mod = (await import(/* @vite-ignore */ url)) as {
+        parseMermaidToExcalidraw: (
+          text: string,
+        ) => Promise<{ elements: { id: string; type: string }[] }>;
+      };
+      const { elements } = await mod.parseMermaidToExcalidraw(
+        "flowchart TD\n  A[Start] --> B{Choice}\n  B --> C[One]\n  B --> D[Two]",
+      );
+      return {
+        count: elements.length,
+        ids: new Set(elements.map((e) => e.id)).size,
+        types: [...new Set(elements.map((e) => e.type))].sort(),
+      };
+    });
+    expect(result.count).toBeGreaterThanOrEqual(7);
+    expect(result.ids).toBe(result.count);
+    expect(result.types).toEqual(expect.arrayContaining(["arrow", "diamond", "rectangle"]));
+    await context.close();
+  });
 });
 
 test.describe("boards: layout, keyboard and accessibility", () => {
@@ -330,7 +374,7 @@ test.describe("boards: layout, keyboard and accessibility", () => {
         if (!el)
           return { label: "none", switcher: false, tool: null as string | null, radio: false };
         return {
-          label: `${el.tagName.toLowerCase()} ${el.getAttribute("data-testid") ?? el.textContent?.trim().slice(0, 30) ?? ""}`,
+          label: `${el.tagName.toLowerCase()} ${el.getAttribute("data-testid") ?? el.textContent.trim().slice(0, 30)}`,
           switcher: Boolean(el.closest('nav[aria-label="Boards"]')),
           tool: el.getAttribute("data-testid"),
           radio: el instanceof HTMLInputElement && el.type === "radio",

@@ -90,6 +90,7 @@ type Socket = Pick<WebSocket, "send" | "close" | "readyState"> & {
 const METRIC_CAP = 20_000;
 const PING_MS = 25_000;
 const PRESENCE_MS = 50;
+const RATE_LIMIT_RETRY_MS = 1000;
 
 const epochNow = () => performance.timeOrigin + performance.now();
 
@@ -134,13 +135,17 @@ export class BoardSync {
   private presenceTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingPresence: ClientMessage | null = null;
   private lastSeq: number | null = null;
+  private retryFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private lastHash = 0;
   private lastFiles: BinaryFiles | null = null;
   private opCounter = 0;
   private readonly connectionNonce = Math.random().toString(36).slice(2, 10);
   private readonly known = new Map<string, Known>();
   private readonly unacked = new Map<string, WireElement>();
-  private readonly inflight = new Map<string, { at: number; size: number }>();
+  private readonly inflight = new Map<
+    string,
+    { at: number; size: number; versions: Map<string, number> }
+  >();
   /** Local files: uploading → uploaded | upload-failed (| rekeyed). Remote: fetching → fetched. */
   private readonly fileState = new Map<
     string,
@@ -176,7 +181,12 @@ export class BoardSync {
 
   stop(): void {
     this.stopped = true;
-    for (const timer of [this.retryTimer, this.flushTimer, this.presenceTimer]) {
+    for (const timer of [
+      this.retryTimer,
+      this.flushTimer,
+      this.presenceTimer,
+      this.retryFlushTimer,
+    ]) {
       if (timer !== null) clearTimeout(timer);
     }
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
@@ -325,18 +335,43 @@ export class BoardSync {
           ms: performance.now() - sent.at,
         });
     }
+    // A later batch may already carry a newer local version of the same element; then this ack
+    // is history and the newer version's own ack decides (no rollback of newer local edits).
+    const superseded = (id: string) => {
+      const pending = this.unacked.get(id);
+      const version = sent?.versions.get(id);
+      return pending !== undefined && version !== undefined && pending.version > version;
+    };
     const replace: WireElement[] = [];
     const remove: string[] = [];
+    let retry = false;
+    const scene = message.accepted.some((a) => a.element) ? this.sceneById() : null;
     for (const accepted of message.accepted) {
-      if (accepted.element) replace.push(accepted.element);
-      const pending = this.unacked.get(accepted.id);
-      if (pending && (accepted.element || pending.version <= accepted.version))
-        this.unacked.delete(accepted.id);
+      if (superseded(accepted.id)) continue;
+      this.unacked.delete(accepted.id);
+      // A tie-bumped server copy replaces ours unless we edited it again since sending.
+      const local = scene?.get(accepted.id);
+      const sentVersion = sent?.versions.get(accepted.id);
+      if (accepted.element && !(local && sentVersion !== undefined && local.version > sentVersion))
+        replace.push(accepted.element);
     }
     for (const rejected of message.rejected) {
+      if (superseded(rejected.id)) continue;
+      if (rejected.reason === "rate_limited") {
+        // Not a verdict on the element (`current` is null): keep it and resend later.
+        this.known.delete(rejected.id);
+        retry = true;
+        continue;
+      }
       this.unacked.delete(rejected.id);
       if (rejected.current) replace.push(rejected.current);
       else remove.push(rejected.id);
+    }
+    if (retry && this.retryFlushTimer === null) {
+      this.retryFlushTimer = setTimeout(() => {
+        this.retryFlushTimer = null;
+        this.scheduleFlush();
+      }, RATE_LIMIT_RETRY_MS);
     }
     if (replace.length > 0 || remove.length > 0) this.applyAuthoritative(replace, remove);
     this.emit();
@@ -513,7 +548,11 @@ export class BoardSync {
     const sendBatch = () => {
       if (batch.length === 0) return;
       const clientOpId = `${this.connectionNonce}-${String(++this.opCounter)}`;
-      this.inflight.set(clientOpId, { at: performance.now(), size: batch.length });
+      this.inflight.set(clientOpId, {
+        at: performance.now(),
+        size: batch.length,
+        versions: new Map(batch.map((el) => [el.id, el.version])),
+      });
       this.send({ type: "ops", clientOpId, elements: batch });
       this.metrics.opsSent++;
       this.metrics.elementsSent += batch.length;

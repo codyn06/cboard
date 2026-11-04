@@ -99,7 +99,7 @@ export default function BoardCanvas(props: {
     const label = () => {
       for (const [selector, name] of UNLABELLED)
         for (const el of root.querySelectorAll(selector))
-          if (!el.getAttribute("aria-label") && !el.textContent?.trim())
+          if (!el.getAttribute("aria-label") && !el.textContent.trim())
             el.setAttribute("aria-label", name);
     };
     label();

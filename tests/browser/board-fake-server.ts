@@ -77,6 +77,10 @@ export interface FakeServer {
   inject(boardId: string, elements: WireElement[]): void;
   /** Applies a user's ops but withholds the acks (to exercise resend after reconnect). */
   withholdAcks(user: string, on: boolean): void;
+  /** Rejects the next N elements of a user's ops as rate_limited (current: null). */
+  rateLimitNext(user: string, elements: number): void;
+  /** Total hello messages received (one per connection expected). */
+  hellos(): number;
   /** Refuses (destroys) socket upgrades of a user while on. */
   block(user: string, on: boolean): void;
   /** Drops a user's open sockets without a close frame. */
@@ -101,9 +105,10 @@ function cookieUser(req: IncomingMessage): string | null {
   return null;
 }
 
-function json(res: ServerResponse, status: number, body: unknown) {
+function json(res: ServerResponse, status: number, body: unknown): true {
   res.writeHead(status, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
+  return true;
 }
 
 export async function startFakeBoardServer(options: {
@@ -130,6 +135,8 @@ export async function startFakeBoardServer(options: {
   const connections = new Set<Connection>();
   const csrf = new Map<string, string>();
   const withheld = new Set<string>();
+  const rateLimited = new Map<string, number>();
+  let helloCount = 0;
   const blocked = new Set<string>();
 
   const board = (id: string) => {
@@ -259,7 +266,7 @@ export async function startFakeBoardServer(options: {
         if (!user || req.headers["x-cboard-csrf"] !== csrf.get(user))
           return json(res, 403, { error: "csrf" });
         if (mode !== "edit") return json(res, 403, { error: "read only" });
-        const mime = String(req.headers["content-type"] ?? "").split(";")[0] ?? "";
+        const mime = (req.headers["content-type"] ?? "").split(";")[0] ?? "";
         if (!(FILE_MIME_TYPES as readonly string[]).includes(mime))
           return json(res, 415, { error: "type" });
         const bytes = await readBody(req, LIMITS.maxFileBytes);
@@ -327,6 +334,12 @@ export async function startFakeBoardServer(options: {
       }
       const message = parsed.message;
       if (message.type === "hello") {
+        helloCount++;
+        if (greeted) {
+          // Like the real server: one hello per connection.
+          ws.close(CLOSE.badRequest, "duplicate_hello");
+          return;
+        }
         greeted = true;
         connections.add(conn);
         const entry = board(boardId);
@@ -378,12 +391,19 @@ export async function startFakeBoardServer(options: {
       const accepted: { id: string; version: number; element?: WireElement }[] = [];
       const rejected: {
         id: string;
-        reason: "stale" | "read_only";
+        reason: "stale" | "read_only" | "rate_limited";
         current: WireElement | null;
       }[] = [];
       const changed: Stored[] = [];
       for (const incoming of message.elements) {
         const stored = entry.rows.get(incoming.id) ?? null;
+        const limit = user === null ? 0 : (rateLimited.get(user) ?? 0);
+        if (user !== null && limit > 0) {
+          // Like the real server: rate_limited carries no server copy.
+          rateLimited.set(user, limit - 1);
+          rejected.push({ id: incoming.id, reason: "rate_limited", current: null });
+          continue;
+        }
         if (conn.mode !== "edit") {
           rejected.push({ id: incoming.id, reason: "read_only", current: stored?.element ?? null });
           continue;
@@ -502,6 +522,10 @@ export async function startFakeBoardServer(options: {
       };
       for (const c of connections) if (c.boardId === boardId) send(c.socket, delta);
     },
+    rateLimitNext(user, elements) {
+      rateLimited.set(user, elements);
+    },
+    hellos: () => helloCount,
     withholdAcks(user, on) {
       if (on) withheld.add(user);
       else withheld.delete(user);

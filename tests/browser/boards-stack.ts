@@ -26,9 +26,22 @@ export const BOARDS: FakeBoard[] = [
     sourceBoardIds: ["h-sketch", "h-plan"],
   },
   { id: "h-offline", projectId: PROJECT, surface: "human", name: "Offline", sourceBoardIds: null },
+  {
+    id: "h-ratelimit",
+    projectId: PROJECT,
+    surface: "human",
+    name: "Rate limit",
+    sourceBoardIds: null,
+  },
   { id: "h-images", projectId: PROJECT, surface: "human", name: "Images", sourceBoardIds: null },
   { id: "h-big", projectId: PROJECT, surface: "human", name: "Big board", sourceBoardIds: null },
-  { id: "h-perf", projectId: PROJECT, surface: "human", name: "Perf", sourceBoardIds: null },
+  ...["perf-500", "perf-2000-offscreen", "perf-2000-dense", "sync"].map((name): FakeBoard => ({
+    id: `h-${name}`,
+    projectId: PROJECT,
+    surface: "human",
+    name,
+    sourceBoardIds: null,
+  })),
   {
     id: "h-public",
     projectId: PUBLIC_PROJECT,
