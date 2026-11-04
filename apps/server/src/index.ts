@@ -6,12 +6,20 @@ import {
 } from "node:http";
 import { createApiServer, type ApiOptions } from "@cboard/api";
 import { CedarAuthorizationEvaluator } from "@cboard/authorization";
+import { createBoardSync, type BoardSync, type BoardSyncOptions } from "@cboard/board-sync";
 import { OperationService } from "@cboard/operation-service";
 
 export interface ServerOptions extends Omit<ApiOptions, "service"> {
   service?: ApiOptions["service"];
   /** Return true after handling the request; false delegates to the legacy API. */
   handler?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
+  /** Board sync tuning (timeouts, rates, logger); identity and pool come from these options. */
+  boardSync?: Omit<BoardSyncOptions, "pool" | "sessionSecret" | "allowedOrigins" | "now">;
+  /**
+   * A prebuilt board sync (same pool and session secret), for callers that also need its
+   * `notifyChanged` (agent writes, T7). Takes precedence over `boardSync`.
+   */
+  boards?: BoardSync;
 }
 
 /** No sockets, database connections or signal handlers are created on import. */
@@ -24,7 +32,16 @@ export function createServer(options: ServerOptions) {
     });
   const legacy = createApiServer({ ...options, service });
   const listener = legacy.listeners("request")[0] as RequestListener;
-  return httpServer((req, res) => {
+  const boards =
+    options.boards ??
+    createBoardSync({
+      ...options.boardSync,
+      pool: options.db.pool,
+      sessionSecret: options.sessionSecret,
+      allowedOrigins: options.allowedOrigins ?? [],
+      ...(options.now ? { now: options.now } : {}),
+    });
+  const server = httpServer((req, res) => {
     void (async () => {
       if (req.url?.split("?")[0] === "/healthz") {
         if (req.method !== "GET") {
@@ -39,6 +56,7 @@ export function createServer(options: ServerOptions) {
         }
         return;
       }
+      if (await boards.handleRequest(req, res)) return;
       if (await options.handler?.(req, res)) return;
       listener.call(legacy, req, res);
     })().catch(() => {
@@ -46,4 +64,19 @@ export function createServer(options: ServerOptions) {
       else res.writeHead(500, { "content-type": "application/json" }).end('{"error":"INTERNAL"}');
     });
   });
+  // Board sockets: /ws/boards/{boardId}. Any other upgrade is refused.
+  server.on("upgrade", (req: IncomingMessage, socket, head: Buffer) => {
+    if (!boards.handleUpgrade(req, socket, head)) socket.destroy();
+  });
+  // Upgraded sockets outlive closeAllConnections(): close them with the server.
+  const close = server.close.bind(server);
+  // In-flight board work finishes first; the HTTP server stops listening right after.
+  server.close = (callback?: (error?: Error) => void) => {
+    void boards.close().then(
+      () => close(callback),
+      () => close(callback),
+    );
+    return server;
+  };
+  return server;
 }
