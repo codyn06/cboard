@@ -161,7 +161,13 @@ caServer.listen(caPort, "0.0.0.0");
 
 const lanOrigin = `https://${ip}:${webPort}`;
 const localOrigin = `https://127.0.0.1:${webPort}`;
-const extra = [process.env.CBOARD_WEB_EXTRA_ORIGINS, lanOrigin, localOrigin]
+// Vite prints https://localhost as its "Local" link, so allow it too.
+const extra = [
+  process.env.CBOARD_WEB_EXTRA_ORIGINS,
+  lanOrigin,
+  localOrigin,
+  `https://localhost:${webPort}`,
+]
   .filter(Boolean)
   .join(",");
 const child = spawn(process.execPath, ["scripts/dev.js"], {
