@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { newId } from "@cboard/contracts";
-import { issueAccessToken } from "@cboard/access";
+import { AccessService, issueAccessToken } from "@cboard/access";
+import { ContributionService, GraphReader } from "@cboard/graph";
 import { ContextApi, reconcile, type Snapshot } from "@cboard/code-context";
 import { createGraphHandler } from "@cboard/mcp";
 import { createServer } from "../../apps/server/dist/index.js";
@@ -136,6 +137,116 @@ it("syncs through real HTTP idempotently, revises per-commit edge provenance, an
     expect(all.nodes.find((n) => n.clientKey === "omega")?.lifecycle).toBe("superseded");
     expect((await reconcile(api, removed, namespace)).contributions).toBe(0);
     expect((await api.all({ namespace: "code:unrelated" })).nodes).toHaveLength(2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) =>
+      server.close(() => {
+        resolve();
+      }),
+    );
+  }
+});
+
+// Acceptance row 8d: repository-derived (Project context) nodes are private by default, even
+// in a public project (product definition, section 4). Anonymous readers see none of them; a
+// project member does.
+it("keeps extracted nodes private in a public project", async () => {
+  const project = newId(),
+    user = newId(),
+    agent = newId(),
+    grant = newId(),
+    namespace = "code:public-project";
+  await w.owner.query("INSERT INTO projects VALUES($1,'Public context','public',$2)", [
+    project,
+    user,
+  ]);
+  await w.owner.query("INSERT INTO project_members VALUES($1,$2,'editor',NULL)", [project, user]);
+  await w.owner.query("INSERT INTO agent_clients VALUES($1,$2,'extractor')", [agent, user]);
+  await w.owner.query(
+    "INSERT INTO agent_grants VALUES($1,$2,$3,$4,ARRAY['graph:read','graph:context'],NULL)",
+    [grant, agent, project, user],
+  );
+  const pat = await issueAccessToken(w.owner, grant, new Date(Date.now() + 3600000));
+  const secret = randomBytes(48);
+  const server = createServer({
+    db: w.db,
+    sessionSecret: secret,
+    handler: createGraphHandler({ pool: w.runtimePool, sessionSecret: secret }),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const api = new ContextApi(
+    `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`,
+    project,
+    pat.token,
+  );
+  try {
+    const result = await reconcile(
+      api,
+      {
+        nodes: [
+          {
+            clientKey: "module",
+            namespace,
+            type: "module",
+            title: "Public project internal module",
+            body: "export const internal = 1;",
+            properties: {},
+            provenance: [
+              {
+                kind: "repo",
+                repo: "public fixture",
+                commit: "d".repeat(40),
+                path: "src/internal.ts",
+                startLine: 1,
+                endLine: 1,
+              },
+            ],
+            derivation: "extracted",
+          },
+        ],
+        edges: [],
+      },
+      namespace,
+    );
+    expect(result.contributions).toBe(1);
+    // Control: a non-repository node in the same project, so the anonymous read below proves
+    // the filter rather than an anonymous read that returns nothing at all.
+    const writer = newId(),
+      writerGrant = newId();
+    await w.owner.query("INSERT INTO agent_clients VALUES($1,$2,'writer')", [writer, user]);
+    await w.owner.query(
+      "INSERT INTO agent_grants VALUES($1,$2,$3,$4,ARRAY['graph:read','graph:contribute'],NULL)",
+      [writerGrant, writer, project, user],
+    );
+    const access = new AccessService(w.runtimePool);
+    const writerPat = await issueAccessToken(w.owner, writerGrant, new Date(Date.now() + 3600000));
+    const control = await new ContributionService(w.runtimePool, access).submitContribution(
+      await access.authenticate(`Bearer ${writerPat.token}`),
+      project,
+      {
+        contributionId: newId(),
+        nodes: [
+          {
+            type: "claim",
+            title: "A public research claim",
+            provenance: [{ kind: "url", ref: "https://example.org/public" }],
+          },
+        ],
+      },
+    );
+    expect(control.status).toBe("applied");
+    const reader = new GraphReader(w.runtimePool, access);
+    const member = await reader.queryGraph({ kind: "human", id: user }, project, {});
+    expect(member.nodes.map((n) => n.title).sort()).toEqual([
+      "A public research claim",
+      "Public project internal module",
+    ]);
+    const extracted = member.nodes.find((n) => n.type === "module");
+    const anonymous = await reader.queryGraph({ kind: "anonymous" }, project, {});
+    expect(anonymous.nodes.map((n) => n.title)).toEqual(["A public research claim"]);
+    await expect(
+      reader.getNode({ kind: "anonymous" }, project, extracted?.id ?? ""),
+    ).rejects.toMatchObject({ status: 404 });
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) =>

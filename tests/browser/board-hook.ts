@@ -27,6 +27,7 @@ export interface BoardTestHook {
       height: number;
       zoom: { value: number };
       activeTool: { type: string };
+      collaborators: Map<string, { username?: string; pointer?: { x: number; y: number } }>;
     };
     getFiles(): Record<string, unknown>;
     updateScene(scene: {
