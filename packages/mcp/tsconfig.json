@@ -1,6 +1,22 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "outDir": "dist", "rootDir": "src" },
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src"
+  },
   "include": ["src"],
-  "references": [{ "path": "../access" }, { "path": "../api" }, { "path": "../graph" }]
+  "references": [
+    {
+      "path": "../access"
+    },
+    {
+      "path": "../api"
+    },
+    {
+      "path": "../graph"
+    },
+    {
+      "path": "../board-sync"
+    }
+  ]
 }

@@ -294,7 +294,8 @@ describe("production graph contributions and MCP", () => {
       );
       const tools = await client.listTools();
       expect(tools.tools.map((t) => t.name)).toContain("graph_changed_since");
-      expect(tools.tools.some((t) => t.name.includes("human_board"))).toBe(false);
+      expect(tools.tools.map((t) => t.name)).toContain("read_human_board");
+      expect(tools.tools.some((t) => /write_human|apply_human/.test(t.name))).toBe(false);
       const r = await client.callTool({
         name: "query_graph",
         arguments: { project_id: f.project },

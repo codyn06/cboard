@@ -11,6 +11,18 @@ permit(principal, action == Action::"graph.contribute", resource) when {
  (context.scopes.contains("graph:contribute") || context.scopes.contains("graph:context"))
 };
 forbid(principal, action == Action::"graph.contribute", resource) when { principal.kind != "agent" };
+permit(principal, action == Action::"board.read", resource) when {
+ (principal.kind == "anonymous" && resource.public) ||
+ (principal.kind == "human" && (context.member || resource.public)) ||
+ (principal.kind == "agent" && context.member && context.scopes.contains("board:read"))
+};
+permit(principal, action == Action::"board.write", resource) when {
+ principal.kind == "agent" && context.member && context.writer &&
+ context.scopes.contains("board:write") && resource.surface == "ai"
+};
+forbid(principal, action == Action::"board.write", resource) when {
+ principal.kind != "agent" || resource.surface != "ai"
+};
 `;
 
 export function evaluateGraphPolicy(
@@ -21,6 +33,7 @@ export function evaluateGraphPolicy(
     member: boolean;
     writer: boolean;
     scopes: string[];
+    surface?: string;
   },
   policies = GRAPH_POLICIES,
 ): boolean {
@@ -35,7 +48,11 @@ export function evaluateGraphPolicy(
       context: { member: input.member, writer: input.writer, scopes: input.scopes },
       entities: [
         { uid: principal, attrs: { kind: input.kind }, parents: [] },
-        { uid: resource, attrs: { public: input.public }, parents: [] },
+        {
+          uid: resource,
+          attrs: { public: input.public, surface: input.surface ?? "" },
+          parents: [],
+        },
       ],
     });
     return (

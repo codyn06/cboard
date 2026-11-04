@@ -2,6 +2,7 @@ import pg from "pg";
 import type { Server } from "node:http";
 import { Db } from "@cboard/postgres";
 import { createGraphHandler } from "@cboard/mcp";
+import { createBoardSync } from "@cboard/board-sync";
 import { createServer } from "./index.js";
 
 async function main() {
@@ -19,11 +20,18 @@ async function main() {
   try {
     await db.pool.query("SELECT 1");
     const devMintToken = process.env["CBOARD_API_DEV_MINT_TOKEN"];
+    const allowedOrigins = [process.env["CBOARD_WEB_ORIGIN"] ?? "http://127.0.0.1:5393"];
+    const boards = createBoardSync({ pool: db.pool, sessionSecret, allowedOrigins });
     server = createServer({
       db,
       sessionSecret,
-      handler: createGraphHandler({ pool: db.pool, sessionSecret }),
-      allowedOrigins: [process.env["CBOARD_WEB_ORIGIN"] ?? "http://127.0.0.1:5393"],
+      boards,
+      handler: createGraphHandler({
+        pool: db.pool,
+        sessionSecret,
+        notifyBoardChanged: (boardId) => boards.notifyChanged(boardId),
+      }),
+      allowedOrigins,
       ...(devMintToken ? { devMintToken } : {}),
     });
     const activeServer = server;

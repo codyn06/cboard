@@ -13,7 +13,7 @@ export type GraphPrincipal =
       grantId: string;
       scopes: string[];
     };
-export type GraphAction = "graph.read" | "graph.contribute";
+export type GraphAction = "graph.read" | "graph.contribute" | "board.read" | "board.write";
 export type ProjectAccess = {
   id: string;
   title: string;
@@ -84,6 +84,7 @@ export class AccessService {
     projectId: string,
     action: GraphAction,
     client?: pg.PoolClient,
+    surface?: "human" | "ai",
   ): Promise<ProjectAccess> {
     const db = client ?? this.pool;
     if (!uuid.test(projectId)) throw new AccessError(404, "not_found");
@@ -125,11 +126,12 @@ export class AccessService {
       member,
       writer: ["owner", "admin", "editor"].includes(row.role ?? ""),
       scopes,
+      ...(surface ? { surface } : {}),
     });
     if (!allowed) {
       const visible = evaluateGraphPolicy({
         kind: principal.kind,
-        action: "graph.read",
+        action: action.startsWith("board.") ? "board.read" : "graph.read",
         public: row.visibility === "public",
         member,
         writer: false,
