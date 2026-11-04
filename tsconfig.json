@@ -60,6 +60,9 @@
     },
     {
       "path": "packages/board-sync"
+    },
+    {
+      "path": "packages/board-snapshot"
     }
   ]
 }

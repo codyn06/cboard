@@ -17,6 +17,7 @@
     "@cboard/contracts": "0.0.0",
     "@cboard/operation-service": "0.0.0",
     "@cboard/postgres": "0.0.0",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "@cboard/board-snapshot": "0.0.0"
   }
 }

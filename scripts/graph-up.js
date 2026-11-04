@@ -7,6 +7,7 @@
 //   node scripts/graph-up.js --down     stop the API server this script started
 // Secrets stay in ignored files (.env, .local/cboard.pat); only headers mode prints the PAT.
 import { execFileSync, spawn } from "node:child_process";
+import { ensureSnapshotPage, snapshotPageStale } from "./snapshot-page.js";
 import {
   closeSync,
   existsSync,
@@ -118,6 +119,10 @@ async function startServer() {
   if (mode !== "--headers" || !existsSync("apps/server/dist/main.js")) {
     log("building server");
     node(["node_modules/typescript/bin/tsc", "-b", "apps/server"], { stdio: "ignore" });
+  }
+  if (snapshotPageStale()) {
+    log("building board snapshot page");
+    ensureSnapshotPage({ quiet: true });
   }
   node(["packages/postgres/dist/cli.js"], { stdio: "ignore" });
   const out = openSync(join(local, "graph-server.log"), "a");

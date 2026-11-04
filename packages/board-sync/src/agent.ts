@@ -147,6 +147,12 @@ export const boardReadSchema = z
     limit: z.number().int().min(1).max(200).default(100),
   })
   .strict();
+export const snapshotSchema = z
+  .object({ project_id: z.uuid(), board_id: z.uuid(), format: z.literal("svg").default("svg") })
+  .strict();
+export const SNAPSHOT_MAX_ELEMENTS = 5000;
+export const SNAPSHOT_MAX_SCENE_BYTES = 8 * 1024 * 1024;
+export const SNAPSHOT_MAX_FILE_BYTES = 4 * 1024 * 1024;
 export const createAiBoardSchema = z
   .object({
     project_id: z.uuid(),
@@ -393,6 +399,63 @@ export class AgentBoardService {
         truncated,
         next_cursor: truncated ? elements.at(-1)?.id : null,
       };
+    });
+  }
+  /**
+   * Every live element and referenced image of one board, read in a single transaction, for a
+   * whole-board snapshot (T8). Refuses boards past the render budget rather than drawing part.
+   */
+  async snapshotScene(principal: GraphPrincipal, projectId: string, boardId: string) {
+    const args = snapshotSchema.parse({ project_id: projectId, board_id: boardId });
+    return this.tx(async (db) => {
+      await this.access.authorize(principal, args.project_id, "board.read", db);
+      const board = await this.board(db, args.project_id, args.board_id);
+      const seq = Number(
+        (
+          await db.query<{ seq: string }>("SELECT seq FROM whiteboard_seq WHERE board_id=$1", [
+            board.id,
+          ])
+        ).rows[0]?.seq ?? 0,
+      );
+      const rows = (
+        await db.query<Row>(
+          `SELECT * FROM whiteboard_elements WHERE board_id=$1 AND NOT is_deleted ORDER BY index COLLATE "C" NULLS FIRST, element_id COLLATE "C" LIMIT $2`,
+          [board.id, SNAPSHOT_MAX_ELEMENTS + 1],
+        )
+      ).rows;
+      if (rows.length > SNAPSHOT_MAX_ELEMENTS) throw new AccessError(413, "BOARD_TOO_LARGE");
+      const elements = rows.map(element);
+      if (Buffer.byteLength(JSON.stringify(elements)) > SNAPSHOT_MAX_SCENE_BYTES)
+        throw new AccessError(413, "BOARD_TOO_LARGE");
+      const fileIds = [
+        ...new Set(
+          elements
+            .filter((e) => e.type === "image" && typeof e.fileId === "string")
+            .map((e) => String(e.fileId))
+            .filter((id) => /^[0-9a-f]{64}$/.test(id)),
+        ),
+      ];
+      const files: { id: string; mimeType: string; dataURL: string }[] = [];
+      let fileBytes = 0;
+      if (fileIds.length) {
+        const stored = (
+          await db.query<{ sha256: string; mime: string; data: Buffer }>(
+            "SELECT sha256, mime, data FROM whiteboard_files WHERE board_id=$1 AND sha256=ANY($2) ORDER BY sha256",
+            [board.id, fileIds],
+          )
+        ).rows;
+        // Images past the budget are left out; Excalidraw draws its placeholder instead.
+        for (const f of stored) {
+          if (fileBytes + f.data.length > SNAPSHOT_MAX_FILE_BYTES) continue;
+          fileBytes += f.data.length;
+          files.push({
+            id: f.sha256,
+            mimeType: f.mime,
+            dataURL: `data:${f.mime};base64,${f.data.toString("base64")}`,
+          });
+        }
+      }
+      return { board, seq, elements, files, omitted_files: fileIds.length - files.length };
     });
   }
   async applyAiBoardOps(

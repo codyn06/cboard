@@ -36,6 +36,7 @@ export {
   agentBoardOpsSchema,
   boardReadSchema,
   createAiBoardSchema,
+  snapshotSchema,
   type AgentBoardOp,
 } from "./agent.js";
 
