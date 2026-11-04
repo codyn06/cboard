@@ -1,0 +1,49 @@
+{
+  "server": {
+    "kind": "fake-server-only"
+  },
+  "caveat": "In-process fake board server (tests/browser/board-fake-server.ts): no database, no auth, same host. Says nothing about the real T4 server.",
+  "element_edits": 1000,
+  "ops_batches": 100,
+  "batch_sizes": {
+    "n": 100,
+    "mean": 10,
+    "p50": 10,
+    "p95": 10,
+    "p99": 10,
+    "max": 10
+  },
+  "ack_ms": {
+    "n": 100,
+    "mean": 1.9560000008344651,
+    "p50": 1.800000011920929,
+    "p95": 2.600000023841858,
+    "p99": 7.5,
+    "max": 7.5
+  },
+  "second_context_visibility_ms": {
+    "n": 1000,
+    "mean": 48.2189794921875,
+    "p50": 48.5,
+    "p95": 52.10009765625,
+    "p99": 62.5,
+    "max": 62.5
+  },
+  "visibility_definition": "A's updateScene call to B's receipt of that (id, version) via delta; includes the 40 ms batch interval",
+  "unseen_in_second_context": 0,
+  "lost_edits_fresh_context": 0,
+  "lost_edits_second_context": 0,
+  "thresholds": {
+    "ack_p95_ms": 150,
+    "visibility_p95_ms": 500,
+    "lost_edits": 0
+  },
+  "browser": "chromium 156.0.8078.4 (headless)",
+  "host": {
+    "platform": "win32 10.0.26300",
+    "cpu": "Intel(R) Core(TM) Ultra 7 255HX",
+    "cores": 20,
+    "memory_gb": 31
+  },
+  "at": "2026-11-04T05:12:51.449Z"
+}

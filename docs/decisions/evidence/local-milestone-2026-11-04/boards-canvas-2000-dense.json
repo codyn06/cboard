@@ -1,0 +1,92 @@
+{
+  "gate": "T5 canvas gate (owner 2026-11-03): median over runs of per-run p95/p50",
+  "mode": "viewer: read-only view mode (viewModeEnabled), socket connected, no edits",
+  "tier": "2000-dense",
+  "elements": 2000,
+  "layout": {
+    "count": 2000,
+    "columns": 50,
+    "width": 18,
+    "height": 14,
+    "gapX": 4,
+    "gapY": 6
+  },
+  "camera": {
+    "method": "api.updateScene scrollX/scrollY once per rAF",
+    "path": "jiggle",
+    "frames": 240
+  },
+  "build": "vite build (production Excalidraw bundle), served by vite preview",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "browser": "chromium 156.0.8078.4 (headless)",
+  "host": {
+    "platform": "win32 10.0.26300",
+    "cpu": "Intel(R) Core(TM) Ultra 7 255HX",
+    "cores": 20,
+    "memory_gb": 31
+  },
+  "runs": [
+    {
+      "run": 1,
+      "dpr": 1,
+      "canvas": {
+        "width": 1160,
+        "height": 816
+      },
+      "visible_at_start": 2000,
+      "frame_interval_ms": {
+        "n": 240,
+        "mean": 16.735416666666666,
+        "p50": 16.699999999999818,
+        "p95": 16.799999999999727,
+        "p99": 16.800000000000182,
+        "max": 33.29999999999973
+      },
+      "long_frames_over_33ms": 1
+    },
+    {
+      "run": 2,
+      "dpr": 1,
+      "canvas": {
+        "width": 1160,
+        "height": 816
+      },
+      "visible_at_start": 2000,
+      "frame_interval_ms": {
+        "n": 240,
+        "mean": 16.66625,
+        "p50": 16.699999999999818,
+        "p95": 16.799999999999727,
+        "p99": 16.800000000000182,
+        "max": 16.800000000000182
+      },
+      "long_frames_over_33ms": 0
+    },
+    {
+      "run": 3,
+      "dpr": 1,
+      "canvas": {
+        "width": 1160,
+        "height": 816
+      },
+      "visible_at_start": 2000,
+      "frame_interval_ms": {
+        "n": 240,
+        "mean": 16.805,
+        "p50": 16.699999999999818,
+        "p95": 16.799999999999727,
+        "p99": 16.800000000000182,
+        "max": 33.400000000000546
+      },
+      "long_frames_over_33ms": 2
+    }
+  ],
+  "median_of_run_p95_ms": 16.799999999999727,
+  "median_of_run_p50_ms": 16.699999999999818,
+  "thresholds": null,
+  "passed": null,
+  "at": "2026-11-04T05:12:40.822Z"
+}
