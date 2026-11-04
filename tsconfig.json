@@ -1,12 +1,24 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/access" },
-    { "path": "packages/graph" },
-    { "path": "packages/mcp" },
-    { "path": "packages/code-context" },
-    { "path": "scripts" },
-    { "path": "apps/server" },
+    {
+      "path": "packages/access"
+    },
+    {
+      "path": "packages/graph"
+    },
+    {
+      "path": "packages/mcp"
+    },
+    {
+      "path": "packages/code-context"
+    },
+    {
+      "path": "scripts"
+    },
+    {
+      "path": "apps/server"
+    },
     {
       "path": "packages/contracts"
     },
@@ -42,6 +54,9 @@
     },
     {
       "path": "tests/browser"
+    },
+    {
+      "path": "packages/board-protocol"
     }
   ]
 }
