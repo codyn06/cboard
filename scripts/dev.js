@@ -36,5 +36,11 @@ process.once("SIGTERM", () => stop());
 run(["node_modules/typescript/bin/tsc", "-b", "apps/server"], () => {
   ensureSnapshotPage();
   run(["apps/server/dist/main.js"]);
-  run(["node_modules/vite/bin/vite.js", "apps/web", "--host", "127.0.0.1"]);
+  // CBOARD_WEB_HOST (default 127.0.0.1) is set to 0.0.0.0 only by `npm run dev:lan`.
+  run([
+    "node_modules/vite/bin/vite.js",
+    "apps/web",
+    "--host",
+    process.env.CBOARD_WEB_HOST ?? "127.0.0.1",
+  ]);
 });
