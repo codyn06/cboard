@@ -8,6 +8,109 @@ import type { WireElement } from "@cboard/board-protocol";
 
 const id = z.string().min(1).max(128);
 const raw = z.record(z.string(), z.unknown());
+// Zod 4 numbers reject non-finite values by default.
+const finite = z.number();
+const point = z.tuple([finite, finite]);
+const arrowhead = z.enum([
+  "arrow",
+  "bar",
+  "dot",
+  "circle",
+  "circle_outline",
+  "triangle",
+  "triangle_outline",
+  "diamond",
+  "diamond_outline",
+  "crowfoot_one",
+  "crowfoot_many",
+  "crowfoot_one_or_many",
+]);
+const binding = z
+  .object({ elementId: id, focus: finite, gap: finite, fixedPoint: point.nullable().optional() })
+  .strict();
+// A current-format renderer contract. Legacy fields (font, boundElementIds, etc.)
+// are deliberately not accepted: Excalidraw's legacy restore paths assume their types.
+const rendererFields = z
+  .object({
+    type: z.enum(["rectangle", "ellipse", "diamond", "text", "arrow", "line", "freedraw", "frame"]),
+    x: finite,
+    y: finite,
+    width: finite.nonnegative(),
+    height: finite.nonnegative(),
+    angle: finite,
+    strokeColor: z.string().max(100),
+    backgroundColor: z.string().max(100),
+    fillStyle: z.enum(["solid", "hachure", "cross-hatch", "zigzag"]),
+    strokeWidth: finite.min(0).max(100),
+    strokeStyle: z.enum(["solid", "dashed", "dotted"]),
+    roughness: finite.min(0).max(10),
+    opacity: finite.min(0).max(100),
+    groupIds: z.array(id).max(200),
+    frameId: id.nullable(),
+    boundElements: z
+      .array(z.object({ id, type: z.enum(["text", "arrow"]) }).strict())
+      .max(200)
+      .nullable(),
+    link: z.string().max(4096).nullable(),
+    locked: z.boolean(),
+    roundness: z
+      .object({ type: z.number().int().min(1).max(3), value: finite.nonnegative().optional() })
+      .strict()
+      .nullable(),
+    text: z.string(),
+    originalText: z.string(),
+    fontSize: finite.positive().max(1000),
+    fontFamily: z.number().int().min(1).max(10),
+    textAlign: z.enum(["left", "center", "right"]),
+    verticalAlign: z.enum(["top", "middle", "bottom"]),
+    containerId: id.nullable(),
+    autoResize: z.boolean(),
+    lineHeight: finite.positive().max(10),
+    baseline: finite,
+    points: z.array(point).min(1).max(10000),
+    startBinding: binding.nullable(),
+    endBinding: binding.nullable(),
+    startArrowhead: arrowhead.nullable(),
+    endArrowhead: arrowhead.nullable(),
+    elbowed: z.boolean(),
+    pressures: z.array(finite.min(0).max(1)).max(10000),
+    simulatePressure: z.boolean(),
+    lastCommittedPoint: point.nullable(),
+    name: z.string().max(1000).nullable(),
+    customData: z.record(z.string(), z.unknown()),
+  })
+  .partial()
+  .strict();
+// z.object strips unknown legacy properties from existing agent-owned rows.
+const renderedElement = z
+  .object({
+    ...rendererFields.shape,
+    id,
+    version: z.number().int().positive(),
+    versionNonce: z.number().int(),
+    index: z.string().nullable(),
+    isDeleted: z.boolean(),
+    seed: z.number().int(),
+    updated: finite,
+  })
+  .superRefine((element, ctx) => {
+    if (element.type === "text" && typeof element.text !== "string")
+      ctx.addIssue({ code: "custom", message: "Text elements need text" });
+    if (["line", "arrow", "freedraw"].includes(element.type ?? "") && !element.points?.length)
+      ctx.addIssue({ code: "custom", message: "Linear elements need points" });
+    if (["line", "arrow"].includes(element.type ?? "") && (element.points?.length ?? 0) < 2)
+      ctx.addIssue({ code: "custom", message: "Lines and arrows need two points" });
+    if (
+      element.type === "freedraw" &&
+      (!Array.isArray(element.pressures) ||
+        typeof element.simulatePressure !== "boolean" ||
+        (!element.simulatePressure && element.pressures.length !== element.points?.length))
+    )
+      ctx.addIssue({
+        code: "custom",
+        message: "Freehand strokes need valid pressure samples or simulated pressure",
+      });
+  });
 export const agentBoardOpSchema = z.discriminatedUnion("op", [
   z
     .object({
@@ -40,6 +143,7 @@ export const boardReadSchema = z
     project_id: z.uuid(),
     board_id: z.uuid(),
     cursor: z.string().min(1).max(128).optional(),
+    element_id: id.optional(),
     limit: z.number().int().min(1).max(200).default(100),
   })
   .strict();
@@ -115,41 +219,7 @@ const forbidden = new Set([
 function validateRaw(value: Record<string, unknown>) {
   if (Object.keys(value).some((key) => forbidden.has(key)))
     throw new AccessError(400, "SERVER_METADATA");
-  if (
-    "type" in value &&
-    !["rectangle", "ellipse", "diamond", "text", "arrow", "line", "freedraw", "frame"].includes(
-      String(value.type),
-    )
-  )
-    throw new AccessError(400, "INVALID_ELEMENT_TYPE");
-  for (const k of ["x", "y", "width", "height", "angle", "opacity", "strokeWidth", "fontSize"])
-    if (k in value && (typeof value[k] !== "number" || !Number.isFinite(value[k])))
-      throw new AccessError(400, "INVALID_GEOMETRY");
-  for (const key of ["text", "originalText", "strokeColor", "backgroundColor"])
-    if (key in value && typeof value[key] !== "string")
-      throw new AccessError(400, "INVALID_ELEMENT");
-  if ("groupIds" in value && !z.array(id).max(200).safeParse(value.groupIds).success)
-    throw new AccessError(400, "INVALID_ELEMENT");
-  if (
-    "boundElements" in value &&
-    value.boundElements !== null &&
-    !z
-      .array(z.object({ id, type: z.enum(["text", "arrow"]) }))
-      .max(200)
-      .safeParse(value.boundElements).success
-  )
-    throw new AccessError(400, "INVALID_BINDING");
-  for (const key of ["containerId", "frameId"])
-    if (key in value && value[key] !== null && !id.safeParse(value[key]).success)
-      throw new AccessError(400, "INVALID_BINDING");
-  if (
-    "points" in value &&
-    !z
-      .array(z.tuple([z.number(), z.number()]))
-      .max(10000)
-      .safeParse(value.points).success
-  )
-    throw new AccessError(400, "INVALID_GEOMETRY");
+  if (!rendererFields.safeParse(value).success) throw new AccessError(400, "INVALID_ELEMENT");
 }
 /** Only Excalidraw references are rewritten; arbitrary text/content remains data. */
 function references(value: Record<string, unknown>, ids: Map<string, string>) {
@@ -265,16 +335,23 @@ export class AgentBoardService {
     surface: "human" | "ai",
     cursor?: string,
     limit = 100,
+    elementId?: string,
   ) {
-    const args = boardReadSchema.parse({ project_id: projectId, board_id: boardId, cursor, limit });
+    const args = boardReadSchema.parse({
+      project_id: projectId,
+      board_id: boardId,
+      cursor,
+      limit,
+      element_id: elementId,
+    });
     return this.tx(async (db) => {
       await this.access.authorize(principal, projectId, "board.read", db);
       const board = await this.board(db, projectId, boardId);
       if (board.surface !== surface) throw new AccessError(400, "WRONG_SURFACE");
       const rows = (
         await db.query<Row>(
-          `SELECT * FROM whiteboard_elements WHERE board_id=$1 AND ($2::text IS NULL OR element_id COLLATE "C">$2 COLLATE "C") ORDER BY element_id COLLATE "C" LIMIT $3`,
-          [boardId, args.cursor ?? null, args.limit + 1],
+          `SELECT * FROM whiteboard_elements WHERE board_id=$1 AND ($2::text IS NULL OR element_id COLLATE "C">$2 COLLATE "C") AND ($4::text IS NULL OR element_id=$4) ORDER BY element_id COLLATE "C" LIMIT $3`,
+          [boardId, args.cursor ?? null, args.limit + 1, args.element_id ?? null],
         )
       ).rows;
       const elements: ReturnType<typeof element>[] = [];
@@ -282,7 +359,7 @@ export class AgentBoardService {
       for (const row of rows.slice(0, args.limit)) {
         const e = element(row);
         const size = Buffer.byteLength(JSON.stringify(e));
-        if (elements.length && bytes + size > 512 * 1024) break;
+        if (elements.length && bytes + size > 384 * 1024) break;
         elements.push(e);
         bytes += size;
       }
@@ -357,7 +434,16 @@ export class AgentBoardService {
         id: string;
         reason: string;
         current: ReturnType<typeof element> | null;
+        current_omitted?: true;
+        read_current?: {
+          tool: "read_ai_board";
+          project_id: string;
+          board_id: string;
+          element_id: string;
+        };
       }[] = [];
+      let currentBytes = 0;
+      const includedCurrent = new Set<string>();
       for (const [op_index, op] of ops.entries()) {
         const elementId =
           op.op === "create"
@@ -371,8 +457,29 @@ export class AgentBoardService {
             [boardId, elementId],
           )
         ).rows[0];
-        const reject = (reason: string) =>
-          rejected.push({ op_index, id: elementId, reason, current: row ? element(row) : null });
+        const reject = (reason: string) => {
+          const current = row ? element(row) : null;
+          const size = current ? Buffer.byteLength(JSON.stringify(current)) : 0;
+          if (current && (includedCurrent.has(elementId) || currentBytes + size > 256 * 1024)) {
+            rejected.push({
+              op_index,
+              id: elementId,
+              reason,
+              current: null,
+              current_omitted: true,
+              read_current: {
+                tool: "read_ai_board",
+                project_id: projectId,
+                board_id: boardId,
+                element_id: elementId,
+              },
+            });
+          } else {
+            rejected.push({ op_index, id: elementId, reason, current });
+            currentBytes += size;
+            if (current) includedCurrent.add(elementId);
+          }
+        };
         if (op.op !== "create" && !row) {
           reject("NOT_FOUND");
           continue;
@@ -399,7 +506,7 @@ export class AgentBoardService {
           }
           if (index.length > 256) throw new AccessError(409, "INDEX_LIMIT");
         }
-        const data = {
+        let data = {
           type: "rectangle",
           x: 0,
           y: 0,
@@ -456,10 +563,23 @@ export class AgentBoardService {
           });
         if (op.op !== "delete" && "text" in op.element && !("originalText" in op.element))
           data.originalText = op.element.text;
-        if (elementProblem(data) || Buffer.byteLength(JSON.stringify(data)) > 250000) {
+        if (data.type === "freedraw")
+          Object.assign(data, {
+            pressures: [],
+            simulatePressure: true,
+            lastCommittedPoint: null,
+            ...data,
+          });
+        const safe = renderedElement.safeParse(data);
+        if (
+          !safe.success ||
+          elementProblem(data) ||
+          Buffer.byteLength(JSON.stringify(data)) > 250000
+        ) {
           reject("INVALID_ELEMENT");
           continue;
         }
+        data = safe.data as WireElement;
         const params = [
           boardId,
           elementId,

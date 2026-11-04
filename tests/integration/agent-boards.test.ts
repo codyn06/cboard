@@ -21,10 +21,115 @@ const create = {
   base_version: 0,
   element: { type: "rectangle", x: 0, y: 0, width: 100, height: 50 },
 };
+it("rejects renderer-incompatible payloads before they can persist or broadcast", async () => {
+  const { f, service, principal } = await fixture();
+  for (const invalid of [
+    { link: 123 },
+    { boundElementIds: 123 },
+    { type: "text", text: "label", font: 123 },
+    { roundness: 123 },
+    { startBinding: 123 },
+    { strokeStyle: ["solid"] },
+  ]) {
+    await expect(
+      service.applyAiBoardOps(principal, f.projectId, f.ai, [
+        { ...create, element: { ...create.element, ...invalid } },
+      ]),
+    ).rejects.toMatchObject({ status: 400 });
+  }
+  expect((await service.readBoard(principal, f.projectId, f.ai, "ai")).elements).toHaveLength(0);
+});
+
+it("normalizes omitted freedraw pressure fields and validates explicit pressure samples", async () => {
+  const { f, service, principal } = await fixture();
+  const made = await service.applyAiBoardOps(principal, f.projectId, f.ai, [
+    {
+      ...create,
+      element: {
+        type: "freedraw",
+        points: [
+          [0, 0],
+          [10, 10],
+        ],
+      },
+    },
+  ]);
+  expect(made.accepted).toHaveLength(1);
+  const scene = await service.readBoard(principal, f.projectId, f.ai, "ai");
+  expect(scene.elements[0]).toMatchObject({ pressures: [], simulatePressure: true });
+  const invalid = await service.applyAiBoardOps(principal, f.projectId, f.ai, [
+    {
+      ...create,
+      element: {
+        type: "freedraw",
+        points: [
+          [0, 0],
+          [10, 10],
+        ],
+        simulatePressure: false,
+      },
+    },
+  ]);
+  expect(invalid.rejected[0]).toMatchObject({ reason: "INVALID_ELEMENT" });
+  const valid = await service.applyAiBoardOps(principal, f.projectId, f.ai, [
+    {
+      ...create,
+      element: {
+        type: "freedraw",
+        points: [
+          [0, 0],
+          [10, 10],
+        ],
+        simulatePressure: false,
+        pressures: [0.3, 0.6],
+      },
+    },
+  ]);
+  expect(valid.accepted).toHaveLength(1);
+});
+
+it("bounds repeated stale current states and gives an explicit retrieval route", async () => {
+  const { f, service, principal } = await fixture();
+  const made = await service.applyAiBoardOps(principal, f.projectId, f.ai, [
+    {
+      ...create,
+      element: { type: "text", text: "x".repeat(110000), width: 1000, height: 24 },
+    },
+  ]);
+  const id = made.accepted[0]?.id;
+  if (!id) throw new Error("missing large element");
+  const result = await service.applyAiBoardOps(
+    principal,
+    f.projectId,
+    f.ai,
+    Array.from({ length: 200 }, () => ({
+      op: "update",
+      element_id: id,
+      base_version: 2,
+      element: { x: 12 },
+    })),
+  );
+  expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(1024 * 1024);
+  expect(result.rejected).toHaveLength(200);
+  expect(result.rejected[0]?.current).toMatchObject({ id, version: 1 });
+  expect(result.rejected.find((r) => r.current === null)).toMatchObject({
+    current_omitted: true,
+    read_current: {
+      tool: "read_ai_board",
+      project_id: f.projectId,
+      board_id: f.ai,
+      element_id: id,
+    },
+  });
+  const current = await service.readBoard(principal, f.projectId, f.ai, "ai", undefined, 100, id);
+  expect(current.elements).toHaveLength(1);
+  expect(current.elements[0]).toMatchObject({ id, version: 1, text: "x".repeat(110000) });
+});
+
 it("broadcasts committed agent changes to a real board subscriber", async () => {
   const { f, principal, access } = await fixture(undefined, "public");
   const server = await startBoardServer(w);
-  const socket = BoardClient.connect(server.socketUrl(f.ai));
+  const socket = BoardClient.connect(server.socketUrl(f.ai), { origin: server.origin });
   try {
     await socket.hello();
     const service = new AgentBoardService(w.runtimePool, access, (id) =>
@@ -242,7 +347,25 @@ it("exposes board schemas through real PAT MCP and permits anonymous public read
     expect(read.isError).not.toBe(true);
     const text = read.content.find((c) => c.type === "text");
     expect(text?.type).toBe("text");
-    if (text?.type === "text") expect(text.text).toContain('"untrusted":true');
+    if (text?.type === "text") {
+      expect(text.text).toContain('"untrusted":true');
+      const elements = (JSON.parse(text.text) as { data: { elements: { id: string }[] } }).data
+        .elements;
+      const only = await agent.callTool({
+        name: "read_ai_board",
+        arguments: {
+          project_id: f.projectId,
+          board_id: f.ai,
+          element_id: elements[0]?.id,
+        },
+      });
+      expect(only.isError).not.toBe(true);
+      const content = only.content.find((c) => c.type === "text");
+      if (content?.type !== "text") throw new Error("missing element response");
+      expect(
+        (JSON.parse(content.text) as { data: { elements: unknown[] } }).data.elements,
+      ).toHaveLength(1);
+    }
     expect(
       (
         await anonymous.callTool({
