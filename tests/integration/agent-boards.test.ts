@@ -175,6 +175,49 @@ it("rejects stale edits with current data, then permits fresh D20 update and del
   });
 });
 
+it("deletes agent-created elements after a human expands them above the agent payload cap", async () => {
+  const { f, service, principal } = await fixture();
+  const made = await service.applyAiBoardOps(principal, f.projectId, f.ai, [create]);
+  const id = made.accepted[0]?.id;
+  if (!id) throw new Error("missing agent element");
+  const human = await applyOps(w.runtimePool, f.ai, f.users.owner ?? "", "large-human-edit", [
+    {
+      id,
+      version: 2,
+      versionNonce: 5,
+      index: "a0",
+      isDeleted: false,
+      type: "text",
+      x: 0,
+      y: 0,
+      width: 1000,
+      height: 25,
+      text: "x".repeat(251000),
+      originalText: "",
+      fontSize: 20,
+      fontFamily: 2,
+    },
+  ]);
+  expect(human.kind).toBe("applied");
+  if (human.kind !== "applied") throw new Error("human write refused");
+  expect(human.ack.accepted).toHaveLength(1);
+  const deleted = await service.applyAiBoardOps(principal, f.projectId, f.ai, [
+    {
+      op: "delete",
+      element_id: id,
+      base_version: 2,
+    },
+  ]);
+  expect(deleted.accepted).toEqual([{ op_index: 0, id, version: 3 }]);
+  const read = await service.readBoard(principal, f.projectId, f.ai, "ai", undefined, 100, id);
+  expect(read.elements[0]).toMatchObject({
+    id,
+    isDeleted: true,
+    version: 3,
+    text: "x".repeat(251000),
+  });
+});
+
 it("denies human boards in the service and trigger and never changes human-created AI elements", async () => {
   const { f, service, principal, client } = await fixture();
   await expect(

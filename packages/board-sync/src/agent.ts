@@ -536,50 +536,65 @@ export class AgentBoardService {
           seed: row?.data.seed ?? randomInt(1, 2147483647),
           updated: Date.now(),
         } as WireElement;
-        if (data.type === "text")
-          Object.assign(data, {
-            fontSize: 20,
-            fontFamily: 5,
-            textAlign: "left",
-            verticalAlign: "top",
-            containerId: null,
-            originalText: data.text ?? "",
-            autoResize: true,
-            lineHeight: 1.25,
-            text: "",
-            ...data,
-          });
-        if ((data.type === "arrow" || data.type === "line") && !("points" in data))
-          Object.assign(data, {
-            points: [
-              [0, 0],
-              [data.width, data.height],
-            ],
-            startBinding: null,
-            endBinding: null,
-            startArrowhead: null,
-            endArrowhead: data.type === "arrow" ? "arrow" : null,
-            elbowed: false,
-          });
-        if (op.op !== "delete" && "text" in op.element && !("originalText" in op.element))
-          data.originalText = op.element.text;
-        if (data.type === "freedraw")
-          Object.assign(data, {
-            pressures: [],
-            simulatePressure: true,
-            lastCommittedPoint: null,
-            ...data,
-          });
-        const safe = renderedElement.safeParse(data);
-        if (
-          !safe.success ||
-          elementProblem(data) ||
-          Buffer.byteLength(JSON.stringify(data)) > 250000
-        ) {
-          reject("INVALID_ELEMENT");
-          continue;
+        if (op.op === "delete" && row) {
+          // A tombstone introduces no client scene data. Preserve valid human edits,
+          // including legacy fields and elements above the stricter agent input cap.
+          data = {
+            ...row.data,
+            id: elementId,
+            type: data.type,
+            version,
+            versionNonce: data.versionNonce,
+            index,
+            isDeleted: true,
+            updated: data.updated,
+          };
+        } else {
+          if (data.type === "text")
+            Object.assign(data, {
+              fontSize: 20,
+              fontFamily: 5,
+              textAlign: "left",
+              verticalAlign: "top",
+              containerId: null,
+              originalText: data.text ?? "",
+              autoResize: true,
+              lineHeight: 1.25,
+              text: "",
+              ...data,
+            });
+          if ((data.type === "arrow" || data.type === "line") && !("points" in data))
+            Object.assign(data, {
+              points: [
+                [0, 0],
+                [data.width, data.height],
+              ],
+              startBinding: null,
+              endBinding: null,
+              startArrowhead: null,
+              endArrowhead: data.type === "arrow" ? "arrow" : null,
+              elbowed: false,
+            });
+          if (op.op !== "delete" && "text" in op.element && !("originalText" in op.element))
+            data.originalText = op.element.text;
+          if (data.type === "freedraw")
+            Object.assign(data, {
+              pressures: [],
+              simulatePressure: true,
+              lastCommittedPoint: null,
+              ...data,
+            });
+          const safe = renderedElement.safeParse(data);
+          if (
+            !safe.success ||
+            elementProblem(data) ||
+            Buffer.byteLength(JSON.stringify(data)) > 250000
+          ) {
+            reject("INVALID_ELEMENT");
+            continue;
+          }
+          data = safe.data as WireElement;
         }
-        data = safe.data as WireElement;
         const params = [
           boardId,
           elementId,
