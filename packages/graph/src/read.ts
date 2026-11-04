@@ -147,6 +147,7 @@ export class GraphReader {
       q.relations,
       q.direction,
       q.nodeId && depth === 0 ? [q.nodeId] : undefined,
+      q.incidentEdges ?? false,
     );
     const result: GraphResult = {
       nodes,
@@ -166,7 +167,9 @@ export class GraphReader {
     if (nodes.length === 0 && r.rows.length > 0)
       throw new GraphError(413, "node_too_large", "Node exceeds read budget");
     const kept = new Set(result.nodes.map((n) => n.id));
-    result.edges = result.edges.filter((e) => kept.has(e.from) && kept.has(e.to));
+    result.edges = result.edges.filter((e) =>
+      q.incidentEdges ? kept.has(e.from) || kept.has(e.to) : kept.has(e.from) && kept.has(e.to),
+    );
     if (result.truncated && result.nodes.length)
       result.nextCursor =
         result.nodes[Math.min(r.rows.length, result.nodes.length, limit) - 1]?.id ?? "";

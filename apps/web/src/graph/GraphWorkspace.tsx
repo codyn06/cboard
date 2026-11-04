@@ -22,6 +22,13 @@ interface View {
   revision: number;
 }
 type NodeShape = cytoscape.Css.NodeShape;
+/**
+ * Force-directed layout stays readable up to a few hundred nodes; beyond that a network graph
+ * needs filtering first. The view fetches at most this many matching nodes, page by page.
+ */
+const NODE_LIMIT = 500;
+/** Code-derived nodes (thousands per repository) start hidden; the layer toggle shows them. */
+const HIDDEN_BY_DEFAULT = new Set(["project_context"]);
 const shapes: NodeShape[] = [
   "ellipse",
   "rectangle",
@@ -134,7 +141,13 @@ export function GraphWorkspace() {
         if (!live) return;
         setRegistry(data.registry);
         setTypes(new Set(data.registry.nodeTypes.map((t) => t.type)));
-        setLayers(new Set(data.registry.nodeTypes.map((t) => t.layer)));
+        setLayers(
+          new Set(
+            data.registry.nodeTypes
+              .map((t) => t.layer)
+              .filter((layer) => !HIDDEN_BY_DEFAULT.has(layer)),
+          ),
+        );
       },
       (e: unknown) => {
         if (live) setError(message(e));
@@ -145,18 +158,43 @@ export function GraphWorkspace() {
     };
   }, [project]);
   const reload = useCallback(async () => {
-    if (!project) return;
+    if (!project || !registry.nodeTypes.length) return;
     const current = ++generation.current;
-    const params = new URLSearchParams({ limit: "300" });
+    const allLayers = new Set(registry.nodeTypes.map((t) => t.layer));
+    const params = new URLSearchParams({ limit: "300", incident_edges: "true" });
     if (search) params.set("text", search);
     if (status) params.set("statuses", status);
-    const next = await get<GraphResult>(`projects/${project}/query?${params}`);
+    // Filters run on the server, so the node limit applies to matching nodes only.
+    if (layers.size < allLayers.size) params.set("layers", [...layers].join(","));
+    if (types.size < registry.nodeTypes.length) params.set("types", [...types].join(","));
+    if (derivation !== "all") params.set("derivations", derivation);
+    const nodes = new Map<string, GraphNode>();
+    const edges = new Map<string, GraphEdge>();
+    let page: GraphResult | undefined;
+    if (layers.size && types.size) {
+      do {
+        if (page?.nextCursor) params.set("cursor", page.nextCursor);
+        page = await get<GraphResult>(`projects/${project}/query?${params}`);
+        if (current !== generation.current) return;
+        for (const n of page.nodes) nodes.set(n.id, n);
+        for (const e of page.edges) edges.set(e.id, e);
+      } while (page.nextCursor && nodes.size < NODE_LIMIT);
+    }
+    const kept = [...nodes.values()].slice(0, NODE_LIMIT);
+    const ids = new Set(kept.map((n) => n.id));
+    const next: GraphResult = {
+      nodes: kept,
+      // Pages carry incident edges; keep those whose both endpoints were fetched.
+      edges: [...edges.values()].filter((e) => ids.has(e.from) && ids.has(e.to)),
+      revision: page?.revision ?? 0,
+      truncated: !!page?.nextCursor || nodes.size > NODE_LIMIT,
+    };
     if (current === generation.current) {
       setGraph((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
       setSelected((old) => (old ? (next.nodes.find((n) => n.id === old.id) ?? null) : null));
       setError("");
     }
-  }, [project, search, status]);
+  }, [project, search, status, registry, layers, types, derivation]);
   useEffect(() => {
     let live = true;
     const run = () => {
@@ -263,7 +301,15 @@ export function GraphWorkspace() {
         },
         { selector: ":selected", style: { "border-width": 3, "border-color": "#172f2d" } },
       ],
-      layout: { name: shown.length > 50 ? "grid" : "cose", animate: false, padding: 40 },
+      // Always force-directed (never a grid): connected nodes cluster, unrelated ones drift apart.
+      layout: {
+        name: "cose",
+        animate: false,
+        padding: 40,
+        nodeRepulsion: () => 9000,
+        idealEdgeLength: () => 70,
+        numIter: shown.length > 200 ? 500 : 1000,
+      },
       minZoom: 0.1,
       maxZoom: 3,
     });
@@ -312,7 +358,7 @@ export function GraphWorkspace() {
     setGraph((old) => {
       const nodes = [
         ...new Map([...old.nodes, ...next.nodes].map((n) => [n.id, n])).values(),
-      ].slice(0, 300);
+      ].slice(0, NODE_LIMIT);
       const ids = new Set(nodes.map((n) => n.id));
       const edges = [
         ...new Map([...old.edges, ...next.edges].map((e: GraphEdge) => [e.id, e])).values(),
@@ -321,7 +367,8 @@ export function GraphWorkspace() {
         ...next,
         nodes,
         edges,
-        truncated: old.truncated || next.truncated || old.nodes.length + next.nodes.length > 300,
+        truncated:
+          old.truncated || next.truncated || old.nodes.length + next.nodes.length > NODE_LIMIT,
       };
     });
   }
@@ -545,7 +592,8 @@ export function GraphWorkspace() {
               </div>
               {graph.truncated ? (
                 <p className="graph-subtle">
-                  Showing a bounded selection. Narrow the search or expand a node’s neighbours.
+                  Showing the first {NODE_LIMIT} matching nodes. Turn off layers or types, or
+                  search, to see the rest.
                 </p>
               ) : null}
               <details className="graph-node-list">

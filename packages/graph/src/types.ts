@@ -177,6 +177,8 @@ export interface GraphQuery {
   derivations?: string[];
   clientKey?: string;
   namespace?: string;
+  /** Also return edges with only one endpoint on this page, so paged reads keep cross-page edges. */
+  incidentEdges?: boolean;
 }
 export interface GraphResult {
   notice?: string;

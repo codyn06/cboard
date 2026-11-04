@@ -682,3 +682,44 @@ describe("acceptance row 8: applied records equal submitted ones", () => {
     }
   });
 });
+
+describe("paged graph reads with incident edges", () => {
+  it("keeps edges whose endpoints fall on different pages only when asked", async () => {
+    const f = await fixture();
+    const applied = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [
+        { ...node("Paging alpha observation"), ref: "a" },
+        { ...node("Paging bravo finding"), ref: "b" },
+        { ...node("Paging charlie result"), ref: "c" },
+      ],
+      edges: [
+        { type: "supports", from: "a", to: "b", provenance: source },
+        { type: "qualifies", from: "b", to: "c", provenance: source },
+      ],
+    });
+    expect(applied.status).toBe("applied");
+    const pages = async (incidentEdges: boolean) => {
+      const nodes = new Set<string>();
+      const edges = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await f.reader.queryGraph(f.principal, f.project, {
+          limit: 1,
+          incidentEdges,
+          ...(cursor ? { cursor } : {}),
+        });
+        for (const n of page.nodes) nodes.add(n.id);
+        for (const e of page.edges) edges.add(e.id);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return { nodes, edges };
+    };
+    const plain = await pages(false);
+    expect(plain.nodes.size).toBe(3);
+    expect(plain.edges.size).toBe(0);
+    const incident = await pages(true);
+    expect(incident.nodes.size).toBe(3);
+    expect([...incident.edges].sort()).toEqual([...applied.edgeIds].sort());
+  });
+});

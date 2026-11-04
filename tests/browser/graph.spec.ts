@@ -282,3 +282,50 @@ test("legend, per-type shapes, the contradicts edge and a canvas tap", async ({ 
   await expect(details).toContainText("Protect the human whiteboard");
   await expect(details).toContainText("https://example.org/graph-acceptance");
 });
+
+// Owner report (2026-11-04): above 50 nodes the view fell back to a grid, rows of shapes that
+// did not read as a graph. Larger graphs must still get a force-directed layout, and code
+// (project context) nodes start hidden. Runs last: it adds 60 nodes to the shared fixture.
+test("larger graphs keep a force-directed layout and code nodes start hidden", async ({ page }) => {
+  const nodes = Array.from({ length: 60 }, (_, i) => ({
+    ref: `chain-${String(i)}`,
+    type: "idea",
+    // Distinct titles: near-identical ones are rejected as probable duplicates.
+    title: `Layout idea ${newId()}`,
+    provenance,
+  }));
+  const applied = await service.submitContribution(principal, project, {
+    contributionId: newId(),
+    nodes,
+    edges: nodes.slice(1).map((n, i) => ({
+      type: "supports",
+      from: nodes[i]?.ref ?? "",
+      to: n.ref,
+      provenance,
+    })),
+  });
+  expect(applied.status).toBe("applied");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  const codeLayer = page.locator(".graph-layers").getByLabel("project context", { exact: true });
+  if (!(await codeLayer.isVisible())) await page.locator(".graph-layers summary").click();
+  await expect(codeLayer).not.toBeChecked();
+  await expect(page.locator(".graph-canvas-label")).toHaveText(/ 60 relationships /, {
+    timeout: 10000,
+  });
+  const positions = await page.evaluate(() => {
+    const cy = (
+      document.querySelector(".graph-canvas") as {
+        _cyreg?: { cy?: { nodes(): { position(): { x: number; y: number } }[] } };
+      } | null
+    )?._cyreg?.cy;
+    return cy?.nodes().map((n) => n.position()) ?? [];
+  });
+  expect(positions.length).toBeGreaterThan(50);
+  // A grid puts every node on a handful of shared rows and columns; a force layout does not.
+  const rows = new Set(positions.map((p) => Math.round(p.y)));
+  const columns = new Set(positions.map((p) => Math.round(p.x)));
+  expect(rows.size).toBeGreaterThan(positions.length / 2);
+  expect(columns.size).toBeGreaterThan(positions.length / 2);
+  await page.screenshot({ path: "test-results/graph-larger-layout.png", fullPage: true });
+});
