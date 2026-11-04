@@ -67,6 +67,7 @@ export async function migrate(argv: string[]) {
     "docs/product-definition.md",
     "docs/decisions/product-redefinition-2026-11-02.md",
     "docs/plans/local-milestone.md",
+    "docs/invariants.md",
     ...(await readdir(join(root, "docs/research")))
       .filter((p) => p.endsWith(".md"))
       .sort()
