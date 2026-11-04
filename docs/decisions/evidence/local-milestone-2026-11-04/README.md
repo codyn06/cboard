@@ -53,20 +53,21 @@ deferred by D-13 and were not run.
 | 10 | covered | `graph-access.test.ts`: isolates public readers, never returns private titles. `tests/integration/board-http.test.ts`, `board-sync.test.ts`, `board-snapshot-mcp.test.ts`, `agent-boards.test.ts`: anonymous public reads only | — |
 | 11 | covered | `graph-access.test.ts`: grant/token revocation and expiry on each request. `board-sync.test.ts`: revocation pushed to idle sockets | — |
 | 12 | manual | — | Codex CLI, Cursor, VS Code each connect and call one read and one permitted write; Claude Code check deferred by the owner |
-| 16 | partial | `boards.spec.ts`: phone 390, tablet 820, desktop 1440 with no horizontal scroll, axe checks. `graph.spec.ts`: three widths | Touch/pen drawing on a real phone and tablet (owner) |
+| 16 | partial | `boards.spec.ts`: phone 390, tablet 820, desktop 1440 with no horizontal scroll, axe checks. `graph.spec.ts`: three widths | Real phone (iPad passed, section 5) |
 | 17 | manual | — | Stock-browser check on a machine without dev tooling (owner) |
-| 19 | partial | `graph.spec.ts`: renders seeded graph, node details with provenance, layer toggle, derivation filter, anonymous read-only, live polling; legend, per-type shapes, the contradicts edge and a canvas tap | Pinch/pan on a real tablet and phone (owner) |
+| 19 | partial | `graph.spec.ts`: renders seeded graph, node details with provenance, layer toggle, derivation filter, anonymous read-only, live polling; legend, per-type glyphs, the contradicts edge and a canvas tap | Pinch/pan on a real phone (iPad passed, section 5) |
 
 ## 3. Remaining for T13
 
 Owner and real-client checks:
 
-1. Device pass on one real phone and one tablet: draw by touch and pen on a human board
-   and pan/pinch the graph view (rows 16, 19).
+1. Device pass on one real phone: draw by touch on a human board and pan/pinch the graph
+   view (rows 16, 19). The iPad pass is done (section 5).
 2. External clients: Codex CLI, Cursor and VS Code each connect to `/mcp` and call one
    read and one permitted write (row 12). Issue a PAT with `board:read` so row 2 can be
    checked live. The Claude Code check stays deferred.
 3. A stock browser on another device opens the site (row 17).
+4. Rerun the code-context extractor on this repository (row 8d).
 
 Automated gaps: closed in section 4.
 
@@ -79,6 +80,25 @@ Known exception carried forward: `PERF_dense_2000_objects` in the deferred proto
 | 1 | `tests/browser/boards.spec.ts`: a peer's cursor appears in the other context (pointer reaches the other browser's Excalidraw collaborators in scene coordinates) |
 | 8 | `tests/integration/graph-contributions.test.ts`: acceptance row 8 property test, seeds 1–30 |
 | 8d | `tests/integration/code-context-sync.test.ts`: keeps extracted nodes private in a public project |
-| 19 | `tests/browser/graph.spec.ts`: legend, per-type shapes, the contradicts edge and a canvas tap (reads Cytoscape through its container registry; no app test hook) |
+| 19 | `tests/browser/graph.spec.ts`: legend, per-type glyphs, the contradicts edge and a canvas tap (reads Cytoscape through its container registry; no app test hook) |
 
 All four pass, and none of them needed an application change.
+
+## 5. Owner iPad pass (2026-11-04)
+
+Reached through `npm run dev:lan` (HTTPS on the LAN with a private local CA). Owner report:
+drawing by finger and pen, pinch and pan, sync with the PC, and recovery after a disconnect
+all passed.
+
+Findings from the pass, fixed in the follow-up branch:
+
+- The graph view drew a grid (rows of shapes) above 50 nodes, and the real project lost
+  every relationship (0 of 177): with incident edges, the 74 KB page budget dropped edges
+  before nodes. The view now follows the owner-approved board design ("03 / Knowledge
+  graph"): layer-tinted cards with type glyphs, labelled relationships, layer pills and a
+  node-details panel. The code layer starts hidden, and the budget drops trailing nodes
+  first.
+- Owner report, open: on the PC, a two-finger touchpad swipe on a whiteboard can lock to one
+  axis. Suspected Windows/browser touchpad rails before the page sees the events; not yet
+  confirmed with the wheel-delta check.
+

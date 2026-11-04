@@ -3,6 +3,18 @@ import cytoscape, { type Core } from "cytoscape";
 import type { GraphNode, GraphEdge, GraphResult } from "@cboard/graph";
 import { ApiClient } from "../lib/http.js";
 import { Login } from "../ui/Login.js";
+import {
+  CARD,
+  PALETTE,
+  cardImage,
+  edgeColor,
+  glyphImage,
+  glyphOf,
+  layerName,
+  layerTone,
+  typeName,
+  typeTone,
+} from "./cards.js";
 import "./graph.css";
 
 interface Project {
@@ -21,27 +33,19 @@ interface View {
   nextCursor?: string;
   revision: number;
 }
-type NodeShape = cytoscape.Css.NodeShape;
-const shapes: NodeShape[] = [
-  "ellipse",
-  "rectangle",
-  "diamond",
-  "hexagon",
-  "triangle",
-  "round-rectangle",
-  "octagon",
-  "pentagon",
-];
-const colors = [
-  "#397b73",
-  "#477bb1",
-  "#9a7142",
-  "#925c94",
-  "#698b43",
-  "#b76c4d",
-  "#5969a0",
-  "#947a29",
-];
+/**
+ * Force-directed layout stays readable up to a few hundred nodes; beyond that a network graph
+ * needs filtering first. The view fetches at most this many matching nodes, page by page.
+ */
+const NODE_LIMIT = 500;
+/** Code-derived nodes (thousands per repository) start hidden; the layer pill shows them. */
+const HIDDEN_BY_DEFAULT = new Set(["project_context"]);
+/** Card titles stay legible down to about this zoom. */
+const READABLE_ZOOM = 0.85;
+/** Below this fitted zoom the cards are unreadable, so the view starts zoomed in instead. */
+const FIT_FLOOR = 0.45;
+/** Graphs this small are always shown whole, even on a phone. */
+const SMALL_GRAPH = 12;
 const message = (e: unknown) => (e instanceof Error ? e.message : "Request failed");
 async function get<T>(path: string): Promise<T> {
   const response = await fetch(`/v1/graph/${path}`, { credentials: "same-origin" });
@@ -134,7 +138,13 @@ export function GraphWorkspace() {
         if (!live) return;
         setRegistry(data.registry);
         setTypes(new Set(data.registry.nodeTypes.map((t) => t.type)));
-        setLayers(new Set(data.registry.nodeTypes.map((t) => t.layer)));
+        setLayers(
+          new Set(
+            data.registry.nodeTypes
+              .map((t) => t.layer)
+              .filter((layer) => !HIDDEN_BY_DEFAULT.has(layer)),
+          ),
+        );
       },
       (e: unknown) => {
         if (live) setError(message(e));
@@ -145,18 +155,43 @@ export function GraphWorkspace() {
     };
   }, [project]);
   const reload = useCallback(async () => {
-    if (!project) return;
+    if (!project || !registry.nodeTypes.length) return;
     const current = ++generation.current;
-    const params = new URLSearchParams({ limit: "300" });
+    const allLayers = new Set(registry.nodeTypes.map((t) => t.layer));
+    const params = new URLSearchParams({ limit: "300", incident_edges: "true" });
     if (search) params.set("text", search);
     if (status) params.set("statuses", status);
-    const next = await get<GraphResult>(`projects/${project}/query?${params}`);
+    // Filters run on the server, so the node limit applies to matching nodes only.
+    if (layers.size < allLayers.size) params.set("layers", [...layers].join(","));
+    if (types.size < registry.nodeTypes.length) params.set("types", [...types].join(","));
+    if (derivation !== "all") params.set("derivations", derivation);
+    const nodes = new Map<string, GraphNode>();
+    const edges = new Map<string, GraphEdge>();
+    let page: GraphResult | undefined;
+    if (layers.size && types.size) {
+      do {
+        if (page?.nextCursor) params.set("cursor", page.nextCursor);
+        page = await get<GraphResult>(`projects/${project}/query?${params}`);
+        if (current !== generation.current) return;
+        for (const n of page.nodes) nodes.set(n.id, n);
+        for (const e of page.edges) edges.set(e.id, e);
+      } while (page.nextCursor && nodes.size < NODE_LIMIT);
+    }
+    const kept = [...nodes.values()].slice(0, NODE_LIMIT);
+    const ids = new Set(kept.map((n) => n.id));
+    const next: GraphResult = {
+      nodes: kept,
+      // Pages carry incident edges; keep those whose both endpoints were fetched.
+      edges: [...edges.values()].filter((e) => ids.has(e.from) && ids.has(e.to)),
+      revision: page?.revision ?? 0,
+      truncated: !!page?.nextCursor || nodes.size > NODE_LIMIT,
+    };
     if (current === generation.current) {
       setGraph((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
       setSelected((old) => (old ? (next.nodes.find((n) => n.id === old.id) ?? null) : null));
       setError("");
     }
-  }, [project, search, status]);
+  }, [project, search, status, registry, layers, types, derivation]);
   useEffect(() => {
     let live = true;
     const run = () => {
@@ -182,92 +217,112 @@ export function GraphWorkspace() {
       ),
     [graph, types, layers, derivation],
   );
-  const look = useMemo(
-    () =>
-      new Map(
-        registry.nodeTypes.map((t, i) => [
-          t.type,
-          {
-            shape: shapes[i % shapes.length] ?? "ellipse",
-            color: colors[Math.floor(i / shapes.length) % colors.length] ?? "#397b73",
-          },
-        ]),
-      ),
-    [registry],
-  );
+  const visibleEdges = useMemo(() => {
+    const ids = new Set(shown.map((n) => n.id));
+    return graph.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+  }, [shown, graph.edges]);
+  const allLayers = useMemo(() => [...new Set(registry.nodeTypes.map((t) => t.layer))], [registry]);
   useEffect(() => {
     if (tab !== "graph" || !container.current) return;
-    const ids = new Set(shown.map((n) => n.id));
     const instance = cytoscape({
       container: container.current,
       elements: [
         ...shown.map((n) => ({
           data: {
             id: n.id,
-            label:
-              n.type.slice(0, 3).toUpperCase() +
-              " · " +
-              (n.title.length > 38 ? n.title.slice(0, 35) + "…" : n.title),
             type: n.type,
-            shape: look.get(n.type)?.shape ?? "ellipse",
-            color: look.get(n.type)?.color ?? "#397b73",
+            layer: n.layer,
+            glyph: glyphOf(n.type),
+            image: cardImage(n),
           },
         })),
-        ...graph.edges
-          .filter((e) => ids.has(e.from) && ids.has(e.to))
-          .map((e) => ({
-            data: {
-              id: e.id,
-              source: e.from,
-              target: e.to,
-              label: e.type,
-              conflict: e.type === "contradicts" ? "yes" : "no",
-            },
-          })),
+        ...visibleEdges.map((e) => ({
+          data: {
+            id: e.id,
+            source: e.from,
+            target: e.to,
+            label: e.type.replaceAll("_", " "),
+            relation: e.type,
+            color: edgeColor(e.type),
+          },
+        })),
       ],
       style: [
         {
+          // Cards from the board design: the SVG image carries fill, glyph, type and title.
           selector: "node",
           style: {
-            label: "data(label)",
-            shape: "data(shape)" as NodeShape,
-            "background-color": "data(color)",
-            "font-size": 10,
-            color: "#263c3a",
-            "text-valign": "bottom",
-            "text-margin-y": 8,
-            width: 34,
-            height: 34,
+            shape: "round-rectangle",
+            width: CARD.width,
+            height: CARD.height,
+            // Opaque body so edges pass under the cards, not through them.
+            "background-color": "#ffffff",
+            "background-opacity": 1,
+            "background-image": "data(image)",
+            "background-fit": "none",
+            "background-width": CARD.width,
+            "background-height": CARD.height,
+            "background-clip": "none",
+            "border-width": 0,
           },
         },
         {
           selector: "edge",
           style: {
-            width: 1.5,
-            "line-color": "#c1ccc6",
-            "target-arrow-color": "#a8bbb1",
+            width: 1.4,
+            "curve-style": "straight",
+            "line-color": "data(color)",
+            "target-arrow-color": "data(color)",
             "target-arrow-shape": "triangle",
-            "curve-style": "bezier",
+            "arrow-scale": 0.9,
+            label: "data(label)",
+            "font-size": 10,
+            "font-family": "system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
+            color: PALETTE.muted,
+            "text-background-color": "#ffffff",
+            "text-background-opacity": 1,
+            "text-background-padding": "2px",
+            // Labels hide when zoomed out too far to read.
+            "min-zoomed-font-size": 7,
           },
         },
         {
-          selector: 'edge[conflict="yes"]',
-          style: {
-            "line-color": "#bb3e36",
-            "target-arrow-color": "#bb3e36",
-            width: 3,
-            label: "data(label)",
-            "font-size": 10,
-            "line-style": "dashed",
-          },
+          selector: 'edge[relation="contradicts"]',
+          style: { "line-style": "dashed", width: 2 },
         },
-        { selector: ":selected", style: { "border-width": 3, "border-color": "#172f2d" } },
+        {
+          selector: "node:selected",
+          style: { "border-width": 2.5, "border-color": PALETTE.ink, "border-opacity": 1 },
+        },
       ],
-      layout: { name: shown.length > 50 ? "grid" : "cose", animate: false, padding: 40 },
-      minZoom: 0.1,
-      maxZoom: 3,
+      // Always force-directed (never a grid): connected cards cluster, unrelated ones drift apart.
+      layout: {
+        name: "cose",
+        animate: false,
+        // Extra top padding keeps the layer pills clear of the first row of cards.
+        padding: 64,
+        nodeDimensionsIncludeLabels: true,
+        nodeRepulsion: () => 1200000,
+        nodeOverlap: 120,
+        idealEdgeLength: () => 230,
+        edgeElasticity: () => 80,
+        numIter: shown.length > 200 ? 500 : 1000,
+      },
+      minZoom: 0.08,
+      maxZoom: 2.5,
     });
     cy.current = instance;
+    // Start readable: show the whole graph when it fits at FIT_FLOOR or more (never above
+    // natural card size); otherwise start on the best-connected card at READABLE_ZOOM.
+    // "Fit graph" always shows everything.
+    if (instance.zoom() > 1) {
+      instance.zoom(1);
+      instance.center();
+    } else if (instance.zoom() < FIT_FLOOR && instance.nodes().length > SMALL_GRAPH) {
+      const hub = instance.nodes().max((n) => n.degree(false)).ele;
+      instance.zoom(READABLE_ZOOM);
+      instance.center(hub);
+    }
     instance.on("tap", "node", (event) => {
       const target: unknown = event.target;
       const id = (target as cytoscape.NodeSingular).id();
@@ -280,7 +335,7 @@ export function GraphWorkspace() {
       instance.destroy();
       cy.current = null;
     };
-  }, [shown, graph.edges, look, tab]);
+  }, [shown, visibleEdges, tab]);
   useEffect(() => {
     setView(null);
     if (!project || tab === "graph") return;
@@ -312,7 +367,7 @@ export function GraphWorkspace() {
     setGraph((old) => {
       const nodes = [
         ...new Map([...old.nodes, ...next.nodes].map((n) => [n.id, n])).values(),
-      ].slice(0, 300);
+      ].slice(0, NODE_LIMIT);
       const ids = new Set(nodes.map((n) => n.id));
       const edges = [
         ...new Map([...old.edges, ...next.edges].map((e: GraphEdge) => [e.id, e])).values(),
@@ -321,9 +376,27 @@ export function GraphWorkspace() {
         ...next,
         nodes,
         edges,
-        truncated: old.truncated || next.truncated || old.nodes.length + next.nodes.length > 300,
+        truncated:
+          old.truncated || next.truncated || old.nodes.length + next.nodes.length > NODE_LIMIT,
       };
     });
+  }
+  function zoomBy(factor: number) {
+    const instance = cy.current;
+    if (!instance) return;
+    instance.zoom({
+      level: instance.zoom() * factor,
+      renderedPosition: { x: instance.width() / 2, y: instance.height() / 2 },
+    });
+  }
+  function resetView() {
+    setLayers(new Set(allLayers.filter((layer) => !HIDDEN_BY_DEFAULT.has(layer))));
+    setTypes(new Set(registry.nodeTypes.map((t) => t.type)));
+    setDerivation("all");
+    setSearch("");
+    setStatus("");
+    setSelected(null);
+    cy.current?.fit(undefined, 64);
   }
   function download() {
     if (!view) return;
@@ -400,21 +473,6 @@ export function GraphWorkspace() {
               <a href={`/projects/${encodeURIComponent(activeProject.id)}/boards`}>Open boards</a>
             </p>
           ) : null}
-          <details open={window.innerWidth > 650} className="graph-layers">
-            <summary>Layers</summary>
-            {[...new Set(registry.nodeTypes.map((t) => t.layer))].map((layer) => (
-              <label className="graph-check" key={layer}>
-                <input
-                  type="checkbox"
-                  checked={layers.has(layer)}
-                  onChange={() => {
-                    toggle(setLayers, layer);
-                  }}
-                />
-                {layer.replaceAll("_", " ")}
-              </label>
-            ))}
-          </details>
           <details open={window.innerWidth > 650}>
             <summary>Types &amp; legend</summary>
             <div className="graph-legend">
@@ -427,26 +485,13 @@ export function GraphWorkspace() {
                       toggle(setTypes, t.type);
                     }}
                   />
-                  <span
+                  <img
                     className="graph-legend-symbol"
-                    style={{ color: look.get(t.type)?.color }}
-                    aria-hidden="true"
-                  >
-                    {
-                      (
-                        {
-                          ellipse: "●",
-                          rectangle: "■",
-                          diamond: "◆",
-                          hexagon: "⬢",
-                          triangle: "▲",
-                          "round-rectangle": "▣",
-                          octagon: "⯃",
-                          pentagon: "⬟",
-                        } as Record<string, string>
-                      )[look.get(t.type)?.shape ?? "ellipse"]
-                    }
-                  </span>
+                    src={glyphImage(t.type, t.layer)}
+                    alt=""
+                    width={14}
+                    height={14}
+                  />
                   {t.type.replaceAll("_", " ")}
                 </label>
               ))}
@@ -503,18 +548,22 @@ export function GraphWorkspace() {
           {tab === "graph" ? (
             <>
               <div className="graph-toolbar">
-                <label>
-                  Search
+                <label className="graph-search">
+                  <span className="sr-only">Search</span>
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16">
+                    <circle cx="6.5" cy="6.5" r="5" fill="none" stroke="currentColor" />
+                    <path d="M10.5 10.5 15 15" stroke="currentColor" strokeWidth="1.5" />
+                  </svg>
                   <input
                     value={search}
                     onChange={(e) => {
                       setSearch(e.target.value);
                     }}
-                    placeholder="Find a decision, task or symbol…"
+                    placeholder="Search this graph"
                   />
                 </label>
-                <label>
-                  Status
+                <label className="graph-status">
+                  <span className="sr-only">Status</span>
                   <input
                     value={status}
                     onChange={(e) => {
@@ -523,31 +572,150 @@ export function GraphWorkspace() {
                     placeholder="Any status"
                   />
                 </label>
-                <button onClick={() => cy.current?.fit(undefined, 40)}>Fit graph</button>
+                <button onClick={resetView}>Reset view</button>
               </div>
-              <div className="graph-canvas-wrap">
-                <div
-                  ref={container}
-                  className="graph-canvas"
-                  aria-label="Read-only knowledge graph"
-                  role="img"
-                />
-                <span className="graph-canvas-label">
-                  {shown.length} nodes · {graph.edges.length} relationships · drag to pan, pinch to
-                  zoom
-                </span>
-                {!shown.length ? (
-                  <div className="graph-empty">
-                    <h2>{project ? "No matching knowledge yet" : "Choose a project to explore"}</h2>
-                    <p>Agents contribute the knowledge. This view updates as it arrives.</p>
+              <div className="graph-stage">
+                <div className="graph-canvas-wrap">
+                  <div className="graph-layer-pills" role="group" aria-label="Layers">
+                    {allLayers.map((layer) => {
+                      const tone = layerTone(layer);
+                      const on = layers.has(layer);
+                      return (
+                        <button
+                          key={layer}
+                          className="graph-layer-pill"
+                          aria-pressed={on}
+                          style={
+                            on
+                              ? { background: tone.fill, color: tone.text, borderColor: tone.fill }
+                              : undefined
+                          }
+                          onClick={() => {
+                            toggle(setLayers, layer);
+                          }}
+                        >
+                          {layerName(layer)}
+                        </button>
+                      );
+                    })}
                   </div>
-                ) : null}
+                  <div
+                    ref={container}
+                    className="graph-canvas"
+                    aria-label="Read-only knowledge graph"
+                    role="img"
+                  />
+                  <div className="graph-canvas-bar">
+                    <span className="graph-zoom">
+                      <button
+                        aria-label="Zoom in"
+                        onClick={() => {
+                          zoomBy(1.25);
+                        }}
+                      >
+                        +
+                      </button>
+                      <button
+                        aria-label="Zoom out"
+                        onClick={() => {
+                          zoomBy(0.8);
+                        }}
+                      >
+                        −
+                      </button>
+                      <button onClick={() => cy.current?.fit(undefined, 64)}>Fit graph</button>
+                    </span>
+                    <span className="graph-canvas-label">
+                      {shown.length} nodes · {visibleEdges.length} relationships in this view
+                    </span>
+                  </div>
+                  {!shown.length ? (
+                    <div className="graph-empty">
+                      <h2>
+                        {project ? "No matching knowledge yet" : "Choose a project to explore"}
+                      </h2>
+                      <p>Agents contribute the knowledge. This view updates as it arrives.</p>
+                    </div>
+                  ) : null}
+                </div>
+                <aside className="graph-detail" aria-label="Node details">
+                  <p className="graph-eyebrow">NODE DETAILS</p>
+                  {selected ? (
+                    <>
+                      <span
+                        className="graph-type-pill"
+                        style={{
+                          background: typeTone(selected.type, selected.layer).fill,
+                          color: typeTone(selected.type, selected.layer).text,
+                        }}
+                      >
+                        {typeName(selected.type)}
+                      </span>
+                      <h2>{selected.title}</h2>
+                      <p className="graph-detail-meta">
+                        {selected.status ?? selected.lifecycle} · revision {selected.revision} ·{" "}
+                        {selected.derivation}
+                      </p>
+                      {selected.body ? <p className="graph-detail-body">{selected.body}</p> : null}
+                      <p className="graph-eyebrow">PROVENANCE</p>
+                      <ul>
+                        {selected.provenance.map((p, i) => (
+                          <li key={i}>
+                            {p.kind === "repo" ? (
+                              <>
+                                <strong>
+                                  {p.path}:{p.startLine}–{p.endLine}
+                                </strong>
+                                <br />
+                                {p.repo}
+                                <br />
+                                <code>{p.commit}</code>
+                              </>
+                            ) : p.kind === "board_element" ? (
+                              `Board ${p.boardId}, element ${p.elementId}, v${String(p.version)}`
+                            ) : (
+                              p.ref
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                      <span className="graph-checked-pill">Structurally checked</span>
+                      <p className="graph-subtle">Application is not factual verification.</p>
+                      <div className="graph-detail-actions">
+                        <button
+                          onClick={() => {
+                            void expand(selected).catch((e: unknown) => {
+                              setError(message(e));
+                            });
+                          }}
+                        >
+                          Expand neighbours
+                        </button>
+                        <button
+                          onClick={() => {
+                            setSelected(null);
+                          }}
+                        >
+                          Close details
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="graph-subtle">
+                      Select a node to see its details and where it came from.
+                    </p>
+                  )}
+                </aside>
               </div>
               {graph.truncated ? (
                 <p className="graph-subtle">
-                  Showing a bounded selection. Narrow the search or expand a node’s neighbours.
+                  Showing the first {NODE_LIMIT} matching nodes. Turn off layers or types, or
+                  search, to see the rest.
                 </p>
               ) : null}
+              <p className="graph-subtle">
+                Shapes and labels distinguish node types; color is an additional cue.
+              </p>
               <details className="graph-node-list">
                 <summary>Browse nodes with the keyboard ({shown.length})</summary>
                 {shown.map((n) => (
@@ -609,58 +777,6 @@ export function GraphWorkspace() {
             </article>
           )}
         </section>
-        {selected ? (
-          <aside className="graph-detail" aria-label="Node details">
-            <button
-              className="graph-close"
-              onClick={() => {
-                setSelected(null);
-              }}
-            >
-              Close details
-            </button>
-            <p className="graph-eyebrow">{selected.type.replaceAll("_", " ")}</p>
-            <h2>{selected.title}</h2>
-            <p>
-              {selected.status ?? selected.lifecycle} · revision {selected.revision}
-            </p>
-            <p className="graph-detail-body">{selected.body}</p>
-            <h3>Provenance</h3>
-            <ul>
-              {selected.provenance.map((p, i) => (
-                <li key={i}>
-                  {p.kind === "repo" ? (
-                    <>
-                      <strong>
-                        {p.path}:{p.startLine}–{p.endLine}
-                      </strong>
-                      <br />
-                      {p.repo}
-                      <br />
-                      <code>{p.commit}</code>
-                    </>
-                  ) : p.kind === "board_element" ? (
-                    `Board ${p.boardId}, element ${p.elementId}, v${String(p.version)}`
-                  ) : (
-                    p.ref
-                  )}
-                </li>
-              ))}
-            </ul>
-            <button
-              onClick={() => {
-                void expand(selected).catch((e: unknown) => {
-                  setError(message(e));
-                });
-              }}
-            >
-              Expand neighbours
-            </button>
-            <p className="graph-subtle">
-              {selected.derivation} · Structurally checked, not verified
-            </p>
-          </aside>
-        ) : null}
       </div>
     </main>
   );

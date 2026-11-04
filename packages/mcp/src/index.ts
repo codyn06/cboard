@@ -49,6 +49,7 @@ const queryFields = {
   derivations: z.array(z.string()).max(3).optional(),
   client_key: z.string().max(1024).optional(),
   namespace: z.string().max(200).optional(),
+  incident_edges: z.boolean().optional(),
 };
 function graphQuery(q: Record<string, unknown>): GraphQuery {
   const out: Record<string, unknown> = {};
@@ -60,6 +61,7 @@ function graphQuery(q: Record<string, unknown>): GraphQuery {
             node_id: "nodeId",
             include_inactive: "includeInactive",
             client_key: "clientKey",
+            incident_edges: "incidentEdges",
           } as Record<string, string>
         )[key] ?? key
       ] = value;
@@ -438,7 +440,7 @@ export function createGraphHandler(options: GraphHandlerOptions) {
           if (["types", "layers", "statuses", "relations", "derivations"].includes(k))
             raw[k] = v.split(",");
           else if (["limit", "depth"].includes(k)) raw[k] = Number(v);
-          else if (k === "include_inactive") raw[k] = v === "true";
+          else if (k === "include_inactive" || k === "incident_edges") raw[k] = v === "true";
           else raw[k] = v;
         }
         const parsed = z.object(queryFields).strict().safeParse(raw);

@@ -162,11 +162,13 @@ for (const width of [390, 834, 1440])
     );
     await page.getByRole("button", { name: "Expand neighbours" }).click();
     await page.getByRole("button", { name: "Close details" }).click();
-    const layer = page.locator(".graph-layers").getByLabel("planning", { exact: true });
-    if (!(await layer.isVisible())) await page.locator(".graph-layers summary").click();
-    await layer.uncheck();
+    const layer = page
+      .getByRole("group", { name: "Layers" })
+      .getByRole("button", { name: "Planning", exact: true });
+    await expect(layer).toHaveAttribute("aria-pressed", "true");
+    await layer.click();
     await expect(page.locator(".graph-canvas-label")).toContainText("1 nodes");
-    await layer.check();
+    await layer.click();
     await page.getByLabel("Derivation", { exact: true }).selectOption("inferred");
     await expect(page.locator(".graph-canvas-label")).toContainText("1 nodes");
     await page.getByLabel("Derivation", { exact: true }).selectOption("all");
@@ -215,7 +217,8 @@ test("polls new contributions and renders their provenance without write control
   ).toHaveCount(0);
 });
 
-// Acceptance row 19 clauses not covered above: the legend, a distinct shape per node type, a
+// Acceptance row 19 clauses not covered above: the legend, a distinct glyph per node type (every
+// node is a card since the 2026-11-04 graph-view design, so the glyph carries the type), a
 // visible contradicts edge, and a node tap on the canvas itself. The canvas is read through
 // Cytoscape's registry on its container (`_cyreg.cy`), so no test hook is added to the app.
 interface CyNode {
@@ -230,7 +233,7 @@ interface CyEdge {
   visible(): boolean;
 }
 type Registry = { _cyreg?: { cy?: { nodes(): CyNode[]; edges(): CyEdge[] } } };
-test("legend, per-type shapes, the contradicts edge and a canvas tap", async ({ page }) => {
+test("legend, per-type glyphs, the contradicts edge and a canvas tap", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   // Earlier tests may contribute more nodes (e.g. a task); only the fixture requirement and claim are asserted.
@@ -240,7 +243,9 @@ test("legend, per-type shapes, the contradicts edge and a canvas tap", async ({ 
     legend.locator("label", { hasText: new RegExp(`^.?${type}$`) }).locator(".graph-legend-symbol");
   await expect(glyph("requirement")).toHaveCount(1);
   await expect(glyph("claim")).toHaveCount(1);
-  expect(await glyph("requirement").textContent()).not.toBe(await glyph("claim").textContent());
+  expect(await glyph("requirement").getAttribute("src")).not.toBe(
+    await glyph("claim").getAttribute("src"),
+  );
   // Cytoscape lays out asynchronously; wait until both nodes have shapes.
   const canvas = () =>
     page.evaluate(() => {
@@ -250,7 +255,7 @@ test("legend, per-type shapes, the contradicts edge and a canvas tap", async ({ 
         nodes: cy.nodes().map((n) => ({
           id: n.id(),
           type: n.data("type"),
-          shape: n.style("shape"),
+          shape: n.data("glyph"),
           at: n.renderedPosition(),
         })),
         edges: cy.edges().map((e) => ({
@@ -281,4 +286,52 @@ test("legend, per-type shapes, the contradicts edge and a canvas tap", async ({ 
   const details = page.getByRole("complementary", { name: "Node details" });
   await expect(details).toContainText("Protect the human whiteboard");
   await expect(details).toContainText("https://example.org/graph-acceptance");
+});
+
+// Owner report (2026-11-04): above 50 nodes the view fell back to a grid, rows of shapes that
+// did not read as a graph. Larger graphs must still get a force-directed layout, and code
+// (project context) nodes start hidden. Runs last: it adds 60 nodes to the shared fixture.
+test("larger graphs keep a force-directed layout and code nodes start hidden", async ({ page }) => {
+  const nodes = Array.from({ length: 60 }, (_, i) => ({
+    ref: `chain-${String(i)}`,
+    type: "idea",
+    // Distinct titles: near-identical ones are rejected as probable duplicates.
+    title: `Layout idea ${newId()}`,
+    provenance,
+  }));
+  const applied = await service.submitContribution(principal, project, {
+    contributionId: newId(),
+    nodes,
+    edges: nodes.slice(1).map((n, i) => ({
+      type: "supports",
+      from: nodes[i]?.ref ?? "",
+      to: n.ref,
+      provenance,
+    })),
+  });
+  expect(applied.status).toBe("applied");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  const codeLayer = page
+    .getByRole("group", { name: "Layers" })
+    .getByRole("button", { name: "Project context", exact: true });
+  await expect(codeLayer).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".graph-canvas-label")).toHaveText(/ 60 relationships /, {
+    timeout: 10000,
+  });
+  const positions = await page.evaluate(() => {
+    const cy = (
+      document.querySelector(".graph-canvas") as {
+        _cyreg?: { cy?: { nodes(): { position(): { x: number; y: number } }[] } };
+      } | null
+    )?._cyreg?.cy;
+    return cy?.nodes().map((n) => n.position()) ?? [];
+  });
+  expect(positions.length).toBeGreaterThan(50);
+  // A grid puts every node on a handful of shared rows and columns; a force layout does not.
+  const rows = new Set(positions.map((p) => Math.round(p.y)));
+  const columns = new Set(positions.map((p) => Math.round(p.x)));
+  expect(rows.size).toBeGreaterThan(positions.length / 2);
+  expect(columns.size).toBeGreaterThan(positions.length / 2);
+  await page.screenshot({ path: "test-results/graph-larger-layout.png", fullPage: true });
 });

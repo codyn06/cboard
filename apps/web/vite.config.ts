@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { createReadStream, cpSync, existsSync, statSync } from "node:fs";
+import { createReadStream, cpSync, existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { defineConfig, type Plugin } from "vite";
@@ -13,6 +13,11 @@ import { defineConfig, type Plugin } from "vite";
 const port = Number(process.env["CBOARD_WEB_PORT"] ?? "5393");
 const api = process.env["CBOARD_API_ORIGIN"] ?? "http://127.0.0.1:5394";
 const proxy = { "/v1": api, "/mcp": api, "/ws": { target: api, ws: true } };
+/** Optional TLS for tablet testing over the LAN (`npm run dev:lan` sets both paths). */
+const certFile = process.env["CBOARD_WEB_TLS_CERT"];
+const keyFile = process.env["CBOARD_WEB_TLS_KEY"];
+const https =
+  certFile && keyFile ? { cert: readFileSync(certFile), key: readFileSync(keyFile) } : undefined;
 
 /**
  * Self-hosted Excalidraw fonts: served at /fonts/ in dev and copied to the build output, so
@@ -55,6 +60,6 @@ export default defineConfig({
   build: { outDir: "dist/site" },
   resolve: { dedupe: ["react", "react-dom"] },
   plugins: [excalidrawFonts()],
-  server: { port, strictPort: true, proxy },
+  server: { port, strictPort: true, proxy, ...(https ? { https } : {}) },
   preview: { port, strictPort: true, proxy },
 });

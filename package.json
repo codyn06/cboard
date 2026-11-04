@@ -12,6 +12,7 @@
   },
   "scripts": {
     "dev": "node scripts/dev.js",
+    "dev:lan": "node scripts/dev-lan.js",
     "dev:seed": "tsc -b && node scripts/dev-seed.js",
     "dev:smoke": "node scripts/dev-smoke.js",
     "graph:up": "node scripts/graph-up.js",

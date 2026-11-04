@@ -21,7 +21,15 @@ async function main() {
   try {
     await db.pool.query("SELECT 1");
     const devMintToken = process.env["CBOARD_API_DEV_MINT_TOKEN"];
-    const allowedOrigins = [process.env["CBOARD_WEB_ORIGIN"] ?? "http://127.0.0.1:5393"];
+    // CBOARD_WEB_EXTRA_ORIGINS (comma-separated) adds origins such as the HTTPS LAN address
+    // used by `npm run dev:lan` for tablet testing.
+    const allowedOrigins = [
+      process.env["CBOARD_WEB_ORIGIN"] ?? "http://127.0.0.1:5393",
+      ...(process.env["CBOARD_WEB_EXTRA_ORIGINS"] ?? "")
+        .split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean),
+    ];
     const boards = createBoardSync({ pool: db.pool, sessionSecret, allowedOrigins });
     // Local-only (2026-11-04): Playwright's installed Chromium, launched on first snapshot.
     // CBOARD_SNAPSHOTS=off disables it; a missing browser or page answers SNAPSHOT_UNAVAILABLE.

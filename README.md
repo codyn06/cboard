@@ -125,6 +125,21 @@ For a direct server launch after building:
 The importable `@cboard/server` factory has no startup side effects; callers own
 the supplied database and the returned HTTP server's lifecycle.
 
+### Testing on a tablet or phone
+
+`npm run dev:lan` runs `npm run dev` with the site served over HTTPS on this machine's
+Wi-Fi address (the board needs a secure context). On first use it creates a private local
+CA and a server certificate in `.local/lan-tls/` with OpenSSL (Git for Windows ships one), and
+while it runs it serves only the CA certificate at `http://<lan-ip>:5395/cboard-dev-ca.crt`.
+On an iPad or iPhone, open that link in Safari, install the downloaded profile (Settings >
+Profile Downloaded), then enable full trust under Settings > General > About > Certificate
+Trust Settings. Open the printed `https://<lan-ip>:5393` address and sign in as usual; the mint
+token is still required. Plain `http://127.0.0.1:5393` is not served in this mode; use
+`https://127.0.0.1:5393` on this machine. The API stays on 127.0.0.1 behind Vite's proxy.
+Windows may ask to allow Node.js on private networks; networks with client isolation (many
+campus or guest Wi-Fi) block device-to-PC traffic. Override the address with `CBOARD_LAN_IP`.
+Remove the CA from the device when testing is done.
+
 ### Graph and agent connection
 
 Migrations 004–006 add project memberships, scoped/revocable hashed PATs and the
