@@ -79,6 +79,12 @@ export interface FakeServer {
   withholdAcks(user: string, on: boolean): void;
   /** Rejects the next N elements of a user's ops as rate_limited (current: null). */
   rateLimitNext(user: string, elements: number): void;
+  /**
+   * Answers a user's next ops batch as stale (not stored): after delayMs, or when delayMs is
+   * negative, only once releaseStale(user) is called.
+   */
+  staleNext(user: string, delayMs: number): void;
+  releaseStale(user: string): void;
   /** Total hello messages received (one per connection expected). */
   hellos(): number;
   /** Refuses (destroys) socket upgrades of a user while on. */
@@ -136,6 +142,8 @@ export async function startFakeBoardServer(options: {
   const csrf = new Map<string, string>();
   const withheld = new Set<string>();
   const rateLimited = new Map<string, number>();
+  const staleNext = new Map<string, number>();
+  const staleRelease = new Map<string, () => void>();
   let helloCount = 0;
   const blocked = new Set<string>();
 
@@ -388,6 +396,26 @@ export async function startFakeBoardServer(options: {
         receivedAt: Date.now(),
       });
       const entry = board(boardId);
+      const staleDelay = user === null ? undefined : staleNext.get(user);
+      if (user !== null && staleDelay !== undefined) {
+        // Answer this batch late and reject every element as stale with the batch's own copy.
+        staleNext.delete(user);
+        staleRelease.set(user, () => {
+          send(ws, {
+            type: "ack",
+            clientOpId: message.clientOpId,
+            seq: entry.seq,
+            accepted: [],
+            rejected: message.elements.map((el) => ({
+              id: el.id,
+              reason: "stale" as const,
+              current: { ...el, versionNonce: el.versionNonce + 1 },
+            })),
+          });
+        });
+        if (staleDelay >= 0) setTimeout(() => staleRelease.get(user)?.(), staleDelay);
+        return;
+      }
       const accepted: { id: string; version: number; element?: WireElement }[] = [];
       const rejected: {
         id: string;
@@ -521,6 +549,14 @@ export async function startFakeBoardServer(options: {
         meta: metaOf(rows),
       };
       for (const c of connections) if (c.boardId === boardId) send(c.socket, delta);
+    },
+    staleNext(user, delayMs) {
+      staleNext.set(user, delayMs);
+    },
+    releaseStale(user) {
+      const release = staleRelease.get(user);
+      staleRelease.delete(user);
+      release?.();
     },
     rateLimitNext(user, elements) {
       rateLimited.set(user, elements);

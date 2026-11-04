@@ -199,6 +199,85 @@ test.describe("boards: sync and permissions", () => {
     await a.context.close();
   });
 
+  test("a stale rejection does not roll back a newer unflushed local edit", async ({ browser }) => {
+    const a = await openAs(browser, "editor-a", "h-stale");
+    const id = await a.page.evaluate(() => {
+      const hook = window.__cboardBoard;
+      if (!hook) throw new Error("no hook");
+      const [el] = hook.convertToExcalidrawElements([
+        { type: "rectangle", id: "stale-rect", x: 100, y: 100, width: 80, height: 60 },
+      ]);
+      if (!el) throw new Error("no element");
+      hook.api.updateScene({
+        elements: [...hook.api.getSceneElementsIncludingDeleted(), el],
+        captureUpdate: hook.CaptureUpdateAction.IMMEDIATELY,
+      });
+      return el.id;
+    });
+    await expect.poll(() => stack.fake.elements("h-stale").length).toBe(1);
+    await expect
+      .poll(() => a.page.evaluate(() => window.__cboardBoard?.sync.currentStatus().unacked))
+      .toBe(0);
+    // The next batch (v_sent) is held by the server and later answered as stale. Before that
+    // answer, the element is edited again; the release follows right after that edit, inside
+    // the 40 ms batch window, so the newer version is still unflushed when the rejection lands.
+    stack.fake.staleNext("editor-a", -1);
+    const edit = (dx: number) =>
+      a.page.evaluate(
+        ({ target, shift }) => {
+          const hook = window.__cboardBoard;
+          if (!hook) throw new Error("no hook");
+          const next = hook.api.getSceneElementsIncludingDeleted().map((el) =>
+            el.id === target
+              ? {
+                  ...el,
+                  x: el.x + shift,
+                  version: el.version + 1,
+                  versionNonce: Math.floor(Math.random() * 2 ** 31),
+                }
+              : el,
+          );
+          hook.api.updateScene({ elements: next, captureUpdate: hook.CaptureUpdateAction.NEVER });
+          return next.find((el) => el.id === target)?.version ?? -1;
+        },
+        { target: id, shift: dx },
+      );
+    const sentVersion = await edit(10);
+    await expect.poll(() => stack.fake.ops().filter((o) => o.boardId === "h-stale").length).toBe(2);
+    const newerVersion = await edit(10);
+    stack.fake.releaseStale("editor-a");
+    expect(newerVersion).toBe(sentVersion + 1);
+    // After the stale rejection the newer edit survives locally and is resent to the server.
+    await expect
+      .poll(() => stack.fake.elements("h-stale")[0]?.version, { timeout: 15_000 })
+      .toBe(newerVersion);
+    const local = (await scene(a.page)).find((e) => e.id === id);
+    expect(local?.version).toBe(newerVersion);
+    expect(stack.fake.elements("h-stale")[0]?.["x"]).toBe(120);
+    await a.context.close();
+  });
+
+  test("embeddable elements from a remote peer render no iframe", async ({ browser }) => {
+    const a = await openAs(browser, "editor-a", "h-embed");
+    const [base] = shapeGrid({
+      count: 1,
+      columns: 1,
+      width: 300,
+      height: 200,
+      gapX: 0,
+      gapY: 0,
+      prefix: "embed",
+    });
+    if (!base) throw new Error("grid");
+    stack.fake.inject("h-embed", [
+      { ...base, type: "embeddable", link: "https://example.com/embed", x: 50, y: 50 },
+    ]);
+    await expect.poll(async () => (await scene(a.page)).length).toBe(1);
+    await a.page.waitForTimeout(500);
+    expect(await a.page.locator("iframe").count()).toBe(0);
+    await a.context.close();
+  });
+
   test("agent elements are not echoed back as local edits", async ({ browser }) => {
     const a = await openAs(browser, "editor-a", "ai-summary");
     const [withIndex, withoutIndex] = shapeGrid({

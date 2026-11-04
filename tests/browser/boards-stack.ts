@@ -33,6 +33,8 @@ export const BOARDS: FakeBoard[] = [
     name: "Rate limit",
     sourceBoardIds: null,
   },
+  { id: "h-stale", projectId: PROJECT, surface: "human", name: "Stale", sourceBoardIds: null },
+  { id: "h-embed", projectId: PROJECT, surface: "human", name: "Embed", sourceBoardIds: null },
   { id: "h-images", projectId: PROJECT, surface: "human", name: "Images", sourceBoardIds: null },
   { id: "h-big", projectId: PROJECT, surface: "human", name: "Big board", sourceBoardIds: null },
   ...["perf-500", "perf-2000-offscreen", "perf-2000-dense", "sync"].map((name): FakeBoard => ({
@@ -109,6 +111,8 @@ export async function startBoardsStack(kind: "dev" | "preview"): Promise<BoardsS
     server = dev;
   } else {
     outDir = mkdtempSync(join(tmpdir(), "cboard-boards-build-"));
+    // Perf and sync measurements need window.__cboardBoard, which a normal build omits.
+    process.env["VITE_CBOARD_TEST_HOOK"] = "1";
     await build({
       root: webRoot,
       configFile,
