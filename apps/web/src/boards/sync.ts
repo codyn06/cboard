@@ -1,0 +1,634 @@
+import {
+  BATCH_INTERVAL_MS,
+  boardSocketPath,
+  CLOSE,
+  encode,
+  LIMITS,
+  parseServerMessage,
+  PROTOCOL_VERSION,
+  type ClientMessage,
+  type FileMimeType,
+  type Mode,
+  type PresencePeer,
+  type ServerMessage,
+  type Surface,
+  type WireElement,
+} from "@cboard/board-protocol";
+import {
+  CaptureUpdateAction,
+  hashElementsVersion,
+  reconcileElements,
+  restoreElements,
+} from "@excalidraw/excalidraw";
+import type { RemoteExcalidrawElement } from "@excalidraw/excalidraw/data/reconcile";
+import type {
+  ExcalidrawElement,
+  OrderedExcalidrawElement,
+} from "@excalidraw/excalidraw/element/types";
+import type {
+  BinaryFileData,
+  BinaryFiles,
+  Collaborator,
+  ExcalidrawImperativeAPI,
+  SocketId,
+} from "@excalidraw/excalidraw/types";
+import {
+  checkImage,
+  dataUrlToBytes,
+  downloadFile,
+  FileHttpError,
+  sha256Hex,
+  uploadFile,
+} from "./files.js";
+
+/**
+ * Client binding between one Excalidraw scene and one board socket (board-protocol index.ts).
+ *
+ * Local edits: every scene change schedules a flush at most every BATCH_INTERVAL_MS. A flush
+ * sends each element whose (version, versionNonce) differs from the last copy this client
+ * sent or received (`known`). Sent elements stay in `unacked` until an `ack` covers their
+ * version; after a reconnect they are resent from the current scene.
+ *
+ * Remote changes: snapshot and delta elements are restored and merged with
+ * `reconcileElements`; `ack.rejected[].current` and tie-bumped `ack.accepted[].element` replace
+ * the local copy outright (the server is authoritative there). After every remote apply, the
+ * versions now in the scene are recorded as `known` unless the local copy won the merge, so a
+ * remote or agent element is never echoed back as a local edit, even when reconciliation
+ * repaired its fractional index.
+ */
+export type ConnectionState = "connecting" | "open" | "reconnecting" | "closed";
+
+export interface SyncStatus {
+  connection: ConnectionState;
+  mode: Mode;
+  surface: Surface | null;
+  peers: PresencePeer[];
+  /** Non-deleted elements in the scene. */
+  elementCount: number;
+  unacked: number;
+  /** Permanent failure (close code 4400-4499) or the latest non-fatal problem. */
+  error: string | null;
+}
+
+export interface SyncMetrics {
+  /** Per acknowledged ops batch: size and send-to-ack milliseconds. */
+  acks: { clientOpId: string; size: number; ms: number }[];
+  /** Epoch ms (performance.timeOrigin based) when a remote version of an element arrived. */
+  received: { id: string; version: number; at: number }[];
+  opsSent: number;
+  elementsSent: number;
+}
+
+type Known = { version: number; versionNonce: number };
+type Socket = Pick<WebSocket, "send" | "close" | "readyState"> & {
+  onopen: ((ev: Event) => void) | null;
+  onclose: ((ev: CloseEvent) => void) | null;
+  onmessage: ((ev: MessageEvent) => void) | null;
+  onerror: ((ev: Event) => void) | null;
+};
+
+const METRIC_CAP = 20_000;
+const PING_MS = 25_000;
+const PRESENCE_MS = 50;
+
+const epochNow = () => performance.timeOrigin + performance.now();
+
+function closeMessage(code: number): string | null {
+  switch (code) {
+    case CLOSE.unauthenticated:
+      return "Sign in to open this board.";
+    case CLOSE.forbidden:
+      return "You no longer have access to this board.";
+    case CLOSE.boardNotFound:
+      return "This board does not exist or was archived.";
+    case CLOSE.tooLarge:
+      return "A change was too large to sync.";
+    case CLOSE.rateLimited:
+      return "Too many changes at once; reload to continue.";
+    case CLOSE.badRequest:
+    case CLOSE.helloTimeout:
+      return "The board connection was refused; reload to retry.";
+    default:
+      return code >= 4400 && code <= 4499 ? "The board connection was refused." : null;
+  }
+}
+
+export interface BoardSyncOptions {
+  boardId: string;
+  api: ExcalidrawImperativeAPI;
+  initialMode: Mode;
+  csrf: () => string | null;
+  onStatus: (status: SyncStatus) => void;
+  /** Test seam; defaults to the browser WebSocket on the page's own origin. */
+  socketUrl?: string;
+}
+
+export class BoardSync {
+  private socket: Socket | null = null;
+  private stopped = false;
+  private ready = false;
+  private retryMs = 500;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private presenceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingPresence: ClientMessage | null = null;
+  private lastSeq: number | null = null;
+  private lastHash = 0;
+  private lastFiles: BinaryFiles | null = null;
+  private opCounter = 0;
+  private readonly connectionNonce = Math.random().toString(36).slice(2, 10);
+  private readonly known = new Map<string, Known>();
+  private readonly unacked = new Map<string, WireElement>();
+  private readonly inflight = new Map<string, { at: number; size: number }>();
+  /** Local files: uploading → uploaded | upload-failed (| rekeyed). Remote: fetching → fetched. */
+  private readonly fileState = new Map<
+    string,
+    "uploading" | "uploaded" | "upload-failed" | "rekeyed" | "fetching" | "fetched" | "fetch-failed"
+  >();
+  private readonly status: SyncStatus;
+  readonly metrics: SyncMetrics = { acks: [], received: [], opsSent: 0, elementsSent: 0 };
+
+  constructor(private readonly options: BoardSyncOptions) {
+    this.status = {
+      connection: "connecting",
+      mode: options.initialMode,
+      surface: null,
+      peers: [],
+      elementCount: 0,
+      unacked: 0,
+      error: null,
+    };
+  }
+
+  get mode(): Mode {
+    return this.status.mode;
+  }
+
+  /** Copy of the current status (for tests and measurements). */
+  currentStatus(): SyncStatus {
+    return { ...this.status, unacked: this.unacked.size, peers: [...this.status.peers] };
+  }
+
+  start(): void {
+    this.connect();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const timer of [this.retryTimer, this.flushTimer, this.presenceTimer]) {
+      if (timer !== null) clearTimeout(timer);
+    }
+    if (this.pingTimer !== null) clearInterval(this.pingTimer);
+    const socket = this.socket;
+    this.socket = null;
+    socket?.close(1000);
+  }
+
+  /** Excalidraw onChange: cheap hash check, then a batched flush. */
+  sceneChanged(elements: readonly OrderedExcalidrawElement[], files: BinaryFiles): void {
+    if (!this.ready) return;
+    const hash = hashElementsVersion(elements);
+    if (hash === this.lastHash && files === this.lastFiles) return;
+    this.lastHash = hash;
+    this.lastFiles = files;
+    this.uploadNewFiles(elements, files);
+    this.scheduleFlush();
+  }
+
+  /** Excalidraw onPointerUpdate: volatile presence, throttled. */
+  pointerMoved(pointer: { x: number; y: number }): void {
+    const appState = this.options.api.getAppState();
+    this.pendingPresence = {
+      type: "presence",
+      pointer: { x: pointer.x, y: pointer.y },
+      selection: Object.keys(appState.selectedElementIds).slice(0, LIMITS.maxSelection),
+      tool: appState.activeTool.type.slice(0, 64),
+    };
+    if (this.presenceTimer !== null) return;
+    this.presenceTimer = setTimeout(() => {
+      this.presenceTimer = null;
+      if (this.pendingPresence) this.send(this.pendingPresence);
+      this.pendingPresence = null;
+    }, PRESENCE_MS);
+  }
+
+  /** Runs a pending flush now (tests and page hide). */
+  flushNow(): void {
+    if (this.flushTimer !== null) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    this.flush();
+  }
+
+  private emit(patch: Partial<SyncStatus> = {}): void {
+    Object.assign(this.status, patch);
+    this.status.unacked = this.unacked.size;
+    this.options.onStatus({ ...this.status, peers: [...this.status.peers] });
+  }
+
+  private connect(): void {
+    if (this.stopped) return;
+    const url =
+      this.options.socketUrl ??
+      `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${boardSocketPath(
+        this.options.boardId,
+      )}`;
+    const socket = new WebSocket(url) as Socket;
+    this.socket = socket;
+    socket.onopen = () => {
+      this.retryMs = 500;
+      this.send({ type: "hello", protocol: PROTOCOL_VERSION, lastSeq: this.lastSeq });
+      if (this.pingTimer !== null) clearInterval(this.pingTimer);
+      this.pingTimer = setInterval(() => {
+        this.send({ type: "ping" });
+      }, PING_MS);
+    };
+    socket.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      const parsed = parseServerMessage(event.data);
+      if (parsed.ok) this.handle(parsed.message);
+    };
+    socket.onclose = (event) => {
+      if (this.socket !== socket) return;
+      this.socket = null;
+      this.ready = false;
+      this.inflight.clear();
+      if (this.pingTimer !== null) clearInterval(this.pingTimer);
+      const permanent = closeMessage(event.code);
+      if (permanent !== null || this.stopped) {
+        this.emit({ connection: "closed", error: permanent, peers: [] });
+        return;
+      }
+      this.emit({ connection: "reconnecting", peers: [] });
+      this.retryTimer = setTimeout(() => {
+        this.connect();
+      }, this.retryMs);
+      this.retryMs = Math.min(this.retryMs * 2, 5000);
+    };
+    socket.onerror = () => {
+      // onclose follows and decides about retrying.
+    };
+  }
+
+  private send(message: ClientMessage): boolean {
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    socket.send(encode(message));
+    return true;
+  }
+
+  private handle(message: ServerMessage): void {
+    switch (message.type) {
+      case "snapshot": {
+        const full = this.lastSeq === null;
+        this.applyRemote(message.elements, full ? "replace-all" : "merge");
+        this.lastSeq = message.seq;
+        this.ready = true;
+        this.lastHash = hashElementsVersion(this.options.api.getSceneElementsIncludingDeleted());
+        this.emit({ connection: "open", mode: message.mode, surface: message.surface });
+        this.resendUnacked();
+        // Edits made while disconnected are not in `unacked` yet.
+        this.scheduleFlush();
+        return;
+      }
+      case "delta":
+        this.applyRemote(message.elements, "merge");
+        this.lastSeq = Math.max(this.lastSeq ?? 0, message.seq);
+        this.emit();
+        return;
+      case "ack":
+        this.handleAck(message);
+        return;
+      case "perm":
+        this.emit({ mode: message.mode });
+        if (message.mode === "edit") this.scheduleFlush();
+        return;
+      case "presence":
+        this.applyPresence(message.peers);
+        return;
+      case "error":
+        this.emit({ error: message.message });
+        return;
+      case "pong":
+        return;
+    }
+  }
+
+  private handleAck(message: Extract<ServerMessage, { type: "ack" }>): void {
+    const sent = this.inflight.get(message.clientOpId);
+    if (sent) {
+      this.inflight.delete(message.clientOpId);
+      if (this.metrics.acks.length < METRIC_CAP)
+        this.metrics.acks.push({
+          clientOpId: message.clientOpId,
+          size: sent.size,
+          ms: performance.now() - sent.at,
+        });
+    }
+    const replace: WireElement[] = [];
+    const remove: string[] = [];
+    for (const accepted of message.accepted) {
+      if (accepted.element) replace.push(accepted.element);
+      const pending = this.unacked.get(accepted.id);
+      if (pending && (accepted.element || pending.version <= accepted.version))
+        this.unacked.delete(accepted.id);
+    }
+    for (const rejected of message.rejected) {
+      this.unacked.delete(rejected.id);
+      if (rejected.current) replace.push(rejected.current);
+      else remove.push(rejected.id);
+    }
+    if (replace.length > 0 || remove.length > 0) this.applyAuthoritative(replace, remove);
+    this.emit();
+  }
+
+  private applyPresence(peers: PresencePeer[]): void {
+    const collaborators = new Map<SocketId, Collaborator>();
+    for (const peer of peers) {
+      collaborators.set(peer.connectionId as SocketId, {
+        id: peer.connectionId,
+        socketId: peer.connectionId as SocketId,
+        username: peer.userId ? `User ${peer.userId.slice(0, 8)}` : "Guest",
+        selectedElementIds: Object.fromEntries(peer.selection.map((id) => [id, true])),
+        ...(peer.pointer ? { pointer: { ...peer.pointer, tool: "pointer" as const } } : {}),
+      });
+    }
+    this.options.api.updateScene({ collaborators });
+    this.emit({ peers });
+  }
+
+  private sceneById(): Map<string, OrderedExcalidrawElement> {
+    const map = new Map<string, OrderedExcalidrawElement>();
+    for (const el of this.options.api.getSceneElementsIncludingDeleted()) map.set(el.id, el);
+    return map;
+  }
+
+  /**
+   * Fractional indices compare as plain strings; the scene must be in index order or Excalidraw
+   * re-assigns indices (bumping versions). Elements without an index go last.
+   */
+  private restore(remote: readonly WireElement[]): OrderedExcalidrawElement[] {
+    const sorted = [...remote].sort((a, b) =>
+      a.index === b.index
+        ? 0
+        : a.index === null
+          ? 1
+          : b.index === null
+            ? -1
+            : a.index < b.index
+              ? -1
+              : 1,
+    );
+    return restoreElements(sorted as unknown as ExcalidrawElement[], null);
+  }
+
+  /** Snapshot or delta: merge with reconcileElements (a full snapshot replaces the scene). */
+  private applyRemote(remote: readonly WireElement[], how: "replace-all" | "merge"): void {
+    const at = epochNow();
+    if (this.metrics.received.length < METRIC_CAP)
+      for (const el of remote) this.metrics.received.push({ id: el.id, version: el.version, at });
+    const api = this.options.api;
+    const before = this.sceneById();
+    const restored = this.restore(remote);
+    const next =
+      how === "replace-all" && this.unacked.size === 0
+        ? restored
+        : reconcileElements(
+            api.getSceneElementsIncludingDeleted(),
+            restored as RemoteExcalidrawElement[],
+            api.getAppState(),
+          );
+    api.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.NEVER });
+    this.recordKnown(remote, before);
+    this.fetchMissingFiles(restored);
+  }
+
+  /** ack corrections: the server copy replaces the local one, whatever its version. */
+  private applyAuthoritative(replace: readonly WireElement[], remove: readonly string[]): void {
+    const api = this.options.api;
+    const restored = this.restore(replace);
+    const replaced = new Set(restored.map((el) => el.id));
+    const byId = new Map(restored.map((el) => [el.id, el]));
+    const drop = new Set(remove);
+    const next: ExcalidrawElement[] = [];
+    for (const el of api.getSceneElementsIncludingDeleted()) {
+      if (drop.has(el.id)) continue;
+      const replacement = byId.get(el.id);
+      next.push(replacement ?? el);
+      byId.delete(el.id);
+    }
+    next.push(...byId.values());
+    api.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.NEVER });
+    for (const id of remove) this.known.delete(id);
+    // Authoritative copies always become known, even if the local one had a higher version.
+    for (const el of api.getSceneElementsIncludingDeleted())
+      if (replaced.has(el.id))
+        this.known.set(el.id, { version: el.version, versionNonce: el.versionNonce });
+    this.fetchMissingFiles(restored);
+  }
+
+  private recordKnown(
+    remote: readonly WireElement[],
+    before: Map<string, OrderedExcalidrawElement>,
+  ): void {
+    const scene = this.sceneById();
+    for (const sent of remote) {
+      const now = scene.get(sent.id);
+      if (!now) continue;
+      const local = before.get(sent.id);
+      const localWon =
+        local !== undefined &&
+        local.version === now.version &&
+        local.versionNonce === now.versionNonce &&
+        !(sent.version === now.version && sent.versionNonce === now.versionNonce);
+      if (!localWon)
+        this.known.set(now.id, { version: now.version, versionNonce: now.versionNonce });
+    }
+    this.lastHash = hashElementsVersion([...scene.values()]);
+    this.status.elementCount = countLive(scene.values());
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer !== null || this.status.mode !== "edit") return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flush();
+    }, BATCH_INTERVAL_MS);
+  }
+
+  private flush(): void {
+    if (!this.ready || this.status.mode !== "edit") return;
+    const changed: WireElement[] = [];
+    let live = 0;
+    for (const el of this.options.api.getSceneElementsIncludingDeleted()) {
+      if (!el.isDeleted) live++;
+      const known = this.known.get(el.id);
+      if (known && known.version === el.version && known.versionNonce === el.versionNonce) continue;
+      // A local image is sent only once its bytes are on the server (elements reference them).
+      if (el.type === "image" && el.fileId) {
+        const state = this.fileState.get(el.fileId);
+        if (
+          state === undefined ||
+          state === "uploading" ||
+          state === "upload-failed" ||
+          state === "rekeyed"
+        )
+          continue;
+      }
+      changed.push(el);
+    }
+    this.status.elementCount = live;
+    if (changed.length === 0) {
+      this.emit();
+      return;
+    }
+    if (!this.sendElements(changed)) {
+      // Socket down: these stay unknown and are picked up after the next snapshot.
+      this.emit();
+      return;
+    }
+    for (const el of changed)
+      this.known.set(el.id, { version: el.version, versionNonce: el.versionNonce });
+    this.emit();
+  }
+
+  private resendUnacked(): void {
+    if (this.unacked.size === 0 || this.status.mode !== "edit") return;
+    const scene = this.sceneById();
+    const resend = [...this.unacked.values()].map((pending) => {
+      const current = scene.get(pending.id);
+      return current && current.version >= pending.version ? current : pending;
+    });
+    this.sendElements(resend);
+    for (const el of resend)
+      this.known.set(el.id, { version: el.version, versionNonce: el.versionNonce });
+  }
+
+  /** Splits into ops frames within LIMITS; returns false when the socket is not open. */
+  private sendElements(elements: readonly WireElement[]): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
+    const budget = LIMITS.maxMessageBytes - 1024;
+    let batch: WireElement[] = [];
+    let bytes = 0;
+    const sendBatch = () => {
+      if (batch.length === 0) return;
+      const clientOpId = `${this.connectionNonce}-${String(++this.opCounter)}`;
+      this.inflight.set(clientOpId, { at: performance.now(), size: batch.length });
+      this.send({ type: "ops", clientOpId, elements: batch });
+      this.metrics.opsSent++;
+      this.metrics.elementsSent += batch.length;
+      batch = [];
+      bytes = 0;
+    };
+    for (const el of elements) {
+      const size = new TextEncoder().encode(JSON.stringify(el)).length;
+      if (size > LIMITS.maxElementBytes) {
+        this.emit({ error: "An element is too large to sync and stays on this device only." });
+        continue;
+      }
+      if (batch.length >= LIMITS.maxElementsPerOps || bytes + size > budget) sendBatch();
+      batch.push(el);
+      bytes += size + 1;
+      this.unacked.set(el.id, el);
+    }
+    sendBatch();
+    return true;
+  }
+
+  private uploadNewFiles(elements: readonly OrderedExcalidrawElement[], files: BinaryFiles): void {
+    for (const el of elements) {
+      if (el.type !== "image" || !el.fileId || el.isDeleted) continue;
+      const fileId = el.fileId;
+      if (this.fileState.has(fileId)) continue;
+      const file = files[fileId];
+      if (!file) continue;
+      this.fileState.set(fileId, "uploading");
+      void this.upload(fileId, file);
+    }
+  }
+
+  /**
+   * Excalidraw names a file before it resizes and re-encodes it, so the stored bytes can differ
+   * from the hashed original. The server addresses files by the hash of the bytes it stores;
+   * when they differ the file and its elements are re-keyed to that hash before upload.
+   */
+  private async upload(fileId: string, file: BinaryFileData): Promise<void> {
+    let target = fileId;
+    try {
+      const { mime, bytes } = dataUrlToBytes(file.dataURL);
+      const checked = checkImage(mime, bytes.byteLength);
+      target = await sha256Hex(bytes.buffer as ArrayBuffer);
+      if (target !== fileId) this.rekeyFile(fileId, target, checked, file);
+      await uploadFile(this.options.boardId, target, checked, bytes, this.options.csrf());
+      this.fileState.set(target, "uploaded");
+      this.scheduleFlush();
+    } catch (error) {
+      this.fileState.set(target, "upload-failed");
+      this.emit({
+        error: `Image not shared: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  }
+
+  private rekeyFile(from: string, to: string, mime: FileMimeType, file: BinaryFileData): void {
+    const api = this.options.api;
+    this.fileState.set(to, "uploading");
+    this.fileState.set(from, "rekeyed");
+    api.addFiles([{ ...file, id: to as BinaryFileData["id"], mimeType: mime }]);
+    const next = api.getSceneElementsIncludingDeleted().map((el) =>
+      el.type === "image" && el.fileId === from
+        ? {
+            ...el,
+            fileId: to as typeof el.fileId,
+            version: el.version + 1,
+            versionNonce: Math.floor(Math.random() * 2 ** 31),
+            updated: Date.now(),
+          }
+        : el,
+    );
+    api.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.NEVER });
+  }
+
+  private fetchMissingFiles(elements: readonly OrderedExcalidrawElement[]): void {
+    const have = this.options.api.getFiles();
+    for (const el of elements) {
+      if (el.type !== "image" || !el.fileId || el.isDeleted) continue;
+      const fileId = el.fileId;
+      if (this.fileState.has(fileId)) continue;
+      if (have[fileId]) {
+        this.fileState.set(fileId, "fetched");
+        continue;
+      }
+      this.fileState.set(fileId, "fetching");
+      void this.fetchFile(fileId, 0);
+    }
+  }
+
+  private async fetchFile(fileId: string, attempt: number): Promise<void> {
+    try {
+      const { mime, dataUrl } = await downloadFile(this.options.boardId, fileId);
+      this.options.api.addFiles([
+        {
+          id: fileId as BinaryFileData["id"],
+          mimeType: mime,
+          dataURL: dataUrl as BinaryFileData["dataURL"],
+          created: Date.now(),
+        },
+      ]);
+      this.fileState.set(fileId, "fetched");
+    } catch (error) {
+      // The uploader may still be sending the bytes; retry a few times on 404.
+      if (error instanceof FileHttpError && error.status === 404 && attempt < 5 && !this.stopped) {
+        setTimeout(() => void this.fetchFile(fileId, attempt + 1), 500 * 2 ** attempt);
+        return;
+      }
+      this.fileState.set(fileId, "fetch-failed");
+    }
+  }
+}
+
+function countLive(elements: Iterable<ExcalidrawElement>): number {
+  let n = 0;
+  for (const el of elements) if (!el.isDeleted) n++;
+  return n;
+}

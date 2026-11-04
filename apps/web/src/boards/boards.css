@@ -1,0 +1,283 @@
+/*
+ * Board page layout. Desktop (>= 1100px): side panel + board. Tablet (700-1099px): the switcher
+ * becomes a strip above the board. Phone (< 700px): "Boards" / "Board" tabs, each full screen.
+ * The page itself never scrolls; only the panel and the board list do.
+ */
+body:has(.boards-page) {
+  margin: 0;
+  overflow: hidden;
+}
+.boards-page {
+  --boards-ink: #1a1a2e;
+  --boards-muted: #4a5163;
+  --boards-line: #d5d9e2;
+  --boards-accent: #2f4fb5;
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  color: var(--boards-ink);
+  background: #f6f7fa;
+  font-family: system-ui, sans-serif;
+}
+.boards-page *,
+.boards-page *::before,
+.boards-page *::after {
+  box-sizing: border-box;
+}
+/*
+ * Undo the legacy element rules of styles.css inside the board page. `:where` keeps these at
+ * element specificity, so Excalidraw's own class rules still win.
+ */
+:where(.boards-page) :where(input, textarea) {
+  width: revert;
+  max-width: revert;
+}
+:where(.boards-page) :where(label) {
+  display: revert;
+  margin: revert;
+}
+:where(.boards-page) :where(section) {
+  border-top: revert;
+  margin-top: revert;
+  padding-top: revert;
+}
+.boards-page :focus-visible {
+  outline: 3px solid var(--boards-accent);
+  outline-offset: 2px;
+}
+.boards-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 6px 16px;
+  background: #fff;
+  border-bottom: 1px solid var(--boards-line);
+  min-width: 0;
+}
+.boards-brand {
+  font-weight: 750;
+  font-size: 20px;
+  color: var(--boards-ink);
+  text-decoration: none;
+}
+.boards-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.boards-title-sub {
+  font-weight: 400;
+  color: var(--boards-muted);
+}
+.boards-graph-link {
+  color: var(--boards-accent);
+}
+.boards-phone-tabs {
+  display: none;
+  gap: 4px;
+}
+.boards-header button,
+.boards-panel button {
+  font: inherit;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 1px solid var(--boards-line);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--boards-ink);
+  cursor: pointer;
+}
+.boards-phone-tabs button[aria-pressed="true"] {
+  background: var(--boards-accent);
+  border-color: var(--boards-accent);
+  color: #fff;
+}
+.boards-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+}
+.boards-panel {
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  background: #fff;
+  border-right: 1px solid var(--boards-line);
+}
+.boards-panel-heading {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--boards-muted);
+  margin: 4px 0 8px;
+}
+.boards-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.boards-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--boards-line);
+  border-radius: 8px;
+  color: var(--boards-ink);
+  text-decoration: none;
+  background: #fff;
+}
+.boards-link[aria-current="page"] {
+  border-color: var(--boards-accent);
+  background: #eef2fd;
+  box-shadow: inset 3px 0 0 var(--boards-accent);
+}
+.boards-link-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.boards-badge {
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e8eaf0;
+  color: var(--boards-ink);
+}
+.boards-link[data-surface="ai"] .boards-badge:first-of-type {
+  background: #f1e7fb;
+}
+.boards-sources {
+  margin: 4px 0 0 10px;
+  font-size: 13px;
+  color: var(--boards-muted);
+}
+.boards-status {
+  margin-top: 16px;
+  font-size: 14px;
+}
+.boards-status p {
+  margin: 4px 0;
+}
+.boards-status-label {
+  color: var(--boards-muted);
+}
+.boards-muted {
+  color: var(--boards-muted);
+}
+.boards-error {
+  color: #8a1c1c;
+}
+.boards-stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.boards-notices:empty {
+  display: none;
+}
+.boards-notice {
+  margin: 0;
+  padding: 6px 12px;
+  font-size: 14px;
+  background: #fff;
+  border-bottom: 1px solid var(--boards-line);
+}
+.boards-warning {
+  background: #fff4d6;
+}
+.board-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.board-canvas .excalidraw {
+  position: absolute;
+  inset: 0;
+}
+
+/* Tablet: switcher strip above the board. */
+@media (max-width: 1099px) {
+  .boards-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .boards-panel {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+    max-height: 30vh;
+    border-right: 0;
+    border-bottom: 1px solid var(--boards-line);
+  }
+  .boards-panel nav {
+    flex: 1;
+    min-width: 0;
+  }
+  .boards-list {
+    flex-direction: row;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .boards-list li {
+    flex: none;
+    max-width: 260px;
+  }
+  .boards-status {
+    flex: none;
+    margin-top: 0;
+    width: 200px;
+  }
+}
+
+/* Phone: tabs; the board list and the board are each full screen. */
+@media (max-width: 699px) {
+  .boards-header {
+    padding: 6px 8px;
+    gap: 8px;
+  }
+  .boards-graph-link {
+    display: none;
+  }
+  .boards-phone-tabs {
+    display: flex;
+  }
+  .boards-body {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .boards-panel {
+    display: block;
+    max-height: none;
+    border-bottom: 0;
+  }
+  .boards-list {
+    flex-direction: column;
+    overflow-x: visible;
+  }
+  .boards-list li {
+    max-width: none;
+  }
+  .boards-status {
+    width: auto;
+    margin-top: 16px;
+  }
+  .boards-page[data-phone-view="board"] .boards-panel,
+  .boards-page[data-phone-view="boards"] .boards-stage {
+    display: none;
+  }
+}

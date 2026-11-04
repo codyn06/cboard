@@ -8,9 +8,11 @@
     "build": "vite build"
   },
   "dependencies": {
-    "cytoscape": "3.34.4",
+    "@cboard/board-protocol": "0.0.0",
     "@cboard/contracts": "0.0.0",
     "@cboard/ink": "0.0.0",
+    "@excalidraw/excalidraw": "0.18.1",
+    "cytoscape": "3.34.4",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
