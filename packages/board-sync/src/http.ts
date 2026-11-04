@@ -41,31 +41,58 @@ function sendJson(res: ServerResponse, status: number, body: unknown, close = fa
   res.end(text);
 }
 
-/** Bounded body read: 413 once `limit` is exceeded; the rest is drained, not buffered. */
+/** Bytes read past a rejected body before the connection is cut. */
+const MAX_OVERRUN_BYTES = 1024 * 1024;
+
+const tooLarge = () => new HttpError(413, "BODY_TOO_LARGE", "file exceeds the size limit");
+
+/**
+ * Bounded body read: 413 up front when Content-Length exceeds `limit`; otherwise 413 once
+ * the stream does. Excess bytes are counted, not buffered, and the stream is destroyed after
+ * MAX_OVERRUN_BYTES past the limit.
+ */
 function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+  const declared = Number(req.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > limit) return Promise.reject(tooLarge());
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    let failed = false;
     req.on("data", (chunk: Buffer) => {
-      if (failed) return;
       size += chunk.length;
-      if (size > limit * 4) {
+      if (size > limit + MAX_OVERRUN_BYTES) {
         req.destroy();
-        return;
-      }
-      if (size > limit) {
-        failed = true;
-        chunks.length = 0;
-        return;
-      }
-      chunks.push(chunk);
+        reject(tooLarge());
+      } else if (size > limit) chunks.length = 0;
+      else chunks.push(chunk);
     });
     req.on("end", () => {
-      if (failed) reject(new HttpError(413, "BODY_TOO_LARGE", "file exceeds the size limit"));
+      if (size > limit) reject(tooLarge());
       else resolve(Buffer.concat(chunks));
     });
     req.on("error", reject);
+  });
+}
+
+/** Drains an unread body (so the client sees the status), bounded in bytes and time. */
+function drain(req: IncomingMessage, limit: number): Promise<void> {
+  if (req.readableEnded || req.destroyed) return Promise.resolve();
+  return new Promise((resolve) => {
+    let size = 0;
+    const timer = setTimeout(done, 2000);
+    function done() {
+      clearTimeout(timer);
+      resolve();
+    }
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit + MAX_OVERRUN_BYTES) {
+        req.destroy();
+        done();
+      }
+    });
+    req.once("end", done);
+    req.once("close", done);
+    req.resume();
   });
 }
 
@@ -210,16 +237,7 @@ export function createHttpHandler(deps: HttpDeps) {
       }
       if (error instanceof HttpError) {
         // An unread upload body is drained before answering so the client sees the status.
-        if (mutating && !req.readableEnded) {
-          req.resume();
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, 2000);
-            req.once("end", () => {
-              clearTimeout(timer);
-              resolve();
-            });
-          });
-        }
+        if (mutating) await drain(req, LIMITS.maxFileBytes);
         sendJson(
           res,
           error.status,

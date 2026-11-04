@@ -13,6 +13,7 @@ import {
   type ServerMessage,
   type WireElement,
 } from "@cboard/board-protocol";
+import { createBoardSync, type BoardSync } from "@cboard/board-sync";
 import type { World } from "./harness.js";
 
 export type Role = "owner" | "admin" | "editor" | "viewer";
@@ -20,7 +21,9 @@ export type Role = "owner" | "admin" | "editor" | "viewer";
 export interface BoardServer {
   readonly origin: string;
   readonly logs: { event: string; fields: Record<string, unknown> }[];
-  login(userId: string): { cookie: string; csrf: string };
+  /** The BoardSync instance injected into the server (T7 calls notifyChanged on it). */
+  readonly boards: BoardSync;
+  login(userId: string, ttlSeconds?: number): { cookie: string; csrf: string };
   socketUrl(boardId: string): string;
   close(): Promise<void>;
 }
@@ -36,14 +39,18 @@ export async function startBoardServer(
   let origin = "";
   // Filled after listen: the allow-list must contain the ephemeral origin (read per request).
   const allowedOrigins: string[] = [];
+  const boards = createBoardSync({
+    log: (event, fields) => logs.push({ event, fields }),
+    ...tuning,
+    pool: w.db.pool,
+    sessionSecret: secret,
+    allowedOrigins,
+  });
   const server: Server = createServer({
     db: w.db,
     sessionSecret: secret,
     allowedOrigins,
-    boardSync: {
-      log: (event, fields) => logs.push({ event, fields }),
-      ...tuning,
-    },
+    boards,
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
@@ -53,8 +60,13 @@ export async function startBoardServer(
       return origin;
     },
     logs,
-    login(userId) {
-      const minted = mintSession(key, userId as Uuid);
+    boards,
+    login(userId, ttlSeconds) {
+      const minted = mintSession(
+        key,
+        userId as Uuid,
+        ttlSeconds === undefined ? {} : { ttlSeconds },
+      );
       return {
         cookie: `${SESSION_COOKIE_NAME}=${minted.cookieValue}`,
         csrf: minted.csrfToken,
@@ -142,6 +154,8 @@ type Ack = Extract<ServerMessage, { type: "ack" }>;
  */
 export class Client {
   readonly messages: ServerMessage[] = [];
+  /** Every message received, never consumed. */
+  readonly history: ServerMessage[] = [];
   readonly state = new Map<string, WireElement>();
   lastSeq: number | null = null;
   readonly closed: Promise<{ code: number; reason: string }>;
@@ -168,6 +182,7 @@ export class Client {
       if (!parsed.ok) throw new Error(`unparseable server message: ${data.toString("utf8")}`);
       this.apply(parsed.message);
       this.messages.push(parsed.message);
+      this.history.push(parsed.message);
       this.wake();
     });
   }

@@ -35,6 +35,9 @@
     },
     {
       "path": "../../packages/board-protocol"
+    },
+    {
+      "path": "../../packages/board-sync"
     }
   ]
 }

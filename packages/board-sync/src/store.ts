@@ -127,7 +127,8 @@ export interface ElementSet {
 }
 
 function collect(seq: number, rows: ElementRow[]): ElementSet {
-  const meta: Record<string, ElementMeta> = {};
+  // No prototype: an element id such as "__proto__" stays an ordinary key.
+  const meta = Object.create(null) as Record<string, ElementMeta>;
   for (const row of rows) meta[row.element_id] = metaOf(row);
   return { seq, elements: rows.map(toWire), meta };
 }
@@ -138,6 +139,10 @@ async function boardSeq(db: Queryable, boardId: string): Promise<number> {
     [boardId],
   );
   return Number(rows[0]?.seq ?? 0);
+}
+
+export function currentSeq(pool: pg.Pool, boardId: string): Promise<number> {
+  return boardSeq(pool, boardId);
 }
 
 async function inTransaction<T>(
@@ -176,6 +181,15 @@ export function snapshot(pool: pg.Pool, boardId: string, lastSeq: number | null)
   });
 }
 
+/**
+ * Rows changed after `since` with the board seq they are consistent with. Committed seq
+ * values form a prefix (the seq counter row is locked until each writer commits), so
+ * advancing a broadcast cursor to the returned seq never skips a row.
+ */
+export function changesSince(pool: pg.Pool, boardId: string, since: number) {
+  return snapshot(pool, boardId, since);
+}
+
 /** Current stored copies of `ids` plus the board seq (used to answer refused batches). */
 export async function current(pool: pg.Pool, boardId: string, ids: string[]) {
   return inTransaction(pool, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", async (db) => {
@@ -194,35 +208,98 @@ export function refusedAck(
   clientOpId: string,
   elements: WireElement[],
   reason: RejectReason,
-  state: { seq: number; byId: Map<string, WireElement> },
+  state: { seq: number; byId?: Map<string, WireElement> },
 ): Extract<ServerMessage, { type: "ack" }> {
   return {
     type: "ack",
     clientOpId,
     seq: state.seq,
     accepted: [],
-    rejected: elements.map((e) => ({ id: e.id, reason, current: state.byId.get(e.id) ?? null })),
+    rejected: elements.map((e) => ({
+      id: e.id,
+      reason,
+      current: state.byId?.get(e.id) ?? null,
+    })),
   };
 }
 
+const INT4_MIN = -2147483648;
+const INT4_MAX = 2147483647;
+/** Lone UTF-16 surrogates and NUL are valid JS strings that jsonb rejects. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const unstorable = (text: string) => text.includes("\0") || LONE_SURROGATE.test(text);
+
+/** True for unstorable text anywhere in `value`, or nesting deeper than 64 levels. */
+function hasUnstorableText(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") return unstorable(value);
+  if (typeof value !== "object" || value === null) return false;
+  if (depth > 64) return true;
+  for (const [key, child] of Object.entries(value))
+    if (unstorable(key) || hasUnstorableText(child, depth + 1)) return true;
+  return false;
+}
+
+/**
+ * Values the wire schema allows but the table cannot store: integers outside int4 (version
+ * must stay below INT4_MAX so an accepted tie can still be bumped) and unstorable text.
+ * Size against the jsonb::text CHECK is left to the database (see applyOps).
+ */
+export function elementProblem(e: WireElement): RejectReason | null {
+  if (e.version >= INT4_MAX || e.versionNonce < INT4_MIN || e.versionNonce > INT4_MAX)
+    return "invalid";
+  return hasUnstorableText(e) ? "invalid" : null;
+}
+
+/** Errors caused by one element's values: data exceptions and CHECK violations. */
+function elementErrorReason(error: unknown): RejectReason | null {
+  const code = (error as { code?: unknown }).code;
+  if (code === "23514") return "too_large"; // the data octet_length CHECK
+  if (typeof code === "string" && code.startsWith("22")) return "invalid";
+  return null;
+}
+
 export type ApplyResult =
-  | { kind: "applied"; ack: Extract<ServerMessage, { type: "ack" }>; written: ElementSet }
+  | {
+      kind: "applied";
+      ack: Extract<ServerMessage, { type: "ack" }>;
+      /** element id → seq of the row this batch wrote. */
+      written: Map<string, number>;
+    }
   /** The caller lost edit permission; nothing was written. */
   | { kind: "refused"; mode: Mode | null };
 
 /**
- * Applies one ops batch from a human socket in one transaction. Board writers are serialized
- * with an advisory lock (all processes) and the touched rows are locked FOR UPDATE; the
- * caller's permission is re-read inside the same transaction, so no write commits after a
- * revocation. Per element: decideAccept against the stored (version, versionNonce,
- * lastEditorKind); an accepted tie is stored as stored.version + 1.
+ * Applies one ops batch from a human socket in one transaction and always yields one ack
+ * for the batch. Board writers are serialized with an advisory lock (all processes) and the
+ * touched rows are locked FOR UPDATE; the caller's permission is re-read inside the same
+ * transaction, so no write commits after a revocation. Per element: decideAccept against
+ * the stored (version, versionNonce, lastEditorKind); an accepted tie is stored as
+ * stored.version + 1. Elements the table cannot store are rejected per element: obvious
+ * cases before writing, the rest (e.g. jsonb::text over the size CHECK) by retrying the
+ * batch with a savepoint around each element write.
  */
-export function applyOps(
+export async function applyOps(
   pool: pg.Pool,
   boardId: string,
   userId: string,
   clientOpId: string,
   elements: WireElement[],
+): Promise<ApplyResult> {
+  try {
+    return await applyOnce(pool, boardId, userId, clientOpId, elements, false);
+  } catch (error) {
+    if (elementErrorReason(error) === null) throw error;
+    return applyOnce(pool, boardId, userId, clientOpId, elements, true);
+  }
+}
+
+function applyOnce(
+  pool: pg.Pool,
+  boardId: string,
+  userId: string,
+  clientOpId: string,
+  elements: WireElement[],
+  savepoints: boolean,
 ): Promise<ApplyResult> {
   return inTransaction(pool, "BEGIN ISOLATION LEVEL READ COMMITTED", async (db) => {
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended('whiteboard:' || $1, 0))", [
@@ -237,7 +314,7 @@ export function applyOps(
       [boardId, ids],
     );
     const stored = new Map(rows.map((row) => [row.element_id, row]));
-    const written = new Map<string, ElementRow>();
+    const written = new Map<string, number>();
     const ack: Extract<ServerMessage, { type: "ack" }> = {
       type: "ack",
       clientOpId,
@@ -247,6 +324,11 @@ export function applyOps(
     };
     for (const incoming of elements) {
       const row = stored.get(incoming.id) ?? null;
+      const problem = elementProblem(incoming);
+      if (problem) {
+        ack.rejected.push({ id: incoming.id, reason: problem, current: row && toWire(row) });
+        continue;
+      }
       const decision = decideAccept(
         row
           ? {
@@ -268,45 +350,52 @@ export function applyOps(
       }
       const tie = row !== null && incoming.version === row.version;
       const version = tie ? row.version + 1 : incoming.version;
-      const data = JSON.stringify({ ...incoming, version });
-      const result = row
-        ? await db.query<ElementRow>(
-            `UPDATE whiteboard_elements
-                SET version = $3, version_nonce = $4, index = $5, is_deleted = $6, data = $7,
-                    last_editor_kind = 'human', last_editor_id = $8
-              WHERE board_id = $1 AND element_id = $2 RETURNING ${ELEMENT_COLUMNS}`,
-            [
-              boardId,
-              incoming.id,
-              version,
-              incoming.versionNonce,
-              incoming.index,
-              incoming.isDeleted,
-              data,
-              userId,
-            ],
-          )
-        : await db.query<ElementRow>(
-            `INSERT INTO whiteboard_elements
-               (board_id, element_id, version, version_nonce, index, is_deleted, data,
-                author_kind, author_id, last_editor_kind, last_editor_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'human', $8, 'human', $8)
-             RETURNING ${ELEMENT_COLUMNS}`,
-            [
-              boardId,
-              incoming.id,
-              version,
-              incoming.versionNonce,
-              incoming.index,
-              incoming.isDeleted,
-              data,
-              userId,
-            ],
-          );
-      const saved = result.rows[0];
+      const params = [
+        boardId,
+        incoming.id,
+        version,
+        incoming.versionNonce,
+        incoming.index,
+        incoming.isDeleted,
+        JSON.stringify({ ...incoming, version }),
+        userId,
+      ];
+      const write = () =>
+        row
+          ? db.query<ElementRow>(
+              `UPDATE whiteboard_elements
+                  SET version = $3, version_nonce = $4, index = $5, is_deleted = $6, data = $7,
+                      last_editor_kind = 'human', last_editor_id = $8
+                WHERE board_id = $1 AND element_id = $2 RETURNING ${ELEMENT_COLUMNS}`,
+              params,
+            )
+          : db.query<ElementRow>(
+              `INSERT INTO whiteboard_elements
+                 (board_id, element_id, version, version_nonce, index, is_deleted, data,
+                  author_kind, author_id, last_editor_kind, last_editor_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, 'human', $8, 'human', $8)
+               RETURNING ${ELEMENT_COLUMNS}`,
+              params,
+            );
+      let saved: ElementRow | undefined;
+      if (savepoints) {
+        await db.query("SAVEPOINT element_write");
+        try {
+          saved = (await write()).rows[0];
+          await db.query("RELEASE SAVEPOINT element_write");
+        } catch (error) {
+          const reason = elementErrorReason(error);
+          if (reason === null) throw error;
+          await db.query("ROLLBACK TO SAVEPOINT element_write");
+          ack.rejected.push({ id: incoming.id, reason, current: row && toWire(row) });
+          continue;
+        }
+      } else {
+        saved = (await write()).rows[0];
+      }
       if (!saved) throw new Error("element write returned no row");
       stored.set(incoming.id, saved);
-      written.set(incoming.id, saved);
+      written.set(incoming.id, Number(saved.seq));
       ack.accepted.push(
         tie
           ? { id: incoming.id, version: saved.version, element: toWire(saved) }
@@ -314,7 +403,7 @@ export function applyOps(
       );
     }
     ack.seq = await boardSeq(db, boardId);
-    return { kind: "applied", ack, written: collect(ack.seq, [...written.values()]) };
+    return { kind: "applied", ack, written };
   });
 }
 

@@ -12,7 +12,8 @@ import {
 /** Browser identity from the API's signed session cookie (packages/api/src/session.ts). */
 export type Identity =
   | { kind: "anonymous" }
-  | { kind: "human"; userId: string; sessionId: string }
+  /** `expiresAt`: session expiry in ms since the epoch. */
+  | { kind: "human"; userId: string; sessionId: string; expiresAt: number }
   /** A session cookie was presented but did not verify (forged, expired, ambiguous). */
   | { kind: "invalid" };
 
@@ -40,7 +41,12 @@ export function createIdentity(options: {
     }
     const claims = verifySession(key, raw, options.now());
     return claims
-      ? { kind: "human", userId: claims.principal_id, sessionId: claims.session_id }
+      ? {
+          kind: "human",
+          userId: claims.principal_id,
+          sessionId: claims.session_id,
+          expiresAt: claims.expires_at * 1000,
+        }
       : { kind: "invalid" };
   }
 

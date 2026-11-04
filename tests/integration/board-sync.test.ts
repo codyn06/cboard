@@ -15,10 +15,16 @@ import { World } from "./harness.js";
 let w: World;
 let s: BoardServer;
 const clients: Client[] = [];
-function connect(boardId: string, user: string | null, options: { origin?: string } = {}) {
-  const client = Client.connect(s.socketUrl(boardId), {
-    ...(user ? { cookie: s.login(user).cookie } : {}),
-    origin: options.origin ?? s.origin,
+function connect(
+  boardId: string,
+  user: string | null,
+  options: { origin?: string | null; server?: BoardServer; ttlSeconds?: number } = {},
+) {
+  const server = options.server ?? s;
+  const origin = options.origin === undefined ? server.origin : options.origin;
+  const client = Client.connect(server.socketUrl(boardId), {
+    ...(user ? { cookie: server.login(user, options.ttlSeconds).cookie } : {}),
+    ...(origin === null ? {} : { origin }),
   });
   clients.push(client);
   return client;
@@ -74,25 +80,33 @@ describe("board sync: two editors, a viewer and a revoked user", () => {
   it("converges concurrent edits and acknowledges every batch once", async () => {
     const a = connect(f.human, f.users["alice"] ?? null);
     const b = connect(f.human, f.users["bob"] ?? null);
-    await Promise.all([a.hello(), b.hello()]);
+    const v = connect(f.human, f.users["viewer"] ?? null);
+    await Promise.all([a.hello(), b.hello(), v.hello()]);
     // Same element, same version, different nonces; plus one element each.
     const opA = a.ops([element("shared", 1, 50), element("a-only", 1, 1)]);
     const opB = b.ops([element("shared", 1, 10), element("b-only", 1, 2)]);
     const [ackA, ackB] = await Promise.all([a.ack(opA), b.ack(opB)]);
     expect(ackA.accepted.length + ackA.rejected.length).toBe(2);
     expect(ackB.accepted.length + ackB.rejected.length).toBe(2);
-    await Promise.all([a.barrier(), b.barrier()]);
+    await Promise.all([a.barrier(), b.barrier(), v.barrier()]);
     // Exactly one ack per batch.
-    expect(a.messages.filter((m) => m.type === "ack")).toEqual([]);
-    expect(b.messages.filter((m) => m.type === "ack")).toEqual([]);
+    expect(a.history.filter((m) => m.type === "ack")).toHaveLength(1);
+    expect(b.history.filter((m) => m.type === "ack")).toHaveLength(1);
     expect(sorted(a.state)).toEqual(sorted(b.state));
     expect(sorted(a.state).map((e) => e.id)).toEqual(["a-only", "b-only", "shared"]);
+    // Whatever the commit order, the lower nonce wins the same-kind tie (Excalidraw rule).
+    expect(a.state.get("shared")?.versionNonce).toBe(10);
+    const row = await stored(f.human, "shared");
+    expect(row?.version_nonce).toBe(10);
+    expect(a.state.get("shared")?.version).toBe(row?.version);
+    // The viewer converges from deltas alone.
+    expect(v.history.some((m) => m.type === "delta")).toBe(true);
+    expect(sorted(v.state)).toEqual(sorted(a.state));
     const fresh = connect(f.human, f.users["owner"] ?? null);
     await fresh.hello();
     expect(sorted(fresh.state)).toEqual(sorted(a.state));
     // Server-assigned author metadata, never client data.
-    const row = await stored(f.human, "a-only");
-    expect(row).toMatchObject({
+    expect(await stored(f.human, "a-only")).toMatchObject({
       author_kind: "human",
       last_editor_kind: "human",
       author_id: f.users["alice"],
@@ -139,18 +153,6 @@ describe("board sync: two editors, a viewer and a revoked user", () => {
     expect(await stored(f.human, "viewer-1")).toBeNull();
     expect((await stored(f.human, "a-only"))?.version).toBe(1);
     expect(s.logs.some((l) => l.event === "read_only_ops_dropped")).toBe(true);
-  });
-
-  it("disconnects a removed user within one message", async () => {
-    const r = connect(f.human, f.users["revoked"] ?? null);
-    await r.hello();
-    await w.owner.query(
-      "UPDATE project_members SET removed_at=now() WHERE project_id=$1 AND user_id=$2",
-      [f.projectId, f.users["revoked"]],
-    );
-    r.ops([element("revoked-1", 1, 1)]);
-    expect((await r.closed).code).toBe(CLOSE.forbidden);
-    expect(await stored(f.human, "revoked-1")).toBeNull();
   });
 
   it("pushes revocation to idle sockets and downgrades changed roles", async () => {
@@ -306,6 +308,8 @@ describe("board sync: authentication, frames and anonymous access", () => {
       (await connect(f.human, f.users["owner"] ?? null, { origin: "http://evil.test" }).closed)
         .code,
     ).toBe(CLOSE.forbidden);
+    const noOrigin = await connect(f.human, f.users["owner"] ?? null, { origin: null }).closed;
+    expect(noOrigin).toEqual({ code: CLOSE.forbidden, reason: "origin" });
     const agent = Client.connect(s.socketUrl(f.human), {
       origin: s.origin,
       headers: { authorization: `Bearer cbp_${"a".repeat(43)}` },
@@ -333,5 +337,189 @@ describe("board sync: authentication, frames and anonymous access", () => {
     const c = connect(f.human, f.users["owner"] ?? null);
     await c.hello();
     await c.barrier();
+  });
+
+  it("allows one hello per connection", async () => {
+    const c = connect(f.human, f.users["owner"] ?? null);
+    await c.hello();
+    c.send({ type: "hello", protocol: 1, lastSeq: null });
+    expect((await c.closed).code).toBe(CLOSE.badRequest);
+    expect(c.history.filter((m) => m.type === "snapshot")).toHaveLength(1);
+  });
+
+  it("closes a socket whose session expires", async () => {
+    const c = connect(f.human, f.users["owner"] ?? null, { ttlSeconds: 1 });
+    await c.hello();
+    expect(await c.closed).toEqual({ code: CLOSE.unauthenticated, reason: "session_expired" });
+  });
+});
+
+describe("board sync: invalid element values", () => {
+  it("rejects bad elements per element and still stores the valid ones", async () => {
+    const f = await seedProject(w, "private", { owner: "owner" });
+    const c = connect(f.human, f.users["owner"] ?? null);
+    await c.hello();
+    await c.ack(c.ops([element("max-tie", 2147483646, 5)]));
+    const op = c.ops([
+      element("ok-1", 1, 1),
+      element("big-version", 2147483647, 1),
+      element("big-nonce", 1, 2 ** 31),
+      element("nul", 1, 1, { text: "a\u0000b" }),
+      element("surrogate", 1, 1, { text: "x\ud800y" }),
+      // Compact JSON fits the frame limits; jsonb::text (", " separators) exceeds the CHECK.
+      element("wide", 1, 1, { points: Array.from({ length: 120000 }, () => 1) }),
+      // A tie at the largest storable version is bumped to 2147483647 and still fits.
+      element("max-tie", 2147483646, 1),
+    ]);
+    const ack = await c.ack(op);
+    await c.barrier();
+    expect(c.history.filter((m) => m.type === "ack")).toHaveLength(2);
+    expect(ack.accepted.map((a) => [a.id, a.version])).toEqual([
+      ["ok-1", 1],
+      ["max-tie", 2147483647],
+    ]);
+    expect(ack.rejected.map((r) => [r.id, r.reason])).toEqual([
+      ["big-version", "invalid"],
+      ["big-nonce", "invalid"],
+      ["nul", "invalid"],
+      ["surrogate", "invalid"],
+      ["wide", "too_large"],
+    ]);
+    expect(await stored(f.human, "ok-1")).not.toBeNull();
+    for (const id of ["big-version", "big-nonce", "nul", "surrogate", "wide"])
+      expect(await stored(f.human, id)).toBeNull();
+  });
+});
+
+describe("board sync: notifyChanged fans out writes made outside a socket", () => {
+  it("sends rows written after the last broadcast as one delta", async () => {
+    const f = await seedProject(w, "private", { owner: "owner", editor: "editor" });
+    const a = connect(f.ai, f.users["owner"] ?? null);
+    const b = connect(f.ai, f.users["editor"] ?? null);
+    await Promise.all([a.hello(), b.hello()]);
+    await a.ack(a.ops([element("human-1", 1, 1)]));
+    await w.owner.query(
+      `INSERT INTO whiteboard_elements(board_id,element_id,version,version_nonce,index,is_deleted,data,author_kind,author_id)
+       VALUES($1,'agent-1',1,9,'a1',false,$2,'agent',$3)`,
+      [f.ai, JSON.stringify(element("agent-1", 1, 9)), f.users["owner"]],
+    );
+    await s.boards.notifyChanged(f.ai);
+    for (const client of [a, b]) {
+      const delta = await client.next("delta", (m) => m.elements.some((e) => e.id === "agent-1"));
+      expect(delta.elements.map((e) => e.id)).toEqual(["agent-1"]);
+      expect(delta.meta["agent-1"]).toMatchObject({ authorKind: "agent", lastEditorKind: "agent" });
+    }
+    // Nothing new: no further delta.
+    await s.boards.notifyChanged(f.ai);
+    await Promise.all([a.barrier(), b.barrier()]);
+    expect(a.messages.filter((m) => m.type === "delta")).toEqual([]);
+    expect(sorted(a.state)).toEqual(sorted(b.state));
+    // Unknown or idle boards are a no-op.
+    await s.boards.notifyChanged(f.human);
+  });
+});
+
+describe("board sync: permission re-checked on every batch and hello", () => {
+  // Polling effectively disabled: only the per-message re-check can react.
+  let slow: BoardServer;
+  let f: Fixture;
+  beforeAll(async () => {
+    slow = await startBoardServer(w, { permissionPollMs: 600000 });
+    f = await seedProject(w, "private", {
+      owner: "owner",
+      editor: "editor",
+      viewer: "viewer",
+      promoted: "viewer",
+      late: "editor",
+    });
+  });
+  afterAll(async () => {
+    await slow.close();
+  });
+  const remove = (user: string) =>
+    w.owner.query(
+      "UPDATE project_members SET removed_at=now() WHERE project_id=$1 AND user_id=$2",
+      [f.projectId, f.users[user]],
+    );
+
+  it("closes a removed editor on its next batch without an ack", async () => {
+    const r = connect(f.human, f.users["editor"] ?? null, { server: slow });
+    await r.hello();
+    await remove("editor");
+    r.ops([element("revoked-1", 1, 1)]);
+    expect(await r.closed).toEqual({ code: CLOSE.forbidden, reason: "permission_revoked" });
+    expect(r.history.some((m) => m.type === "ack")).toBe(false);
+    expect(await stored(f.human, "revoked-1")).toBeNull();
+  });
+
+  it("closes a removed viewer on its next batch without an ack", async () => {
+    const r = connect(f.human, f.users["viewer"] ?? null, { server: slow });
+    await r.hello();
+    await remove("viewer");
+    r.ops([element("revoked-2", 1, 1)]);
+    expect(await r.closed).toEqual({ code: CLOSE.forbidden, reason: "permission_revoked" });
+    expect(r.history.some((m) => m.type === "ack")).toBe(false);
+  });
+
+  it("treats a promoted viewer as an editor on its next batch", async () => {
+    const p = connect(f.human, f.users["promoted"] ?? null, { server: slow });
+    expect((await p.hello()).mode).toBe("read");
+    await w.owner.query(
+      "UPDATE project_members SET role='editor' WHERE project_id=$1 AND user_id=$2",
+      [f.projectId, f.users["promoted"]],
+    );
+    const ack = await p.ack(p.ops([element("promoted-1", 1, 1)]));
+    expect(ack.accepted).toEqual([{ id: "promoted-1", version: 1 }]);
+    expect(p.history.find((m) => m.type === "perm")).toEqual({ type: "perm", mode: "edit" });
+  });
+
+  it("refuses a hello after revocation without a snapshot", async () => {
+    const l = connect(f.human, f.users["late"] ?? null, { server: slow });
+    await l.opened;
+    await l.barrier(); // the connect-time access check has run
+    await remove("late");
+    l.send({ type: "hello", protocol: 1, lastSeq: null });
+    expect(await l.closed).toEqual({ code: CLOSE.forbidden, reason: "permission_revoked" });
+    expect(l.history.some((m) => m.type === "snapshot")).toBe(false);
+  });
+});
+
+describe("board sync: bounded memory", () => {
+  let tight: BoardServer;
+  let f: Fixture;
+  beforeAll(async () => {
+    tight = await startBoardServer(w, {
+      opsRate: { perSecond: 0.001, burst: 1 },
+      maxPendingTasks: 4,
+    });
+    f = await seedProject(w, "private", { owner: "owner" });
+  });
+  afterAll(async () => {
+    await tight.close();
+  });
+
+  it("answers batches over the ops rate with rate_limited and writes nothing", async () => {
+    const c = connect(f.human, f.users["owner"] ?? null, { server: tight });
+    await c.hello();
+    await c.ack(c.ops([element("rl-1", 1, 1)]));
+    const ack = await c.ack(c.ops([element("rl-1", 2, 1), element("rl-2", 1, 1)]));
+    expect(ack.accepted).toEqual([]);
+    expect(ack.rejected).toEqual([
+      { id: "rl-1", reason: "rate_limited", current: null },
+      { id: "rl-2", reason: "rate_limited", current: null },
+    ]);
+    expect((await stored(f.human, "rl-1"))?.version).toBe(1);
+    expect(await stored(f.human, "rl-2")).toBeNull();
+  });
+
+  it("closes a connection whose pending message queue overflows", async () => {
+    const c = connect(f.human, f.users["owner"] ?? null, { server: tight });
+    await c.hello();
+    // One TCP write: the frames arrive together while the first batch waits on the database.
+    const socket = (c.ws as unknown as { _socket: { cork(): void; uncork(): void } })._socket;
+    socket.cork();
+    for (let i = 0; i < 12; i++) c.ops([element(`q-${String(i)}`, 1, 1)]);
+    socket.uncork();
+    expect(await c.closed).toEqual({ code: CLOSE.rateLimited, reason: "queue_full" });
   });
 });

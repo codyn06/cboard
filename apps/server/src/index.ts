@@ -6,7 +6,7 @@ import {
 } from "node:http";
 import { createApiServer, type ApiOptions } from "@cboard/api";
 import { CedarAuthorizationEvaluator } from "@cboard/authorization";
-import { createBoardSync, type BoardSyncOptions } from "@cboard/board-sync";
+import { createBoardSync, type BoardSync, type BoardSyncOptions } from "@cboard/board-sync";
 import { OperationService } from "@cboard/operation-service";
 
 export interface ServerOptions extends Omit<ApiOptions, "service"> {
@@ -15,6 +15,11 @@ export interface ServerOptions extends Omit<ApiOptions, "service"> {
   handler?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
   /** Board sync tuning (timeouts, rates, logger); identity and pool come from these options. */
   boardSync?: Omit<BoardSyncOptions, "pool" | "sessionSecret" | "allowedOrigins" | "now">;
+  /**
+   * A prebuilt board sync (same pool and session secret), for callers that also need its
+   * `notifyChanged` (agent writes, T7). Takes precedence over `boardSync`.
+   */
+  boards?: BoardSync;
 }
 
 /** No sockets, database connections or signal handlers are created on import. */
@@ -27,13 +32,15 @@ export function createServer(options: ServerOptions) {
     });
   const legacy = createApiServer({ ...options, service });
   const listener = legacy.listeners("request")[0] as RequestListener;
-  const boards = createBoardSync({
-    ...options.boardSync,
-    pool: options.db.pool,
-    sessionSecret: options.sessionSecret,
-    allowedOrigins: options.allowedOrigins ?? [],
-    ...(options.now ? { now: options.now } : {}),
-  });
+  const boards =
+    options.boards ??
+    createBoardSync({
+      ...options.boardSync,
+      pool: options.db.pool,
+      sessionSecret: options.sessionSecret,
+      allowedOrigins: options.allowedOrigins ?? [],
+      ...(options.now ? { now: options.now } : {}),
+    });
   const server = httpServer((req, res) => {
     void (async () => {
       if (req.url?.split("?")[0] === "/healthz") {
@@ -63,9 +70,13 @@ export function createServer(options: ServerOptions) {
   });
   // Upgraded sockets outlive closeAllConnections(): close them with the server.
   const close = server.close.bind(server);
+  // In-flight board work finishes first; the HTTP server stops listening right after.
   server.close = (callback?: (error?: Error) => void) => {
-    boards.close();
-    return close(callback);
+    void boards.close().then(
+      () => close(callback),
+      () => close(callback),
+    );
+    return server;
   };
   return server;
 }

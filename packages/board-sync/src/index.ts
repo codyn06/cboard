@@ -18,7 +18,16 @@ import type pg from "pg";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { createHttpHandler } from "./http.js";
 import { createIdentity } from "./identity.js";
-import { applyOps, boardAccess, current, refusedAck, snapshot } from "./store.js";
+import {
+  applyOps,
+  boardAccess,
+  changesSince,
+  current,
+  currentSeq,
+  refusedAck,
+  snapshot,
+  type ElementSet,
+} from "./store.js";
 
 export { modeFor } from "./store.js";
 
@@ -27,14 +36,20 @@ export { modeFor } from "./store.js";
  * routes. Protocol and limits: packages/board-protocol. Agents never get a socket.
  *
  * Defaults (documented, override per deployment or test):
- * - permission push: every open socket's membership is re-read every `permissionPollMs`
- *   (2 s); revocation closes with CLOSE.forbidden, a role change sends `perm`. Each ops
- *   batch also re-reads permission inside its write transaction (no cache), so a removed
- *   user's next batch is refused at once.
+ * - permission: every hello and every ops batch re-reads the caller's membership (an edit
+ *   batch inside its write transaction), whatever the cached mode; revocation closes with
+ *   CLOSE.forbidden and sends no ack or snapshot, a role change sends `perm`. Idle sockets
+ *   are also polled every `permissionPollMs` (2 s), which closes expired sessions with
+ *   CLOSE.unauthenticated.
  * - ops rate: token bucket, `opsRate` 30 batches/s, burst 60; over the limit a batch is
- *   answered with an ack rejecting every element as `rate_limited` (nothing written).
+ *   answered without a database read by an ack rejecting every element as `rate_limited`
+ *   (`current: null`, nothing written).
  * - message rate: `messageRate` 120 frames/s, burst 240, of any type; over it the socket is
- *   closed with CLOSE.rateLimited.
+ *   closed with CLOSE.rateLimited. At most `maxPendingTasks` (32) frames may wait per socket;
+ *   more close it with CLOSE.rateLimited ("queue_full").
+ * - slow consumers: a socket whose unsent buffer exceeds `maxBufferedBytes` (8 MiB) is
+ *   closed with 1013 and resyncs by lastSeq on reconnect.
+ * - one hello per connection; a second closes with CLOSE.badRequest.
  * - presence: relayed, never persisted; per board coalesced to one broadcast per
  *   `presenceIntervalMs` (50 ms), each peer's latest state only.
  * - heartbeat: protocol-level ping every `heartbeatMs` (30 s); a socket that misses one
@@ -52,6 +67,8 @@ export interface BoardSyncOptions {
   heartbeatMs?: number;
   opsRate?: { perSecond: number; burst: number };
   messageRate?: { perSecond: number; burst: number };
+  maxPendingTasks?: number;
+  maxBufferedBytes?: number;
   /** Structured events (dropped read-only ops, refused connections, internal errors). */
   log?: (event: string, fields: Record<string, unknown>) => void;
 }
@@ -61,8 +78,14 @@ export interface BoardSync {
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean;
   /** Board HTTP routes; returns false when the path is not one of them. */
   handleRequest(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
-  /** Closes every socket (1001) and stops timers. */
-  close(): void;
+  /**
+   * Fans out rows written outside a socket (agent writes, T7): every row with a seq above
+   * the board's last broadcast goes to its open sockets as one delta. A board without open
+   * sockets is a no-op. Never rejects; failures are logged.
+   */
+  notifyChanged(boardId: string): Promise<void>;
+  /** Closes every socket (1001), stops timers and waits for in-flight board work. */
+  close(): Promise<void>;
 }
 
 class Bucket {
@@ -84,13 +107,27 @@ class Bucket {
   }
 }
 
+interface Room {
+  boardId: string;
+  connections: Set<Connection>;
+  /** Serializes snapshots, writes and fan-out per board so deltas follow commit order. */
+  chain: Promise<void>;
+  /** Highest seq fanned out to this room's sockets; null until read from the database. */
+  lastBroadcastSeq: number | null;
+  presenceTimer: NodeJS.Timeout | null;
+}
+
 interface Connection {
   id: string;
   ws: WebSocket;
   boardId: string;
   userId: string | null;
+  /** Session expiry (ms since the epoch); null for anonymous readers. */
+  expiresAt: number | null;
   surface: Surface;
   mode: Mode | null;
+  room: Room | null;
+  helloed: boolean;
   /** True once the hello snapshot was sent; deltas and presence go to ready sockets only. */
   ready: boolean;
   closing: boolean;
@@ -98,19 +135,14 @@ interface Connection {
   presence: PresencePeer | null;
   /** Serializes this socket's message handling. */
   chain: Promise<void>;
+  pending: number;
   checking: boolean;
   ops: Bucket;
   messages: Bucket;
 }
 
-interface Room {
-  connections: Set<Connection>;
-  /** Serializes snapshots and writes per board so deltas reach sockets in commit order. */
-  chain: Promise<void>;
-  presenceTimer: NodeJS.Timeout | null;
-}
-
 const noop = () => undefined;
+const SLOW_CONSUMER = 1013;
 
 export function createBoardSync(options: BoardSyncOptions): BoardSync {
   const allowedOrigins = options.allowedOrigins ?? [];
@@ -119,6 +151,8 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
   const presenceIntervalMs = options.presenceIntervalMs ?? 50;
   const opsRate = options.opsRate ?? { perSecond: 30, burst: 60 };
   const messageRate = options.messageRate ?? { perSecond: 120, burst: 240 };
+  const maxPendingTasks = options.maxPendingTasks ?? 32;
+  const maxBufferedBytes = options.maxBufferedBytes ?? 8 * 1024 * 1024;
   const log =
     options.log ??
     ((event: string, fields: Record<string, unknown>) => {
@@ -130,7 +164,7 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
     now,
   });
   // Frames above maxMessageBytes are closed with CLOSE.tooLarge by parseClientMessage; the
-  // ws payload cap is only a backstop (UTF-16 length can exceed the UTF-8 limit check order).
+  // ws payload cap is only a backstop.
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: LIMITS.maxMessageBytes * 4,
@@ -138,44 +172,96 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
   });
   const rooms = new Map<string, Room>();
   const all = new Set<Connection>();
+  let shuttingDown = false;
 
-  const send = (c: Connection, message: ServerMessage) => {
-    if (c.ws.readyState === WebSocket.OPEN && !c.closing) c.ws.send(encode(message));
-  };
   const close = (c: Connection, code: number, reason: string) => {
     if (c.closing) return;
     c.closing = true;
     c.ws.close(code, reason);
   };
-  const room = (boardId: string): Room => {
-    let r = rooms.get(boardId);
-    if (!r) {
-      r = { connections: new Set(), chain: Promise.resolve(), presenceTimer: null };
-      rooms.set(boardId, r);
+  const send = (c: Connection, message: ServerMessage) => {
+    if (c.ws.readyState !== WebSocket.OPEN || c.closing) return;
+    if (c.ws.bufferedAmount > maxBufferedBytes) {
+      log("slow_consumer", { boardId: c.boardId, connectionId: c.id });
+      close(c, SLOW_CONSUMER, "slow_consumer");
+      return;
     }
-    return r;
+    c.ws.send(encode(message));
   };
   const enqueue = (c: Connection, task: () => Promise<void>) => {
-    c.chain = c.chain.then(task).catch((error: unknown) => {
-      log("internal_error", {
-        boardId: c.boardId,
-        connectionId: c.id,
-        message: error instanceof Error ? error.message : String(error),
+    if (c.pending >= maxPendingTasks) {
+      close(c, CLOSE.rateLimited, "queue_full");
+      return;
+    }
+    c.pending += 1;
+    c.chain = c.chain
+      .then(task)
+      .catch((error: unknown) => {
+        log("internal_error", {
+          boardId: c.boardId,
+          connectionId: c.id,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        close(c, 1011, "internal_error");
+      })
+      .finally(() => {
+        c.pending -= 1;
       });
-      close(c, 1011, "internal_error");
-    });
-  };
-  /** Runs `task` in the board's serial chain and resolves with its result. */
-  const onBoard = <T>(boardId: string, task: () => Promise<T>): Promise<T> => {
-    const r = room(boardId);
-    const result = r.chain.then(task);
-    r.chain = result.then(noop, noop);
-    return result;
   };
 
-  const schedulePresence = (boardId: string) => {
-    const r = rooms.get(boardId);
-    if (!r || r.presenceTimer) return;
+  /** Drops a room once it has no sockets and no queued work. */
+  const cleanup = (r: Room) => {
+    if (r.connections.size > 0 || rooms.get(r.boardId) !== r) return;
+    if (r.presenceTimer) clearTimeout(r.presenceTimer);
+    rooms.delete(r.boardId);
+  };
+  /** Runs `task` in the board's serial chain and resolves with its result. */
+  const onBoard = <T>(r: Room, task: () => Promise<T>): Promise<T> => {
+    const result = r.chain.then(task);
+    const next: Promise<void> = result.then(noop, noop).then(() => {
+      if (r.chain === next) cleanup(r);
+    });
+    r.chain = next;
+    return result;
+  };
+  /** Board-chain only: initializes the broadcast cursor before the room's first write. */
+  const ensureSeq = async (r: Room): Promise<number> => {
+    r.lastBroadcastSeq ??= await currentSeq(options.pool, r.boardId);
+    return r.lastBroadcastSeq;
+  };
+  /**
+   * Board-chain only: sends every row above the broadcast cursor to the room's ready
+   * sockets as one delta and advances the cursor. `writer` (the batch author) is not sent
+   * the rows its own batch wrote; those travel in its ack.
+   */
+  const fanOut = async (
+    r: Room,
+    writer: { c: Connection; written: Map<string, number> } | null,
+  ) => {
+    const since = await ensureSeq(r);
+    const changes: ElementSet = await changesSince(options.pool, r.boardId, since);
+    r.lastBroadcastSeq = Math.max(since, changes.seq);
+    if (changes.elements.length === 0) return;
+    const delta: ServerMessage = { type: "delta", ...changes };
+    for (const peer of r.connections) {
+      if (!peer.ready || peer === writer?.c) continue;
+      send(peer, delta);
+    }
+    if (!writer) return;
+    const others = changes.elements.filter(
+      (e) => writer.written.get(e.id) !== changes.meta[e.id]?.seq,
+    );
+    if (others.length === 0) return;
+    const meta = Object.create(null) as ElementSet["meta"];
+    for (const e of others) {
+      const m = changes.meta[e.id];
+      if (m) meta[e.id] = m;
+    }
+    send(writer.c, { type: "delta", seq: changes.seq, elements: others, meta });
+  };
+
+  const schedulePresence = (r: Room) => {
+    if (r.presenceTimer || rooms.get(r.boardId) !== r) return;
     r.presenceTimer = setTimeout(() => {
       r.presenceTimer = null;
       const peers = [...r.connections].filter((c) => c.ready && c.presence);
@@ -190,7 +276,7 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
   };
 
   /** Applies a permission decision: revoke (close) or push `perm` on change. */
-  const applyMode = (c: Connection, mode: Mode | null) => {
+  const applyMode = (c: Connection, mode: Mode | null): boolean => {
     if (mode === null) {
       close(c, CLOSE.forbidden, "permission_revoked");
       return false;
@@ -201,48 +287,67 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
     }
     return true;
   };
+  const sessionExpired = (c: Connection): boolean => {
+    if (c.expiresAt === null || now().getTime() < c.expiresAt) return false;
+    close(c, CLOSE.unauthenticated, "session_expired");
+    return true;
+  };
+  /** Re-reads membership; false when the socket was closed (revoked or expired). */
+  const recheck = async (c: Connection): Promise<boolean> => {
+    if (sessionExpired(c)) return false;
+    const access = await boardAccess(options.pool, c.boardId, c.userId);
+    if (c.closing) return false;
+    return applyMode(c, access?.mode ?? null);
+  };
 
-  async function handleOps(c: Connection, message: Extract<ClientMessage, { type: "ops" }>) {
+  async function handleOps(
+    c: Connection,
+    r: Room,
+    message: Extract<ClientMessage, { type: "ops" }>,
+  ) {
     const { clientOpId, elements } = message;
     if (!c.ops.take()) {
+      // No database work for a client over its rate; still ordered behind earlier deltas.
+      await onBoard(r, async () => {
+        send(c, refusedAck(clientOpId, elements, "rate_limited", { seq: await ensureSeq(r) }));
+      });
+      return;
+    }
+    await onBoard(r, async () => {
+      if (c.closing || sessionExpired(c)) return;
+      // Read-mode sockets re-check too: a promotion takes effect, a removal closes.
+      if (c.mode !== "edit" && !(await recheck(c))) return;
+      if (c.mode === "edit" && c.userId !== null) {
+        await ensureSeq(r);
+        const applied = await applyOps(options.pool, c.boardId, c.userId, clientOpId, elements);
+        if (applied.kind === "applied") {
+          // Deltas (in commit order) go out before the ack.
+          await fanOut(r, { c, written: applied.written });
+          send(c, applied.ack);
+          return;
+        }
+        if (!applyMode(c, applied.mode)) return;
+      }
+      log("read_only_ops_dropped", {
+        boardId: c.boardId,
+        connectionId: c.id,
+        userId: c.userId,
+        elements: elements.length,
+      });
       const state = await current(
         options.pool,
         c.boardId,
         elements.map((e) => e.id),
       );
-      send(c, refusedAck(clientOpId, elements, "rate_limited", state));
-      return;
-    }
-    if (c.mode === "edit" && c.userId !== null) {
-      const userId = c.userId;
-      const result = await onBoard(c.boardId, async () => {
-        const applied = await applyOps(options.pool, c.boardId, userId, clientOpId, elements);
-        if (applied.kind === "applied") {
-          // Deltas go out before the ack, in commit order (the board chain).
-          if (applied.written.elements.length > 0) {
-            const delta: ServerMessage = { type: "delta", ...applied.written };
-            for (const peer of rooms.get(c.boardId)?.connections ?? [])
-              if (peer !== c && peer.ready) send(peer, delta);
-          }
-          send(c, applied.ack);
-        }
-        return applied;
-      });
-      if (result.kind === "applied") return;
-      if (!applyMode(c, result.mode)) return;
-    }
-    log("read_only_ops_dropped", {
-      boardId: c.boardId,
-      connectionId: c.id,
-      userId: c.userId,
-      elements: elements.length,
+      // The ack seq never runs ahead of the deltas this socket was sent.
+      send(
+        c,
+        refusedAck(clientOpId, elements, "read_only", {
+          seq: await ensureSeq(r),
+          byId: state.byId,
+        }),
+      );
     });
-    const state = await current(
-      options.pool,
-      c.boardId,
-      elements.map((e) => e.id),
-    );
-    send(c, refusedAck(clientOpId, elements, "read_only", state));
   }
 
   async function handleMessage(c: Connection, data: RawData, isBinary: boolean) {
@@ -262,14 +367,23 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
       return;
     }
     const message = parsed.message;
+    const r = c.room;
+    if (message.type === "ping") {
+      send(c, { type: "pong" });
+      return;
+    }
+    if (!r) return; // closing: the access check refused this socket
     switch (message.type) {
-      case "ping":
-        send(c, { type: "pong" });
-        return;
       case "hello": {
-        await onBoard(c.boardId, async () => {
+        if (c.helloed) {
+          close(c, CLOSE.badRequest, "duplicate_hello");
+          return;
+        }
+        c.helloed = true;
+        await onBoard(r, async () => {
+          if (c.closing || !(await recheck(c)) || c.mode === null) return;
+          await ensureSeq(r);
           const result = await snapshot(options.pool, c.boardId, message.lastSeq);
-          if (c.mode === null || c.closing) return;
           send(c, {
             type: "snapshot",
             protocol: PROTOCOL_VERSION,
@@ -280,7 +394,7 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
           });
           c.ready = true;
         });
-        schedulePresence(c.boardId);
+        if (c.ready) schedulePresence(r);
         return;
       }
       case "ops":
@@ -288,7 +402,7 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
           close(c, CLOSE.badRequest, "hello_required");
           return;
         }
-        await handleOps(c, message);
+        await handleOps(c, r, message);
         return;
       case "presence":
         if (!c.ready) return;
@@ -299,7 +413,7 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
           selection: message.selection,
           tool: message.tool,
         };
-        schedulePresence(c.boardId);
+        schedulePresence(r);
         return;
     }
   }
@@ -317,13 +431,17 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
       ws,
       boardId,
       userId: who.kind === "human" ? who.userId : null,
+      expiresAt: who.kind === "human" ? who.expiresAt : null,
       surface: "human",
       mode: null,
+      room: null,
+      helloed: false,
       ready: false,
       closing: false,
       alive: true,
       presence: null,
       chain: Promise.resolve(),
+      pending: 0,
       checking: false,
       ops: new Bucket(opsRate),
       messages: new Bucket(messageRate),
@@ -339,17 +457,15 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
     ws.on("close", () => {
       c.closing = true;
       all.delete(c);
-      const r = rooms.get(c.boardId);
-      if (r) {
-        r.connections.delete(c);
-        if (r.connections.size === 0) {
-          if (r.presenceTimer) clearTimeout(r.presenceTimer);
-          // Keep the room while its chain may still run; a later room() call recreates it.
-          void r.chain.then(() => {
-            if (r.connections.size === 0 && rooms.get(c.boardId) === r) rooms.delete(c.boardId);
-          });
-        } else if (c.presence) schedulePresence(c.boardId);
-      }
+      const r = c.room;
+      if (!r) return;
+      r.connections.delete(c);
+      if (r.connections.size === 0) {
+        const tail = r.chain;
+        void tail.then(() => {
+          if (r.chain === tail) cleanup(r);
+        });
+      } else if (c.presence) schedulePresence(r);
     });
     // Agents (bearer tokens) never get a socket; they write AI boards over HTTP/MCP.
     const refused =
@@ -387,21 +503,33 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
         refuse(c.userId === null ? CLOSE.unauthenticated : CLOSE.boardNotFound, "no_access");
         return;
       }
+      if (c.closing) return;
       c.surface = access.surface;
       c.mode = access.mode;
-      if (c.closing) return;
-      room(boardId).connections.add(c);
+      let r = rooms.get(boardId);
+      if (!r) {
+        r = {
+          boardId,
+          connections: new Set(),
+          chain: Promise.resolve(),
+          lastBroadcastSeq: null,
+          presenceTimer: null,
+        };
+        rooms.set(boardId, r);
+      }
+      r.connections.add(c);
+      c.room = r;
     });
   }
 
   const permissionTimer = setInterval(() => {
     for (const c of all) {
-      if (c.mode === null || c.closing || c.checking) continue;
+      if (c.closing || sessionExpired(c)) continue;
+      if (c.mode === null || c.checking) continue;
       c.checking = true;
       enqueue(c, async () => {
         try {
-          const access = await boardAccess(options.pool, c.boardId, c.userId);
-          if (!c.closing) applyMode(c, access?.mode ?? null);
+          if (!c.closing) await recheck(c);
         } finally {
           c.checking = false;
         }
@@ -428,6 +556,10 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
     handleUpgrade(req, socket, head) {
       const path = (req.url ?? "/").split("?")[0] ?? "/";
       if (!path.startsWith(WS_PATH_PREFIX)) return false;
+      if (shuttingDown) {
+        socket.destroy();
+        return true;
+      }
       const boardId = path.slice(WS_PATH_PREFIX.length);
       wss.handleUpgrade(req, socket, head, (ws) => {
         accept(ws, req, boardId);
@@ -435,15 +567,33 @@ export function createBoardSync(options: BoardSyncOptions): BoardSync {
       return true;
     },
     handleRequest,
-    close() {
+    async notifyChanged(boardId) {
+      const r = rooms.get(boardId);
+      if (!r || shuttingDown) return;
+      try {
+        await onBoard(r, () => fanOut(r, null));
+      } catch (error) {
+        log("notify_failed", {
+          boardId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    async close() {
+      shuttingDown = true;
       clearInterval(permissionTimer);
       clearInterval(heartbeatTimer);
       for (const r of rooms.values()) if (r.presenceTimer) clearTimeout(r.presenceTimer);
-      for (const client of wss.clients) client.close(1001, "server_shutdown");
       const clients = [...wss.clients];
-      setTimeout(() => {
+      for (const client of clients) client.close(1001, "server_shutdown");
+      const terminate = setTimeout(() => {
         for (const client of clients) client.terminate();
-      }, 1000).unref();
+      }, 1000);
+      terminate.unref();
+      await Promise.all([
+        ...[...rooms.values()].map((r) => r.chain),
+        ...[...all].map((c) => c.chain),
+      ]);
       wss.close();
     },
   };

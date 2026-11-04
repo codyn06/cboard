@@ -124,6 +124,7 @@ describe("board files", () => {
     expect(got.status).toBe(200);
     expect(got.headers.get("content-type")).toBe("image/png");
     expect(got.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(got.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
     expect(got.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
     expect(Buffer.from(await got.arrayBuffer())).toEqual(bytes);
 
