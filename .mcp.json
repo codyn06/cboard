@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "cboard": {
+      "type": "http",
+      "url": "http://127.0.0.1:5394/mcp",
+      "headersHelper": "node scripts/graph-up.js --headers"
+    }
+  }
+}

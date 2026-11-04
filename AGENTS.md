@@ -10,6 +10,19 @@
 
 ## Graph-first orientation (owner D-23)
 
+- Connect to the cboard graph at the start of every session. Claude Code does it
+  automatically: `.mcp.json` registers `cboard` (`http://127.0.0.1:5394/mcp`) with a
+  `headersHelper`, and the `.claude/settings.json` SessionStart hook runs
+  `scripts/graph-up.js`. That script starts the repo-local PostgreSQL and the API
+  if they are down, applies migrations, checks the PAT with `list_projects`, and
+  issues a new dev PAT if the stored one is rejected. Confirm with
+  `list_projects`. If the tools are missing or failing, run `npm run graph:up`, then
+  reconnect (`/mcp` in Claude Code). Other clients: run `npm run graph:up` first and
+  send `Authorization: Bearer <.local/cboard.pat or $CBOARD_PAT>`. Run
+  `npm run graph:status` to check and `npm run graph:down` to stop the server before
+  `npm run dev`, which binds the same port. Restart it after switching branches, so
+  the server runs current code. This connection is for orientation only. It is not
+  the deferred Claude Code client check.
 - Orient with the local cboard MCP `query_graph` before rereading project docs.
   Use the project ID printed by `npm run dev:seed`; bearer credentials stay in
   environment/private client configuration. `get_project` returns the registry.

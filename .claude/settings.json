@@ -1,0 +1,16 @@
+{
+  "enabledMcpjsonServers": ["cboard"],
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/graph-up.js 2>&1 || true",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
