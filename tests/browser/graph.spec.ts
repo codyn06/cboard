@@ -217,7 +217,8 @@ test("polls new contributions and renders their provenance without write control
   ).toHaveCount(0);
 });
 
-// Acceptance row 19 clauses not covered above: the legend, a distinct shape per node type, a
+// Acceptance row 19 clauses not covered above: the legend, a distinct glyph per node type (every
+// node is a card since the 2026-11-04 graph-view design, so the glyph carries the type), a
 // visible contradicts edge, and a node tap on the canvas itself. The canvas is read through
 // Cytoscape's registry on its container (`_cyreg.cy`), so no test hook is added to the app.
 interface CyNode {
@@ -232,7 +233,7 @@ interface CyEdge {
   visible(): boolean;
 }
 type Registry = { _cyreg?: { cy?: { nodes(): CyNode[]; edges(): CyEdge[] } } };
-test("legend, per-type shapes, the contradicts edge and a canvas tap", async ({ page }) => {
+test("legend, per-type glyphs, the contradicts edge and a canvas tap", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   // Earlier tests may contribute more nodes (e.g. a task); only the fixture requirement and claim are asserted.
@@ -242,7 +243,9 @@ test("legend, per-type shapes, the contradicts edge and a canvas tap", async ({ 
     legend.locator("label", { hasText: new RegExp(`^.?${type}$`) }).locator(".graph-legend-symbol");
   await expect(glyph("requirement")).toHaveCount(1);
   await expect(glyph("claim")).toHaveCount(1);
-  expect(await glyph("requirement").textContent()).not.toBe(await glyph("claim").textContent());
+  expect(await glyph("requirement").getAttribute("src")).not.toBe(
+    await glyph("claim").getAttribute("src"),
+  );
   // Cytoscape lays out asynchronously; wait until both nodes have shapes.
   const canvas = () =>
     page.evaluate(() => {
@@ -252,7 +255,7 @@ test("legend, per-type shapes, the contradicts edge and a canvas tap", async ({ 
         nodes: cy.nodes().map((n) => ({
           id: n.id(),
           type: n.data("type"),
-          shape: n.style("shape"),
+          shape: n.data("glyph"),
           at: n.renderedPosition(),
         })),
         edges: cy.edges().map((e) => ({
