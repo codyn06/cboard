@@ -132,8 +132,15 @@ typed graph. Humans only read graph content. Agents submit atomic contributions
 through the deterministic Reviewer; conflicts return structured details and apply
 nothing. No model calls occur in the application.
 
-Use this **example** in a private project client configuration, substituting the
-PAT through the environment. Do not commit a token-bearing `.mcp.json`:
+Claude Code connects automatically through the committed, token-free `.mcp.json`. Its
+`headersHelper` runs `scripts/graph-up.js --headers`, which starts the repo-local
+PostgreSQL and the API when needed and reads the PAT from `$CBOARD_PAT` or the ignored
+`.local/cboard.pat`. The script reissues a dev PAT through `dev:seed` when the stored
+one is rejected. `npm run graph:up`, `graph:status` and `graph:down` manage the same
+stack by hand. Stop it before `npm run dev`, which uses port 5394 too.
+
+For other clients, use this **example** in a private client configuration, substituting
+the PAT through the environment. Do not commit a token-bearing configuration:
 
 ```json
 {
