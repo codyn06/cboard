@@ -519,6 +519,58 @@ test("graph on a phone: filters behind a toggle and details in a bottom sheet", 
   );
 });
 
+// Owner requests (2026-11-05): the whiteboard and the graph navigate the same way, and the
+// wheel zooms instead of scrolling. The shared "− 100% + Fit" control and keys work on both
+// (the board side is in boards.spec.ts).
+test("graph navigation follows the shared canvas standard", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("relationships");
+  const view = () =>
+    page.evaluate(() => {
+      const cy = (
+        document.querySelector(".graph-canvas") as {
+          _cyreg?: { cy?: { zoom(): number; pan(): { x: number; y: number } } };
+        } | null
+      )?._cyreg?.cy;
+      return cy ? { zoom: cy.zoom(), pan: cy.pan() } : null;
+    });
+  const zoomGroup = page.getByRole("group", { name: "Zoom" });
+  await zoomGroup.getByRole("button", { name: /reset to 100%/ }).click();
+  await expect.poll(async () => (await view())?.zoom).toBeCloseTo(1, 2);
+  await expect(zoomGroup).toContainText("100%");
+  const box = await page.locator(".graph-canvas").boundingBox();
+  if (!box) throw new Error("no canvas");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // The wheel zooms at the pointer (owner preference 2026-11-05); it never scrolls the view.
+  await page.mouse.wheel(0, -120);
+  await expect.poll(async () => (await view())?.zoom).toBeGreaterThan(1.2);
+  await page.mouse.wheel(0, 120);
+  await expect.poll(async () => (await view())?.zoom).toBeCloseTo(1, 2);
+  // Pinch arrives as Ctrl + wheel and zooms the same way.
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => (await view())?.zoom).toBeGreaterThan(1.2);
+  // Dragging with the middle (wheel) button moves the view, as on the whiteboard.
+  const panned = await view();
+  await page.mouse.down({ button: "middle" });
+  await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2 + 60, { steps: 6 });
+  await page.mouse.up({ button: "middle" });
+  const after = await view();
+  expect((after?.pan.x ?? 0) - (panned?.pan.x ?? 0)).toBeCloseTo(120, 0);
+  expect((after?.pan.y ?? 0) - (panned?.pan.y ?? 0)).toBeCloseTo(60, 0);
+  expect(after?.zoom).toBeCloseTo(panned?.zoom ?? 1, 3);
+  await zoomGroup.getByRole("button", { name: "Zoom out" }).click();
+  await zoomGroup.getByRole("button", { name: "Zoom in" }).click();
+  // The standard keys on the focused canvas: Ctrl + 0 resets, Shift + 1 fits.
+  await page.locator(".graph-canvas").focus();
+  await page.keyboard.press("Control+0");
+  await expect.poll(async () => (await view())?.zoom).toBeCloseTo(1, 2);
+  await page.keyboard.press("Shift+Digit1");
+  await expect(zoomGroup.getByRole("button", { name: "Fit", exact: true })).toBeVisible();
+});
+
 // Owner report (2026-11-04): above 50 nodes the view fell back to a grid, rows of shapes that
 // did not read as a graph. Larger graphs must still get a force-directed layout, and code
 // (project context) nodes start hidden. Runs last: it adds 60 nodes to the shared fixture.
@@ -565,4 +617,62 @@ test("larger graphs keep a force-directed layout and code nodes start hidden", a
   expect(rows.size).toBeGreaterThan(positions.length / 2);
   expect(columns.size).toBeGreaterThan(positions.length / 2);
   await page.screenshot({ path: "test-results/graph-larger-layout.png", fullPage: true });
+});
+
+// Owner report (2026-11-04, real project): nodes with no relationships and small separate
+// groups were packed into rows under the main graph. They must float with everything else:
+// no row of four or more cards, and the view opens on the whole graph. Runs after the
+// larger-graph test, so the fixture also has a 60-node chain.
+test("unconnected nodes never line up in rows", async ({ page }) => {
+  const loners = Array.from({ length: 30 }, () => ({
+    type: "question",
+    title: `Unconnected question ${newId()}`,
+    provenance,
+  }));
+  const applied = await service.submitContribution(principal, project, {
+    contributionId: newId(),
+    nodes: loners,
+  });
+  expect(applied.status).toBe("applied");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText(/^9\d nodes/, {
+    timeout: 10000,
+  });
+  const layout = async () =>
+    page.evaluate(() => {
+      const cy = (
+        document.querySelector(".graph-canvas") as {
+          _cyreg?: {
+            cy?: {
+              nodes(): { position(): { x: number; y: number } }[];
+              zoom(): number;
+              extent(): { x1: number; y1: number; x2: number; y2: number };
+              elements(): { boundingBox(): { x1: number; y1: number; x2: number; y2: number } };
+            };
+          };
+        } | null
+      )?._cyreg?.cy;
+      if (!cy) return null;
+      const ys = cy.nodes().map((n) => Math.round(n.position().y));
+      const counts = new Map<number, number>();
+      for (const y of ys) counts.set(y, (counts.get(y) ?? 0) + 1);
+      const box = cy.elements().boundingBox();
+      const view = cy.extent();
+      return {
+        nodes: ys.length,
+        biggestRow: Math.max(...counts.values()),
+        // The whole graph is in view on open (overview first).
+        fits:
+          box.x1 >= view.x1 - 1 &&
+          box.x2 <= view.x2 + 1 &&
+          box.y1 >= view.y1 - 1 &&
+          box.y2 <= view.y2 + 1,
+      };
+    });
+  await expect.poll(async () => (await layout())?.nodes, { timeout: 10000 }).toBeGreaterThan(90);
+  const result = await layout();
+  expect(result?.biggestRow).toBeLessThan(4);
+  expect(result?.fits).toBe(true);
+  await page.screenshot({ path: "test-results/graph-loners-layout.png" });
 });

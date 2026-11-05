@@ -5,10 +5,13 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
  * palette or a shortcut. A view registers a handler while it is mounted; the palette only
  * lists commands that some view currently handles.
  */
-export type CommandName = "fit" | "pen-mode";
+export type CommandName = "fit" | "zoom-in" | "zoom-out" | "zoom-reset" | "pen-mode";
 
 export const COMMAND_LABEL: Record<CommandName, string> = {
   fit: "Fit to content",
+  "zoom-in": "Zoom in",
+  "zoom-out": "Zoom out",
+  "zoom-reset": "Zoom to 100%",
   "pen-mode": "Toggle pen mode",
 };
 

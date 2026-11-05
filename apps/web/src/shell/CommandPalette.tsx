@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { COMMAND_LABEL, runCommand, useAvailableCommands } from "./commands.js";
+import { COMMAND_LABEL, runCommand, useAvailableCommands, type CommandName } from "./commands.js";
 import { Icon, type IconName } from "./Icon.js";
 import { DOC_KINDS, DOC_LABEL, navigate, to, type AppRoute } from "./route.js";
 
@@ -37,6 +37,14 @@ interface NodeRow {
   title: string;
   type: string;
 }
+
+const COMMAND_ICON: Record<CommandName, IconName> = {
+  fit: "fit",
+  "zoom-in": "search",
+  "zoom-out": "search",
+  "zoom-reset": "search",
+  "pen-mode": "pen",
+};
 
 const go = (route: AppRoute) => () => {
   navigate(route);
@@ -164,7 +172,7 @@ export function CommandPalette(props: PaletteContext & { open: boolean; onClose:
         id: `c-${name}`,
         group: "Commands",
         label: COMMAND_LABEL[name],
-        icon: name === "fit" ? "fit" : "pen",
+        icon: COMMAND_ICON[name],
         run: () => {
           runCommand(name);
         },
@@ -314,21 +322,31 @@ const SHORTCUTS: { group: string; rows: [string, string][] }[] = [
     ],
   },
   {
+    group: "Moving around (whiteboard and graph alike)",
+    rows: [
+      ["Wheel, trackpad swipe or pinch", "Zoom at the pointer"],
+      [
+        "Middle-button drag",
+        "Move the view (also: drag empty graph space; on the whiteboard Space + drag or the hand tool)",
+      ],
+      ["Two fingers (touch screens)", "Move and zoom the view"],
+      ["Ctrl / ⌘ + = and −", "Zoom in and out"],
+      ["Ctrl / ⌘ + 0", "Zoom to 100%"],
+      ["Shift + 1", "Fit everything"],
+    ],
+  },
+  {
     group: "Knowledge graph (Tab to the canvas first)",
     rows: [
       ["← → ↑ ↓", "Choose a connected node; without a selection, start at the best-connected one"],
       ["Enter", "Open the chosen node"],
       ["Backspace", "Back to the previous node"],
       ["Esc", "Clear the choice, then the selection"],
-      ["+ / − / 0", "Zoom in, zoom out, fit the graph"],
     ],
   },
   {
-    group: "Whiteboards (Excalidraw)",
+    group: "Whiteboard (Excalidraw)",
     rows: [
-      ["Space + drag, or two fingers", "Move the board"],
-      ["Ctrl + wheel, or pinch", "Zoom at the pointer"],
-      ["Shift + 1", "Fit all content"],
       ["?", "Excalidraw's full shortcut list (while the board has focus)"],
       ["Ctrl / ⌘ + K", "Add a link to the selected shape"],
     ],

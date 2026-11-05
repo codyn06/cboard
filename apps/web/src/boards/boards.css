@@ -195,6 +195,11 @@
   position: absolute;
   inset: 0;
 }
+/* One zoom control for every canvas: the board bar's CanvasNav replaces Excalidraw's own
+   (its undo and redo stay). Excalidraw's keyboard and wheel zoom are unchanged. */
+.board-canvas .excalidraw .zoom-actions {
+  display: none;
+}
 
 @media (max-width: 1099px) {
   .boards-panel {

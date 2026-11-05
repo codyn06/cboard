@@ -1,6 +1,7 @@
 import { BoardList, LIMITS, projectBoardsPath, type BoardSummary } from "@cboard/board-protocol";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import type { ApiClient } from "../lib/http.js";
+import { CanvasNav } from "../shell/CanvasNav.js";
 import { runCommand } from "../shell/commands.js";
 import { Icon } from "../shell/Icon.js";
 import { hrefFor, linkClick, navigate, to } from "../shell/route.js";
@@ -96,7 +97,7 @@ export function BoardsView(props: {
   const { api, projectId, boardId, onCrumb } = props;
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [status, setStatus] = useState<SyncStatus | null>(null);
-  const [view, setView] = useState<BoardView>({ penMode: false, selection: null });
+  const [view, setView] = useState<BoardView>({ penMode: false, zoom: 1, selection: null });
   const touch = useTouch();
   // Wider screens start with the list open beside the board; phones start on the board.
   const [listOpen, setListOpen] = useState(() => !isPhone());
@@ -235,17 +236,6 @@ export function BoardsView(props: {
           ) : null}
           {current ? (
             <span className="boards-bar-tools">
-              <button
-                type="button"
-                className="app-button app-button-s"
-                title="Fit all content (Shift+1)"
-                onClick={() => {
-                  runCommand("fit");
-                }}
-              >
-                <Icon name="fit" size={16} />
-                <span className="boards-tool-label">Fit</span>
-              </button>
               {touch && mode === "edit" ? (
                 <button
                   type="button"
@@ -280,6 +270,7 @@ export function BoardsView(props: {
               <span className="boards-peers-label">others</span>
             </span>
           </span>
+          {current ? <CanvasNav zoom={view.zoom} /> : null}
         </div>
         {current?.surface === "ai" ? (
           <p className="boards-notice boards-source-note">

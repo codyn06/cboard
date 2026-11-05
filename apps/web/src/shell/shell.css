@@ -390,6 +390,57 @@ body:has(.app) {
   margin-left: auto;
 }
 
+/* Shared canvas navigation (whiteboard and graph): − 100 % + Fit */
+.canvas-nav {
+  flex: none;
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+.canvas-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-m);
+  cursor: pointer;
+}
+.canvas-nav button + button {
+  border-left: 1px solid var(--line);
+}
+.canvas-nav button:hover {
+  background: var(--bg);
+}
+.canvas-nav-level {
+  min-width: 58px;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-s);
+}
+@media (pointer: coarse) {
+  .canvas-nav button {
+    min-height: var(--touch);
+    min-width: var(--touch);
+  }
+}
+@media (max-width: 699px) {
+  .canvas-nav-fit-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+}
+
 /* Command palette */
 .app-palette {
   width: min(620px, calc(100vw - 32px));
