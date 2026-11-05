@@ -172,7 +172,12 @@ for (const width of [390, 834, 1440])
     await page.getByLabel("Derivation", { exact: true }).selectOption("inferred");
     await expect(page.locator(".graph-canvas-label")).toContainText("1 nodes");
     await page.getByLabel("Derivation", { exact: true }).selectOption("all");
-    await page.getByRole("button", { name: "Requirements", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "Views" })
+      .getByRole("link", { name: /Document views|Documents/ })
+      .click();
+    await expect(page).toHaveURL(/\/docs\/prd$/);
+    await page.getByRole("link", { name: "Requirements", exact: true }).click();
     await expect(page.locator(".graph-document")).toContainText("Protect the human whiteboard");
     await expect(page.locator(".graph-document")).not.toContainText("Private repository detail");
     await page.screenshot({ path: `test-results/graph-prd-${String(width)}.png`, fullPage: true });
@@ -185,7 +190,7 @@ for (const width of [390, 834, 1440])
     for await (const chunk of stream) buffers.push(Buffer.from(chunk as Uint8Array));
     expect(Buffer.concat(buffers).toString("utf8")).toBe(expected.markdown);
     for (const name of ["Research", "Plan", "Handoff"]) {
-      await page.getByRole("button", { name, exact: true }).click();
+      await page.getByRole("link", { name, exact: true }).click();
       await expect(page.locator(".graph-document")).toContainText("Structurally checked");
     }
     expect(
@@ -286,6 +291,68 @@ test("legend, per-type glyphs, the contradicts edge and a canvas tap", async ({ 
   const details = page.getByRole("complementary", { name: "Node details" });
   await expect(details).toContainText("Protect the human whiteboard");
   await expect(details).toContainText("https://example.org/graph-acceptance");
+});
+
+// App shell (owner UI refactor, 2026-11-04): every view has an address, the back button works,
+// document node links open the node in the graph, and controls whose features do not exist yet
+// are shown disabled.
+test("shell: addresses, back button, node deep links and disabled placeholders", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/graph$`));
+  for (const name of ["Share project", "Connected agents", "Projects", "Settings"])
+    await expect(page.getByRole("button", { name: new RegExp(`^${name}`) })).toBeDisabled();
+  const views = page.getByRole("navigation", { name: "Views" });
+  await expect(views.getByRole("link", { name: "Knowledge graph" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await views.getByRole("link", { name: "Document views" }).click();
+  await page.getByRole("link", { name: "Plan", exact: true }).click();
+  await expect(page).toHaveURL(/\/docs\/plan$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/docs\/prd$/);
+  await expect(page.locator(".graph-document")).toContainText("Protect the human whiteboard");
+  const nodeLink = page.locator(".doc-node-link").first();
+  await expect(nodeLink).toBeVisible();
+  await nodeLink.click();
+  await expect(page).toHaveURL(/\/graph\?node=/);
+  await expect(page.getByRole("complementary", { name: "Node details" })).toContainText(
+    "Structurally checked",
+  );
+  // A reload keeps the selected node.
+  await page.reload();
+  await expect(page.getByRole("complementary", { name: "Node details" })).toContainText(
+    "Expand neighbours",
+  );
+  await page.getByRole("button", { name: "Close details" }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/graph$`));
+});
+
+test("shell on a phone: menu drawer and bottom tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Graph acceptance fixture");
+  const menu = page.getByRole("complementary", { name: "Main menu" });
+  await expect(menu).toBeHidden();
+  await page.getByRole("button", { name: "Open menu" }).click();
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("button", { name: "Close menu" })).toBeFocused();
+  await expect(menu.getByLabel("Project")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole("button", { name: "Open menu" })).toBeFocused();
+  await page
+    .getByRole("navigation", { name: "Views" })
+    .getByRole("link", { name: "Documents" })
+    .click();
+  await expect(page).toHaveURL(/\/docs\/prd$/);
+  await expect(page.locator(".graph-document")).toContainText("Protect the human whiteboard");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
 });
 
 // Owner report (2026-11-04): above 50 nodes the view fell back to a grid, rows of shapes that
