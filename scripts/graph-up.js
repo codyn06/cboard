@@ -33,7 +33,7 @@ const lockFile = join(local, "graph-up.lock");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 if (!existsSync(".env")) {
-  log("missing .env; follow README 'Local setup' (copy .env.example, migrate, dev:seed)");
+  log("missing .env; run `npm start` once (it creates the local database and .env)");
   process.exit(1);
 }
 loadEnvFile(".env");

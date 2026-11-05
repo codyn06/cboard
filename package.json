@@ -11,6 +11,8 @@
     "node": ">=24"
   },
   "scripts": {
+    "start": "node scripts/start.js",
+    "start:mobile": "node scripts/start.js --mobile",
     "dev": "node scripts/dev.js",
     "dev:lan": "node scripts/dev-lan.js",
     "dev:seed": "tsc -b && node scripts/dev-seed.js",

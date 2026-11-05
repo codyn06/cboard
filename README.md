@@ -4,6 +4,35 @@ cboard is a browser-based workspace where people and external AI agents collabor
 
 See `docs/product-definition.md` for requirements, `docs/decisions/product-redefinition-2026-11-02.md` for owner decisions (D-1..D-21), `docs/plans/local-milestone.md` for the plan, and `AGENTS.md` for conventions.
 
+## Quick start
+
+Needs Node.js 24+ and PostgreSQL 17 installed. You do not need a running server or any
+configuration first.
+
+```sh
+npm start              # this computer: http://127.0.0.1:5393
+npm run start:mobile   # tablet or phone on the same Wi-Fi, over HTTPS
+```
+
+Both commands work on a fresh clone and every day after. Each run:
+
+1. Runs `npm install` when `node_modules` is missing.
+2. On the first run (no `.env`), creates a private PostgreSQL cluster in `.local/postgres` with the
+   `cboard_migrator`/`cboard_runtime` roles and a `cboard` database. It then writes `.env` with a
+   random session secret and dev mint token. An existing `.env` is never changed, so a database
+   you configured yourself keeps working.
+3. Starts that cluster if it is stopped. Stops the background graph API from `npm run graph:up`,
+   because the app serves the same API and `/mcp` on port 5394, so agents stay connected.
+4. Builds the server, applies migrations, and seeds the development users and projects if they are
+   missing. The agent PAT goes to `.local/cboard.pat`.
+5. Prints the sign-in link and dev mint token, then runs `npm run dev` (or `npm run dev:lan` for
+   mobile). Stop it with Ctrl+C.
+
+To sign in, open the printed link, which fills in the owner's principal ID, and paste the dev mint
+token. PostgreSQL is found through `CBOARD_PG_BIN`, the standard Windows install path
+(`C:/Program Files/PostgreSQL/17/bin`), or `PATH`. For mobile setup (trusting the local
+certificate once per device), see [Testing on a tablet or phone](#testing-on-a-tablet-or-phone).
+
 ## Try the prototype
 
 `prototypes/mvp/` is a throwaway, end-to-end prototype of the product (Excalidraw boards with live sync, multiple human/AI boards, graph view, document views, contributions and an MCP endpoint), built to check the flows before the real milestone build. It needs no PostgreSQL:
@@ -70,11 +99,14 @@ terminate its own server process tree; a restricted sandbox can leave teardown w
 
 ## Local application startup
 
-Copy `.env.example` to `.env`, configure the owner/runtime URLs for a dedicated
-development database, and set `CBOARD_API_SESSION_SECRET` to a random value of at
-least 32 bytes. Set `CBOARD_API_DEV_MINT_TOKEN` to a separate random value to enable
-local session minting. With that variable unset, the server has no dev login route.
-No inference service is used.
+`npm start` (see [Quick start](#quick-start)) runs every step below. Use the individual
+commands when you manage the database yourself or need one step on its own.
+
+To configure the database yourself, copy `.env.example` to `.env` before the first `npm start`,
+configure the owner/runtime URLs for a dedicated development database, and set
+`CBOARD_API_SESSION_SECRET` to a random value of at least 32 bytes. Set
+`CBOARD_API_DEV_MINT_TOKEN` to a separate random value to enable local session minting. With
+that variable unset, the server has no dev login route. No inference service is used.
 
 ```sh
 npm run migrate
@@ -117,8 +149,10 @@ session cookie and returns `csrf_token`; send that value as `x-cboard-csrf` on
 mutations. Substitute the editor/viewer ID to exercise those identities.
 `dev:smoke` checks database health, mints the owner's session and reads legacy
 workspace membership without printing credentials. PAT routes such as MCP and
-graph routes are mounted by the production entry point. The home page is the
-read-only knowledge graph; the preserved evidence workflow is at `/legacy`.
+graph routes are mounted by the production entry point. The web app has one shell with three
+views per project: whiteboards (`/projects/{id}/boards`), the read-only knowledge graph
+(`/projects/{id}/graph`, the home page) and generated documents (`/projects/{id}/docs`). The
+preserved evidence workflow is at `/legacy`. See `apps/web/README.md`.
 
 For a direct server launch after building:
 `node --env-file=.env apps/server/dist/main.js`.
@@ -127,8 +161,9 @@ the supplied database and the returned HTTP server's lifecycle.
 
 ### Testing on a tablet or phone
 
-`npm run dev:lan` runs `npm run dev` with the site served over HTTPS on this machine's
-Wi-Fi address (the board needs a secure context). On first use it creates a private local
+`npm run start:mobile` does the whole startup and then runs `npm run dev:lan`. Use `dev:lan`
+directly when the database is already migrated and seeded. `dev:lan` runs `npm run dev` with the
+site served over HTTPS on this machine's Wi-Fi address (the board needs a secure context). On first use it creates a private local
 CA and a server certificate in `.local/lan-tls/` with OpenSSL (Git for Windows ships one), and
 while it runs it serves only the CA certificate at `http://<lan-ip>:5395/cboard-dev-ca.crt`.
 On an iPad or iPhone, open that link in Safari, install the downloaded profile (Settings >
@@ -152,7 +187,9 @@ Claude Code connects automatically through the committed, token-free `.mcp.json`
 PostgreSQL and the API when needed and reads the PAT from `$CBOARD_PAT` or the ignored
 `.local/cboard.pat`. The script reissues a dev PAT through `dev:seed` when the stored
 one is rejected. `npm run graph:up`, `graph:status` and `graph:down` manage the same
-stack by hand. Stop it before `npm run dev`, which uses port 5394 too.
+stack by hand. `npm start` stops it for you; stop it yourself (`npm run graph:down`) before
+`npm run dev`, which uses port 5394 too. The dev API serves the same `/mcp`, so agents stay
+connected while the app runs.
 
 For other clients, use this **example** in a private client configuration, substituting
 the PAT through the environment. Do not commit a token-bearing configuration:
@@ -210,6 +247,13 @@ The separate Claude Code client/model-service test is deferred by the owner.
 | `packages/graph`             | Typed revisions, provenance, bounded reads, deterministic Reviewer and views |
 | `packages/mcp`               | Stateless graph MCP and authenticated graph HTTP routes |
 | `packages/code-context`      | Deterministic tree-sitter extractor and contribution CLI |
-| `apps/server`                | Local API/MCP startup and database health |
+| `packages/api`               | `node:http` API: sessions, CSRF/origin checks, board and evidence routes |
+| `packages/board-protocol`    | Board sync wire protocol shared by server and client |
+| `packages/board-sync`        | WebSocket board relay with PostgreSQL element rows |
+| `packages/board-snapshot`    | Headless Chromium page that renders board snapshots as SVG |
+| `packages/ingest`            | Source ingestion (URL, paste, upload) for the evidence workflow |
+| `packages/ink`               | Pen ink capture, digest and IndexedDB store with sync |
 | `packages/operation-service` | The only semantic writer: the 15 named operations                 |
+| `apps/server`                | Local API/MCP startup and database health |
+| `apps/web`                   | React + Vite web app: boards, graph, documents (see its README) |
 | `prototypes/mvp`             | Throwaway MVP prototype (not production; see its README)          |

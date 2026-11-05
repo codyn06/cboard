@@ -1,25 +1,43 @@
 # @cboard/web
 
-React + Vite client for the Phase 1 human evidence loop. No libraries beyond React and
-`@cboard/{contracts,ink}`.
+React + Vite web app for cboard. Run it from the repository root with `npm start` (this computer)
+or `npm run start:mobile` (tablet or phone over HTTPS). See the root README's Quick start. Those
+commands set up the database, build and start the API, and run Vite here. `/v1` and the board
+WebSocket are proxied to `CBOARD_API_ORIGIN` (default `http://127.0.0.1:5394`), and the page is on
+`CBOARD_WEB_PORT` (default 5393). Build: `npm run build:web` (output in `apps/web/dist/site`).
 
-Run: start the API (see `packages/api/README.md`, with `devMintToken` and an `ingest` handler),
-then `npm run dev -w @cboard/web`. `/v1` is proxied to `CBOARD_API_ORIGIN` (default
-`http://127.0.0.1:5394`); the page is on `CBOARD_WEB_PORT` (default 5393). When the API is
-behind this proxy, pass `allowedOrigins: ["http://127.0.0.1:5393"]` to `createApiServer`.
-Build: `npm run build:web` (output in `apps/web/dist/site`).
+## Views
 
-What it does: development sign-in, workspace selection (membership only), ingest by URL, paste
-or upload (a retry resends the same request id and ids), the immutable snapshot with structure,
-anchored excerpts, claims, explicit evidence relationships (a drawn connector never becomes one,
-WB-09), human review, reword with `needs_reassessment`, explicit reassessment, and board ink
-persisted in IndexedDB and synced over HTTP.
+One app shell (`src/shell/`) with a project switcher, a command palette and three views per
+project, each with its own address:
 
-Wording rules: structural validity is never shown as verification (INV-30); review is a human
-judgment bound to the claim revision it judged and never reads as covering a later one;
-numbers carry their INV-4 kind (excerpt numbers are "reported"; numbers typed into a claim are
-"unclassified"). There is no AI review UI.
+| Route                                  | View                                                            |
+| -------------------------------------- | --------------------------------------------------------------- |
+| `/projects/{id}/boards[/{boardId}]`    | Whiteboards (Excalidraw) with live sync, human and AI boards     |
+| `/projects/{id}/graph[?node=&focus=]`  | Read-only knowledge graph; `focus=1` or `2` shows that many levels around the node |
+| `/projects/{id}/docs[/{kind}]`         | Generated Requirements, Research, Plan and Handoff views (Markdown export) |
+| `/` (anything else)                    | Graph of the first project you can see                           |
+| `/legacy`                              | Preserved Phase 1 evidence workspace (`src/ui/`)                 |
 
-Limits: development sessions only (no production login), one board per workspace, no workspace
-creation (membership is provisioned out of band), and no real-pen/IME/Safari/Firefox coverage.
-Browser spec: `npm run test:browser -- --project=web` (`tests/browser/web-evidence.spec.ts`).
+The graph and board canvases share one navigation standard (`src/shell/CanvasNav.tsx`) for zoom
+and fit with mouse, trackpad, keyboard, touch and pen.
+
+## Sign-in
+
+Development sessions only: the sign-in form takes a principal ID and the dev mint token from
+`.env`. `npm start` prints a link that fills in the owner's ID. There is no production login.
+
+## Code map
+
+- `src/shell/`: app shell, routes, command palette, shared canvas navigation, design tokens
+- `src/boards/`: board list, Excalidraw canvas, sync client and image files
+- `src/graph/`: graph view (Cytoscape), cards and focus mode
+- `src/docs/`: document views
+- `src/ui/`, `src/board/`, `src/reassess/`: the legacy evidence workspace
+
+## Rules
+
+Humans only read the graph; agents write it through MCP contributions. Structural validity is never
+shown as verification (INV-30). A drawn connector never becomes an evidence relationship (WB-09).
+
+Browser specs: `npm run test:browser` (needs `CBOARD_PG_BIN`; specs in `tests/browser/`).
