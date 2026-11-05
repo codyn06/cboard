@@ -20,7 +20,8 @@
   reconnect (`/mcp` in Claude Code). Other clients: run `npm run graph:up` first and
   send `Authorization: Bearer <.local/cboard.pat or $CBOARD_PAT>`. Run
   `npm run graph:status` to check and `npm run graph:down` to stop the server before
-  `npm run dev`, which binds the same port. Restart it after switching branches, so
+  `npm run dev`, which binds the same port. `npm start` (and `npm run start:mobile`) stops it
+  for you and serves the same `/mcp`, so the connection keeps working. Restart it after switching branches, so
   the server runs current code. This connection is for orientation only. It is not
   the deferred Claude Code client check.
 - Orient with the local cboard MCP `query_graph` before rereading project docs.

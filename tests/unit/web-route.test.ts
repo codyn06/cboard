@@ -7,6 +7,7 @@ const base: AppRoute = {
   boardId: null,
   doc: "prd",
   nodeId: null,
+  focus: 0,
 };
 
 describe("app routes", () => {
@@ -31,6 +32,16 @@ describe("app routes", () => {
     });
   });
 
+  it("reads focus depth only with a node, clamped to 1 or 2", () => {
+    expect(parseRoute("/projects/p%201/graph", "?node=n&focus=2")).toEqual({
+      ...base,
+      nodeId: "n",
+      focus: 2,
+    });
+    expect(parseRoute("/projects/p%201/graph", "?node=n&focus=9").focus).toBe(0);
+    expect(parseRoute("/projects/p%201/graph", "?focus=1").focus).toBe(0);
+  });
+
   it("falls back on unknown document kinds and bad encodings", () => {
     expect(parseRoute("/projects/p/docs/nope", "").doc).toBe("prd");
     expect(parseRoute("/projects/%E0%A4%A/graph", "").projectId).toBeNull();
@@ -41,6 +52,7 @@ describe("app routes", () => {
       { ...base, surface: "boards" },
       { ...base, surface: "boards", boardId: "b/2" },
       { ...base, nodeId: "n 1" },
+      { ...base, nodeId: "n 1", focus: 1 },
       { ...base, surface: "docs", doc: "handoff" },
     ];
     for (const route of routes) {

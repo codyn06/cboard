@@ -65,6 +65,12 @@ import {
  */
 export type ConnectionState = "connecting" | "open" | "reconnecting" | "closed";
 
+/** Server-recorded author kinds of one element (board-protocol ElementMeta without `seq`). */
+export interface ElementAuthor {
+  authorKind: "human" | "agent";
+  lastEditorKind: "human" | "agent";
+}
+
 export interface SyncStatus {
   connection: ConnectionState;
   mode: Mode;
@@ -301,6 +307,7 @@ export class BoardSync {
     switch (message.type) {
       case "snapshot": {
         const full = this.lastSeq === null;
+        this.recordMeta(message.meta, full);
         this.applyRemote(message.elements, full ? "replace-all" : "merge");
         this.lastSeq = message.seq;
         this.ready = true;
@@ -318,6 +325,7 @@ export class BoardSync {
         return;
       }
       case "delta":
+        this.recordMeta(message.meta, false);
         this.applyRemote(message.elements, "merge");
         this.lastSeq = Math.max(this.lastSeq ?? 0, message.seq);
         this.emit();
@@ -338,6 +346,20 @@ export class BoardSync {
       case "pong":
         return;
     }
+  }
+
+  /** Server-assigned author kinds per element (never taken from client payloads). */
+  private readonly meta = new Map<string, ElementAuthor>();
+
+  private recordMeta(meta: Record<string, ElementAuthor>, replace: boolean): void {
+    if (replace) this.meta.clear();
+    for (const [id, m] of Object.entries(meta))
+      this.meta.set(id, { authorKind: m.authorKind, lastEditorKind: m.lastEditorKind });
+  }
+
+  /** Who made and who last changed an element, as the server recorded it. */
+  elementAuthor(id: string): ElementAuthor | null {
+    return this.meta.get(id) ?? null;
   }
 
   private handleAck(message: Extract<ServerMessage, { type: "ack" }>): void {
@@ -365,6 +387,12 @@ export class BoardSync {
     for (const accepted of message.accepted) {
       if (superseded(accepted.id)) continue;
       this.unacked.delete(accepted.id);
+      // This client is a person: an accepted edit makes a person the last editor.
+      const known = this.meta.get(accepted.id);
+      this.meta.set(accepted.id, {
+        authorKind: known?.authorKind ?? "human",
+        lastEditorKind: "human",
+      });
       // A tie-bumped server copy replaces ours unless we edited it again since sending.
       const local = scene?.get(accepted.id);
       const sentVersion = sent?.versions.get(accepted.id);

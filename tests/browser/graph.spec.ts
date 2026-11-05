@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-condition -- Cleanup must tolerate a failing beforeAll before pool/server assignment. */
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
@@ -169,6 +169,8 @@ for (const width of [390, 834, 1440])
     await layer.click();
     await expect(page.locator(".graph-canvas-label")).toContainText("1 nodes");
     await layer.click();
+    // Phones keep the secondary filters behind "Filters".
+    if (width < 700) await page.getByRole("button", { name: /^Filters/ }).click();
     await page.getByLabel("Derivation", { exact: true }).selectOption("inferred");
     await expect(page.locator(".graph-canvas-label")).toContainText("1 nodes");
     await page.getByLabel("Derivation", { exact: true }).selectOption("all");
@@ -355,6 +357,220 @@ test("shell on a phone: menu drawer and bottom tabs", async ({ page }) => {
   );
 });
 
+// UI controls research (cboard graph, 2026-11-04): focus and context, highlighted search,
+// keyboard walking, focus mode, the command palette and the shortcut sheet.
+type ClassRegistry = {
+  _cyreg?: {
+    cy?: {
+      nodes(): { id(): string; data(k: string): string; hasClass(c: string): boolean }[];
+      edges(): { hasClass(c: string): boolean }[];
+    };
+  };
+};
+const classes = (page: Page) =>
+  page.evaluate(() => {
+    const cy = (document.querySelector(".graph-canvas") as ClassRegistry | null)?._cyreg?.cy;
+    return {
+      nodes: (cy?.nodes() ?? []).map((n) => ({
+        type: n.data("type"),
+        faded: n.hasClass("faded"),
+        match: n.hasClass("match"),
+      })),
+      edgeNear: (cy?.edges() ?? []).some((e) => e.hasClass("near")),
+    };
+  });
+
+test("search highlights matches without hiding the rest; 'Only matches' hides them", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("1 relationships");
+  await page.getByRole("searchbox", { name: "Search" }).fill("contrasting");
+  await expect(page.getByText("1 match", { exact: true })).toBeVisible();
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: "test-results/graph-search-1440.png" });
+  await expect
+    .poll(async () => (await classes(page)).nodes.find((n) => n.type === "claim")?.match)
+    .toBe(true);
+  const drawn = await classes(page);
+  expect(drawn.nodes.find((n) => n.type === "requirement")?.faded).toBe(true);
+  // Highlighting keeps every node on the canvas.
+  await expect(page.locator(".graph-canvas-label")).not.toContainText(" 1 nodes");
+  await page.getByRole("button", { name: "Only matches" }).click();
+  await expect(page.locator(".graph-canvas-label")).toContainText("1 nodes");
+  await page.getByRole("button", { name: "Reset view" }).click();
+  // With no search, the toggle is not offered at all.
+  await expect(page.getByRole("button", { name: "Only matches" })).toBeHidden();
+});
+
+test("selection fades unrelated nodes; the keyboard walks neighbours and focus mode narrows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("1 relationships");
+  const details = page.getByRole("complementary", { name: "Node details" });
+  const canvas = page.locator(".graph-canvas");
+  await canvas.focus();
+  await page.keyboard.press("ArrowRight");
+  const first = (await details.getByRole("heading", { level: 2 }).textContent()) ?? "";
+  expect(["Protect the human whiteboard", "A contrasting research finding"]).toContain(first);
+  await expect(page).toHaveURL(/\?node=/);
+  // The selection and its neighbour stay bright; the edge between them is emphasised.
+  await expect.poll(async () => (await classes(page)).edgeNear).toBe(true);
+  const lit = (await classes(page)).nodes.filter((n) => ["requirement", "claim"].includes(n.type));
+  expect(lit.every((n) => !n.faded)).toBe(true);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByText(/^1 of 1: contradicts/)).toBeAttached();
+  await page.keyboard.press("Enter");
+  await expect(details.getByRole("heading", { level: 2 })).not.toHaveText(first);
+  await page.keyboard.press("Backspace");
+  await expect(details.getByRole("heading", { level: 2 })).toHaveText(first);
+  await expect(details.getByText("Connected (1)")).toBeVisible();
+
+  await details.getByRole("button", { name: "Focus on this node" }).click();
+  await expect(page).toHaveURL(/focus=1$/);
+  await expect(page.getByRole("status").filter({ hasText: "Focused on" })).toContainText(first);
+  await page.screenshot({ path: "test-results/graph-focus-1440.png" });
+  await page.getByRole("button", { name: "2 levels" }).click();
+  await expect(page).toHaveURL(/focus=2$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/focus=1$/);
+  await page.getByRole("button", { name: "Show whole graph" }).click();
+  await expect(page).not.toHaveURL(/focus=/);
+  await expect(page.getByRole("group", { name: "Layers" })).toBeVisible();
+  await canvas.focus();
+  await page.keyboard.press("Escape");
+  await expect(details).toContainText("Select a node");
+});
+
+test("command palette and shortcut sheet", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("nodes");
+  // "?" outside text fields opens the shortcut list.
+  await page.locator("body").press("?");
+  const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+
+  await page.keyboard.press("Control+/");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await expect(palette).toBeVisible();
+  const input = palette.getByRole("combobox");
+  await expect(input).toBeFocused();
+  await input.fill("plan");
+  await expect(palette.getByRole("option", { name: "Plan" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.screenshot({ path: "test-results/palette-1440.png" });
+  await page.keyboard.press("Enter");
+  await expect(palette).toBeHidden();
+  await expect(page).toHaveURL(/\/docs\/plan$/);
+
+  // The visible button opens the same palette; node search reaches the graph.
+  await page.getByRole("button", { name: /Search or jump to/ }).click();
+  await input.fill("Protect the human");
+  const node = palette.getByRole("option", { name: /Protect the human whiteboard/ });
+  await expect(node).toBeVisible();
+  await node.click();
+  await expect(page).toHaveURL(/\/graph\?node=/);
+  await expect(page.getByRole("complementary", { name: "Node details" })).toContainText(
+    "Protect the human whiteboard",
+  );
+  // View commands appear only where a view handles them.
+  await page.keyboard.press("Control+/");
+  await input.fill("fit");
+  await expect(palette.getByRole("option", { name: "Fit to content" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(palette).toBeHidden();
+});
+
+test("graph on a phone: filters behind a toggle and details in a bottom sheet", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("nodes");
+  const derivation = page.getByLabel("Derivation", { exact: true });
+  await expect(derivation).toBeHidden();
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await expect(derivation).toBeVisible();
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await page.getByText("Browse nodes with the keyboard").click();
+  await page.getByRole("button", { name: "Protect the human whiteboard", exact: true }).click();
+  const details = page.getByRole("complementary", { name: "Node details" });
+  await expect(details).toHaveAttribute("data-sheet", "half");
+  await page.screenshot({ path: "test-results/graph-sheet-390.png" });
+  const box = await details.boundingBox();
+  if (!box) throw new Error("no sheet");
+  // The sheet rests above the bottom tabs and leaves the top of the graph visible.
+  expect(box.y).toBeGreaterThan(844 * 0.35);
+  await details.getByRole("button", { name: "Collapse details" }).click();
+  await expect(details).toHaveAttribute("data-sheet", "peek");
+  await details.getByRole("button", { name: "Expand details" }).click();
+  await details.getByRole("button", { name: "Close details" }).click();
+  await expect(details).toHaveAttribute("data-sheet", "none");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+});
+
+// Owner requests (2026-11-05): the whiteboard and the graph navigate the same way, and the
+// wheel zooms instead of scrolling. The shared "− 100% + Fit" control and keys work on both
+// (the board side is in boards.spec.ts).
+test("graph navigation follows the shared canvas standard", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("relationships");
+  const view = () =>
+    page.evaluate(() => {
+      const cy = (
+        document.querySelector(".graph-canvas") as {
+          _cyreg?: { cy?: { zoom(): number; pan(): { x: number; y: number } } };
+        } | null
+      )?._cyreg?.cy;
+      return cy ? { zoom: cy.zoom(), pan: cy.pan() } : null;
+    });
+  const zoomGroup = page.getByRole("group", { name: "Zoom" });
+  await zoomGroup.getByRole("button", { name: /reset to 100%/ }).click();
+  await expect.poll(async () => (await view())?.zoom).toBeCloseTo(1, 2);
+  await expect(zoomGroup).toContainText("100%");
+  const box = await page.locator(".graph-canvas").boundingBox();
+  if (!box) throw new Error("no canvas");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // The wheel zooms at the pointer (owner preference 2026-11-05); it never scrolls the view.
+  await page.mouse.wheel(0, -120);
+  await expect.poll(async () => (await view())?.zoom).toBeGreaterThan(1.2);
+  await page.mouse.wheel(0, 120);
+  await expect.poll(async () => (await view())?.zoom).toBeCloseTo(1, 2);
+  // Pinch arrives as Ctrl + wheel and zooms the same way.
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => (await view())?.zoom).toBeGreaterThan(1.2);
+  // Dragging with the middle (wheel) button moves the view, as on the whiteboard.
+  const panned = await view();
+  await page.mouse.down({ button: "middle" });
+  await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2 + 60, { steps: 6 });
+  await page.mouse.up({ button: "middle" });
+  const after = await view();
+  expect((after?.pan.x ?? 0) - (panned?.pan.x ?? 0)).toBeCloseTo(120, 0);
+  expect((after?.pan.y ?? 0) - (panned?.pan.y ?? 0)).toBeCloseTo(60, 0);
+  expect(after?.zoom).toBeCloseTo(panned?.zoom ?? 1, 3);
+  await zoomGroup.getByRole("button", { name: "Zoom out" }).click();
+  await zoomGroup.getByRole("button", { name: "Zoom in" }).click();
+  // The standard keys on the focused canvas: Ctrl + 0 resets, Shift + 1 fits.
+  await page.locator(".graph-canvas").focus();
+  await page.keyboard.press("Control+0");
+  await expect.poll(async () => (await view())?.zoom).toBeCloseTo(1, 2);
+  await page.keyboard.press("Shift+Digit1");
+  await expect(zoomGroup.getByRole("button", { name: "Fit", exact: true })).toBeVisible();
+});
+
 // Owner report (2026-11-04): above 50 nodes the view fell back to a grid, rows of shapes that
 // did not read as a graph. Larger graphs must still get a force-directed layout, and code
 // (project context) nodes start hidden. Runs last: it adds 60 nodes to the shared fixture.
@@ -401,4 +617,62 @@ test("larger graphs keep a force-directed layout and code nodes start hidden", a
   expect(rows.size).toBeGreaterThan(positions.length / 2);
   expect(columns.size).toBeGreaterThan(positions.length / 2);
   await page.screenshot({ path: "test-results/graph-larger-layout.png", fullPage: true });
+});
+
+// Owner report (2026-11-04, real project): nodes with no relationships and small separate
+// groups were packed into rows under the main graph. They must float with everything else:
+// no row of four or more cards, and the view opens on the whole graph. Runs after the
+// larger-graph test, so the fixture also has a 60-node chain.
+test("unconnected nodes never line up in rows", async ({ page }) => {
+  const loners = Array.from({ length: 30 }, () => ({
+    type: "question",
+    title: `Unconnected question ${newId()}`,
+    provenance,
+  }));
+  const applied = await service.submitContribution(principal, project, {
+    contributionId: newId(),
+    nodes: loners,
+  });
+  expect(applied.status).toBe("applied");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText(/^9\d nodes/, {
+    timeout: 10000,
+  });
+  const layout = async () =>
+    page.evaluate(() => {
+      const cy = (
+        document.querySelector(".graph-canvas") as {
+          _cyreg?: {
+            cy?: {
+              nodes(): { position(): { x: number; y: number } }[];
+              zoom(): number;
+              extent(): { x1: number; y1: number; x2: number; y2: number };
+              elements(): { boundingBox(): { x1: number; y1: number; x2: number; y2: number } };
+            };
+          };
+        } | null
+      )?._cyreg?.cy;
+      if (!cy) return null;
+      const ys = cy.nodes().map((n) => Math.round(n.position().y));
+      const counts = new Map<number, number>();
+      for (const y of ys) counts.set(y, (counts.get(y) ?? 0) + 1);
+      const box = cy.elements().boundingBox();
+      const view = cy.extent();
+      return {
+        nodes: ys.length,
+        biggestRow: Math.max(...counts.values()),
+        // The whole graph is in view on open (overview first).
+        fits:
+          box.x1 >= view.x1 - 1 &&
+          box.x2 <= view.x2 + 1 &&
+          box.y1 >= view.y1 - 1 &&
+          box.y2 <= view.y2 + 1,
+      };
+    });
+  await expect.poll(async () => (await layout())?.nodes, { timeout: 10000 }).toBeGreaterThan(90);
+  const result = await layout();
+  expect(result?.biggestRow).toBeLessThan(4);
+  expect(result?.fits).toBe(true);
+  await page.screenshot({ path: "test-results/graph-loners-layout.png" });
 });

@@ -368,6 +368,184 @@ body:has(.app) {
 .app-share {
   flex: none;
 }
+.app-kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  color: var(--muted);
+  font: 500 var(--text-xs) / 1.4 var(--font);
+  white-space: nowrap;
+}
+.app-jump {
+  flex: none;
+  min-width: 240px;
+  justify-content: flex-start;
+  color: var(--muted);
+  background: var(--bg);
+}
+.app-jump-kbd {
+  margin-left: auto;
+}
+
+/* Shared canvas navigation (whiteboard and graph): − 100 % + Fit */
+.canvas-nav {
+  flex: none;
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+.canvas-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-m);
+  cursor: pointer;
+}
+.canvas-nav button + button {
+  border-left: 1px solid var(--line);
+}
+.canvas-nav button:hover {
+  background: var(--bg);
+}
+.canvas-nav-level {
+  min-width: 58px;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-s);
+}
+@media (pointer: coarse) {
+  .canvas-nav button {
+    min-height: var(--touch);
+    min-width: var(--touch);
+  }
+}
+@media (max-width: 699px) {
+  .canvas-nav-fit-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+}
+
+/* Command palette */
+.app-palette {
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(560px, calc(100dvh - 96px));
+  margin-top: 12vh;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  font-family: var(--font);
+  overflow: hidden;
+}
+.app-palette[open] {
+  display: flex;
+  flex-direction: column;
+}
+.app-palette::backdrop {
+  background: rgb(32 37 53 / 35%);
+}
+.app-palette-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+.app-palette-search input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-l);
+}
+.app-palette-search input:focus-visible {
+  outline: none;
+}
+.app-palette-list {
+  overflow: auto;
+  padding: var(--space-2);
+}
+.app-palette-group {
+  margin: var(--space-2) var(--space-3) var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.app-palette-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--touch);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.app-palette-item[aria-selected="true"] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.app-palette-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-palette-hint {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+.app-palette-empty {
+  margin: var(--space-4);
+  color: var(--muted);
+  text-align: center;
+}
+
+/* Keyboard shortcuts sheet */
+.app-shortcuts {
+  width: min(560px, calc(100vw - 32px));
+}
+.app-shortcuts h3 {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-m);
+}
+.app-shortcuts dl {
+  margin: 0;
+}
+.app-shortcuts dl > div {
+  display: grid;
+  grid-template-columns: minmax(120px, 38%) 1fr;
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+  border-top: 1px solid var(--line);
+}
+.app-shortcuts dd {
+  margin: 0;
+  font-size: var(--text-s);
+}
 .app-share .app-soon {
   margin-left: 0;
 }
@@ -507,7 +685,23 @@ body:has(.app) {
     font-weight: 600;
   }
 }
+@media (max-width: 1099px) {
+  .app-jump {
+    min-width: 0;
+  }
+  .app-jump-kbd {
+    display: none;
+  }
+}
 @media (max-width: 699px) {
+  .app-jump {
+    width: var(--touch);
+    padding: 0;
+    justify-content: center;
+  }
+  .app-jump-label {
+    display: none;
+  }
   /* The bottom tabs already name the view; the title gets the room. */
   .app-crumb,
   .app-share-label,

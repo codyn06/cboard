@@ -7,8 +7,10 @@ import {
 import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useEffect, useRef, useState } from "react";
+import { wheelZoomFactor } from "../shell/CanvasNav.js";
+import { useCommand } from "../shell/commands.js";
 import { checkImage, sha256Hex } from "./files.js";
-import { BoardSync, type SyncStatus } from "./sync.js";
+import { BoardSync, type ElementAuthor, type SyncStatus } from "./sync.js";
 
 // Fonts are served by this app (vite.config.ts copies Excalidraw's dist fonts to /fonts), so
 // Excalidraw never falls back to its CDN.
@@ -65,19 +67,97 @@ function openLinkSafely(
   window.open(url.href, "_blank", "noopener,noreferrer");
 }
 
+/** What the board bar shows about the canvas: pen mode and the one selected element. */
+export interface BoardView {
+  penMode: boolean;
+  zoom: number;
+  selection: { id: string; type: string; version: number; author: ElementAuthor | null } | null;
+}
+
 export default function BoardCanvas(props: {
   boardId: string;
   initialMode: Mode;
   csrf: () => string | null;
   onStatus: (status: SyncStatus) => void;
+  onView?: (view: BoardView) => void;
 }) {
   const { boardId, initialMode, csrf, onStatus } = props;
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [mode, setMode] = useState<Mode>(initialMode);
   const sync = useRef<BoardSync | null>(null);
   // Keep callbacks current without restarting the connection.
-  const latest = useRef({ csrf, onStatus });
-  latest.current = { csrf, onStatus };
+  const latest = useRef({ csrf, onStatus, onView: props.onView });
+  latest.current = { csrf, onStatus, onView: props.onView };
+  const lastView = useRef("");
+
+  // Commands for the board bar and the command palette.
+  useCommand("fit", () => {
+    api?.scrollToContent(undefined, {
+      fitToContent: true,
+      animate: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    });
+  });
+  // Same zoom steps as the graph (shell/CanvasNav.tsx), around the middle of the view.
+  const zoomTo = (next: (z: number) => number) => {
+    if (!api) return;
+    const s = api.getAppState();
+    const z = s.zoom.value;
+    const target = Math.min(30, Math.max(0.1, next(z)));
+    // Keep the scene point at the centre of the view in place.
+    const cx = s.width / 2;
+    const cy = s.height / 2;
+    api.updateScene({
+      appState: {
+        zoom: { value: target as typeof s.zoom.value },
+        scrollX: s.scrollX + cx / target - cx / z,
+        scrollY: s.scrollY + cy / target - cy / z,
+      },
+    });
+  };
+  useCommand("zoom-in", () => {
+    zoomTo((z) => z * 1.25);
+  });
+  useCommand("zoom-out", () => {
+    zoomTo((z) => z * 0.8);
+  });
+  useCommand("zoom-reset", () => {
+    zoomTo(() => 1);
+  });
+  useCommand("pen-mode", () => {
+    if (!api) return;
+    // Pen mode: the pen draws and a finger moves the board (palm rejection on tablets).
+    api.updateScene({ appState: { penMode: !api.getAppState().penMode } });
+  });
+
+  /** Reports pen mode and the single selected element, only when they change. */
+  const reportView = (
+    elements: readonly { id: string; type: string; version: number; isDeleted: boolean }[],
+    appState: {
+      penMode: boolean;
+      zoom: { value: number };
+      selectedElementIds: Readonly<Record<string, true>>;
+    },
+  ) => {
+    const ids = Object.keys(appState.selectedElementIds);
+    const one =
+      ids.length === 1 ? elements.find((e) => e.id === ids[0] && !e.isDeleted) : undefined;
+    const view: BoardView = {
+      penMode: appState.penMode,
+      zoom: Math.round(appState.zoom.value * 100) / 100,
+      selection: one
+        ? {
+            id: one.id,
+            type: one.type,
+            version: one.version,
+            author: sync.current?.elementAuthor(one.id) ?? null,
+          }
+        : null,
+    };
+    const key = JSON.stringify(view);
+    if (key === lastView.current) return;
+    lastView.current = key;
+    latest.current.onView?.(view);
+  };
 
   useEffect(() => {
     if (!api) return;
@@ -112,9 +192,38 @@ export default function BoardCanvas(props: {
     };
   }, [api, boardId, initialMode]);
 
+  const host = useRef<HTMLDivElement>(null);
+  // Shared wheel rule (shell/CanvasNav.tsx): on the canvas the wheel zooms at the pointer
+  // instead of scrolling the board. Captured on our wrapper, before Excalidraw's own wheel
+  // listeners on its container; menus and side panels keep normal scrolling.
+  useEffect(() => {
+    const root = host.current;
+    if (!root || !api) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.target instanceof HTMLCanvasElement)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const s = api.getAppState();
+      const z = s.zoom.value;
+      const target = Math.min(30, Math.max(0.1, z * wheelZoomFactor(e)));
+      const px = e.clientX - s.offsetLeft;
+      const py = e.clientY - s.offsetTop;
+      api.updateScene({
+        appState: {
+          zoom: { value: target as typeof s.zoom.value },
+          scrollX: s.scrollX + px / target - px / z,
+          scrollY: s.scrollY + py / target - py / z,
+        },
+      });
+    };
+    root.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => {
+      root.removeEventListener("wheel", onWheel, { capture: true });
+    };
+  }, [api]);
+
   // Excalidraw 0.18.1 renders unlabelled icon buttons (the main menu trigger has no
   // accessible name; axe "button-name", critical). Name them without touching Excalidraw.
-  const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const root = host.current;
     if (!root) return;
@@ -142,8 +251,9 @@ export default function BoardCanvas(props: {
         generateIdForFile={idForFile}
         validateEmbeddable={false}
         onLinkOpen={openLinkSafely}
-        onChange={(elements, _appState, files) => {
+        onChange={(elements, appState, files) => {
           sync.current?.sceneChanged(elements, files);
+          reportView(elements, appState);
         }}
         onPointerUpdate={({ pointer }) => {
           sync.current?.pointerMoved(pointer);

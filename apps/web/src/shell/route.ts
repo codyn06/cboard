@@ -24,6 +24,8 @@ export interface AppRoute {
   boardId: string | null;
   doc: DocKind;
   nodeId: string | null;
+  /** Graph focus mode: 0 = whole graph, 1 or 2 = that many levels around `nodeId`. */
+  focus: 0 | 1 | 2;
 }
 
 const PATTERN = /^\/projects\/([^/]+)\/(boards|graph|docs)(?:\/([^/]+))?\/?$/;
@@ -36,6 +38,7 @@ export function parseRoute(pathname: string, search: string): AppRoute {
     boardId: null,
     doc: "prd",
     nodeId: null,
+    focus: 0,
   };
   const match = PATTERN.exec(pathname);
   if (!match?.[1]) return home;
@@ -43,12 +46,16 @@ export function parseRoute(pathname: string, search: string): AppRoute {
     const projectId = decodeURIComponent(match[1]);
     const surface = match[2] as Surface;
     const rest = match[3] ? decodeURIComponent(match[3]) : undefined;
+    const query = new URLSearchParams(search);
+    const nodeId = surface === "graph" ? query.get("node") : null;
+    const depth = query.get("focus");
     return {
       projectId,
       surface,
       boardId: surface === "boards" ? (rest ?? null) : null,
       doc: surface === "docs" && isDoc(rest) ? rest : "prd",
-      nodeId: surface === "graph" ? new URLSearchParams(search).get("node") : null,
+      nodeId,
+      focus: nodeId && (depth === "1" || depth === "2") ? (Number(depth) as 1 | 2) : 0,
     };
   } catch {
     return home;
@@ -61,12 +68,14 @@ export function hrefFor(route: AppRoute): string {
   if (route.surface === "boards")
     return route.boardId ? `${base}/${encodeURIComponent(route.boardId)}` : base;
   if (route.surface === "docs") return `${base}/${route.doc}`;
-  return route.nodeId ? `${base}?node=${encodeURIComponent(route.nodeId)}` : base;
+  if (!route.nodeId) return base;
+  const focus = route.focus ? `&focus=${String(route.focus)}` : "";
+  return `${base}?node=${encodeURIComponent(route.nodeId)}${focus}`;
 }
 
 /** The route for a surface of a project, with that surface's defaults. */
 export function to(projectId: string, surface: Surface, extra: Partial<AppRoute> = {}): AppRoute {
-  return { projectId, surface, boardId: null, doc: "prd", nodeId: null, ...extra };
+  return { projectId, surface, boardId: null, doc: "prd", nodeId: null, focus: 0, ...extra };
 }
 
 const CHANGE = "cboard:navigate";

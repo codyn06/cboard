@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import cytoscape, { type Core } from "cytoscape";
+import fcose from "cytoscape-fcose";
 import type { GraphNode, GraphEdge, GraphResult } from "@cboard/graph";
+import { CanvasNav, canvasNavKey, wheelZoomFactor } from "../shell/CanvasNav.js";
 import { Icon } from "../shell/Icon.js";
+import { useCommand } from "../shell/commands.js";
 import { navigate, to } from "../shell/route.js";
 import {
   CARD,
   PALETTE,
   cardImage,
+  dotImage,
   edgeColor,
   glyphImage,
   glyphOf,
@@ -16,7 +20,10 @@ import {
   typeTone,
 } from "./cards.js";
 import { graphGet, message } from "./api.js";
+import { matchNodes, neighbourhood, neighbours } from "./focus.js";
 import "./graph.css";
+
+cytoscape.use(fcose);
 
 interface Registry {
   nodeTypes: { type: string; layer: string }[];
@@ -29,15 +36,176 @@ interface Registry {
 const NODE_LIMIT = 500;
 /** Code-derived nodes (thousands per repository) start hidden; the layer pill shows them. */
 const HIDDEN_BY_DEFAULT = new Set(["project_context"]);
-/** Card titles stay legible down to about this zoom. */
+/** Card titles stay legible down to about this zoom; jumps never zoom out below it. */
 const READABLE_ZOOM = 0.85;
-/** Below this fitted zoom the cards are unreadable, so the view starts zoomed in instead. */
-const FIT_FLOOR = 0.45;
-/** Graphs this small are always shown whole, even on a phone. */
-const SMALL_GRAPH = 12;
+/** Below this zoom cards turn into dots (level of detail). */
+const DOT_ZOOM = 0.55;
+/** From this zoom every relationship shows its label. */
+const LABEL_ZOOM = 1.1;
+const FIT_PADDING = 64;
+const DOT = 72;
+const FONT = "system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
 
-/** Read-only knowledge graph of one project: filters, the canvas and node details. */
-export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: string | null }) {
+/** Landmarks keep a title as dots: the top twentieth by links, and at least 5 links. */
+function hubThreshold(degrees: number[]): number {
+  if (!degrees.length) return Infinity;
+  const sorted = [...degrees].sort((a, b) => b - a);
+  return Math.max(5, sorted[Math.floor(sorted.length / 20)] ?? 5);
+}
+function centreOf(points: Map<string, { x: number; y: number }>): { x: number; y: number } {
+  let x = 0;
+  let y = 0;
+  for (const p of points.values()) {
+    x += p.x;
+    y += p.y;
+  }
+  return points.size ? { x: x / points.size, y: y / points.size } : { x: 0, y: 0 };
+}
+const centre = (instance: Core) => ({ x: instance.width() / 2, y: instance.height() / 2 });
+const jitter = (p: { x: number; y: number }, r: number) => ({
+  x: p.x + (Math.random() - 0.5) * r,
+  y: p.y + (Math.random() - 0.5) * r,
+});
+/** Everything in view, never larger than natural card size. */
+function fitAll(instance: Core): void {
+  if (instance.elements().empty()) return;
+  instance.fit(undefined, FIT_PADDING);
+  if (instance.zoom() > 1) {
+    instance.zoom(1);
+    instance.center();
+  }
+}
+
+/**
+ * Canvas styles. Cards carry the colour (layer tint, type glyph); ordinary links are quiet
+ * grey and unlabelled until they matter (hover, selection, zoomed in).
+ */
+const GRAPH_STYLE: cytoscape.StylesheetJson = [
+  {
+    // Cards from the board design: the SVG image carries fill, glyph, type and title.
+    selector: "node",
+    style: {
+      shape: "round-rectangle",
+      width: CARD.width,
+      height: CARD.height,
+      // Opaque body so edges pass under the cards, not through them.
+      "background-color": "#ffffff",
+      "background-opacity": 1,
+      "background-image": "data(image)",
+      "background-fit": "none",
+      "background-width": CARD.width,
+      "background-height": CARD.height,
+      "background-clip": "none",
+      "border-width": 0,
+      "transition-property": "opacity",
+      "transition-duration": 150,
+    },
+  },
+  {
+    // Zoomed out: a circle in the layer colour with the type glyph.
+    selector: "node.dot",
+    style: {
+      shape: "ellipse",
+      width: DOT,
+      height: DOT,
+      "background-opacity": 0,
+      "background-image": "data(dot)",
+      "background-width": DOT,
+      "background-height": DOT,
+    },
+  },
+  {
+    // Well-connected dots keep a short title so the overview has landmarks.
+    selector: "node.dot[hub = 1]",
+    style: {
+      label: "data(short)",
+      "font-family": FONT,
+      "font-size": 56,
+      color: PALETTE.ink,
+      "text-valign": "bottom",
+      "text-margin-y": 10,
+      "text-background-color": "#ffffff",
+      "text-background-opacity": 0.85,
+      "text-background-padding": "4px",
+      "min-zoomed-font-size": 8,
+    },
+  },
+  {
+    selector: "edge",
+    style: {
+      width: 1.5,
+      "curve-style": "straight",
+      "line-color": "data(color)",
+      "target-arrow-color": "data(color)",
+      "target-arrow-shape": "triangle",
+      "arrow-scale": 0.8,
+      opacity: 0.8,
+      "font-size": 10,
+      "font-family": FONT,
+      color: PALETTE.muted,
+      "text-background-color": "#ffffff",
+      "text-background-opacity": 1,
+      "text-background-padding": "2px",
+      "text-rotation": "autorotate",
+      "min-zoomed-font-size": 7,
+    },
+  },
+  { selector: "edge.far", style: { width: 4, "arrow-scale": 1.2 } },
+  { selector: 'edge[relation="contradicts"]', style: { "line-style": "dashed", width: 2 } },
+  {
+    selector: "edge.labelled, edge.near, edge.hover",
+    style: { label: "data(label)", opacity: 1 },
+  },
+  {
+    selector: "edge.hover",
+    style: {
+      "line-color": PALETTE.accent,
+      "target-arrow-color": PALETTE.accent,
+      width: 2.4,
+      "z-index": 10,
+    },
+  },
+  { selector: "edge.far.hover", style: { width: 6 } },
+  {
+    selector: "node.hover",
+    style: { "border-width": 2, "border-color": PALETTE.accent, "border-opacity": 1 },
+  },
+  // Focus and context: unrelated elements fade but stay in place.
+  { selector: "node.faded", style: { opacity: 0.25 } },
+  { selector: "edge.faded", style: { opacity: 0.12 } },
+  { selector: "edge.near", style: { width: 2.4 } },
+  { selector: "edge.far.near", style: { width: 6 } },
+  {
+    selector: "node.match",
+    style: { "border-width": 3, "border-color": PALETTE.amber, "border-opacity": 1 },
+  },
+  {
+    selector: "node.candidate",
+    style: {
+      "border-width": 3,
+      "border-style": "dashed",
+      "border-color": PALETTE.accent,
+      "border-opacity": 1,
+    },
+  },
+  {
+    selector: "node:selected",
+    style: { "border-width": 3, "border-color": PALETTE.accent, "border-opacity": 1 },
+  },
+];
+
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const duration = () => (reducedMotion() ? 0 : 320);
+
+/**
+ * Read-only knowledge graph of one project: filters, the canvas and node details.
+ * Research-based controls (cboard graph, question "How should cboard's UI and controls work"):
+ * selection fades everything but the neighbourhood, search highlights instead of hiding,
+ * the camera moves smoothly, focus mode shows one or two levels around a node, and the canvas
+ * can be walked with the keyboard.
+ */
+export function GraphView(props: { projectId: string; nodeId: string | null; focus: 0 | 1 | 2 }) {
+  const { projectId, nodeId, focus } = props;
   const [registry, setRegistry] = useState<Registry>({ nodeTypes: [], relations: [] });
   const [graph, setGraph] = useState<GraphResult>({
     nodes: [],
@@ -49,12 +217,22 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
   const [layers, setLayers] = useState<Set<string>>(new Set());
   const [derivation, setDerivation] = useState("all");
   const [search, setSearch] = useState("");
+  const [onlyMatches, setOnlyMatches] = useState(false);
   const [status, setStatus] = useState("");
   const [selected, setSelected] = useState<GraphNode | null>(null);
+  const [candidate, setCandidate] = useState<number | null>(null);
+  const [trail, setTrail] = useState<string[]>([]);
+  const [announce, setAnnounce] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [sheet, setSheet] = useState<"peek" | "half">("half");
   const [error, setError] = useState("");
+  const [epoch, setEpoch] = useState(0);
+  const [zoom, setZoom] = useState<number | null>(null);
   const container = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
   const generation = useRef(0);
+  /** A node to move the camera to once it is on the canvas. */
+  const jumpTo = useRef<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -80,13 +258,19 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
     };
   }, [projectId]);
 
-  // A node in the address (`?node=`), e.g. from a document view link, opens its details.
+  // A node in the address (`?node=`), e.g. from a document link, opens its details.
   useEffect(() => {
-    if (!nodeId) return;
+    if (!nodeId) {
+      setSelected(null);
+      return;
+    }
+    if (selected?.id === nodeId) return;
     let live = true;
     void graphGet<{ node: GraphNode }>(`projects/${projectId}/nodes/${nodeId}`).then(
       (data) => {
-        if (live) setSelected(data.node);
+        if (!live) return;
+        jumpTo.current = data.node.id;
+        setSelected(data.node);
       },
       (e: unknown) => {
         if (live) setError(message(e));
@@ -95,14 +279,30 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
     return () => {
       live = false;
     };
+    // `selected` is read only to skip a fetch the view already has.
   }, [projectId, nodeId]);
 
+  /** Selects a node (or none) and keeps the address in step. `jump` moves the camera to it. */
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   const select = useCallback(
-    (node: GraphNode | null) => {
+    (node: GraphNode | null, how: { jump?: boolean; keepFocus?: boolean } = {}) => {
+      const old = selectedRef.current;
+      if (!node) setTrail([]);
+      else if (old && old.id !== node.id) setTrail((t) => [...t.slice(-19), old.id]);
       setSelected(node);
-      navigate(to(projectId, "graph", { nodeId: node?.id ?? null }), { replace: true });
+      setCandidate(null);
+      setSheet("half");
+      if (node && how.jump) jumpTo.current = node.id;
+      navigate(
+        to(projectId, "graph", {
+          nodeId: node?.id ?? null,
+          focus: node && (how.keepFocus ?? true) ? focus : 0,
+        }),
+        { replace: true },
+      );
     },
-    [projectId],
+    [projectId, focus],
   );
 
   const reload = useCallback(async () => {
@@ -110,12 +310,18 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
     const current = ++generation.current;
     const allLayers = new Set(registry.nodeTypes.map((t) => t.layer));
     const params = new URLSearchParams({ limit: "300", incident_edges: "true" });
-    if (search) params.set("text", search);
-    if (status) params.set("statuses", status);
-    // Filters run on the server, so the node limit applies to matching nodes only.
-    if (layers.size < allLayers.size) params.set("layers", [...layers].join(","));
-    if (types.size < registry.nodeTypes.length) params.set("types", [...types].join(","));
-    if (derivation !== "all") params.set("derivations", derivation);
+    if (focus && nodeId) {
+      // Focus mode: the node and one or two levels of neighbours.
+      params.set("node_id", nodeId);
+      params.set("depth", String(focus));
+    } else {
+      if (onlyMatches && search) params.set("text", search);
+      if (status) params.set("statuses", status);
+      // Filters run on the server, so the node limit applies to matching nodes only.
+      if (layers.size < allLayers.size) params.set("layers", [...layers].join(","));
+      if (types.size < registry.nodeTypes.length) params.set("types", [...types].join(","));
+      if (derivation !== "all") params.set("derivations", derivation);
+    }
     const nodes = new Map<string, GraphNode>();
     const edges = new Map<string, GraphEdge>();
     let page: GraphResult | undefined;
@@ -142,7 +348,7 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
       setSelected((old) => (old ? (next.nodes.find((n) => n.id === old.id) ?? old) : null));
       setError("");
     }
-  }, [projectId, search, status, registry, layers, types, derivation]);
+  }, [projectId, nodeId, focus, onlyMatches, search, status, registry, layers, types, derivation]);
 
   useEffect(() => {
     let live = true;
@@ -175,11 +381,50 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
     return graph.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
   }, [shown, graph.edges]);
   const allLayers = useMemo(() => [...new Set(registry.nodeTypes.map((t) => t.layer))], [registry]);
+  const matches = useMemo(
+    () => (onlyMatches ? new Set<string>() : matchNodes(shown, search)),
+    [shown, search, onlyMatches],
+  );
+  const around = useMemo(
+    () => (selected ? neighbours(shown, visibleEdges, selected.id) : []),
+    [shown, visibleEdges, selected],
+  );
+
+  // Positions survive refreshes and filter changes, so the graph does not jump around.
+  const positions = useRef(new Map<string, { x: number; y: number }>());
+  const viewport = useRef<{
+    zoom: number;
+    pan: { x: number; y: number };
+    ids: Set<string>;
+  } | null>(null);
 
   useEffect(() => {
-    if (!container.current) return;
+    const host = container.current;
+    if (!host) return;
+    const degree = new Map<string, number>();
+    for (const e of visibleEdges) {
+      degree.set(e.from, (degree.get(e.from) ?? 0) + 1);
+      degree.set(e.to, (degree.get(e.to) ?? 0) + 1);
+    }
+    const hubDegree = hubThreshold([...degree.values()]);
+    const known = positions.current;
+    const anchor = centreOf(known);
+    // New nodes start beside a neighbour that already has a place (or near the middle), so
+    // the layout only settles them instead of rearranging everything.
+    const startAt = (id: string): { x: number; y: number } => {
+      const own = known.get(id);
+      if (own) return own;
+      for (const e of visibleEdges) {
+        const other = e.from === id ? e.to : e.to === id ? e.from : null;
+        const near = other ? known.get(other) : undefined;
+        if (near) return jitter(near, 140);
+      }
+      return jitter(anchor, 260);
+    };
+    const settled = shown.filter((n) => known.has(n.id)).length;
+    const fresh = settled < shown.length * 0.5;
     const instance = cytoscape({
-      container: container.current,
+      container: host,
       elements: [
         ...shown.map((n) => ({
           data: {
@@ -188,7 +433,11 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
             layer: n.layer,
             glyph: glyphOf(n.type),
             image: cardImage(n),
+            dot: dotImage(n.type, n.layer),
+            short: n.title.length > 34 ? `${n.title.slice(0, 32)}…` : n.title,
+            hub: (degree.get(n.id) ?? 0) >= hubDegree ? 1 : 0,
           },
+          position: { ...startAt(n.id) },
         })),
         ...visibleEdges.map((e) => ({
           data: {
@@ -201,103 +450,219 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
           },
         })),
       ],
-      style: [
-        {
-          // Cards from the board design: the SVG image carries fill, glyph, type and title.
-          selector: "node",
-          style: {
-            shape: "round-rectangle",
-            width: CARD.width,
-            height: CARD.height,
-            // Opaque body so edges pass under the cards, not through them.
-            "background-color": "#ffffff",
-            "background-opacity": 1,
-            "background-image": "data(image)",
-            "background-fit": "none",
-            "background-width": CARD.width,
-            "background-height": CARD.height,
-            "background-clip": "none",
-            "border-width": 0,
-          },
-        },
-        {
-          selector: "edge",
-          style: {
-            width: 1.4,
-            "curve-style": "straight",
-            "line-color": "data(color)",
-            "target-arrow-color": "data(color)",
-            "target-arrow-shape": "triangle",
-            "arrow-scale": 0.9,
-            label: "data(label)",
-            "font-size": 10,
-            "font-family": "system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
-            color: PALETTE.muted,
-            "text-background-color": "#ffffff",
-            "text-background-opacity": 1,
-            "text-background-padding": "2px",
-            // Labels hide when zoomed out too far to read.
-            "min-zoomed-font-size": 7,
-          },
-        },
-        {
-          selector: 'edge[relation="contradicts"]',
-          style: { "line-style": "dashed", width: 2 },
-        },
-        {
-          selector: "node:selected",
-          style: { "border-width": 2.5, "border-color": PALETTE.accent, "border-opacity": 1 },
-        },
-      ],
-      // Always force-directed (never a grid): connected cards cluster, unrelated ones drift apart.
-      layout: {
-        name: "cose",
-        animate: false,
-        // Extra top padding keeps the layer pills clear of the first row of cards.
-        padding: 64,
-        nodeDimensionsIncludeLabels: true,
-        nodeRepulsion: () => 1200000,
-        nodeOverlap: 120,
-        idealEdgeLength: () => 230,
-        edgeElasticity: () => 80,
-        numIter: shown.length > 200 ? 500 : 1000,
-      },
-      minZoom: 0.08,
+      style: GRAPH_STYLE,
+      layout: { name: "preset", fit: false },
+      minZoom: 0.05,
       maxZoom: 2.5,
     });
     cy.current = instance;
-    // Start readable: show the whole graph when it fits at FIT_FLOOR or more (never above
-    // natural card size); otherwise start on the best-connected card at READABLE_ZOOM.
-    // "Fit graph" always shows everything.
-    if (instance.zoom() > 1) {
-      instance.zoom(1);
-      instance.center();
-    } else if (instance.zoom() < FIT_FLOOR && instance.nodes().length > SMALL_GRAPH) {
-      const hub = instance.nodes().max((n) => n.degree(false)).ele;
-      instance.zoom(READABLE_ZOOM);
-      instance.center(hub);
-    }
+    if (settled < shown.length)
+      instance
+        .layout({
+          // Force-directed, never packed into rows: separate groups and unconnected nodes
+          // float around the main graph under gravity instead of being tiled underneath it.
+          name: "fcose",
+          animate: false,
+          randomize: fresh,
+          quality: "default",
+          packComponents: false,
+          // No tiling either: tiles are rows.
+          tile: false,
+          fit: false,
+          nodeDimensionsIncludeLabels: false,
+          nodeRepulsion: () => 60000,
+          idealEdgeLength: () => 170,
+          edgeElasticity: () => 0.4,
+          nodeSeparation: 140,
+          gravity: 0.5,
+          gravityRange: 1.6,
+          numIter: 2500,
+        } as cytoscape.LayoutOptions)
+        .run();
+    instance.nodes().forEach((n) => {
+      known.set(n.id(), { ...n.position() });
+    });
+
+    // Keep the viewport when most of the same nodes are still shown; otherwise show
+    // everything (overview first).
+    const ids = new Set(shown.map((n) => n.id));
+    const before = viewport.current;
+    const kept = before ? [...ids].filter((id) => before.ids.has(id)).length : 0;
+    if (before && kept >= Math.max(1, ids.size * 0.6)) instance.viewport(before);
+    else fitAll(instance);
+
+    // Level of detail: cards below about half size become dots; relation labels appear when
+    // zoomed in.
+    let dots: boolean | null = null;
+    let labels: boolean | null = null;
+    const detail = () => {
+      const z = instance.zoom();
+      viewport.current = { zoom: z, pan: { ...instance.pan() }, ids };
+      setZoom(z);
+      const nextDots = z < DOT_ZOOM;
+      const nextLabels = z >= LABEL_ZOOM;
+      if (nextDots === dots && nextLabels === labels) return;
+      dots = nextDots;
+      labels = nextLabels;
+      instance.batch(() => {
+        instance.nodes().toggleClass("dot", nextDots);
+        instance.edges().toggleClass("far", nextDots);
+        instance.edges().toggleClass("labelled", nextLabels);
+      });
+    };
+    detail();
+    instance.on("viewport", detail);
+
     instance.on("tap", "node", (event) => {
       const target: unknown = event.target;
       const id = (target as cytoscape.NodeSingular).id();
       select(shown.find((n) => n.id === id) ?? null);
     });
+    instance.on("tap", (event) => {
+      // A tap on empty canvas clears the selection.
+      if (event.target === instance) select(null);
+    });
+    // Hover lights up a node's relationships (mouse and pen).
+    instance.on("mouseover", "node", (event) => {
+      const node = event.target as cytoscape.NodeSingular;
+      node.addClass("hover");
+      node.connectedEdges().addClass("hover");
+      host.style.cursor = "pointer";
+    });
+    instance.on("mouseout", "node", (event) => {
+      const node = event.target as cytoscape.NodeSingular;
+      node.removeClass("hover");
+      node.connectedEdges().removeClass("hover");
+      host.style.cursor = "";
+    });
+
+    // Same wheel rule as the whiteboard (shell/CanvasNav.tsx): the wheel zooms at the pointer.
+    // Captured on the wrapper so Cytoscape's own wheel handling never runs.
+    const wrap = host.parentElement;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.target instanceof Node) || !host.contains(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const box = host.getBoundingClientRect();
+      instance.zoom({
+        level: instance.zoom() * wheelZoomFactor(e),
+        renderedPosition: { x: e.clientX - box.left, y: e.clientY - box.top },
+      });
+    };
+    wrap?.addEventListener("wheel", onWheel, { capture: true, passive: false });
+
+    // Middle (wheel) button drag moves the view, as on the whiteboard. Handled before Cytoscape
+    // sees the press; preventing the default stops the browser's auto-scroll mode.
+    let panFrom: { x: number; y: number } | null = null;
+    const onPress = (e: MouseEvent) => {
+      if (e.button !== 1 || !(e.target instanceof Node) || !host.contains(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      panFrom = { x: e.clientX, y: e.clientY };
+      host.style.cursor = "grabbing";
+    };
+    const onDrag = (e: MouseEvent) => {
+      if (!panFrom) return;
+      e.preventDefault();
+      e.stopPropagation();
+      instance.panBy({ x: e.clientX - panFrom.x, y: e.clientY - panFrom.y });
+      panFrom = { x: e.clientX, y: e.clientY };
+    };
+    const onRelease = (e: MouseEvent) => {
+      if (!panFrom || e.button !== 1) return;
+      e.preventDefault();
+      e.stopPropagation();
+      panFrom = null;
+      host.style.cursor = "";
+    };
+    // Middle clicks never open links or paste on the canvas.
+    const onAux = (e: MouseEvent) => {
+      if (e.button === 1 && e.target instanceof Node && host.contains(e.target)) e.preventDefault();
+    };
+    wrap?.addEventListener("mousedown", onPress, { capture: true });
+    window.addEventListener("mousemove", onDrag, { capture: true });
+    window.addEventListener("mouseup", onRelease, { capture: true });
+    wrap?.addEventListener("auxclick", onAux, { capture: true });
     const observer = new ResizeObserver(() => instance.resize());
-    observer.observe(container.current);
+    observer.observe(host);
+    setEpoch((n) => n + 1);
     return () => {
+      wrap?.removeEventListener("wheel", onWheel, { capture: true });
+      wrap?.removeEventListener("mousedown", onPress, { capture: true });
+      window.removeEventListener("mousemove", onDrag, { capture: true });
+      window.removeEventListener("mouseup", onRelease, { capture: true });
+      wrap?.removeEventListener("auxclick", onAux, { capture: true });
       observer.disconnect();
       instance.destroy();
       cy.current = null;
     };
   }, [shown, visibleEdges, select]);
 
-  // Keep the canvas selection in step with the details panel (list, deep link, close).
+  const candidateId = candidate === null ? null : (around[candidate]?.id ?? null);
+
+  // Focus and context on the canvas: the selection's neighbourhood, or the search matches.
   useEffect(() => {
     const instance = cy.current;
     if (!instance) return;
-    instance.nodes(":selected").unselect();
-    if (selected) instance.getElementById(selected.id).select();
-  }, [selected, shown]);
+    instance.batch(() => {
+      instance.elements().removeClass("faded match candidate near");
+      instance.nodes(":selected").unselect();
+      for (const id of matches) instance.getElementById(id).addClass("match");
+      if (selected) {
+        const hood = neighbourhood(visibleEdges, selected.id);
+        instance.getElementById(selected.id).select();
+        instance.nodes().forEach((n) => {
+          if (!hood.nodes.has(n.id())) n.addClass("faded");
+        });
+        instance.edges().forEach((e) => {
+          e.addClass(hood.edges.has(e.id()) ? "near" : "faded");
+        });
+      } else if (search && !onlyMatches) {
+        instance.nodes().forEach((n) => {
+          if (!matches.has(n.id())) n.addClass("faded");
+        });
+        instance.edges().forEach((e) => {
+          if (!matches.has(e.source().id()) || !matches.has(e.target().id())) e.addClass("faded");
+        });
+      }
+      if (candidateId) instance.getElementById(candidateId).addClass("candidate");
+    });
+  }, [epoch, selected, matches, search, onlyMatches, visibleEdges, candidateId]);
+
+  // Move the camera smoothly to a node selected from outside the canvas.
+  useEffect(() => {
+    const instance = cy.current;
+    const id = jumpTo.current;
+    if (!instance || !id) return;
+    const target = instance.getElementById(id);
+    if (target.empty()) return;
+    jumpTo.current = null;
+    instance.animate(
+      { center: { eles: target }, zoom: Math.max(instance.zoom(), READABLE_ZOOM) },
+      { duration: duration() },
+    );
+  }, [epoch, selected]);
+
+  // Frame the search matches once typing pauses.
+  const matchKey = [...matches].sort().join(",");
+  useEffect(() => {
+    const instance = cy.current;
+    if (!instance || !matchKey || selected) return;
+    const timer = setTimeout(() => {
+      const eles = instance.nodes().filter((n) => matches.has(n.id()));
+      if (eles.empty()) return;
+      if (eles.length === 1)
+        instance.animate(
+          { center: { eles }, zoom: Math.max(instance.zoom(), READABLE_ZOOM) },
+          { duration: duration() },
+        );
+      else instance.animate({ fit: { eles, padding: FIT_PADDING } }, { duration: duration() });
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+    };
+    // `matches` is represented by `matchKey`.
+  }, [matchKey, epoch, selected]);
 
   const toggle = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, name: string) => {
     setter((old) => {
@@ -309,7 +674,7 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
   };
   async function expand(node: GraphNode) {
     const next = await graphGet<GraphResult>(
-      `projects/${projectId}/query?node_id=${node.id}&depth=1&limit=100`,
+      `projects/${projectId}/query?node_id=${node.id}&depth=1&limit=100&incident_edges=true`,
     );
     setGraph((old) => {
       const nodes = [
@@ -328,24 +693,132 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
       };
     });
   }
-  function zoomBy(factor: number) {
+  const zoomBy = useCallback((factor: number) => {
     const instance = cy.current;
     if (!instance) return;
-    instance.zoom({
-      level: instance.zoom() * factor,
-      renderedPosition: { x: instance.width() / 2, y: instance.height() / 2 },
-    });
+    instance.animate(
+      {
+        zoom: {
+          level: instance.zoom() * factor,
+          renderedPosition: centre(instance),
+        },
+      },
+      { duration: reducedMotion() ? 0 : 150 },
+    );
+  }, []);
+  const fit = useCallback(() => {
+    const instance = cy.current;
+    if (!instance || instance.elements().empty()) return;
+    instance.animate(
+      { fit: { eles: instance.elements(), padding: FIT_PADDING } },
+      {
+        duration: duration(),
+        complete: () => {
+          if (instance.zoom() > 1) instance.zoom({ level: 1, renderedPosition: centre(instance) });
+        },
+      },
+    );
+  }, []);
+  const resetZoom = useCallback(() => {
+    const instance = cy.current;
+    if (!instance) return;
+    instance.animate(
+      { zoom: { level: 1, renderedPosition: centre(instance) } },
+      { duration: reducedMotion() ? 0 : 150 },
+    );
+  }, []);
+  // The shared canvas controls (shell/CanvasNav.tsx) and the command palette use these.
+  useCommand("fit", fit);
+  useCommand("zoom-in", () => {
+    zoomBy(1.25);
+  });
+  useCommand("zoom-out", () => {
+    zoomBy(0.8);
+  });
+  useCommand("zoom-reset", resetZoom);
+
+  function setFocus(depth: 0 | 1 | 2) {
+    if (!selected) return;
+    navigate(to(projectId, "graph", { nodeId: selected.id, focus: depth }));
+    jumpTo.current = selected.id;
   }
   function resetView() {
     setLayers(new Set(allLayers.filter((layer) => !HIDDEN_BY_DEFAULT.has(layer))));
     setTypes(new Set(registry.nodeTypes.map((t) => t.type)));
     setDerivation("all");
     setSearch("");
+    setOnlyMatches(false);
     setStatus("");
-    select(null);
-    cy.current?.fit(undefined, 64);
+    select(null, { keepFocus: false });
+    fit();
   }
+
+  const describe = (n: GraphNode) =>
+    `${typeName(n.type)}: ${n.title}. ${String(neighbours(shown, visibleEdges, n.id).length)} connections.`;
+
+  /** Keyboard walking (research: single tab stop, arrows cycle neighbours, Enter follows). */
+  function onCanvasKey(e: React.KeyboardEvent<HTMLDivElement>) {
+    const key = e.key;
+    const nav = canvasNavKey(e);
+    if (nav === "zoom-in") zoomBy(1.25);
+    else if (nav === "zoom-out") zoomBy(0.8);
+    else if (nav === "zoom-reset") resetZoom();
+    else if (nav === "fit") fit();
+    else if (
+      !selected &&
+      ["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown", "Enter"].includes(key)
+    ) {
+      const instance = cy.current;
+      const hub =
+        instance && !instance.nodes().empty()
+          ? instance
+              .nodes()
+              .max((n) => n.degree(false))
+              .ele.id()
+          : null;
+      const node = shown.find((n) => n.id === hub);
+      if (!node) return;
+      select(node, { jump: true });
+      setAnnounce(`${describe(node)} Arrow keys choose a connected node, Enter opens it.`);
+    } else if (selected && ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(key)) {
+      if (!around.length) {
+        setAnnounce("No connected nodes in this view.");
+      } else {
+        const step = key === "ArrowRight" || key === "ArrowDown" ? 1 : -1;
+        const next = ((candidate ?? (step > 0 ? -1 : 0)) + step + around.length) % around.length;
+        setCandidate(next);
+        const n = around[next];
+        if (n)
+          setAnnounce(
+            `${String(next + 1)} of ${String(around.length)}: ${n.relation.replaceAll("_", " ")} ${n.outgoing ? "to" : "from"} ${n.title}`,
+          );
+      }
+    } else if (selected && (key === "Enter" || key === " ") && candidateId) {
+      const node = shown.find((n) => n.id === candidateId);
+      if (!node) return;
+      select(node, { jump: true });
+      setAnnounce(describe(node));
+    } else if (key === "Backspace" && trail.length) {
+      const back = shown.find((n) => n.id === trail[trail.length - 1]);
+      if (!back) return;
+      setTrail((t) => t.slice(0, -1));
+      setSelected(back);
+      setCandidate(null);
+      jumpTo.current = back.id;
+      navigate(to(projectId, "graph", { nodeId: back.id, focus }), { replace: true });
+      setAnnounce(`Back to ${describe(back)}`);
+    } else if (key === "Escape") {
+      if (candidate !== null) setCandidate(null);
+      else if (selected) {
+        select(null, { keepFocus: false });
+        setAnnounce("Selection cleared.");
+      } else return;
+    } else return;
+    e.preventDefault();
+  }
+
   const hiddenTypes = registry.nodeTypes.length - types.size;
+  const focusTitle = focus && selected ? selected.title : null;
 
   return (
     <div className="graph-view">
@@ -354,6 +827,7 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
           <Icon name="search" />
           <span className="sr-only">Search</span>
           <input
+            type="search"
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
@@ -361,65 +835,97 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
             placeholder="Search this graph"
           />
         </label>
-        <label className="graph-status">
-          <span className="sr-only">Status</span>
-          <input
-            value={status}
-            onChange={(e) => {
-              setStatus(e.target.value);
-            }}
-            placeholder="Any status"
-          />
-        </label>
-        <details className="graph-types">
-          <summary className="app-button">
-            Node types{hiddenTypes ? ` (${String(hiddenTypes)} hidden)` : ""}
-            <Icon name="chevron" size={16} />
-          </summary>
-          <div className="graph-legend">
-            {registry.nodeTypes.map((t) => (
-              <label className="graph-check" key={t.type}>
-                <input
-                  type="checkbox"
-                  checked={types.has(t.type)}
-                  onChange={() => {
-                    toggle(setTypes, t.type);
-                  }}
-                />
-                <img
-                  className="graph-legend-symbol"
-                  src={glyphImage(t.type, t.layer)}
-                  alt=""
-                  width={14}
-                  height={14}
-                />
-                {t.type.replaceAll("_", " ")}
-              </label>
-            ))}
-          </div>
-        </details>
-        <label className="graph-derivation">
-          <span className="sr-only">Derivation</span>
-          <select
-            className="app-select"
-            aria-label="Derivation"
-            value={derivation}
-            onChange={(e) => {
-              setDerivation(e.target.value);
+        {search && !onlyMatches ? (
+          <span className="graph-match-count" aria-live="polite">
+            {matches.size === 1 ? "1 match" : `${String(matches.size)} matches`}
+          </span>
+        ) : null}
+        {search || onlyMatches ? (
+          <button
+            type="button"
+            className="app-button"
+            aria-pressed={onlyMatches}
+            title="Hide everything that does not match (searches the whole project)"
+            onClick={() => {
+              setOnlyMatches((v) => !v);
             }}
           >
-            <option value="all">All derivations</option>
-            {["extracted", "inferred", "ambiguous"].map((v) => (
-              <option key={v} value={v}>
-                Derivation: {v}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span className="app-pill graph-revision">Revision {graph.revision}</span>
-        <button type="button" className="app-button" onClick={resetView}>
-          Reset view
+            Only matches
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="app-button graph-filters-toggle"
+          aria-expanded={filtersOpen}
+          aria-controls="graph-filters"
+          onClick={() => {
+            setFiltersOpen((v) => !v);
+          }}
+        >
+          Filters{hiddenTypes || derivation !== "all" || status ? " •" : ""}
         </button>
+        <div className="graph-filters" id="graph-filters" data-open={filtersOpen}>
+          <label className="graph-status">
+            <span className="sr-only">Status</span>
+            <input
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value);
+              }}
+              placeholder="Any status"
+            />
+          </label>
+          <details className="graph-types">
+            <summary className="app-button">
+              Node types{hiddenTypes ? ` (${String(hiddenTypes)} hidden)` : ""}
+              <Icon name="chevron" size={16} />
+            </summary>
+            <div className="graph-legend">
+              {registry.nodeTypes.map((t) => (
+                <label className="graph-check" key={t.type}>
+                  <input
+                    type="checkbox"
+                    checked={types.has(t.type)}
+                    onChange={() => {
+                      toggle(setTypes, t.type);
+                    }}
+                  />
+                  <img
+                    className="graph-legend-symbol"
+                    src={glyphImage(t.type, t.layer)}
+                    alt=""
+                    width={14}
+                    height={14}
+                  />
+                  {t.type.replaceAll("_", " ")}
+                </label>
+              ))}
+            </div>
+          </details>
+          <label className="graph-derivation">
+            <span className="sr-only">Derivation</span>
+            <select
+              className="app-select"
+              aria-label="Derivation"
+              value={derivation}
+              onChange={(e) => {
+                setDerivation(e.target.value);
+              }}
+            >
+              <option value="all">All derivations</option>
+              {["extracted", "inferred", "ambiguous"].map((v) => (
+                <option key={v} value={v}>
+                  Derivation: {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="app-pill graph-revision">Revision {graph.revision}</span>
+          <button type="button" className="app-button" onClick={resetView}>
+            Reset view
+          </button>
+        </div>
+        <CanvasNav zoom={zoom} />
       </div>
       {error ? (
         <p role="alert" className="app-error graph-alert">
@@ -428,56 +934,67 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
       ) : null}
       <div className="graph-stage">
         <div className="graph-canvas-wrap">
-          <div className="graph-layer-pills" role="group" aria-label="Layers">
-            {allLayers.map((layer) => {
-              const tone = layerTone(layer);
-              const on = layers.has(layer);
-              return (
-                <button
-                  type="button"
-                  key={layer}
-                  className="graph-layer-pill"
-                  aria-pressed={on}
-                  style={on ? { background: tone.fill, color: tone.text } : undefined}
-                  onClick={() => {
-                    toggle(setLayers, layer);
-                  }}
-                >
-                  {layerName(layer)}
-                </button>
-              );
-            })}
-          </div>
+          {focusTitle ? (
+            <div className="graph-focus-bar" role="status">
+              <span>
+                Focused on <strong>{focusTitle}</strong>
+              </span>
+              <span className="graph-segment" role="group" aria-label="Focus depth">
+                {([1, 2] as const).map((d) => (
+                  <button
+                    type="button"
+                    key={d}
+                    aria-pressed={focus === d}
+                    onClick={() => {
+                      setFocus(d);
+                    }}
+                  >
+                    {d === 1 ? "1 level" : "2 levels"}
+                  </button>
+                ))}
+              </span>
+              <button
+                type="button"
+                className="graph-focus-exit"
+                onClick={() => {
+                  setFocus(0);
+                }}
+              >
+                Show whole graph
+              </button>
+            </div>
+          ) : (
+            <div className="graph-layer-pills" role="group" aria-label="Layers">
+              {allLayers.map((layer) => {
+                const tone = layerTone(layer);
+                const on = layers.has(layer);
+                return (
+                  <button
+                    type="button"
+                    key={layer}
+                    className="graph-layer-pill"
+                    aria-pressed={on}
+                    style={on ? { background: tone.fill, color: tone.text } : undefined}
+                    onClick={() => {
+                      toggle(setLayers, layer);
+                    }}
+                  >
+                    {layerName(layer)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <div
             ref={container}
             className="graph-canvas"
-            aria-label="Read-only knowledge graph"
-            role="img"
+            tabIndex={0}
+            role="application"
+            aria-roledescription="graph"
+            aria-label={`Knowledge graph, ${String(shown.length)} nodes, ${String(visibleEdges.length)} relationships. Arrow keys choose a connected node, Enter opens it, Backspace goes back, Escape clears.`}
+            onKeyDown={onCanvasKey}
           />
           <div className="graph-canvas-bar">
-            <span className="graph-zoom">
-              <button
-                type="button"
-                aria-label="Zoom in"
-                onClick={() => {
-                  zoomBy(1.25);
-                }}
-              >
-                +
-              </button>
-              <button
-                type="button"
-                aria-label="Zoom out"
-                onClick={() => {
-                  zoomBy(0.8);
-                }}
-              >
-                −
-              </button>
-              <button type="button" onClick={() => cy.current?.fit(undefined, 64)}>
-                Fit graph
-              </button>
-            </span>
             <span className="graph-canvas-label">
               {shown.length} nodes · {visibleEdges.length} relationships in this view
             </span>
@@ -488,8 +1005,26 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
               <p>Agents contribute the knowledge. This view updates as it arrives.</p>
             </div>
           ) : null}
+          <p className="sr-only" aria-live="polite">
+            {announce}
+          </p>
         </div>
-        <aside className="graph-detail" aria-label="Node details">
+        <aside
+          className="graph-detail"
+          aria-label="Node details"
+          data-sheet={selected ? sheet : "none"}
+        >
+          {selected ? (
+            <button
+              type="button"
+              className="graph-sheet-handle"
+              aria-label={sheet === "half" ? "Collapse details" : "Expand details"}
+              aria-expanded={sheet === "half"}
+              onClick={() => {
+                setSheet((s) => (s === "half" ? "peek" : "half"));
+              }}
+            />
+          ) : null}
           <p className="app-eyebrow">Node details</p>
           {selected ? (
             <>
@@ -507,7 +1042,65 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
                 {selected.status ?? selected.lifecycle} · revision {selected.revision} ·{" "}
                 {selected.derivation}
               </p>
+              <div className="graph-detail-actions">
+                {focus ? null : (
+                  <button
+                    type="button"
+                    className="app-button app-button-s"
+                    data-variant="primary"
+                    onClick={() => {
+                      setFocus(1);
+                    }}
+                  >
+                    Focus on this node
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="app-button app-button-s"
+                  onClick={() => {
+                    void expand(selected).catch((e: unknown) => {
+                      setError(message(e));
+                    });
+                  }}
+                >
+                  Expand neighbours
+                </button>
+                <button
+                  type="button"
+                  className="app-button app-button-s"
+                  onClick={() => {
+                    select(null, { keepFocus: false });
+                  }}
+                >
+                  Close details
+                </button>
+              </div>
               {selected.body ? <p className="graph-detail-body">{selected.body}</p> : null}
+              {around.length ? (
+                <>
+                  <p className="app-eyebrow">Connected ({around.length})</p>
+                  <ul className="graph-neighbours">
+                    {around.map((n, i) => (
+                      <li key={`${n.id}-${String(i)}`}>
+                        <button
+                          type="button"
+                          data-candidate={i === candidate}
+                          onClick={() => {
+                            const node = shown.find((s) => s.id === n.id);
+                            if (node) select(node, { jump: true });
+                          }}
+                        >
+                          <span className="graph-relation">
+                            {n.outgoing ? "→" : "←"} {n.relation.replaceAll("_", " ")}
+                          </span>
+                          {n.title}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : null}
               <p className="app-eyebrow">Provenance</p>
               <ul>
                 {selected.provenance.map((p, i) => (
@@ -534,31 +1127,12 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
                 Structurally checked
               </span>
               <p className="app-muted graph-note">Application is not factual verification.</p>
-              <div className="graph-detail-actions">
-                <button
-                  type="button"
-                  className="app-button app-button-s"
-                  onClick={() => {
-                    void expand(selected).catch((e: unknown) => {
-                      setError(message(e));
-                    });
-                  }}
-                >
-                  Expand neighbours
-                </button>
-                <button
-                  type="button"
-                  className="app-button app-button-s"
-                  onClick={() => {
-                    select(null);
-                  }}
-                >
-                  Close details
-                </button>
-              </div>
             </>
           ) : (
-            <p className="app-muted">Select a node to see its details and where it came from.</p>
+            <p className="app-muted">
+              Select a node to see its details and where it came from. On the graph, Tab to the
+              canvas and use the arrow keys.
+            </p>
           )}
           <details className="graph-node-list">
             <summary>Browse nodes with the keyboard ({shown.length})</summary>
@@ -567,7 +1141,7 @@ export function GraphView({ projectId, nodeId }: { projectId: string; nodeId: st
                 type="button"
                 key={n.id}
                 onClick={() => {
-                  select(n);
+                  select(n, { jump: true });
                 }}
               >
                 {n.title}

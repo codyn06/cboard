@@ -332,6 +332,11 @@ test.describe("boards: sync and permissions", () => {
     await expect.poll(async () => (await scene(a.page)).length).toBe(2);
     await a.page.waitForTimeout(500);
     expect(stack.fake.ops().filter((o) => o.boardId === "ai-summary")).toHaveLength(0);
+    // Selecting one shows who made it, from the server's author metadata.
+    await a.page.evaluate((id) => {
+      window.__cboardBoard?.api.updateScene({ appState: { selectedElementIds: { [id]: true } } });
+    }, withIndex.id);
+    await expect(a.page.getByTestId("made-by")).toContainText("made by an agent");
     await a.context.close();
   });
 
@@ -462,7 +467,52 @@ test.describe("boards: layout, keyboard and accessibility", () => {
       await expect
         .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().activeTool.type))
         .toBe("rectangle");
+      // The shared canvas control replaces Excalidraw's own zoom buttons.
+      const zoomGroup = page.getByRole("group", { name: "Zoom" });
+      await expect(zoomGroup.getByRole("button", { name: "Fit", exact: true })).toBeVisible();
+      expect(await page.locator(".excalidraw .zoom-actions").isVisible()).toBe(false);
+      await expect(zoomGroup).toContainText("100%");
+      await zoomGroup.getByRole("button", { name: "Zoom in" }).click();
+      await expect
+        .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().zoom.value))
+        .toBeCloseTo(1.25, 2);
+      await expect(zoomGroup).toContainText("125%");
+      await zoomGroup.getByRole("button", { name: /reset to 100%/ }).click();
+      await expect
+        .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().zoom.value))
+        .toBeCloseTo(1, 2);
+      if (viewport.name !== "phone") {
+        // The wheel zooms at the pointer instead of scrolling the board.
+        const area = await page.locator("canvas.interactive").boundingBox();
+        if (!area) throw new Error("no canvas");
+        await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+        const scrollY = await page.evaluate(
+          () => window.__cboardBoard?.api.getAppState().scrollY ?? 0,
+        );
+        await page.mouse.wheel(0, -120);
+        await expect
+          .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().zoom.value))
+          .toBeGreaterThan(1.2);
+        await page.mouse.wheel(0, 120);
+        await expect
+          .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().zoom.value))
+          .toBeCloseTo(1, 2);
+        // Zooming in and back out at the same point leaves the view where it was.
+        expect(
+          await page.evaluate(() => window.__cboardBoard?.api.getAppState().scrollY ?? 0),
+        ).toBeCloseTo(scrollY, 0);
+      }
       if (viewport.name === "phone") {
+        // Touch devices get a pen-mode switch driving Excalidraw's own pen mode.
+        const pen = page.getByRole("button", { name: "Pen mode" });
+        await expect(pen).toHaveAttribute("aria-pressed", "false");
+        await pen.click();
+        await expect(pen).toHaveAttribute("aria-pressed", "true");
+        expect(await page.evaluate(() => window.__cboardBoard?.api.getAppState().penMode)).toBe(
+          true,
+        );
+        await pen.click();
+        await expect(pen).toHaveAttribute("aria-pressed", "false");
         // Tabs: the board list and the board are each full screen.
         await expect(page.getByRole("navigation", { name: "Boards" })).toBeHidden();
         await page.getByRole("button", { name: "Boards", exact: true }).click();

@@ -146,7 +146,29 @@ export function glyphImage(type: string, layer: string): string {
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
 }
 
-/** Relationship colours: tests are green, contradicts red (and dashed), the rest accent. */
+/**
+ * The zoomed-out form of a node: a circle in the layer colour with the type glyph (level of
+ * detail; cards are unreadable below about half size).
+ */
+export function dotImage(type: string, layer: string): string {
+  const tone = typeTone(type, layer);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28"><circle cx="14" cy="14" r="12.5" fill="${tone.fill}" stroke="${tone.text}" stroke-width="1.5"/>${glyphSvg(glyphOf(type), 9, 9, tone.text)}</svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
+/** A neutral grey for ordinary links; at least 3:1 against white. */
+export const EDGE_NEUTRAL = "#8a93a5";
+
+/**
+ * Relationship colours. Most links are neutral grey so the cards carry the colour; only links
+ * that change meaning stand out: tests green, contradicts red (and dashed), supersedes amber.
+ */
 export function edgeColor(type: string): string {
-  return type === "tests" ? PALETTE.green : type === "contradicts" ? PALETTE.red : PALETTE.accent;
+  return type === "tests"
+    ? PALETTE.green
+    : type === "contradicts"
+      ? PALETTE.red
+      : type === "supersedes"
+        ? PALETTE.amber
+        : EDGE_NEUTRAL;
 }

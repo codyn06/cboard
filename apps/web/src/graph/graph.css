@@ -57,6 +57,104 @@
 .graph-derivation .app-select {
   width: auto;
 }
+.graph-match-count {
+  font-size: var(--text-s);
+  color: var(--amber);
+  white-space: nowrap;
+}
+/* On wider screens the filters sit inline in the toolbar. */
+.graph-filters {
+  display: contents;
+}
+.graph-toolbar .graph-filters-toggle {
+  display: none;
+}
+.graph-canvas:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+  border-radius: var(--radius-l);
+}
+.graph-focus-bar {
+  position: absolute;
+  top: var(--space-3);
+  left: var(--space-3);
+  right: var(--space-3);
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--tint);
+  color: var(--ink);
+  font-size: var(--text-s);
+}
+.graph-segment {
+  display: inline-flex;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+}
+.graph-segment button {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 0;
+  background: var(--surface);
+  cursor: pointer;
+}
+.graph-segment button + button {
+  border-left: 1px solid var(--line-strong);
+}
+.graph-segment button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.graph-focus-exit {
+  margin-left: auto;
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  cursor: pointer;
+}
+.graph-neighbours {
+  list-style: none;
+  margin: 0 0 var(--space-3);
+  padding: 0;
+}
+.graph-neighbours li {
+  margin: 0;
+}
+.graph-neighbours button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.graph-neighbours button:hover,
+.graph-neighbours button[data-candidate="true"] {
+  background: var(--tint);
+}
+.graph-neighbours button[data-candidate="true"] {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+.graph-relation {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+.graph-sheet-handle {
+  display: none;
+}
 .graph-revision {
   margin-left: auto;
 }
@@ -121,7 +219,10 @@
 .graph-canvas-wrap {
   position: relative;
   min-height: 0;
-  background: var(--surface);
+  /* A faint dot grid: the graph reads as a canvas you can move, like the whiteboard. */
+  background-color: var(--surface);
+  background-image: radial-gradient(var(--line) 1px, transparent 1.2px);
+  background-size: 22px 22px;
   border: 1px solid var(--line);
   border-radius: var(--radius-l);
   overflow: hidden;
@@ -170,25 +271,6 @@
   align-items: center;
   gap: var(--space-4);
   pointer-events: none;
-}
-.graph-zoom {
-  display: flex;
-  gap: var(--space-1);
-  pointer-events: auto;
-}
-.graph-zoom button {
-  min-width: 36px;
-  min-height: 36px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-s);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: var(--text-s);
-  cursor: pointer;
-}
-.graph-zoom button:hover {
-  background: var(--bg);
 }
 .graph-canvas-label {
   flex: 1;
@@ -317,10 +399,66 @@
 }
 @media (max-width: 699px) {
   .graph-search {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+  /* Phones: search stays visible; everything else is behind "Filters". */
+  .graph-toolbar .graph-filters-toggle {
+    display: inline-flex;
+  }
+  .graph-filters {
+    display: none;
+  }
+  .graph-filters[data-open="true"] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
     flex-basis: 100%;
   }
   .graph-status {
     flex: 1 1 120px;
+  }
+  /* Node details become a non-modal bottom sheet over the graph, which stays usable. */
+  .graph-detail[data-sheet="peek"],
+  .graph-detail[data-sheet="half"] {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(var(--bottom-nav) + env(safe-area-inset-bottom));
+    z-index: 40;
+    max-height: 50dvh;
+    padding-top: var(--space-2);
+    border-radius: var(--radius-l) var(--radius-l) 0 0;
+    border-bottom: 0;
+    box-shadow: 0 -8px 28px rgb(32 37 53 / 14%);
+    transition: max-height 200ms ease;
+  }
+  .graph-detail[data-sheet="peek"] {
+    max-height: 132px;
+    overflow: hidden;
+  }
+  .graph-detail[data-sheet="peek"] .graph-detail-actions,
+  .graph-detail[data-sheet="peek"] .app-eyebrow:first-of-type {
+    display: none;
+  }
+  .graph-sheet-handle {
+    display: block;
+    width: 100%;
+    height: 24px;
+    margin: 0 0 var(--space-1);
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+  .graph-sheet-handle::before {
+    content: "";
+    display: block;
+    width: 44px;
+    height: 5px;
+    margin: 0 auto;
+    border-radius: 999px;
+    background: var(--line-strong);
   }
   .graph-status input {
     width: 100%;
@@ -341,8 +479,7 @@
   }
 }
 @media (pointer: coarse) {
-  .graph-layer-pill,
-  .graph-zoom button {
+  .graph-layer-pill {
     min-height: var(--touch);
     min-width: var(--touch);
   }
