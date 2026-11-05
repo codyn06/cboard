@@ -1,9 +1,11 @@
 import { BoardList, LIMITS, projectBoardsPath, type BoardSummary } from "@cboard/board-protocol";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import type { ApiClient } from "../lib/http.js";
+import { runCommand } from "../shell/commands.js";
 import { Icon } from "../shell/Icon.js";
 import { hrefFor, linkClick, navigate, to } from "../shell/route.js";
-import type { SyncStatus } from "./sync.js";
+import type { BoardView } from "./BoardCanvas.js";
+import type { ElementAuthor, SyncStatus } from "./sync.js";
 import "./boards.css";
 
 // Excalidraw is large; it loads with the first board shown.
@@ -41,6 +43,32 @@ const connectionTone: Record<SyncStatus["connection"], string> = {
   closed: "red",
 };
 
+/** Touch or pen screens get the pen-mode switch (tablets, touch laptops, phones). */
+function useTouch(): boolean {
+  const [touch, setTouch] = useState(
+    () => navigator.maxTouchPoints > 0 || window.matchMedia("(pointer: coarse)").matches,
+  );
+  useEffect(() => {
+    const seen = (e: PointerEvent) => {
+      if (e.pointerType === "touch" || e.pointerType === "pen") setTouch(true);
+    };
+    window.addEventListener("pointerdown", seen, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", seen);
+    };
+  }, []);
+  return touch;
+}
+
+/** Provenance of an element on an AI board, from server-recorded author kinds. */
+function madeBy(author: ElementAuthor | null): string {
+  if (!author) return "made here, not saved yet";
+  const who = (k: ElementAuthor["authorKind"]) => (k === "agent" ? "an agent" : "a person");
+  return author.authorKind === author.lastEditorKind
+    ? `made by ${who(author.authorKind)}`
+    : `made by ${who(author.authorKind)}, last changed by ${who(author.lastEditorKind)}`;
+}
+
 function SurfacePill({ board }: { board: BoardSummary }) {
   return board.surface === "ai" ? (
     <span className="app-pill" data-tone="accent">
@@ -68,6 +96,8 @@ export function BoardsView(props: {
   const { api, projectId, boardId, onCrumb } = props;
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [status, setStatus] = useState<SyncStatus | null>(null);
+  const [view, setView] = useState<BoardView>({ penMode: false, selection: null });
+  const touch = useTouch();
   // Wider screens start with the list open beside the board; phones start on the board.
   const [listOpen, setListOpen] = useState(() => !isPhone());
 
@@ -203,6 +233,35 @@ export function BoardsView(props: {
               <span className="boards-bar-name">{current.name}</span>
             </>
           ) : null}
+          {current ? (
+            <span className="boards-bar-tools">
+              <button
+                type="button"
+                className="app-button app-button-s"
+                title="Fit all content (Shift+1)"
+                onClick={() => {
+                  runCommand("fit");
+                }}
+              >
+                <Icon name="fit" size={16} />
+                <span className="boards-tool-label">Fit</span>
+              </button>
+              {touch && mode === "edit" ? (
+                <button
+                  type="button"
+                  className="app-button app-button-s"
+                  aria-pressed={view.penMode}
+                  title="Pen mode: the pen draws, a finger moves the board"
+                  onClick={() => {
+                    runCommand("pen-mode");
+                  }}
+                >
+                  <Icon name="pen" size={16} />
+                  <span className="boards-tool-label">Pen mode</span>
+                </button>
+              ) : null}
+            </span>
+          ) : null}
           <span className="boards-bar-status" aria-label="Board status">
             <span
               className="app-pill"
@@ -225,6 +284,12 @@ export function BoardsView(props: {
         {current?.surface === "ai" ? (
           <p className="boards-notice boards-source-note">
             {sources(current)} · agent updates are explicit, never auto-synced
+          </p>
+        ) : null}
+        {current?.surface === "ai" && view.selection ? (
+          <p className="boards-notice boards-made-by" role="status" data-testid="made-by">
+            Selected {view.selection.type}: {madeBy(view.selection.author)} · version{" "}
+            {view.selection.version}
           </p>
         ) : null}
         <div className="boards-notices">
@@ -254,6 +319,7 @@ export function BoardsView(props: {
               initialMode={current.mode}
               csrf={csrf}
               onStatus={setStatus}
+              onView={setView}
             />
           </Suspense>
         ) : load.state === "ready" && boardId !== null ? (

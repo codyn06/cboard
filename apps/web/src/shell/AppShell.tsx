@@ -3,6 +3,7 @@ import { ApiClient, type Session } from "../lib/http.js";
 import { Login } from "../ui/Login.js";
 import { DocumentsView } from "../docs/DocumentsView.js";
 import { GraphView } from "../graph/GraphView.js";
+import { CommandPalette, ShortcutsDialog } from "./CommandPalette.js";
 import { Icon, type IconName } from "./Icon.js";
 import { DOC_LABEL, hrefFor, linkClick, navigate, to, useRoute, type Surface } from "./route.js";
 import "./tokens.css";
@@ -57,6 +58,8 @@ export function AppShell() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [menuOpen, setMenuOpen] = useState(false);
   const [crumb, setCrumb] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const loginDialog = useRef<HTMLDialogElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
@@ -101,6 +104,33 @@ export function AppShell() {
       window.removeEventListener("keydown", onKey);
     };
   }, [menuOpen]);
+
+  // Ctrl/Cmd+/ opens the palette everywhere (captured before Excalidraw sees it); "?" opens the
+  // shortcut list unless the person is typing or the whiteboard (which has its own "?") has
+  // focus.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === "/") {
+        e.preventDefault();
+        e.stopPropagation();
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (
+        target?.closest("input, textarea, select, [contenteditable], .excalidraw, dialog") ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      e.preventDefault();
+      setShortcutsOpen(true);
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onKey, { capture: true });
+    };
+  }, []);
 
   const project = list.find((p) => p.id === route.projectId) ?? null;
   const projectId = route.projectId;
@@ -268,6 +298,19 @@ export function AppShell() {
           </div>
           <button
             type="button"
+            className="app-button app-jump"
+            aria-keyshortcuts="Control+/ Meta+/"
+            aria-label="Search or jump to (Ctrl /)"
+            onClick={() => {
+              setPaletteOpen(true);
+            }}
+          >
+            <Icon name="search" />
+            <span className="app-jump-label">Search or jump to…</span>
+            <kbd className="app-kbd app-jump-kbd">Ctrl /</kbd>
+          </button>
+          <button
+            type="button"
             className="app-button app-share"
             disabled
             title="Sharing: coming later"
@@ -295,7 +338,12 @@ export function AppShell() {
               ) : null}
             </div>
           ) : route.surface === "graph" ? (
-            <GraphView key={viewKey} projectId={projectId} nodeId={route.nodeId} />
+            <GraphView
+              key={viewKey}
+              projectId={projectId}
+              nodeId={route.nodeId}
+              focus={route.focus}
+            />
           ) : route.surface === "docs" ? (
             <DocumentsView key={viewKey} projectId={projectId} doc={route.doc} />
           ) : (
@@ -330,6 +378,26 @@ export function AppShell() {
         )}
       </nav>
 
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => {
+          setPaletteOpen(false);
+        }}
+        projectId={projectId}
+        projects={list}
+        signedIn={!!session}
+        onSignIn={() => loginDialog.current?.showModal()}
+        onSignOut={signOut}
+        onShortcuts={() => {
+          setShortcutsOpen(true);
+        }}
+      />
+      <ShortcutsDialog
+        open={shortcutsOpen}
+        onClose={() => {
+          setShortcutsOpen(false);
+        }}
+      />
       <dialog
         ref={loginDialog}
         className="app-dialog"

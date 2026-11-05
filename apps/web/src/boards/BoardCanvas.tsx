@@ -7,8 +7,9 @@ import {
 import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useEffect, useRef, useState } from "react";
+import { useCommand } from "../shell/commands.js";
 import { checkImage, sha256Hex } from "./files.js";
-import { BoardSync, type SyncStatus } from "./sync.js";
+import { BoardSync, type ElementAuthor, type SyncStatus } from "./sync.js";
 
 // Fonts are served by this app (vite.config.ts copies Excalidraw's dist fonts to /fonts), so
 // Excalidraw never falls back to its CDN.
@@ -65,19 +66,65 @@ function openLinkSafely(
   window.open(url.href, "_blank", "noopener,noreferrer");
 }
 
+/** What the board bar shows about the canvas: pen mode and the one selected element. */
+export interface BoardView {
+  penMode: boolean;
+  selection: { id: string; type: string; version: number; author: ElementAuthor | null } | null;
+}
+
 export default function BoardCanvas(props: {
   boardId: string;
   initialMode: Mode;
   csrf: () => string | null;
   onStatus: (status: SyncStatus) => void;
+  onView?: (view: BoardView) => void;
 }) {
   const { boardId, initialMode, csrf, onStatus } = props;
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [mode, setMode] = useState<Mode>(initialMode);
   const sync = useRef<BoardSync | null>(null);
   // Keep callbacks current without restarting the connection.
-  const latest = useRef({ csrf, onStatus });
-  latest.current = { csrf, onStatus };
+  const latest = useRef({ csrf, onStatus, onView: props.onView });
+  latest.current = { csrf, onStatus, onView: props.onView };
+  const lastView = useRef("");
+
+  // Commands for the board bar and the command palette.
+  useCommand("fit", () => {
+    api?.scrollToContent(undefined, {
+      fitToContent: true,
+      animate: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    });
+  });
+  useCommand("pen-mode", () => {
+    if (!api) return;
+    // Pen mode: the pen draws and a finger moves the board (palm rejection on tablets).
+    api.updateScene({ appState: { penMode: !api.getAppState().penMode } });
+  });
+
+  /** Reports pen mode and the single selected element, only when they change. */
+  const reportView = (
+    elements: readonly { id: string; type: string; version: number; isDeleted: boolean }[],
+    appState: { penMode: boolean; selectedElementIds: Readonly<Record<string, true>> },
+  ) => {
+    const ids = Object.keys(appState.selectedElementIds);
+    const one =
+      ids.length === 1 ? elements.find((e) => e.id === ids[0] && !e.isDeleted) : undefined;
+    const view: BoardView = {
+      penMode: appState.penMode,
+      selection: one
+        ? {
+            id: one.id,
+            type: one.type,
+            version: one.version,
+            author: sync.current?.elementAuthor(one.id) ?? null,
+          }
+        : null,
+    };
+    const key = JSON.stringify(view);
+    if (key === lastView.current) return;
+    lastView.current = key;
+    latest.current.onView?.(view);
+  };
 
   useEffect(() => {
     if (!api) return;
@@ -142,8 +189,9 @@ export default function BoardCanvas(props: {
         generateIdForFile={idForFile}
         validateEmbeddable={false}
         onLinkOpen={openLinkSafely}
-        onChange={(elements, _appState, files) => {
+        onChange={(elements, appState, files) => {
           sync.current?.sceneChanged(elements, files);
+          reportView(elements, appState);
         }}
         onPointerUpdate={({ pointer }) => {
           sync.current?.pointerMoved(pointer);

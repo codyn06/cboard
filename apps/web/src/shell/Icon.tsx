@@ -10,7 +10,11 @@ export type IconName =
   | "menu"
   | "close"
   | "search"
-  | "share";
+  | "share"
+  | "fit"
+  | "pen"
+  | "keyboard"
+  | "focus";
 
 const PATHS: Record<IconName, React.ReactNode> = {
   boards: (
@@ -68,6 +72,25 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <>
       <path d="M9 11V2.5M5.5 6 9 2.5 12.5 6" />
       <path d="M3.5 9.5v5.5h11V9.5" />
+    </>
+  ),
+  fit: <path d="M2.5 6.5v-4h4M11.5 2.5h4v4M15.5 11.5v4h-4M6.5 15.5h-4v-4" />,
+  pen: (
+    <>
+      <path d="m3 15 1-4 8.5-8.5a2.1 2.1 0 0 1 3 3L7 14Z" />
+      <path d="m11 4 3 3" />
+    </>
+  ),
+  keyboard: (
+    <>
+      <rect x="1.5" y="4.5" width="15" height="9" rx="1.5" />
+      <path d="M4.5 7.5h1M8.5 7.5h1M12.5 7.5h1M5.5 10.5h7" />
+    </>
+  ),
+  focus: (
+    <>
+      <circle cx="9" cy="9" r="2.5" />
+      <circle cx="9" cy="9" r="6.5" strokeDasharray="2 2.5" />
     </>
   ),
 };

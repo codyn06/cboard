@@ -141,6 +141,14 @@
   white-space: nowrap;
   font-weight: 600;
 }
+.boards-bar-tools {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+.boards-made-by {
+  color: var(--ink);
+  background: var(--bg);
+}
 .boards-bar-status {
   display: flex;
   flex-wrap: wrap;
@@ -209,7 +217,19 @@
     flex: 1;
   }
   .boards-bar-status {
-    margin-left: 0;
-    width: 100%;
+    margin-left: auto;
+  }
+  /* Icon-only tools on phones; the label stays as the accessible name. */
+  .boards-tool-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .boards-bar-tools .app-button {
+    width: 40px;
+    padding: 0;
   }
 }

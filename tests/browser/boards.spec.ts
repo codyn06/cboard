@@ -332,6 +332,11 @@ test.describe("boards: sync and permissions", () => {
     await expect.poll(async () => (await scene(a.page)).length).toBe(2);
     await a.page.waitForTimeout(500);
     expect(stack.fake.ops().filter((o) => o.boardId === "ai-summary")).toHaveLength(0);
+    // Selecting one shows who made it, from the server's author metadata.
+    await a.page.evaluate((id) => {
+      window.__cboardBoard?.api.updateScene({ appState: { selectedElementIds: { [id]: true } } });
+    }, withIndex.id);
+    await expect(a.page.getByTestId("made-by")).toContainText("made by an agent");
     await a.context.close();
   });
 
@@ -462,7 +467,18 @@ test.describe("boards: layout, keyboard and accessibility", () => {
       await expect
         .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().activeTool.type))
         .toBe("rectangle");
+      await expect(page.getByRole("button", { name: "Fit", exact: true })).toBeVisible();
       if (viewport.name === "phone") {
+        // Touch devices get a pen-mode switch driving Excalidraw's own pen mode.
+        const pen = page.getByRole("button", { name: "Pen mode" });
+        await expect(pen).toHaveAttribute("aria-pressed", "false");
+        await pen.click();
+        await expect(pen).toHaveAttribute("aria-pressed", "true");
+        expect(await page.evaluate(() => window.__cboardBoard?.api.getAppState().penMode)).toBe(
+          true,
+        );
+        await pen.click();
+        await expect(pen).toHaveAttribute("aria-pressed", "false");
         // Tabs: the board list and the board are each full screen.
         await expect(page.getByRole("navigation", { name: "Boards" })).toBeHidden();
         await page.getByRole("button", { name: "Boards", exact: true }).click();
