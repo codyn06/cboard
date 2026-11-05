@@ -447,6 +447,7 @@ test.describe("boards: layout, keyboard and accessibility", () => {
           body: document.body.scrollWidth - document.body.clientWidth,
         }));
       expect(await overflow()).toEqual({ doc: 0, body: 0 });
+      await page.screenshot({ path: `test-results/boards-${viewport.name}.png` });
       const tool = page.locator('label:has([data-testid="toolbar-rectangle"])').first();
       await expect(tool).toBeVisible();
       const box = await tool.boundingBox();

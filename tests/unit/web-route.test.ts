@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import { hrefFor, parseRoute, type AppRoute } from "../../apps/web/src/shell/route.js";
+
+const base: AppRoute = {
+  projectId: "p 1",
+  surface: "graph",
+  boardId: null,
+  doc: "prd",
+  nodeId: null,
+};
+
+describe("app routes", () => {
+  it("reads the home path as the graph of no project yet", () => {
+    expect(parseRoute("/", "")).toEqual({ ...base, projectId: null });
+    expect(parseRoute("/anything/else", "")).toEqual({ ...base, projectId: null });
+  });
+
+  it("reads each surface and its sub-state", () => {
+    expect(parseRoute("/projects/p%201/boards", "")).toEqual({ ...base, surface: "boards" });
+    expect(parseRoute("/projects/p%201/boards/b%2F2/", "")).toEqual({
+      ...base,
+      surface: "boards",
+      boardId: "b/2",
+    });
+    expect(parseRoute("/projects/p%201/graph", "?node=n-1")).toEqual({ ...base, nodeId: "n-1" });
+    expect(parseRoute("/projects/p%201/docs", "")).toEqual({ ...base, surface: "docs" });
+    expect(parseRoute("/projects/p%201/docs/plan", "")).toEqual({
+      ...base,
+      surface: "docs",
+      doc: "plan",
+    });
+  });
+
+  it("falls back on unknown document kinds and bad encodings", () => {
+    expect(parseRoute("/projects/p/docs/nope", "").doc).toBe("prd");
+    expect(parseRoute("/projects/%E0%A4%A/graph", "").projectId).toBeNull();
+  });
+
+  it("round-trips every route through hrefFor", () => {
+    const routes: AppRoute[] = [
+      { ...base, surface: "boards" },
+      { ...base, surface: "boards", boardId: "b/2" },
+      { ...base, nodeId: "n 1" },
+      { ...base, surface: "docs", doc: "handoff" },
+    ];
+    for (const route of routes) {
+      const url = new URL(hrefFor(route), "http://x");
+      expect(parseRoute(url.pathname, url.search)).toEqual(route);
+    }
+    expect(hrefFor({ ...base, projectId: null })).toBe("/");
+  });
+});

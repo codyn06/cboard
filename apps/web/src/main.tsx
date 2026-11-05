@@ -1,26 +1,23 @@
 import { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "./ui/App.js";
-import { GraphWorkspace } from "./graph/GraphWorkspace.js";
-import { parseBoardRoute } from "./boards/route.js";
-import "./styles.css";
+import { AppShell } from "./shell/AppShell.js";
 
-// Board routes load Excalidraw; the graph and legacy pages never do.
-const BoardsPage = lazy(() =>
-  import("./boards/BoardsPage.js").then((m) => ({ default: m.BoardsPage })),
-);
+// `/legacy` keeps the old evidence workspace. It loads separately, with its own global
+// stylesheet, so those element rules never reach the app shell.
+const Legacy = lazy(async () => {
+  await import("./styles.css");
+  const { App } = await import("./ui/App.js");
+  return { default: App };
+});
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
-const boardRoute = parseBoardRoute(window.location.pathname);
 createRoot(root).render(
-  boardRoute ? (
+  window.location.pathname.startsWith("/legacy") ? (
     <Suspense fallback={null}>
-      <BoardsPage initial={boardRoute} />
+      <Legacy />
     </Suspense>
-  ) : window.location.pathname.startsWith("/legacy") ? (
-    <App />
   ) : (
-    <GraphWorkspace />
+    <AppShell />
   ),
 );

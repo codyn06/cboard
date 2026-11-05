@@ -1,0 +1,165 @@
+/*
+ * Document views (board design "04 / Document views"): a list of views and an outline beside
+ * a readable article. Below 1100px the list becomes a row of chips above the article.
+ */
+.doc-view {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+  padding: var(--space-4) var(--space-5) var(--space-6);
+}
+.doc-index {
+  position: sticky;
+  top: var(--space-4);
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+}
+.doc-index ul,
+.doc-index ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.doc-index ul a {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--touch);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius);
+  color: var(--ink);
+  text-decoration: none;
+}
+.doc-index ul a:hover {
+  background: var(--bg);
+}
+.doc-index ul a[aria-current="page"] {
+  background: var(--tint);
+  color: var(--accent);
+  font-weight: 600;
+}
+.doc-outline {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+  max-height: 40vh;
+  overflow: auto;
+}
+.doc-outline a {
+  display: block;
+  padding: var(--space-1) 0;
+  font-size: var(--text-s);
+  color: var(--muted);
+  text-decoration: none;
+}
+.doc-outline a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.doc-article {
+  min-width: 0;
+  padding: var(--space-5) clamp(var(--space-4), 5vw, 64px) var(--space-6);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+}
+.doc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.doc-title {
+  margin: var(--space-5) 0 var(--space-4);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-2xl);
+  font-weight: 600;
+}
+.doc-markdown {
+  max-width: 72ch;
+  font-size: var(--text-l);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.doc-markdown h2 {
+  margin: var(--space-6) 0 var(--space-3);
+  font-size: var(--text-xl);
+  font-weight: 600;
+  scroll-margin-top: var(--space-4);
+}
+.doc-markdown h3 {
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--text-l);
+  font-weight: 600;
+}
+.doc-markdown h4 {
+  margin: var(--space-4) 0 var(--space-1);
+  font-size: var(--text-m);
+  font-weight: 600;
+}
+.doc-markdown p {
+  margin: 0 0 var(--space-3);
+  color: var(--ink);
+}
+.doc-node-link {
+  font-weight: 500;
+}
+.doc-foot {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+.doc-hint {
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 1099px) {
+  .doc-view {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-3) var(--space-5);
+  }
+  .doc-index {
+    position: static;
+    padding: var(--space-2);
+  }
+  .doc-index-heading,
+  .doc-outline {
+    display: none;
+  }
+  .doc-index ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .doc-index ul a {
+    padding: 0 var(--space-3);
+  }
+  .doc-index ul a .icon {
+    display: none;
+  }
+}
+@media (max-width: 699px) {
+  .doc-article {
+    padding: var(--space-4);
+  }
+  .doc-title {
+    margin-top: var(--space-4);
+    font-size: var(--text-xl);
+  }
+  .doc-markdown {
+    font-size: var(--text-m);
+  }
+}
