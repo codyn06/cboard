@@ -2,6 +2,14 @@ export const API_ROLES: string[];
 export const GRANT_CHECK_SQL: string;
 export function rolesSqlTemplate(): string;
 export function lockdownSql(): string;
+export function localPath(name: string): string;
+export function writeSecretFile(file: string, content: string): void;
+export function loadSecrets(): {
+  migrator: { password: string; verifier: string };
+  runtime: { password: string; verifier: string };
+  sessionSecret: string;
+};
+export function parsePort(value: string | number | undefined): number;
 export function buildPoolerUrl(options: {
   role: string;
   password: string;
@@ -17,6 +25,7 @@ export function buildUrls(
 ): { migrator: string; runtime: string };
 export function assertTlsUrl(value: string): string;
 export function maskUrl(value: string): string;
+export function splitParts(sql: string): Record<string, string>;
 export function renderRolesSql(
   template: string,
   verifiers: { migratorVerifier: string; runtimeVerifier: string },
@@ -26,8 +35,10 @@ export interface GrantViolation {
   object: string;
   grantee: string;
   privilege: string;
+  severity: "FATAL" | "WARNING";
 }
 export function findGrantViolations(client: {
   query(sql: string): Promise<{ rows: unknown[] }>;
 }): Promise<GrantViolation[]>;
+export function failures(rows: GrantViolation[], strict?: boolean): GrantViolation[];
 export function formatViolations(rows: GrantViolation[]): string;

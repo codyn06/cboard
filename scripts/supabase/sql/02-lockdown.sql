@@ -5,8 +5,15 @@
 -- anon/authenticated/service_role on every new public object), and as `cboard_migrator` in the
 -- `cboard` database (scripts/supabase/migrate.js does this after the migrations).
 --
--- It only removes grants to anon/authenticated/service_role and function EXECUTE from PUBLIC.
+-- It removes: grants to anon/authenticated/service_role (existing tables, sequences, functions,
+-- schema public, and default privileges for tables, sequences, functions, types, schemas);
+-- grants to PUBLIC on existing tables and sequences; function EXECUTE from PUBLIC (existing
+-- non-extension functions and the default); and CREATE on schema public from PUBLIC.
+-- Default ACLs owned by roles the caller is not a member of (supabase_admin) cannot be changed
+-- here; check-grants.js reports them as warnings.
 -- It does not enable RLS: cboard_runtime does not own the tables and would be locked out.
+-- The API role names below duplicate API_ROLES in lib.js (templating this file would add more
+-- complexity than the list is worth); a test asserts that the two lists agree.
 DO $lockdown$
 DECLARE
   api_role text;
@@ -30,6 +37,9 @@ BEGIN
       EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON TABLES FROM %I', owner_role, api_role);
       EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON SEQUENCES FROM %I', owner_role, api_role);
       EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM %I', owner_role, api_role);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON TYPES FROM %I', owner_role, api_role);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON TYPES FROM %I', owner_role, api_role);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON SCHEMAS FROM %I', owner_role, api_role);
     END LOOP;
   END LOOP;
 
@@ -41,6 +51,14 @@ BEGIN
     EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM %I', api_role);
     EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', api_role);
   END LOOP;
+
+  -- Table and sequence grants to PUBLIC, and CREATE on schema public for PUBLIC (only when the
+  -- caller owns the schema; PostgreSQL 15+ no longer grants it by default).
+  REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+  REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+  IF pg_has_role(current_user, (SELECT nspowner FROM pg_namespace WHERE nspname = 'public'), 'MEMBER') THEN
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+  END IF;
 
   -- Existing function EXECUTE for PUBLIC, except extension members (pg_trgm and friends keep
   -- their own grants) and functions the caller has no right to change.

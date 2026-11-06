@@ -1,10 +1,51 @@
-/* global URL */
+/* global URL, process */
 // Shared helpers for the Supabase setup scripts: TLS-only pooler URLs, password masking, SQL
 // templating and the Data API grant check. No network access and no secrets are logged here.
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isScramVerifier } from "./scram.js";
 
 export const API_ROLES = ["anon", "authenticated", "service_role"];
+
+/** A file under .local/ (gitignored); CBOARD_SUPABASE_LOCAL_DIR relocates it, for tests. */
+export function localPath(name) {
+  const dir =
+    process.env["CBOARD_SUPABASE_LOCAL_DIR"] ??
+    fileURLToPath(new URL("../../.local/", import.meta.url));
+  return path.join(dir, name);
+}
+
+/** Writes a secret file with mode 0600 even when it already existed (Windows: profile ACL). */
+export function writeSecretFile(file, content) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, content, { mode: 0o600 });
+  chmodSync(file, 0o600);
+}
+
+/** The secrets written by generate-secrets.js, with a clear message when absent. */
+export function loadSecrets() {
+  const file = localPath("supabase-roles.json");
+  if (!existsSync(file)) {
+    throw new Error(`${file} not found; run "npm run supabase:secrets" first`);
+  }
+  try {
+    const secrets = JSON.parse(readFileSync(file, "utf8"));
+    if (!secrets.migrator?.password || !secrets.runtime?.password) throw new Error("incomplete");
+    return secrets;
+  } catch {
+    throw new Error(`${file} is not a valid secrets file; regenerate it with --force`);
+  }
+}
+
+/** An integer 1-65535; undefined or empty means 5432. */
+export function parsePort(value) {
+  if (value === undefined || value === "") return 5432;
+  if (!/^\d{1,5}$/.test(String(value)) || Number(value) < 1 || Number(value) > 65535) {
+    throw new Error("SUPABASE_POOLER_PORT must be an integer from 1 to 65535");
+  }
+  return Number(value);
+}
 
 const sqlDir = new URL("./sql/", import.meta.url);
 export const rolesSqlTemplate = () =>
@@ -41,14 +82,20 @@ export function buildPoolerUrl({
 
 /** Migrator and runtime URLs from the secrets file and SUPABASE_* environment variables. */
 export function buildUrls(env, secrets) {
+  const missing = ["SUPABASE_PROJECT_REF", "SUPABASE_POOLER_HOST", "SUPABASE_CA_CERT"].filter(
+    (name) => !env[name],
+  );
+  if (missing.length > 0) {
+    throw new Error(`missing environment variable(s): ${missing.join(", ")}`);
+  }
   const caPath = env["SUPABASE_CA_CERT"];
   const common = {
     projectRef: env["SUPABASE_PROJECT_REF"],
     host: env["SUPABASE_POOLER_HOST"],
-    port: env["SUPABASE_POOLER_PORT"] ?? 5432,
+    port: parsePort(env["SUPABASE_POOLER_PORT"]),
     caPath,
   };
-  if (!caPath || !existsSync(caPath)) {
+  if (!existsSync(caPath)) {
     throw new Error("SUPABASE_CA_CERT must name the downloaded Supabase root CA file");
   }
   return {
@@ -96,6 +143,16 @@ export function maskUrl(value) {
   }
 }
 
+/** Splits SQL at `-- @part <name>` markers into { name: body } (text before the first is dropped). */
+export function splitParts(sql) {
+  const parts = {};
+  for (const chunk of sql.split(/^-- @part /m).slice(1)) {
+    const newline = chunk.indexOf("\n");
+    parts[chunk.slice(0, newline).trim()] = `${chunk.slice(newline + 1).trim()}\n`;
+  }
+  return parts;
+}
+
 /** Fills the verifier placeholders; only well-formed SCRAM verifiers are ever interpolated. */
 export function renderRolesSql(template, { migratorVerifier, runtimeVerifier }) {
   for (const verifier of [migratorVerifier, runtimeVerifier]) {
@@ -106,27 +163,37 @@ export function renderRolesSql(template, { migratorVerifier, runtimeVerifier }) 
     .replaceAll("{{RUNTIME_VERIFIER}}", runtimeVerifier);
 }
 
+const ROLE_LIST = API_ROLES.map((role) => `'${role}'`).join(",");
+
 /**
- * One row per offending grant in schema public. Extension-owned functions are exempt from the
- * PUBLIC EXECUTE rule (they ship with their own grants).
+ * One row per finding in schema public: kind, object, grantee, privilege, severity.
+ * FATAL: grants on existing objects (to the API roles, or to PUBLIC on relations and columns),
+ * PUBLIC EXECUTE on non-extension functions (extension members ship their own grants), schema
+ * privileges (API roles; CREATE for PUBLIC), and default ACLs (any object type, to the API roles;
+ * function EXECUTE to PUBLIC) owned by a role the caller can act for.
+ * WARNING: the same default ACLs owned by a role the caller cannot act for (on Supabase,
+ * supabase_admin): they only affect objects that role creates and the caller cannot clear them.
  */
 export const GRANT_CHECK_SQL = `
 WITH api(oid, name) AS (
-  SELECT oid, rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')
-), pub AS (SELECT oid FROM pg_namespace WHERE nspname = 'public')
-SELECT 'relation' AS kind, c.oid::regclass::text AS object, g.name AS grantee, a.privilege_type AS privilege
-  FROM pg_class c, aclexplode(c.relacl) a JOIN api g ON g.oid = a.grantee
+  SELECT oid, rolname FROM pg_roles WHERE rolname IN (${ROLE_LIST})
+), pub AS (SELECT oid FROM pg_namespace WHERE nspname = 'public'),
+findings(kind, object, grantee, privilege, severity) AS (
+SELECT 'relation', c.oid::regclass::text, coalesce(g.name, 'PUBLIC'), a.privilege_type, 'FATAL'
+  FROM pg_class c, aclexplode(c.relacl) a LEFT JOIN api g ON g.oid = a.grantee
  WHERE c.relnamespace = (SELECT oid FROM pub) AND c.relkind IN ('r','p','v','m','f','S')
+   AND (g.oid IS NOT NULL OR a.grantee = 0)
 UNION ALL
-SELECT 'column', c.oid::regclass::text || '.' || t.attname, g.name, a.privilege_type
-  FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a JOIN api g ON g.oid = a.grantee
+SELECT 'column', c.oid::regclass::text || '.' || t.attname, coalesce(g.name, 'PUBLIC'), a.privilege_type, 'FATAL'
+  FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a LEFT JOIN api g ON g.oid = a.grantee
  WHERE c.relnamespace = (SELECT oid FROM pub) AND NOT t.attisdropped
+   AND (g.oid IS NOT NULL OR a.grantee = 0)
 UNION ALL
-SELECT 'function', p.oid::regprocedure::text, g.name, a.privilege_type
+SELECT 'function', p.oid::regprocedure::text, g.name, a.privilege_type, 'FATAL'
   FROM pg_proc p, aclexplode(p.proacl) a JOIN api g ON g.oid = a.grantee
  WHERE p.pronamespace = (SELECT oid FROM pub)
 UNION ALL
-SELECT 'function', p.oid::regprocedure::text, 'PUBLIC', 'EXECUTE'
+SELECT 'function', p.oid::regprocedure::text, 'PUBLIC', 'EXECUTE', 'FATAL'
   FROM pg_proc p
  WHERE p.pronamespace = (SELECT oid FROM pub)
    AND (p.proacl IS NULL OR EXISTS (SELECT 1 FROM aclexplode(p.proacl) a
@@ -134,25 +201,33 @@ SELECT 'function', p.oid::regprocedure::text, 'PUBLIC', 'EXECUTE'
    AND NOT EXISTS (SELECT 1 FROM pg_depend d
                     WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
 UNION ALL
-SELECT 'schema', 'public', g.name, a.privilege_type
-  FROM pg_namespace n, aclexplode(n.nspacl) a JOIN api g ON g.oid = a.grantee
+SELECT 'schema', 'public', coalesce(g.name, 'PUBLIC'), a.privilege_type, 'FATAL'
+  FROM pg_namespace n, aclexplode(n.nspacl) a LEFT JOIN api g ON g.oid = a.grantee
  WHERE n.nspname = 'public'
+   AND (g.oid IS NOT NULL OR (a.grantee = 0 AND a.privilege_type = 'CREATE'))
 UNION ALL
 SELECT 'default_acl', 'owner=' || d.defaclrole::regrole::text || ' type=' || d.defaclobjtype::text
        || CASE WHEN d.defaclnamespace = 0 THEN ' (global)' ELSE ' (schema public)' END,
-       coalesce(g.name, 'PUBLIC'), a.privilege_type
+       coalesce(g.name, 'PUBLIC'), a.privilege_type,
+       CASE WHEN pg_has_role(current_user, d.defaclrole, 'MEMBER') THEN 'FATAL' ELSE 'WARNING' END
   FROM pg_default_acl d, aclexplode(d.defaclacl) a LEFT JOIN api g ON g.oid = a.grantee
  WHERE (d.defaclnamespace = 0 OR d.defaclnamespace = (SELECT oid FROM pub))
    AND (g.oid IS NOT NULL OR (a.grantee = 0 AND d.defaclobjtype = 'f' AND a.privilege_type = 'EXECUTE'))
-ORDER BY 1, 2, 3, 4`;
+)
+SELECT kind, object, grantee, privilege, severity FROM findings ORDER BY severity, kind, object, grantee, privilege`;
 
 /** @param {{ query(sql: string): Promise<{ rows: object[] }> }} client */
 export async function findGrantViolations(client) {
   return (await client.query(GRANT_CHECK_SQL)).rows;
 }
 
+/** FATAL rows, plus WARNING rows when `strict`. */
+export function failures(rows, strict = false) {
+  return rows.filter((r) => r.severity === "FATAL" || strict);
+}
+
 export function formatViolations(rows) {
   return rows
-    .map((r) => `  ${r.kind}: ${r.object} grants ${r.privilege} to ${r.grantee}`)
+    .map((r) => `  [${r.severity}] ${r.kind}: ${r.object} grants ${r.privilege} to ${r.grantee}`)
     .join("\n");
 }

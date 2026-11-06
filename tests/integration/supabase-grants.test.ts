@@ -3,7 +3,14 @@ import { randomBytes } from "node:crypto";
 import { migrate } from "@cboard/postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { findGrantViolations, formatViolations, lockdownSql } from "../../scripts/supabase/lib.js";
+import {
+  API_ROLES as LIB_API_ROLES,
+  GRANT_CHECK_SQL,
+  failures,
+  findGrantViolations,
+  formatViolations,
+  lockdownSql,
+} from "../../scripts/supabase/lib.js";
 import { dropDatabaseAfterClose } from "./harness.js";
 
 function required(name: string): string {
@@ -64,6 +71,11 @@ describe("Supabase Data API grant check", () => {
         GRANT SELECT (id) ON secret_notes TO service_role;
         GRANT USAGE ON SCHEMA public TO anon;
         ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO authenticated;
+        CREATE TABLE open_to_all (id int);
+        GRANT SELECT ON open_to_all TO PUBLIC;
+        GRANT CREATE ON SCHEMA public TO PUBLIC;
+        ALTER DEFAULT PRIVILEGES GRANT USAGE ON TYPES TO anon;
+        ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO service_role;
       `);
       const bad = await findGrantViolations(db.admin);
       const text = formatViolations(bad);
@@ -74,6 +86,11 @@ describe("Supabase Data API grant check", () => {
       expect(text).toContain("leaky() grants EXECUTE to PUBLIC");
       expect(text).toContain("public grants USAGE to anon");
       expect(text).toMatch(/default_acl: .*schema public.* grants SELECT to authenticated/);
+      expect(text).toContain("open_to_all grants SELECT to PUBLIC");
+      expect(text).toContain("public grants CREATE to PUBLIC");
+      expect(text).toMatch(/default_acl: .*type=T \(global\) grants USAGE to anon/);
+      expect(text).toMatch(/default_acl: .*type=n \(global\) grants USAGE to service_role/);
+      expect(bad.every((row) => row.severity === "FATAL")).toBe(true);
       // Extension functions (pg_trgm) are exempt from the PUBLIC EXECUTE rule.
       expect(text).not.toContain("similarity");
 
@@ -93,6 +110,60 @@ describe("Supabase Data API grant check", () => {
       expect(await findGrantViolations(db.admin)).toEqual([]);
     } finally {
       await db.admin.end();
+    }
+  });
+
+  it("keeps the lockdown SQL role list in step with API_ROLES", () => {
+    expect([...LIB_API_ROLES]).toEqual([...API_ROLES]);
+    const quoted = LIB_API_ROLES.map((role) => `'${role}'`);
+    expect(lockdownSql()).toContain(`IN (${quoted.join(", ")})`);
+    expect(GRANT_CHECK_SQL).toContain(`IN (${quoted.join(",")})`);
+  });
+
+  it("reports default ACLs of roles the caller cannot act for as warnings", async () => {
+    const other = "cboard_sb_other_owner";
+    await server.query(
+      `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='${other}') THEN CREATE ROLE ${other} NOLOGIN; END IF; END $$`,
+    );
+    const name = `cboard_sb_${randomBytes(6).toString("hex")}`;
+    await server.query(`CREATE DATABASE ${name} OWNER cboard_migrator`);
+    created.push(name);
+    const admin = new pg.Pool({
+      connectionString: withDatabase(required("CBOARD_PG_ADMIN_URL"), name),
+      max: 1,
+    });
+    const ownerUrl = withDatabase(required("CBOARD_PG_OWNER_URL"), name);
+    const owner = new pg.Pool({ connectionString: ownerUrl, max: 1 });
+    try {
+      await admin.query(
+        `ALTER DEFAULT PRIVILEGES FOR ROLE ${other} IN SCHEMA public GRANT SELECT ON TABLES TO anon`,
+      );
+      const rows = await findGrantViolations(owner);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ kind: "default_acl", severity: "WARNING", grantee: "anon" });
+      expect(failures(rows)).toEqual([]);
+      expect(failures(rows, true)).toHaveLength(1);
+      // The caller cannot clear it, and the lockdown must not fail trying.
+      await owner.query(lockdownSql());
+      expect(await findGrantViolations(owner)).toHaveLength(1);
+      const run = (...args: string[]) =>
+        spawnSync(process.execPath, ["scripts/supabase/check-grants.js", ...args], {
+          env: { ...process.env, CBOARD_GRANT_CHECK_URL: ownerUrl },
+          encoding: "utf8",
+          windowsHide: true,
+        });
+      const relaxed = run();
+      expect(relaxed.status).toBe(0);
+      expect(relaxed.stdout).toContain("[WARNING]");
+      expect(run("--strict").status).toBe(1);
+      expect(run("--sql").stdout).toContain("severity");
+    } finally {
+      await owner.end();
+      await admin.query(`DROP OWNED BY ${other}`);
+      await admin.end();
+      await dropDatabaseAfterClose(server, name);
+      created.splice(created.indexOf(name), 1);
+      await server.query(`DROP ROLE IF EXISTS ${other}`);
     }
   });
 

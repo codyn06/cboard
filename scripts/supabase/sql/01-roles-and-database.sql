@@ -1,13 +1,16 @@
 -- cboard on Supabase, step 1: roles and the separate `cboard` database.
 -- Run as `postgres` while connected to the `postgres` database. The verifier placeholders are
--- filled by `npm run supabase:setup -- render` (SCRAM-SHA-256 verifiers, never plaintext).
+-- filled by `npm run supabase:setup` (SCRAM-SHA-256 verifiers, never plaintext), which also
+-- writes each part below as its own file (01a, 01b, 01c) for tools that run one statement per call.
 --
--- Run the three statements below ONE AT A TIME. Statement 2 is CREATE DATABASE, which cannot run
--- inside a transaction block (a tool that wraps a multi-statement script in BEGIN/COMMIT fails).
--- Statements 1 and 3 are transactional and idempotent; statement 2 is not (it errors if the
--- database exists, which is harmless on a re-run).
+-- Run the three parts ONE AT A TIME. Part b is CREATE DATABASE, which cannot run inside a
+-- transaction block (a tool that wraps a multi-statement script in BEGIN/COMMIT fails).
+-- Parts a and c are transactional and idempotent; part b is not (it errors if the database
+-- exists, which is harmless on a re-run). Each part is safe to run on its own.
+-- The `-- @part` markers are read by scripts/supabase/lib.js (splitParts).
 
--- 1. Roles. Match scripts/start.js: no superuser, no BYPASSRLS, no inherited memberships.
+-- @part 01a-roles
+-- Roles. Match scripts/start.js: no superuser, no BYPASSRLS, no inherited memberships.
 DO $roles$
 DECLARE
   spec record;
@@ -34,16 +37,26 @@ BEGIN
     END IF;
   END LOOP;
   -- CREATE DATABASE ... OWNER needs SET on the owner role. Supabase's `postgres` is not a
-  -- superuser, so give it that for the next statement only (statement 3 removes it again).
+  -- superuser, so give it that for part b only (part c removes it again).
   EXECUTE 'GRANT cboard_migrator TO CURRENT_USER WITH SET TRUE, INHERIT FALSE';
 END
 $roles$;
 
--- 2. The database. Not idempotent; must be its own statement outside any transaction.
+-- @part 01b-create-database
+-- The database. Not idempotent; must be its own statement outside any transaction.
 CREATE DATABASE cboard OWNER cboard_migrator;
 
--- 3. Database-level access, then drop the temporary membership. Only the runtime role may
---    connect besides the owner; PUBLIC (and so anon/authenticated) may not.
+-- @part 01c-database-grants
+-- Database-level access, then drop the temporary membership. Only the runtime role may
+-- connect besides the owner; PUBLIC (and so anon/authenticated) may not.
 REVOKE ALL ON DATABASE cboard FROM PUBLIC;
 GRANT CONNECT ON DATABASE cboard TO cboard_runtime;
-REVOKE cboard_migrator FROM CURRENT_USER;
+DO $membership$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
+              WHERE r.rolname = 'cboard_migrator'
+                AND m.member = (SELECT oid FROM pg_roles WHERE rolname = current_user)) THEN
+    EXECUTE 'REVOKE cboard_migrator FROM CURRENT_USER';
+  END IF;
+END
+$membership$;

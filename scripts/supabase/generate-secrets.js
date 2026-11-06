@@ -1,15 +1,12 @@
-/* global process, console, URL */
+/* global process, console */
 // Generates the two database passwords and the session secret for the hosted deployment.
 // Plaintext goes only to the gitignored .local/supabase-roles.json (mode 0600). Stdout shows the
 // SCRAM verifiers (safe to paste into SQL) and the file path, never a plaintext value.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { localPath, writeSecretFile } from "./lib.js";
 import { scramVerifier } from "./scram.js";
-
-export const secretsPath = fileURLToPath(
-  new URL("../../.local/supabase-roles.json", import.meta.url),
-);
 
 export function generateSecrets() {
   const password = () => randomBytes(32).toString("base64url");
@@ -23,16 +20,16 @@ export function generateSecrets() {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  if (existsSync(secretsPath) && !process.argv.includes("--force")) {
+  const file = localPath("supabase-roles.json");
+  if (existsSync(file) && !process.argv.includes("--force")) {
     console.error(
-      `${secretsPath} already exists; pass --force to replace it (this rotates every secret).`,
+      `${file} already exists; pass --force to replace it (this rotates every secret).`,
     );
     process.exit(1);
   }
   const secrets = generateSecrets();
-  mkdirSync(fileURLToPath(new URL("../../.local/", import.meta.url)), { recursive: true });
-  writeFileSync(secretsPath, `${JSON.stringify(secrets, null, 2)}\n`, { mode: 0o600 });
-  console.log(`secrets written to ${secretsPath} (plaintext stays in that file)`);
+  writeSecretFile(file, `${JSON.stringify(secrets, null, 2)}\n`);
+  console.log(`secrets written to ${file} (plaintext stays in that file)`);
   console.log(`cboard_migrator verifier: ${secrets.migrator.verifier}`);
   console.log(`cboard_runtime verifier:  ${secrets.runtime.verifier}`);
 }
