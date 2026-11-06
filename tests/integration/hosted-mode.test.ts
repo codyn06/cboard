@@ -44,7 +44,8 @@ function call(
 function hostedServer() {
   const config = parseConfig({
     CBOARD_HOSTED: "1",
-    CBOARD_PG_RUNTIME_URL: "postgres://u:p@db.example.com/app?sslmode=verify-full",
+    CBOARD_PG_RUNTIME_URL:
+      "postgres://u:p@db.example.com/app?sslmode=verify-full&sslrootcert=/ca.pem",
     CBOARD_API_SESSION_SECRET: "x".repeat(40),
     CBOARD_WEB_ORIGIN: publicOrigin,
     CBOARD_WEB_EXTRA_ORIGINS: "https://alt.example.com",
@@ -55,6 +56,7 @@ function hostedServer() {
     allowedOrigins: config.allowedOrigins,
     secureCookies: config.secureCookies,
     webDist: web,
+    webSecurityHeaders: true,
     handler: createGraphHandler({ pool: w.db.pool, sessionSecret, ...config.mcp }),
   });
 }
@@ -129,6 +131,8 @@ describe("hosted server composition", () => {
     const base = `http://127.0.0.1:${String(port)}`;
     const page = await fetch(base + "/boards/abc");
     expect(page.status).toBe(200);
+    expect(page.headers.get("strict-transport-security")).toBe("max-age=31536000");
+    expect(page.headers.get("x-frame-options")).toBe("DENY");
     expect(await page.text()).toContain("<title>cboard</title>");
     const health = await fetch(base + "/healthz");
     expect(await health.json()).toEqual({ ok: true });

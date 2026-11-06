@@ -26,6 +26,8 @@ export interface ServerOptions extends Omit<ApiOptions, "service"> {
   boards?: BoardSync;
   /** Directory of the built web app; when set it is served with an SPA fallback. */
   webDist?: string;
+  /** Hosted mode: add referrer, framing and HSTS headers to static responses. */
+  webSecurityHeaders?: boolean;
 }
 
 /** No sockets, database connections or signal handlers are created on import. */
@@ -47,7 +49,11 @@ export function createServer(options: ServerOptions) {
       allowedOrigins: options.allowedOrigins ?? [],
       ...(options.now ? { now: options.now } : {}),
     });
-  const web = options.webDist ? createStaticHandler(options.webDist) : undefined;
+  const web = options.webDist
+    ? createStaticHandler(options.webDist, {
+        securityHeaders: options.webSecurityHeaders === true,
+      })
+    : undefined;
   const server = httpServer((req, res) => {
     void (async () => {
       if (req.url?.split("?")[0] === "/healthz") {

@@ -1,3 +1,5 @@
+import type { PoolConfig } from "pg";
+
 /** Pure environment parsing for `main.ts`. Errors never include secret values or the database URL. */
 export class ConfigError extends Error {
   override readonly name = "ConfigError";
@@ -23,6 +25,10 @@ export interface ServerConfig {
   /** Directory of the built web app; served only when set (always set in hosted mode). */
   webDist?: string;
   mcp: McpAccessConfig;
+  /** Hosted only: PEM of the CA that signs the database certificate (CBOARD_PG_CA_CERT). */
+  caCert?: string;
+  /** Hosted only: the sslmode of the database URL. */
+  tlsMode?: "verify-full" | "verify-ca";
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -51,23 +57,65 @@ function httpsOrigin(name: string, value: string): URL {
   return url;
 }
 
-function requireVerifiedTls(connectionString: string): void {
-  let mode: string | null;
+function requireVerifiedTls(connectionString: string, hasCaVar: boolean) {
+  let params: URLSearchParams;
   try {
-    mode = new URL(connectionString).searchParams.get("sslmode");
+    params = new URL(connectionString).searchParams;
   } catch {
     throw new ConfigError("CBOARD_PG_RUNTIME_URL is not a valid connection URL");
   }
+  const mode = params.get("sslmode");
   // `require` encrypts but does not verify the server certificate, so it is refused.
   if (mode !== "verify-full" && mode !== "verify-ca") {
     throw new ConfigError(
-      "Hosted mode requires CBOARD_PG_RUNTIME_URL with sslmode=verify-full (or verify-ca); add sslrootcert for a private CA",
+      "Hosted mode requires CBOARD_PG_RUNTIME_URL with sslmode=verify-full (or verify-ca)",
     );
   }
+  if (!hasCaVar && !params.get("sslrootcert")) {
+    throw new ConfigError(
+      "Hosted mode requires the database CA: set CBOARD_PG_CA_CERT (PEM) or sslrootcert in CBOARD_PG_RUNTIME_URL",
+    );
+  }
+  return mode;
+}
+
+/** Accepts PEM text, or PEM with literal backslash-n escapes (some env UIs flatten newlines). */
+function parseCaCert(raw: string): string {
+  const pem = raw.replaceAll("\\n", "\n").trim();
+  if (!/^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----$/.test(pem)) {
+    throw new ConfigError("CBOARD_PG_CA_CERT must be PEM certificate text");
+  }
+  return pem;
+}
+
+const SSL_PARAMS = ["sslmode", "sslrootcert", "sslcert", "sslkey"];
+
+/**
+ * Pool options for the database. With a CA from CBOARD_PG_CA_CERT the ssl object is explicit and
+ * the ssl* URL parameters are removed: pg merges the parsed URL over the config, so a leftover
+ * sslmode would replace our ssl object.
+ */
+export function poolConfigFor(config: ServerConfig): PoolConfig {
+  if (!config.caCert) return { connectionString: config.connectionString };
+  const url = new URL(config.connectionString);
+  for (const name of SSL_PARAMS) url.searchParams.delete(name);
+  return {
+    connectionString: url.toString(),
+    ssl: {
+      ca: config.caCert,
+      rejectUnauthorized: true,
+      // verify-ca checks the chain only, not the server name.
+      ...(config.tlsMode === "verify-ca" ? { checkServerIdentity: () => undefined } : {}),
+    },
+  };
 }
 
 export function parseConfig(env: Env): ServerConfig {
-  const hosted = env["CBOARD_HOSTED"] === "1";
+  const hostedFlag = env["CBOARD_HOSTED"];
+  if (hostedFlag !== undefined && hostedFlag !== "0" && hostedFlag !== "1") {
+    throw new ConfigError("CBOARD_HOSTED must be unset, 0 or 1");
+  }
+  const hosted = hostedFlag === "1";
   const connectionString = env["CBOARD_PG_RUNTIME_URL"];
   const sessionSecret = env["CBOARD_API_SESSION_SECRET"];
   if (!connectionString || !sessionSecret || Buffer.byteLength(sessionSecret) < 32) {
@@ -105,7 +153,9 @@ export function parseConfig(env: Env): ServerConfig {
   if (["0", "false", "off"].includes(env["CBOARD_SECURE_COOKIES"]?.toLowerCase() ?? "")) {
     throw new ConfigError("Hosted mode requires secure cookies; unset CBOARD_SECURE_COOKIES");
   }
-  requireVerifiedTls(connectionString);
+  const rawCa = env["CBOARD_PG_CA_CERT"];
+  const caCert = rawCa ? parseCaCert(rawCa) : undefined;
+  const tlsMode = requireVerifiedTls(connectionString, caCert !== undefined);
   const webOrigin = env["CBOARD_WEB_ORIGIN"];
   if (!webOrigin) {
     throw new ConfigError("Hosted mode requires CBOARD_WEB_ORIGIN (the public https origin)");
@@ -121,10 +171,12 @@ export function parseConfig(env: Env): ServerConfig {
     allowedOrigins: origins.map((url) => url.origin),
     snapshots: env["CBOARD_SNAPSHOTS"] === "on",
     secureCookies: true,
+    tlsMode,
+    ...(caCert ? { caCert } : {}),
     webDist: env["CBOARD_WEB_DIST"] || DEFAULT_WEB_DIST,
     // Host: the public host only. Origin: every allowed origin's host.
     mcp: {
-      allowedHosts: [origins[0]?.hostname ?? ""],
+      allowedHosts: origins.slice(0, 1).map((url) => url.hostname),
       allowedOriginHostnames: origins.map((url) => url.hostname),
     },
   };

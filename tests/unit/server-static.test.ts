@@ -10,6 +10,8 @@ let dir: string;
 let secretDir: string;
 let server: Server;
 let base: string;
+let hardened: Server;
+let hardenedBase: string;
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "cboard-static-"));
@@ -20,6 +22,9 @@ beforeAll(async () => {
   writeFileSync(join(site, "index.html"), "<!doctype html><title>app</title>");
   writeFileSync(join(site, "assets", "App-CSP0L5r3.js"), "console.log(1)");
   writeFileSync(join(site, "fonts", "x.woff2"), "font");
+  writeFileSync(join(site, ".env"), "dotfile-secret");
+  mkdirSync(join(site, ".git"));
+  writeFileSync(join(site, ".git", "config"), "dotfile-secret");
   writeFileSync(join(dir, "outside.txt"), "outside");
   writeFileSync(join(secretDir, "secret.txt"), "secret");
   try {
@@ -35,9 +40,18 @@ beforeAll(async () => {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  const strict = createStaticHandler(site, { securityHeaders: true });
+  hardened = createServer((req, res) => {
+    void strict(req, res).then((handled) => {
+      if (!handled) res.writeHead(418).end("api");
+    });
+  });
+  await new Promise<void>((resolve) => hardened.listen(0, "127.0.0.1", resolve));
+  hardenedBase = `http://127.0.0.1:${String((hardened.address() as AddressInfo).port)}`;
 });
 afterAll(async () => {
   await new Promise((resolve) => server.close(resolve));
+  await new Promise((resolve) => hardened.close(resolve));
   rmSync(dir, { recursive: true, force: true });
   rmSync(secretDir, { recursive: true, force: true });
 });
@@ -112,5 +126,32 @@ describe("static web app", () => {
     }
     const link = await raw("/link/secret.txt");
     expect(link.body).not.toContain("secret");
+  });
+  it("matches reserved prefixes after decoding and case-insensitively", async () => {
+    for (const path of ["/V1/x", "/%76%31/x", "/MCP", "/Healthz", "/WS/boards/x"]) {
+      const res = await raw(path);
+      expect(res.body).toBe("api");
+    }
+    expect((await raw("/%76%31/x")).status).toBe(418);
+  });
+  it("never serves dotfiles or dot-directories", async () => {
+    for (const path of ["/.env", "/.git/config", "/%2eenv", "/assets/.hidden", "/.well-known/x"]) {
+      const res = await raw(path);
+      expect(res.status).toBe(404);
+      expect(res.body).not.toContain("dotfile-secret");
+    }
+  });
+  it("adds browser hardening headers only when asked", async () => {
+    const plain = await fetch(base + "/");
+    expect(plain.headers.get("strict-transport-security")).toBeNull();
+    expect(plain.headers.get("x-content-type-options")).toBe("nosniff");
+    for (const path of ["/", "/boards/1", "/assets/App-CSP0L5r3.js"]) {
+      const res = await fetch(hardenedBase + path);
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(res.headers.get("x-frame-options")).toBe("DENY");
+      expect(res.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+      expect(res.headers.get("strict-transport-security")).toBe("max-age=31536000");
+    }
   });
 });

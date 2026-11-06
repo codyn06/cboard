@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, parseConfig } from "@cboard/server";
+import pg from "pg";
+import { ConfigError, parseConfig, poolConfigFor } from "@cboard/server";
 
 const secret = "s".repeat(40);
 const dbOk = "postgres://u:pw@db.example.com:5432/app?sslmode=verify-full&sslrootcert=/etc/ca.pem";
@@ -69,6 +70,9 @@ describe("server config, local mode", () => {
   });
   it("only CBOARD_HOSTED=1 turns hosted mode on", () => {
     expect(parseConfig({ ...local, CBOARD_HOSTED: "0" }).hosted).toBe(false);
+  });
+  it.each(["true", "yes", "on", "", "2"])("refuses CBOARD_HOSTED=%j", (value) => {
+    expect(() => parseConfig({ ...local, CBOARD_HOSTED: value })).toThrow(/CBOARD_HOSTED/);
   });
 });
 
@@ -143,5 +147,61 @@ describe("server config, hosted mode", () => {
     expect(refusal({ ...hosted, CBOARD_WEB_EXTRA_ORIGINS: "http://evil.example" })).toMatch(
       /https/,
     );
+  });
+});
+
+describe("hosted CA certificate", () => {
+  const pem = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----\n";
+  const dbUrl = "postgres://u:pw@db.example.com:5432/app?sslmode=verify-full";
+  const base = { ...hosted, CBOARD_PG_RUNTIME_URL: dbUrl };
+  it("refuses hosted mode with neither CBOARD_PG_CA_CERT nor sslrootcert", () => {
+    expect(refusal(base)).toMatch(/CBOARD_PG_CA_CERT/);
+  });
+  it("accepts sslrootcert in the URL and leaves the connection string alone", () => {
+    const c = parseConfig(hosted);
+    expect(c.caCert).toBeUndefined();
+    expect(poolConfigFor(c)).toEqual({ connectionString: hosted["CBOARD_PG_RUNTIME_URL"] });
+  });
+  it("refuses a CA value that is not a PEM certificate", () => {
+    expect(refusal({ ...base, CBOARD_PG_CA_CERT: "not a cert" })).toMatch(/PEM/);
+  });
+  it("accepts the PEM and builds an explicit verified ssl config for verify-full", () => {
+    const pool = poolConfigFor(parseConfig({ ...base, CBOARD_PG_CA_CERT: pem }));
+    expect(pool.ssl).toEqual({ ca: pem.trim(), rejectUnauthorized: true });
+    expect(pool.connectionString).not.toMatch(/ssl/);
+  });
+  it("accepts literal \\n escapes", () => {
+    const flat = pem.trim().replaceAll("\n", "\\n");
+    expect(parseConfig({ ...base, CBOARD_PG_CA_CERT: flat }).caCert).toBe(pem.trim());
+  });
+  it("skips the server name check for verify-ca only", () => {
+    const url = dbUrl.replace("verify-full", "verify-ca");
+    const ca = parseConfig({ ...base, CBOARD_PG_RUNTIME_URL: url, CBOARD_PG_CA_CERT: pem });
+    const ssl = poolConfigFor(ca).ssl as {
+      checkServerIdentity?: () => unknown;
+      rejectUnauthorized: boolean;
+    };
+    expect(ssl.rejectUnauthorized).toBe(true);
+    expect(ssl.checkServerIdentity?.()).toBeUndefined();
+    const full = poolConfigFor(parseConfig({ ...base, CBOARD_PG_CA_CERT: pem }));
+    expect(full.ssl).not.toHaveProperty("checkServerIdentity");
+  });
+  it("strips every ssl parameter so pg-connection-string cannot override the ssl object", () => {
+    const url =
+      "postgres://u:pw@db.example.com/app?sslmode=verify-full&sslrootcert=/x.pem&sslcert=/c&sslkey=/k&application_name=cboard";
+    const pool = poolConfigFor(
+      parseConfig({ ...base, CBOARD_PG_RUNTIME_URL: url, CBOARD_PG_CA_CERT: pem }),
+    );
+    expect(pool.connectionString).toBe(
+      "postgres://u:pw@db.example.com/app?application_name=cboard",
+    );
+    // pg merges the parsed connection string over the config; the real client must keep our ssl.
+    const client = new pg.Client(pool) as unknown as { connectionParameters: { ssl: unknown } };
+    const params = client.connectionParameters;
+    expect(params.ssl).toMatchObject({ ca: pem.trim(), rejectUnauthorized: true });
+  });
+  it("never puts the PEM in an error", () => {
+    const text = refusal({ ...base, CBOARD_PG_CA_CERT: "BEGIN-secret-body" });
+    expect(text).not.toContain("secret-body");
   });
 });

@@ -37,7 +37,20 @@ const HASHED = /-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/;
  * Serves a built single-page app from `root`: exact files, otherwise index.html for extensionless
  * GET/HEAD paths. Returns true when it answered the request.
  */
-export function createStaticHandler(rootDir: string) {
+export interface StaticOptions {
+  /** Hosted mode: referrer, framing and HSTS headers on every response. */
+  securityHeaders?: boolean;
+}
+
+// No full CSP yet: Excalidraw needs testing under one. frame-ancestors alone blocks clickjacking.
+const HARDENING: Readonly<Record<string, string>> = {
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+  "content-security-policy": "frame-ancestors 'none'",
+  "strict-transport-security": "max-age=31536000",
+};
+
+export function createStaticHandler(rootDir: string, options: StaticOptions = {}) {
   const root = resolve(rootDir);
   let rootReal: Promise<string> | undefined;
   const realRoot = () => (rootReal ??= realpath(root));
@@ -54,6 +67,7 @@ export function createStaticHandler(rootDir: string) {
       "content-length": size,
       "cache-control": cache,
       "x-content-type-options": "nosniff",
+      ...(options.securityHeaders ? HARDENING : {}),
     });
     if (req.method === "HEAD") {
       res.end();
@@ -90,7 +104,7 @@ export function createStaticHandler(rootDir: string) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     if (req.method !== "GET" && req.method !== "HEAD") return false;
     const raw = (req.url ?? "/").split("?")[0] ?? "/";
-    if (isReservedPath(raw)) return false;
+    if (isReservedPath(raw.toLowerCase())) return false;
     let pathname: string;
     try {
       pathname = decodeURIComponent(raw);
@@ -105,6 +119,12 @@ export function createStaticHandler(rootDir: string) {
     const normalized = posix.normalize(pathname);
     if (normalized.split("/").includes("..")) {
       res.writeHead(400).end();
+      return true;
+    }
+    // Reserved prefixes and dotfiles are judged on the decoded, normalised path.
+    if (isReservedPath(normalized.toLowerCase())) return false;
+    if (normalized.split("/").some((segment) => segment.startsWith("."))) {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Not found");
       return true;
     }
     const wanted = normalized.replace(/^\/+/, "");

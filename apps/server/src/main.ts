@@ -6,7 +6,7 @@ import { Db } from "@cboard/postgres";
 import { createGraphHandler } from "@cboard/mcp";
 import { createBoardSync } from "@cboard/board-sync";
 import { createSnapshotRenderer } from "@cboard/board-snapshot";
-import { parseConfig, type ServerConfig } from "./config.js";
+import { parseConfig, poolConfigFor, type ServerConfig } from "./config.js";
 import { createServer } from "./index.js";
 
 async function main() {
@@ -21,7 +21,7 @@ async function main() {
   }
   const db = new Db(
     new pg.Pool({
-      connectionString: config.connectionString,
+      ...poolConfigFor(config),
       connectionTimeoutMillis: 5000,
       query_timeout: 5000,
     }),
@@ -55,6 +55,7 @@ async function main() {
       ...(config.devMintToken ? { devMintToken: config.devMintToken } : {}),
       ...(config.secureCookies ? { secureCookies: true } : {}),
       ...(webDist ? { webDist } : {}),
+      ...(config.hosted ? { webSecurityHeaders: true } : {}),
     });
     const activeServer = server;
     let closing = false;
