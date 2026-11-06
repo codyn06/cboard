@@ -35,14 +35,16 @@ interface Overrides {
 }
 
 async function token(o: Overrides = {}): Promise<string> {
-  const claims: Record<string, unknown> = {
+  const base: Record<string, unknown> = {
     sub: "5b1a8f2e-0000-4000-8000-000000000001",
     email: "Ada@Example.com",
     role: "authenticated",
     is_anonymous: false,
     ...o.claims,
   };
-  for (const name of o.omit ?? []) delete claims[name];
+  const claims = Object.fromEntries(
+    Object.entries(base).filter(([name]) => !(o.omit ?? []).includes(name)),
+  );
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "ES256", kid: o.kid ?? "k1" })
     .setIssuer(o.iss ?? ISSUER)

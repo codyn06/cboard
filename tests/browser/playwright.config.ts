@@ -67,6 +67,8 @@ export default defineConfig({
     // (web-server.ts). Needs the CBOARD_PG_* variables from test:browser:isolated; fails without.
     { name: "web", testMatch: "web-evidence.spec.ts" },
     { name: "graph", testMatch: "graph.spec.ts" },
+    // #29 sign-in and sharing with a stubbed Supabase issuer (needs the database, like web).
+    { name: "auth", testMatch: "auth.spec.ts" },
     // T5 boards against the in-process fake board server (board-fake-server.ts); no database.
     { name: "boards", testMatch: "boards.spec.ts" },
     // Canvas gate and sync measurements (production build); writes test-results/perf/.

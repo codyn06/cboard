@@ -1,0 +1,244 @@
+/* eslint-disable @typescript-eslint/no-unnecessary-condition -- Cleanup must tolerate a failing beforeAll before pool/server assignment. */
+// #29: Supabase sign-in through the real web app and API, with a stubbed Supabase issuer:
+// the browser's calls to Supabase are answered by page.route, and the API verifies tokens
+// signed by a local ES256 key (no network).
+import { test, expect, type Page } from "@playwright/test";
+import { randomBytes } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import { fileURLToPath } from "node:url";
+import { createServer as createVite, type ViteDevServer } from "vite";
+import pg from "pg";
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type JWK } from "jose";
+import { newId } from "@cboard/contracts";
+import { Db, migrate } from "@cboard/postgres";
+import { createSupabaseVerifier } from "@cboard/api";
+import { createGraphHandler } from "@cboard/mcp";
+import { createServer } from "../../apps/server/dist/index.js";
+import { webServerEnv, WEB_PORT } from "./web-server.js";
+
+const STUB = "https://stub.supabase.test";
+const ISSUER = `${STUB}/auth/v1`;
+const web = `http://127.0.0.1:${String(WEB_PORT)}`;
+const database = `cboard_auth_browser_${randomBytes(6).toString("hex")}`;
+const project = newId();
+const ownerId = newId();
+const ownerEmail = "owner@example.com";
+const invitedEmail = "invited@example.com";
+const links: string[] = [];
+
+let admin: pg.Pool, owner: pg.Pool, runtime: pg.Pool, api: Server, vite: ViteDevServer;
+let signingKey: CryptoKey;
+
+test.use({ baseURL: web });
+
+test.beforeAll(async () => {
+  const env = webServerEnv();
+  const url = (base: string) => {
+    const u = new URL(base);
+    u.pathname = `/${database}`;
+    return u.toString();
+  };
+  admin = new pg.Pool({ connectionString: env.admin, max: 1 });
+  await admin.query(`CREATE DATABASE ${database} OWNER cboard_migrator`);
+  await admin.query(`REVOKE ALL ON DATABASE ${database} FROM PUBLIC`);
+  await admin.query(`GRANT CONNECT ON DATABASE ${database} TO cboard_runtime`);
+  owner = new pg.Pool({ connectionString: url(env.owner), max: 2 });
+  await migrate(owner);
+  runtime = new pg.Pool({ connectionString: url(env.runtime), max: 8 });
+  await owner.query("INSERT INTO projects VALUES($1,'Invite-only project','private',$2)", [
+    project,
+    ownerId,
+  ]);
+  await owner.query("INSERT INTO project_members VALUES($1,$2,'owner',NULL)", [project, ownerId]);
+  // The owner is pre-provisioned (scripts/hosted/provision-user.js does this in production).
+  await owner.query("INSERT INTO users(id,email) VALUES($1,$2)", [ownerId, ownerEmail]);
+  await runtime.query("SELECT cboard_invite($1,$2,$3,'editor','7 days',$4)", [
+    ownerId,
+    project,
+    invitedEmail,
+    newId(),
+  ]);
+
+  const pair = await generateKeyPair("ES256", { extractable: true });
+  signingKey = pair.privateKey;
+  const jwk: JWK = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "ES256" };
+  const secret = randomBytes(48);
+  api = createServer({
+    db: new Db(runtime),
+    sessionSecret: secret,
+    handler: createGraphHandler({ pool: runtime, sessionSecret: secret }),
+    allowedOrigins: [web],
+    auth: {
+      verifier: createSupabaseVerifier({
+        issuer: ISSUER,
+        jwks: createLocalJWKSet({ keys: [jwk] }),
+      }),
+      publicConfig: { supabaseUrl: STUB, publishableKey: "sb_publishable_test" },
+      inviteLinks: {
+        link: (email) => {
+          const link = `${STUB}/auth/v1/verify?type=invite&token=t-${String(links.length)}&email=${email}`;
+          links.push(link);
+          return Promise.resolve(link);
+        },
+      },
+      redirectTo: `${web}/auth/callback`,
+    },
+  });
+  await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
+  const apiOrigin = `http://127.0.0.1:${String((api.address() as AddressInfo).port)}`;
+  vite = await createVite({
+    root: fileURLToPath(new URL("../../apps/web", import.meta.url)),
+    configFile: false,
+    logLevel: "warn",
+    // Pre-bundle the lazily imported auth library so Vite never reloads the page mid-test.
+    optimizeDeps: { include: ["@supabase/supabase-js"] },
+    server: {
+      host: "127.0.0.1",
+      port: WEB_PORT,
+      strictPort: true,
+      hmr: false,
+      watch: null,
+      proxy: { "/v1": apiOrigin },
+    },
+  });
+  await vite.listen();
+});
+
+test.afterAll(async () => {
+  await vite?.close();
+  if (api) {
+    api.closeAllConnections();
+    await new Promise<void>((resolve) =>
+      api.close(() => {
+        resolve();
+      }),
+    );
+  }
+  await runtime?.end();
+  await owner?.end();
+  if (admin) {
+    await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+    await admin.end();
+  }
+});
+
+/** Answers the browser's Supabase calls: a password grant returns a locally signed token. */
+async function stubSupabase(page: Page, accounts: Record<string, string>) {
+  await page.route(`${STUB}/**`, async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/auth/v1/token") {
+      const body = request.postDataJSON() as { email: string; password: string };
+      const subject = accounts[body.email];
+      if (!subject || body.password !== "correct horse") {
+        await route.fulfill({
+          status: 400,
+          contentType: "application/json",
+          body: JSON.stringify({
+            error_code: "invalid_credentials",
+            msg: "Invalid login credentials",
+          }),
+        });
+        return;
+      }
+      const accessToken = await new SignJWT({
+        sub: subject,
+        email: body.email,
+        role: "authenticated",
+      })
+        .setProtectedHeader({ alg: "ES256", kid: "k1" })
+        .setIssuer(ISSUER)
+        .setAudience("authenticated")
+        .setIssuedAt()
+        .setExpirationTime("1h")
+        .sign(signingKey);
+      const now = Math.floor(Date.now() / 1000);
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          access_token: accessToken,
+          token_type: "bearer",
+          expires_in: 3600,
+          expires_at: now + 3600,
+          refresh_token: "refresh",
+          user: {
+            id: subject,
+            aud: "authenticated",
+            role: "authenticated",
+            email: body.email,
+            app_metadata: { provider: "email" },
+            user_metadata: {},
+            created_at: new Date().toISOString(),
+          },
+        }),
+      });
+      return;
+    }
+    if (path === "/auth/v1/logout") {
+      await route.fulfill({ status: 204, body: "" });
+      return;
+    }
+    await route.fulfill({ status: 404, body: "" });
+  });
+}
+
+async function signIn(page: Page, email: string) {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Sign in" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Sign in" });
+  await expect(dialog.getByRole("heading", { name: "Sign in to cboard" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Continue with Google" })).toBeVisible();
+  await dialog.getByLabel("Email", { exact: true }).fill(email);
+  await dialog.getByLabel("Password", { exact: true }).fill("correct horse");
+  await dialog.getByRole("button", { name: "Sign in", exact: true }).click();
+  return dialog;
+}
+
+test("an uninvited account is told it has not been invited and stays signed out", async ({
+  page,
+}) => {
+  await stubSupabase(page, { "stranger@example.com": `sub-${newId()}` });
+  const dialog = await signIn(page, "stranger@example.com");
+  await expect(dialog.getByRole("alert")).toContainText("has not been invited");
+  const cookies = await page.context().cookies();
+  expect(cookies.some((c) => c.name === "cboard_session")).toBe(false);
+});
+
+test("an invited account signs in and sees the project with its role", async ({ page }) => {
+  await stubSupabase(page, { [invitedEmail]: `sub-${newId()}` });
+  await signIn(page, invitedEmail);
+  await expect(page.getByRole("dialog", { name: "Sign in" })).toBeHidden();
+  await expect(page.locator(".app-account")).toContainText(invitedEmail);
+  await expect(page.getByLabel("Project", { exact: true })).toContainText("Invite-only project");
+  const cookie = (await page.context().cookies()).find((c) => c.name === "cboard_session");
+  expect(cookie?.httpOnly).toBe(true);
+  // The browser keeps no Supabase session after the exchange.
+  const stored = await page.evaluate(() =>
+    Object.keys(localStorage).filter((k) => k.includes("auth-token") && !k.includes("verifier")),
+  );
+  expect(stored).toEqual([]);
+});
+
+test("the owner invites someone and gets a sign-in link to copy", async ({ page }) => {
+  await stubSupabase(page, { [ownerEmail]: `sub-${newId()}` });
+  await signIn(page, ownerEmail);
+  await expect(page.locator(".app-account")).toContainText(ownerEmail);
+  await page.goto(`/projects/${project}/graph`);
+  await page.getByRole("button", { name: "Share project" }).click();
+  const dialog = page.getByRole("dialog", { name: /Share/ });
+  await expect(dialog.getByText(ownerEmail)).toBeVisible();
+  await dialog.getByLabel("Email", { exact: true }).fill("new.person@example.com");
+  await dialog.getByRole("combobox", { name: /^Role/ }).selectOption("viewer");
+  await dialog.getByRole("button", { name: "Invite" }).click();
+  const link = dialog.getByRole("textbox", { name: /Sign-in link for new.person@example.com/ });
+  await expect(link).toHaveValue(/stub\.supabase\.test\/auth\/v1\/verify/);
+  await expect(dialog.getByRole("status")).toContainText(
+    "Invitation for new.person@example.com created",
+  );
+  await expect(
+    dialog.getByRole("listitem").filter({ hasText: "new.person@example.com" }),
+  ).toContainText("Viewer");
+});

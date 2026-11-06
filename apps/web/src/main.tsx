@@ -10,12 +10,22 @@ const Legacy = lazy(async () => {
   return { default: App };
 });
 
+// `/auth/callback` finishes a Supabase sign-in (#29); it loads the auth library on demand.
+const AuthCallback = lazy(async () => ({
+  default: (await import("./shell/AuthCallback.js")).AuthCallback,
+}));
+
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
+const path = window.location.pathname;
 createRoot(root).render(
-  window.location.pathname.startsWith("/legacy") ? (
+  path.startsWith("/legacy") ? (
     <Suspense fallback={null}>
       <Legacy />
+    </Suspense>
+  ) : path === "/auth/callback" ? (
+    <Suspense fallback={null}>
+      <AuthCallback />
     </Suspense>
   ) : (
     <AppShell />

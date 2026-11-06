@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiClient, type Session } from "../lib/http.js";
-import { Login } from "../ui/Login.js";
+import { ApiClient, type AuthConfig, type Session } from "../lib/http.js";
+import { MembersDialog } from "./MembersDialog.js";
+import { SignIn } from "./SignIn.js";
 import { DocumentsView } from "../docs/DocumentsView.js";
 import { GraphView } from "../graph/GraphView.js";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette.js";
@@ -60,6 +61,8 @@ export function AppShell() {
   const [crumb, setCrumb] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [authConfig, setAuthConfig] = useState<AuthConfig | null | undefined>(undefined);
   const loginDialog = useRef<HTMLDialogElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
@@ -78,6 +81,11 @@ export function AppShell() {
     });
   }, [api]);
   useEffect(refresh, [refresh]);
+  useEffect(() => {
+    api.authConfig().then(setAuthConfig, () => {
+      setAuthConfig(null);
+    });
+  }, [api]);
 
   // `/` (or any unknown path) opens the graph of the first visible project.
   const list = projects.state === "ready" ? projects.projects : [];
@@ -225,12 +233,12 @@ export function AppShell() {
             {session ? (
               <>
                 <span className="app-avatar" aria-hidden="true">
-                  {session.principal_id.slice(0, 2).toUpperCase()}
+                  {(session.email ?? session.principal_id).slice(0, 2).toUpperCase()}
                 </span>
                 <span className="app-account-text">
                   <span>Signed in</span>
-                  <span className="app-muted" title={session.principal_id}>
-                    {session.principal_id.slice(0, 8)}…
+                  <span className="app-muted" title={session.email ?? session.principal_id}>
+                    {session.email ?? `${session.principal_id.slice(0, 8)}…`}
                   </span>
                 </span>
                 <button type="button" className="app-button app-button-s" onClick={signOut}>
@@ -309,16 +317,33 @@ export function AppShell() {
             <span className="app-jump-label">Search or jump to…</span>
             <kbd className="app-kbd app-jump-kbd">Ctrl /</kbd>
           </button>
-          <button
-            type="button"
-            className="app-button app-share"
-            disabled
-            title="Sharing: coming later"
-          >
-            <Icon name="share" />
-            <span className="app-share-label">Share project</span>
-            <span className="app-soon">Soon</span>
-          </button>
+          {authConfig && session && project ? (
+            <button
+              type="button"
+              className="app-button app-share"
+              aria-haspopup="dialog"
+              onClick={() => {
+                setMembersOpen(true);
+              }}
+            >
+              <Icon name="share" />
+              <span className="app-share-label">Share project</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="app-button app-share"
+              disabled
+              title={
+                authConfig === null
+                  ? "Sharing: needs Supabase sign-in on this server"
+                  : "Sign in and open a project to share it"
+              }
+            >
+              <Icon name="share" />
+              <span className="app-share-label">Share project</span>
+            </button>
+          )}
         </header>
 
         <main className="app-content" id="app-content" tabIndex={-1}>
@@ -414,14 +439,31 @@ export function AppShell() {
         >
           <Icon name="close" />
         </button>
-        <Login
+        {authConfig === undefined ? (
+          <p className="app-muted">Loading…</p>
+        ) : (
+          <SignIn
+            api={api}
+            config={authConfig}
+            onSession={() => {
+              loginDialog.current?.close();
+              refresh();
+            }}
+          />
+        )}
+      </dialog>
+      {project ? (
+        <MembersDialog
           api={api}
-          onSession={() => {
-            loginDialog.current?.close();
-            refresh();
+          projectId={project.id}
+          projectTitle={project.title}
+          selfId={session?.principal_id ?? null}
+          open={membersOpen}
+          onClose={() => {
+            setMembersOpen(false);
           }}
         />
-      </dialog>
+      ) : null}
     </div>
   );
 }
