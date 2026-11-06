@@ -12,6 +12,20 @@ export {
   type SessionClaims,
 } from "./session.js";
 export {
+  Accounts,
+  createSupabaseInviteLinks,
+  type AuthOptions,
+  type InviteLinks,
+} from "./accounts.js";
+export {
+  SupabaseTokenError,
+  createSupabaseVerifier,
+  supabaseIssuer,
+  type SupabaseIdentity,
+  type SupabaseVerifier,
+  type SupabaseVerifierOptions,
+} from "./supabase-auth.js";
+export {
   INGEST_PATH_SEGMENTS,
   type IngestHandler,
   type IngestHandlers,

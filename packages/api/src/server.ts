@@ -13,7 +13,9 @@ import {
 } from "@cboard/contracts";
 import type { OperationService } from "@cboard/operation-service";
 import type { Db } from "@cboard/postgres";
+import { Accounts, parseInvite, uuidSegment, type AuthOptions } from "./accounts.js";
 import { checkCrossSite, isEncrypted } from "./guard.js";
+import { SupabaseTokenError } from "./supabase-auth.js";
 import {
   HttpError,
   isJsonContentType,
@@ -62,6 +64,8 @@ export interface ApiOptions {
    * when the caller presents this token. Leave unset to keep minting out of the server.
    */
   devMintToken?: string;
+  /** Supabase sign-in, invitations and members. Absent: those routes answer 404. */
+  auth?: AuthOptions;
   ingest?: IngestHandlers;
   now?: () => Date;
 }
@@ -155,6 +159,7 @@ export function createApiServer(options: ApiOptions): Server {
   const now = options.now ?? (() => new Date());
   const allowedOrigins = options.allowedOrigins ?? [];
   const reads = new Reads(options.db);
+  const accounts = new Accounts(options.db);
 
   const secureFor = (req: IncomingMessage): boolean =>
     options.secureCookies === true || isEncrypted(req);
@@ -291,6 +296,118 @@ export function createApiServer(options: ApiOptions): Server {
     );
   }
 
+  function sessionResponse(
+    res: ServerResponse,
+    req: IncomingMessage,
+    minted: ReturnType<typeof mintSession>,
+    extra: Record<string, unknown> = {},
+  ) {
+    sendJson(
+      res,
+      201,
+      {
+        principal_id: minted.claims.principal_id,
+        session_id: minted.claims.session_id,
+        expires_at: minted.claims.expires_at,
+        csrf_token: minted.csrfToken,
+        ...extra,
+      },
+      { "set-cookie": serializeSessionCookie(minted, { secure: secureFor(req), now: now() }) },
+    );
+  }
+
+  /** Exchanges a verified Supabase access token for the cboard session cookie (invite-only). */
+  async function postAuthSession(req: IncomingMessage, res: ServerResponse) {
+    const auth = options.auth;
+    if (!auth) throw notFound();
+    if (!isJsonContentType(req)) throw unsupportedType();
+    const body = parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES));
+    const token =
+      typeof body === "object" && body !== null
+        ? (body as Record<string, unknown>)["access_token"]
+        : undefined;
+    if (typeof token !== "string") {
+      throw new HttpError(400, "BAD_REQUEST", "access_token is required");
+    }
+    let identity;
+    try {
+      identity = await auth.verifier.verify(token);
+    } catch (error) {
+      if (error instanceof SupabaseTokenError) {
+        throw new HttpError(401, "INVALID_TOKEN", "the sign-in token was not accepted");
+      }
+      throw error;
+    }
+    const user = await accounts.signIn(identity.subject, identity.email);
+    if (user === null) {
+      throw new HttpError(403, "NOT_INVITED", "this account has not been invited to cboard");
+    }
+    const minted = mintSession(key, user, {
+      now: now(),
+      ...(options.sessionTtlSeconds === undefined ? {} : { ttlSeconds: options.sessionTtlSeconds }),
+    });
+    sessionResponse(res, req, minted, { email: identity.email });
+  }
+
+  /** `s` is the path after /v1/projects/:projectId; the caller is authenticated (and CSRF-checked). */
+  async function projectMembers(
+    project: Uuid,
+    s: string[],
+    req: IncomingMessage,
+    res: ServerResponse,
+    claims: SessionClaims,
+    mutating: boolean,
+  ) {
+    const auth = options.auth;
+    if (!auth) throw notFound();
+    const actor = claims.principal_id;
+    if (!mutating && s[0] === "members" && s.length === 1) {
+      sendJson(res, 200, await accounts.members(project, actor));
+      return;
+    }
+    if (mutating && s[0] === "invitations" && s.length === 1) {
+      if (!isJsonContentType(req)) throw unsupportedType();
+      const input = parseInvite(parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)));
+      const invitation = await accounts.invite(actor, project, input.email, input.role, input.days);
+      if (!invitation) throw new HttpError(500, "INTERNAL", "internal error");
+      const link = auth.inviteLinks
+        ? await auth.inviteLinks.link(invitation.email, auth.redirectTo)
+        : null;
+      sendJson(res, 201, { invitation, link });
+      return;
+    }
+    if (mutating && s[0] === "invitations" && s.length === 3) {
+      const id = uuidSegment(s[1], "invitation id");
+      if (s[2] === "revoke") {
+        if (!(await accounts.revoke(actor, id))) {
+          throw new HttpError(404, "NOT_FOUND", "no open invitation");
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (s[2] === "link") {
+        // Only managers reach the invitation (members() checks the role).
+        await accounts.members(project, actor);
+        const invitation = await accounts.invitation(project, id);
+        if (!invitation) throw new HttpError(404, "NOT_FOUND", "no open invitation");
+        if (!auth.inviteLinks) throw new HttpError(501, "NOT_IMPLEMENTED", "links unavailable");
+        sendJson(res, 200, {
+          link: await auth.inviteLinks.link(invitation.email, auth.redirectTo),
+        });
+        return;
+      }
+    }
+    if (mutating && s[0] === "members" && s[2] === "remove" && s.length === 3) {
+      const user = uuidSegment(s[1], "user id");
+      if (!(await accounts.remove(actor, project, user))) {
+        throw new HttpError(404, "NOT_FOUND", "not a member");
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    throw notFound();
+  }
+
   /** `s` is the path after /v1/workspaces/:workspaceId. */
   async function getWorkspaceRead(
     workspace: Uuid,
@@ -411,18 +528,43 @@ export function createApiServer(options: ApiOptions): Server {
     if (mutating && s[1] === "dev" && s[2] === "session" && s.length === 3) {
       return postDevSession(req, res);
     }
+    if (s[1] === "auth" && s.length === 3) {
+      if (!mutating && s[2] === "config") {
+        if (!options.auth) throw notFound();
+        sendJson(res, 200, {
+          supabase_url: options.auth.publicConfig.supabaseUrl,
+          publishable_key: options.auth.publicConfig.publishableKey,
+          dev_login: options.devMintToken !== undefined,
+        });
+        return;
+      }
+      if (mutating && s[2] === "session") return postAuthSession(req, res);
+    }
 
     const claims = authenticate(req);
     if (mutating) requireCsrf(req, claims);
 
     if (!mutating && s[1] === "session" && s.length === 2) {
+      const profile = options.auth ? await accounts.profile(claims.principal_id) : null;
       sendJson(res, 200, {
         principal_id: claims.principal_id,
         session_id: claims.session_id,
         expires_at: claims.expires_at,
         csrf_token: csrfTokenFor(key, claims.session_id),
+        email: profile?.email ?? null,
+        display_name: profile?.display_name ?? null,
       });
       return;
+    }
+    if (s[1] === "projects" && s.length >= 4) {
+      return projectMembers(
+        uuidSegment(s[2], "project id"),
+        s.slice(3),
+        req,
+        res,
+        claims,
+        mutating,
+      );
     }
     if (mutating && s[1] === "session" && s[2] === "logout" && s.length === 3) {
       sendJson(res, 200, { ok: true }, { "set-cookie": clearSessionCookie(secureFor(req)) });
