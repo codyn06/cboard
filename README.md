@@ -236,6 +236,57 @@ contradiction highlighting, provenance details, neighbour expansion and polling.
 Requirements, Research, Plan and Handoff views are read-only and export Markdown.
 The separate Claude Code client/model-service test is deferred by the owner.
 
+## Hosted mode
+
+`CBOARD_HOSTED=1` runs the server for a TLS-terminating host (Render, Fly, a VM behind a proxy).
+One process on one port serves the web app (`apps/web/dist/site`, SPA fallback), `/v1`, `/ws`,
+`/mcp` and `/healthz`. Without the flag nothing changes: loopback bind, no web serving.
+
+| Variable                    | Meaning                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------- |
+| `CBOARD_HOSTED`             | `1` enables hosted mode; unset or `0` is local mode; any other value is refused.                                                                    |
+| `PORT`                      | Listen port on `0.0.0.0` (falls back to `CBOARD_API_PORT`, then 10000).                       |
+| `CBOARD_PG_RUNTIME_URL`     | Runtime-role database URL. Must carry `sslmode=verify-full` or `verify-ca`.                   |
+| `CBOARD_PG_CA_CERT`         | PEM of the CA that signs the database certificate (literal `\n` escapes accepted). Required unless the URL has `sslrootcert`. |
+| `CBOARD_API_SESSION_SECRET` | At least 32 bytes.                                                                            |
+| `CBOARD_WEB_ORIGIN`         | Public origin, `https://` only, no path. Cookie/WS origin check; MCP Host and Origin allow-list. |
+| `CBOARD_WEB_EXTRA_ORIGINS`  | Optional comma-separated extra `https://` origins (Origin allow-list only).                   |
+| `CBOARD_WEB_DIST`           | Built web app directory (default `apps/web/dist/site`; the image sets `/app/apps/web/dist/site`). Setting it also turns on static serving in local mode. |
+| `CBOARD_SNAPSHOTS`          | Hosted default is off (no Chromium); set `on` to enable.                                      |
+
+`secureCookies` is always on in hosted mode. The server refuses to start (clear message, non-zero
+exit, no secret or database URL in the message) when: `CBOARD_API_DEV_MINT_TOKEN` is set to any
+value; the database URL lacks `sslmode=verify-full`/`verify-ca` (`require` encrypts without
+verifying the certificate, so it is refused too) or neither `CBOARD_PG_CA_CERT` nor `sslrootcert`
+is given (Supabase's pooler chains to Supabase's own root CA, so pass that CA's PEM in
+`CBOARD_PG_CA_CERT`; the server then builds the pool's `ssl` object itself, with
+`rejectUnauthorized: true`, skips the server-name check only for `verify-ca`, and removes the
+`ssl*` URL parameters so they cannot override it);
+`CBOARD_SECURE_COOKIES` is `0`, `false` or `off`; the session secret is under 32 bytes;
+`CBOARD_WEB_ORIGIN` is missing, not https or not a bare origin; or `CBOARD_WEB_DIST` has no
+`index.html`. `/v1/dev/session` therefore answers 404.
+
+`/mcp` and `/v1/graph/*` check the `Host` header against the public host and the `Origin` header
+against the allowed origins' hosts (port-agnostic). A request with no `Origin` passes, because
+non-browser MCP clients send none; those requests still need a bearer token.
+
+In hosted mode static responses also carry `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
+`Content-Security-Policy: frame-ancestors 'none'` and `Strict-Transport-Security: max-age=31536000`
+(a full CSP is later work). Dotfiles are never served.
+
+```sh
+docker build -t cboard:hosted .
+docker run --rm -p 10000:10000 \
+  -e CBOARD_PG_RUNTIME_URL='postgres://<runtime-role>:<password>@<host>:5432/<db>?sslmode=verify-full' \
+  -e CBOARD_PG_CA_CERT="$(cat <path-to-database-ca.pem>)" \
+  -e CBOARD_API_SESSION_SECRET='<32+ random bytes>' \
+  -e CBOARD_WEB_ORIGIN='https://<your-public-host>' \
+  cboard:hosted
+```
+
+The image is multi-stage on `node:24-bookworm-slim` pinned by digest, runs as the `node` user and
+contains no Chromium. The TLS proxy in front must forward the original `Host` header.
+
 ## Packages
 
 | Package                      | Purpose                                                          |
