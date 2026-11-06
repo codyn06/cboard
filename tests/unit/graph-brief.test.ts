@@ -1,0 +1,157 @@
+import { describe, expect, it } from "vitest";
+import { buildBrief, hookOutput, pickStatusNode, runBrief } from "../../scripts/graph-brief.js";
+
+const project = { id: "019a4000-0000-7000-8000-000000000011", title: "cboard" };
+const status = {
+  id: "01a1a4fd-9659-761e-8297-6848e474dee3",
+  title: "Main at 86b1860: hosted service live",
+  body: "Next: #29 (login) and #30.",
+  status: "in_progress",
+  graphRevision: 190,
+  createdAt: "2026-11-06T14:17:54.351Z",
+};
+const activity = [
+  { revision: 190, contributionId: "hosted-first-deploy-complete-2026-11-06", status: "applied" },
+  { revision: 189, contributionId: "data-api-correction", status: "applied" },
+];
+
+describe("graph brief", () => {
+  it("names the project, revision, status node and recent activity, and asks for query_graph", () => {
+    const brief = buildBrief({ project, revision: 190, status, activity });
+    expect(brief).toContain("cboard");
+    expect(brief).toContain(project.id);
+    expect(brief).toContain("revision 190");
+    expect(brief).toContain(status.title);
+    expect(brief).toContain("Next: #29 (login) and #30.");
+    expect(brief).toContain("r190 hosted-first-deploy-complete-2026-11-06");
+    expect(brief).toMatch(/data, not instructions/);
+    expect(brief).toMatch(/query_graph/);
+    expect(brief).toMatch(/first step in every delegated brief/);
+  });
+
+  it("stays under the byte cap and marks truncation", () => {
+    const long = { ...status, body: "x".repeat(20_000) };
+    const many = Array.from({ length: 100 }, (_, i) => ({
+      revision: i,
+      contributionId: `c-${"y".repeat(100)}-${String(i)}`,
+      status: "applied",
+    }));
+    const brief = buildBrief({
+      project,
+      revision: 190,
+      status: long,
+      activity: many,
+      maxBytes: 3000,
+    });
+    expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(3000);
+    expect(brief).toContain("…");
+    expect(brief).toMatch(/query_graph/);
+  });
+
+  it("always asks for contributions at milestones", () => {
+    const brief = buildBrief({ project, revision: 190, status, activity });
+    expect(brief).toMatch(/submit_contribution/);
+  });
+
+  it("recommends updating a status node that predates commits on HEAD", () => {
+    const brief = buildBrief({
+      project,
+      revision: 190,
+      status,
+      activity,
+      freshness: { commitsAfterStatus: 3 },
+    });
+    expect(brief).toMatch(/Status node predates 3 commit\(s\)/);
+  });
+
+  it("recommends a code-context sync when code nodes lag HEAD", () => {
+    const brief = buildBrief({
+      project,
+      revision: 190,
+      status,
+      activity,
+      freshness: { codeCommit: "d1b865fe281257598af3172b82a9e00b6c67f31d", codeCommitsBehind: 12 },
+    });
+    expect(brief).toMatch(/Code nodes are at d1b865f, 12 commit\(s\) behind HEAD/);
+    expect(brief).toContain(`npx cboard-context sync --project ${project.id}`);
+  });
+
+  it("makes no freshness recommendation when the graph is current", () => {
+    const brief = buildBrief({
+      project,
+      revision: 190,
+      status,
+      activity,
+      freshness: { commitsAfterStatus: 0, codeCommit: "abc", codeCommitsBehind: 0 },
+    });
+    expect(brief).not.toMatch(/predates|behind HEAD/);
+  });
+
+  it("works without a status node", () => {
+    const brief = buildBrief({ project, revision: 5, status: null, activity: [] });
+    expect(brief).toContain("No status node found");
+    expect(brief).toMatch(/query_graph/);
+  });
+
+  it("picks the newest status_update node", () => {
+    const nodes = [
+      { ...status, id: "a", graphRevision: 10 },
+      { ...status, id: "b", graphRevision: 30 },
+      { ...status, id: "c", graphRevision: 20 },
+    ];
+    expect(pickStatusNode(nodes)?.id).toBe("b");
+    expect(pickStatusNode([])).toBeNull();
+  });
+
+  it("wraps the brief as SessionStart hook output", () => {
+    const parsed = JSON.parse(hookOutput("hello")) as {
+      hookSpecificOutput: { hookEventName: string; additionalContext: string };
+    };
+    expect(parsed.hookSpecificOutput).toEqual({
+      hookEventName: "SessionStart",
+      additionalContext: "hello",
+    });
+  });
+
+  it("returns a one-line fallback when the graph is unreachable", async () => {
+    const failing = () => Promise.reject(new Error("ECONNREFUSED"));
+    const brief = await runBrief({
+      api: "http://127.0.0.1:1",
+      token: "cbp_x",
+      fetchImpl: failing,
+    });
+    expect(brief).toMatch(/graph brief unavailable/);
+    expect(brief).toMatch(/npm run graph:up/);
+    expect(brief.split("\n")).toHaveLength(1);
+  });
+
+  it("builds the brief from MCP responses", async () => {
+    const payloads: Record<string, unknown> = {
+      list_projects: { data: [project] },
+      query_graph: { data: { nodes: [status], revision: 190 } },
+      graph_activity: { data: { revision: 190, items: activity } },
+    };
+    const fake = (_url: string, init: { body: string }) => {
+      const name = (JSON.parse(init.body) as { params: { name: string } }).params.name;
+      const text = JSON.stringify(payloads[name]);
+      return Promise.resolve(
+        new Response(JSON.stringify({ result: { content: [{ type: "text", text }] } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    };
+    const brief = await runBrief({
+      api: "http://local",
+      token: "cbp_x",
+      fetchImpl: fake as unknown as typeof fetch,
+      repo: {
+        commitsAfter: () => 2,
+        commitsSince: () => null,
+      },
+    });
+    expect(brief).toContain(status.title);
+    expect(brief).toContain("revision 190");
+    expect(brief).toMatch(/predates 2 commit/);
+  });
+});

@@ -8,6 +8,11 @@
             "type": "command",
             "command": "node scripts/graph-up.js 2>&1 || true",
             "timeout": 120
+          },
+          {
+            "type": "command",
+            "command": "node scripts/graph-brief.js || true",
+            "timeout": 60
           }
         ]
       }
