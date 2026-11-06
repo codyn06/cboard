@@ -10,6 +10,8 @@ export interface McpAccessConfig {
   allowedHosts?: string[];
   /** Hostnames accepted in the Origin header. Absent: loopback only. */
   allowedOriginHostnames?: string[];
+  /** Hosted: /mcp without a bearer token gets 401 instead of an anonymous principal. */
+  requireBearerToken?: boolean;
 }
 
 export interface ServerConfig {
@@ -178,6 +180,7 @@ export function parseConfig(env: Env): ServerConfig {
     mcp: {
       allowedHosts: origins.slice(0, 1).map((url) => url.hostname),
       allowedOriginHostnames: origins.map((url) => url.hostname),
+      requireBearerToken: true,
     },
   };
 }

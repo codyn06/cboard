@@ -89,6 +89,7 @@ describe("server config, hosted mode", () => {
       mcp: {
         allowedHosts: ["cboard.example.com"],
         allowedOriginHostnames: ["cboard.example.com"],
+        requireBearerToken: true,
       },
     });
     expect(c.devMintToken).toBeUndefined();

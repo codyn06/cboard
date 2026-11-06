@@ -93,6 +93,15 @@ describe("hosted MCP host and origin allow-list", () => {
       expect(await call(port, path, { host: host + ":443", origin: publicOrigin })).not.toBe(403);
     },
   );
+  it("hosted /mcp refuses a request without a bearer token (401)", async () => {
+    const port = await hostedServer();
+    const status = await call(port, "/mcp", {
+      host,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    });
+    expect(status).toBe(401);
+  });
   it("a request with no Origin header passes (non-browser MCP clients send none)", async () => {
     const port = await hostedServer();
     expect(await call(port, "/mcp", { host })).not.toBe(403);

@@ -133,6 +133,11 @@ export interface GraphHandlerOptions {
    * without an Origin header passes (non-browser MCP clients send none); a foreign one gets 403.
    */
   allowedOriginHostnames?: string[];
+  /**
+   * Hosted mode: /mcp answers 401 with a Bearer challenge when no token is sent, instead of
+   * serving an anonymous principal. Locally absent, so anonymous reads keep working.
+   */
+  requireBearerToken?: boolean;
 }
 /** Leaves room for JSON escaping inside the 1 MiB board response budget. */
 const SNAPSHOT_MAX_SVG_BYTES = 768 * 1024;
@@ -387,6 +392,8 @@ export function createGraphHandler(options: GraphHandlerOptions) {
       if (Array.isArray(req.headers.authorization)) throw new AccessError(401, "invalid_token");
       let principal = await access.authenticate(req.headers.authorization);
       if (url.pathname === "/mcp") {
+        if (options.requireBearerToken && principal.kind === "anonymous")
+          throw new AccessError(401, "invalid_token");
         if (req.method !== "POST") {
           send(res, 405, { code: "METHOD_NOT_ALLOWED" });
           return true;
