@@ -1,5 +1,5 @@
 import { AccessService } from "@cboard/access";
-import { createSupabaseVerifier, type InviteLinks } from "@cboard/api";
+import { createSupabaseVerifier, type AccountProvisioner } from "@cboard/api";
 import { newId } from "@cboard/contracts";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type JWK } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -12,18 +12,19 @@ const ISSUER = "https://test.supabase.co/auth/v1";
 let w: World;
 let api: RunningApi;
 let key: CryptoKey;
-const links: string[] = [];
+/** Addresses the fake Supabase already knows; ensureAccount adds to it. */
+const supabaseAccounts = new Set<string>();
 
 beforeAll(async () => {
   w = await World.create();
   const pair = await generateKeyPair("ES256", { extractable: true });
   key = pair.privateKey;
   const jwk: JWK = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "ES256" };
-  const inviteLinks: InviteLinks = {
-    link: (email, redirectTo) => {
-      const link = `https://test.supabase.co/auth/v1/verify?email=${email}&redirect_to=${redirectTo}`;
-      links.push(link);
-      return Promise.resolve(link);
+  const accountProvisioner: AccountProvisioner = {
+    ensureAccount: (email) => {
+      if (supabaseAccounts.has(email)) return Promise.resolve("exists");
+      supabaseAccounts.add(email);
+      return Promise.resolve("created");
     },
   };
   api = await startApi(w, {
@@ -33,8 +34,7 @@ beforeAll(async () => {
         jwks: createLocalJWKSet({ keys: [jwk] }),
       }),
       publicConfig: { supabaseUrl: "https://test.supabase.co", publishableKey: "sb_publishable_x" },
-      inviteLinks,
-      redirectTo: "https://cboard.test/auth/callback",
+      accountProvisioner,
     },
   });
 });
@@ -116,7 +116,10 @@ describe("POST /v1/auth/session", () => {
       body: { email, role: "editor" },
     });
     expect(inv.status).toBe(201);
-    expect((inv.json as { link: string }).link).toContain(encodeURI(email));
+    // The account is set up for the invitee; no sign-in link is returned to the inviter.
+    expect(inv.json).toMatchObject({ account: "created" });
+    expect(inv.json).not.toHaveProperty("link");
+    expect(supabaseAccounts.has(email)).toBe(true);
 
     const r = await exchange(`sub-${newId()}`, email);
     expect(r.status).toBe(201);
@@ -171,25 +174,31 @@ describe("members API", () => {
     }
   });
 
-  it("never issues a sign-in link for an address that already has an account", async () => {
-    // Someone already signed in through another project's invitation.
+  it("re-inviting an address with an account reports it and hands out nothing", async () => {
     const a = await seedProject(w, "private", { owner: "owner" });
     const email = unique();
     await api.request("POST", `/v1/projects/${a.projectId}/invitations`, {
       login: api.login(a.users["owner"] as never),
       body: { email, role: "viewer" },
     });
-    expect((await exchange(`sub-${newId()}`, email)).status).toBe(201);
-    // Another project's owner invites the same address: no link (it would sign in as them).
+    const subject = `sub-${newId()}`;
+    expect((await exchange(subject, email)).status).toBe(201);
     const b = await seedProject(w, "private", { owner: "owner" });
-    const before = links.length;
     const inv = await api.request("POST", `/v1/projects/${b.projectId}/invitations`, {
       login: api.login(b.users["owner"] as never),
       body: { email, role: "editor" },
     });
     expect(inv.status).toBe(201);
-    expect(inv.json).toMatchObject({ link: null, link_status: "existing_account" });
-    expect(links.length).toBe(before);
+    expect(inv.json).toMatchObject({ account: "exists" });
+    expect(JSON.stringify(inv.json)).not.toMatch(/https?:\/\//);
+    // Their next sign-in accepts the new invitation.
+    const again = await exchange(subject, email);
+    const user = (again.json as { principal_id: string }).principal_id;
+    const role = await w.owner.query<{ role: string }>(
+      "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [b.projectId, user],
+    );
+    expect(role.rows).toEqual([{ role: "editor" }]);
   });
 
   it("revokes an invitation so it can no longer be used", async () => {

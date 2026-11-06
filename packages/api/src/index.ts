@@ -13,9 +13,9 @@ export {
 } from "./session.js";
 export {
   Accounts,
-  createSupabaseInviteLinks,
+  createSupabaseAccountProvisioner,
   type AuthOptions,
-  type InviteLinks,
+  type AccountProvisioner,
 } from "./accounts.js";
 export {
   SupabaseTokenError,

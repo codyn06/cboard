@@ -25,7 +25,7 @@ const project = newId();
 const ownerId = newId();
 const ownerEmail = "owner@example.com";
 const invitedEmail = "invited@example.com";
-const links: string[] = [];
+const provisioned: string[] = [];
 
 let admin: pg.Pool, owner: pg.Pool, runtime: pg.Pool, api: Server, vite: ViteDevServer;
 let signingKey: CryptoKey;
@@ -75,14 +75,12 @@ test.beforeAll(async () => {
         jwks: createLocalJWKSet({ keys: [jwk] }),
       }),
       publicConfig: { supabaseUrl: STUB, publishableKey: "sb_publishable_test" },
-      inviteLinks: {
-        link: (email) => {
-          const link = `${STUB}/auth/v1/verify?type=invite&token=t-${String(links.length)}&email=${email}`;
-          links.push(link);
-          return Promise.resolve(link);
+      accountProvisioner: {
+        ensureAccount: (email) => {
+          provisioned.push(email);
+          return Promise.resolve("created");
         },
       },
-      redirectTo: `${web}/auth/callback`,
     },
   });
   await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
@@ -222,7 +220,9 @@ test("an invited account signs in and sees the project with its role", async ({ 
   expect(stored).toEqual([]);
 });
 
-test("the owner invites someone and gets a sign-in link to copy", async ({ page }) => {
+test("the owner invites someone, who is told how to sign in (no link is shown)", async ({
+  page,
+}) => {
   await stubSupabase(page, { [ownerEmail]: `sub-${newId()}` });
   await signIn(page, ownerEmail);
   await expect(page.locator(".app-account")).toContainText(ownerEmail);
@@ -233,8 +233,11 @@ test("the owner invites someone and gets a sign-in link to copy", async ({ page 
   await dialog.getByLabel("Email", { exact: true }).fill("new.person@example.com");
   await dialog.getByRole("combobox", { name: /^Role/ }).selectOption("viewer");
   await dialog.getByRole("button", { name: "Invite" }).click();
-  const link = dialog.getByRole("textbox", { name: /Sign-in link for new.person@example.com/ });
-  await expect(link).toHaveValue(/stub\.supabase\.test\/auth\/v1\/verify/);
+  await expect(dialog).toContainText(
+    "Tell new.person@example.com to open cboard and choose Continue with GitHub",
+  );
+  await expect(dialog.getByRole("textbox", { name: /link/i })).toHaveCount(0);
+  expect(provisioned).toContain("new.person@example.com");
   await expect(dialog.getByRole("status")).toContainText(
     "Invitation for new.person@example.com created",
   );

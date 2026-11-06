@@ -40,7 +40,7 @@ export interface SupabaseConfig {
   url: string;
   /** Public key the browser uses to start a sign-in. */
   publishableKey: string;
-  /** Server-only key for invitation links (Admin API). Never sent to the browser. */
+  /** Server-only key for creating invitees' accounts (Admin API). Never sent to the browser. */
   secretKey?: string;
 }
 
@@ -70,7 +70,7 @@ function parseSupabase(env: Env, hosted: boolean): SupabaseConfig | undefined {
     throw new ConfigError("CBOARD_SUPABASE_URL must be a bare https origin");
   }
   if (hosted && !secretKey) {
-    throw new ConfigError("Hosted mode requires CBOARD_SUPABASE_SECRET_KEY (invitation links)");
+    throw new ConfigError("Hosted mode requires CBOARD_SUPABASE_SECRET_KEY (invitee accounts)");
   }
   return { url: parsed.origin, publishableKey, ...(secretKey ? { secretKey } : {}) };
 }

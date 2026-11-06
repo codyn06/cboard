@@ -7,7 +7,7 @@ import { createGraphHandler } from "@cboard/mcp";
 import { createBoardSync } from "@cboard/board-sync";
 import { createSnapshotRenderer } from "@cboard/board-snapshot";
 import {
-  createSupabaseInviteLinks,
+  createSupabaseAccountProvisioner,
   createSupabaseVerifier,
   supabaseIssuer,
   type AuthOptions,
@@ -15,20 +15,19 @@ import {
 import { parseConfig, poolConfigFor, type ServerConfig, type SupabaseConfig } from "./config.js";
 import { createServer } from "./index.js";
 
-/** Supabase sign-in: JWKS verification, public config, and invitation links (server key only). */
-function authOptions(supabase: SupabaseConfig, webOrigin: string): AuthOptions {
+/** Supabase sign-in: JWKS verification, public config, and invitee accounts (server key only). */
+function authOptions(supabase: SupabaseConfig): AuthOptions {
   return {
     verifier: createSupabaseVerifier({ issuer: supabaseIssuer(supabase.url) }),
     publicConfig: { supabaseUrl: supabase.url, publishableKey: supabase.publishableKey },
     ...(supabase.secretKey
       ? {
-          inviteLinks: createSupabaseInviteLinks({
+          accountProvisioner: createSupabaseAccountProvisioner({
             projectUrl: supabase.url,
             secretKey: supabase.secretKey,
           }),
         }
       : {}),
-    redirectTo: `${webOrigin}/auth/callback`,
   };
 }
 
@@ -79,7 +78,7 @@ async function main() {
       ...(config.secureCookies ? { secureCookies: true } : {}),
       ...(webDist ? { webDist } : {}),
       ...(config.hosted ? { webSecurityHeaders: true } : {}),
-      ...(config.supabase ? { auth: authOptions(config.supabase, allowedOrigins[0] ?? "") } : {}),
+      ...(config.supabase ? { auth: authOptions(config.supabase) } : {}),
     });
     const activeServer = server;
     let closing = false;

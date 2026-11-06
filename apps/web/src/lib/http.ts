@@ -203,9 +203,8 @@ export class ApiClient {
     role: Exclude<MemberRole, "owner">,
   ): Promise<{
     invitation: Members["invitations"][number];
-    /** One-time link that creates the invitee's account; issued only for new addresses. */
-    link: string | null;
-    link_status: "issued" | "existing_account" | "unavailable";
+    /** Supabase account for the address: created now, already there, or not managed here. */
+    account: "created" | "exists" | "unmanaged";
   }> {
     return this.postOk(`/v1/projects/${project}/invitations`, { email, role });
   }

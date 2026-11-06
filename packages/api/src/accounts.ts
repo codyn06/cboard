@@ -8,19 +8,17 @@ export interface AuthOptions {
   verifier: SupabaseVerifier;
   /** Public values the web app needs to start a Supabase sign-in. */
   publicConfig: { supabaseUrl: string; publishableKey: string };
-  /** Generates invitation sign-in links; absent: invitations are created without a link. */
-  inviteLinks?: InviteLinks;
-  /** Where Supabase sends the invitee back to, e.g. https://cboard.example.com/auth/callback */
-  redirectTo: string;
+  /** Creates Supabase accounts for invited addresses; absent: invitees must already have one. */
+  accountProvisioner?: AccountProvisioner;
 }
 
-export interface InviteLinks {
-  /**
-   * A one-time link that creates the Supabase account for `email` and signs it in, or null when
-   * that address already has a Supabase account. Never a sign-in link for an existing account:
-   * whoever holds the link could sign in as that person. Never logged.
-   */
-  link(email: string, redirectTo: string): Promise<string | null>;
+/**
+ * Creates the Supabase account for an invited address (email confirmed, no password), so the
+ * person can sign in with GitHub or Google using that address (Supabase links the identity by
+ * email). No sign-in link or other credential ever passes through the inviter.
+ */
+export interface AccountProvisioner {
+  ensureAccount(email: string): Promise<"created" | "exists">;
 }
 
 export const ROLES = ["admin", "editor", "viewer"] as const;
@@ -100,14 +98,6 @@ export class Accounts {
     return { your_role: role, members: members.rows, invitations: invitations.rows };
   }
 
-  /** True when a cboard account already uses this email (no sign-in link may be issued). */
-  async hasAccount(email: string): Promise<boolean> {
-    const { rowCount } = await this.db.pool.query("SELECT 1 FROM users WHERE email = $1", [
-      email.toLowerCase(),
-    ]);
-    return rowCount !== 0;
-  }
-
   async invite(actor: Uuid, project: Uuid, email: string, role: InviteRole, days: number) {
     const id = newId();
     try {
@@ -184,44 +174,30 @@ export function uuidSegment(value: string | undefined, name: string): Uuid {
   return value;
 }
 
-/**
- * Invitation links from the Supabase Admin API (`generate_link`), using the server-only secret
- * key. Only `invite` links (which create the account) are issued; an address that already has a
- * Supabase account gets none, so a link never signs anyone in to an existing account.
- */
-export function createSupabaseInviteLinks(options: {
+/** Supabase Admin API (`POST /auth/v1/admin/users`) with the server-only secret key. */
+export function createSupabaseAccountProvisioner(options: {
   projectUrl: string;
   secretKey: string;
   fetchImpl?: typeof fetch;
-}): InviteLinks {
+}): AccountProvisioner {
   const doFetch = options.fetchImpl ?? fetch;
-  const endpoint = `${options.projectUrl.replace(/\/+$/, "")}/auth/v1/admin/generate_link`;
-  async function generate(email: string, redirectTo: string) {
-    const response = await doFetch(endpoint, {
-      method: "POST",
-      signal: AbortSignal.timeout(10_000),
-      headers: {
-        apikey: options.secretKey,
-        authorization: `Bearer ${options.secretKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ type: "invite", email, redirect_to: redirectTo }),
-    });
-    const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-    const properties = body?.["properties"] as Record<string, unknown> | undefined;
-    const link = body?.["action_link"] ?? properties?.["action_link"];
-    return { status: response.status, code: body?.["error_code"], link };
-  }
+  const endpoint = `${options.projectUrl.replace(/\/+$/, "")}/auth/v1/admin/users`;
   return {
-    async link(email, redirectTo) {
-      const result = await generate(email, redirectTo);
-      // The address already has a Supabase account: it signs in itself and the invitation is
-      // accepted then (cboard_sign_in accepts open invitations for the email).
-      if (result.status === 422 || result.code === "email_exists") return null;
-      if (result.status !== 200 || typeof result.link !== "string") {
-        throw new HttpError(502, "INVITE_LINK_FAILED", "Supabase did not return a sign-in link");
-      }
-      return result.link;
+    async ensureAccount(email) {
+      const response = await doFetch(endpoint, {
+        method: "POST",
+        signal: AbortSignal.timeout(10_000),
+        headers: {
+          apikey: options.secretKey,
+          authorization: `Bearer ${options.secretKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ email, email_confirm: true }),
+      });
+      if (response.ok) return "created";
+      const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+      if (response.status === 422 || body?.["error_code"] === "email_exists") return "exists";
+      throw new HttpError(502, "ACCOUNT_SETUP_FAILED", "Supabase did not create the account");
     },
   };
 }

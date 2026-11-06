@@ -15,16 +15,16 @@ function problemOf(e: unknown): string {
     return "Only the project owner or an admin can manage members.";
   }
   if (e instanceof ApiError && e.code === "CONFLICT") return "That person is already a member.";
-  if (e instanceof ApiError && e.code === "INVITE_LINK_FAILED") {
-    return "The invitation was saved, but no sign-in link could be created. Revoke it and invite again.";
+  if (e instanceof ApiError && e.code === "ACCOUNT_SETUP_FAILED") {
+    return "The invitation was saved, but the sign-in account could not be set up. Revoke it and invite again.";
   }
   return e instanceof Error ? e.message : String(e);
 }
 
 /**
  * Share project (#29): owners and admins invite people by email with a role and remove members.
- * There is no email delivery yet: a new address gets a one-time link to send, shown once; a
- * person who already has an account just signs in and the invitation applies then.
+ * No email is sent and no sign-in link is handed out: the server sets up the invitee's account,
+ * and the inviter tells them to sign in with GitHub or Google using the invited address.
  */
 export function MembersDialog(props: {
   api: ApiClient;
@@ -41,7 +41,7 @@ export function MembersDialog(props: {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<InviteRole>("editor");
   const [busy, setBusy] = useState(false);
-  const [link, setLink] = useState<{ email: string; url: string } | null>(null);
+  const [invited, setInvited] = useState<string | null>(null);
   const [status, setStatus] = useState("");
 
   const load = useCallback(() => {
@@ -62,7 +62,7 @@ export function MembersDialog(props: {
     if (!d) return;
     if (open && !d.open) {
       d.showModal();
-      setLink(null);
+      setInvited(null);
       setStatus("");
       load();
     } else if (!open && d.open) d.close();
@@ -81,29 +81,13 @@ export function MembersDialog(props: {
     }
   };
 
-  const copy = async (url: string, who: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
-      setStatus(`Link for ${who} copied.`);
-    } catch {
-      setStatus("Copy failed: select the link and copy it.");
-    }
-  };
-
   const onInvite = (e: SyntheticEvent) => {
     e.preventDefault();
     void act(async () => {
       const result = await api.invite(projectId, email.trim(), role);
       setEmail("");
-      const who = result.invitation.email;
-      setLink(result.link ? { email: who, url: result.link } : null);
-      setStatus(
-        result.link_status === "existing_account"
-          ? `Invitation for ${who} created. They already have an account: ask them to sign in to cboard.`
-          : result.link_status === "unavailable"
-            ? `Invitation for ${who} created, but this server cannot make sign-in links.`
-            : `Invitation for ${who} created.`,
-      );
+      setInvited(result.account === "unmanaged" ? null : result.invitation.email);
+      setStatus(`Invitation for ${result.invitation.email} created.`);
     });
   };
 
@@ -170,21 +154,13 @@ export function MembersDialog(props: {
               {busy ? "Inviting…" : "Invite"}
             </button>
           </form>
-          {link ? (
+          {invited ? (
             <div className="app-invite-link">
               <p className="note">
-                Send this link only to {link.email}: it signs in as them, works once and expires
-                soon (one hour by default). It is shown only now. If it expires, revoke the
-                invitation and invite again.
+                Tell {invited} to open cboard and choose <strong>Continue with GitHub</strong> or{" "}
+                <strong>Continue with Google</strong> using this email address. Their access starts
+                when they first sign in.
               </p>
-              <input readOnly aria-label={`Sign-in link for ${link.email}`} value={link.url} />
-              <button
-                type="button"
-                className="app-button app-button-s"
-                onClick={() => void copy(link.url, link.email)}
-              >
-                Copy link
-              </button>
             </div>
           ) : null}
           <p role="status" className="app-muted app-members-status">

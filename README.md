@@ -255,7 +255,7 @@ One process on one port serves the web app (`apps/web/dist/site`, SPA fallback),
 | `CBOARD_SNAPSHOTS`          | Hosted default is off (no Chromium); set `on` to enable.                                      |
 | `CBOARD_SUPABASE_URL`       | `https://<ref>.supabase.co` (Supabase Auth, #29). Required in hosted mode.                    |
 | `CBOARD_SUPABASE_PUBLISHABLE_KEY` | Publishable (or legacy anon) key; sent to the browser to start sign-in. Required in hosted mode. |
-| `CBOARD_SUPABASE_SECRET_KEY` | Server-only secret (or service_role) key, used only to create invitation links. Required in hosted mode. |
+| `CBOARD_SUPABASE_SECRET_KEY` | Server-only secret (or service_role) key, used only to create invitees' accounts. Required in hosted mode. |
 
 `secureCookies` is always on in hosted mode. The server refuses to start (clear message, non-zero
 exit, no secret or database URL in the message) when: `CBOARD_API_DEV_MINT_TOKEN` is set to any
@@ -278,7 +278,9 @@ user and sets the usual `cboard_session` cookie. The browser then drops its Supa
 
 Access is invite-only and enforced in the database (migration 009): an account signs in only if
 its email was invited to a project or pre-provisioned. Owners and admins invite from **Share
-project**; each invitation shows a one-time sign-in link to send (no email is sent yet). Removing
+project**: the server creates the invitee's Supabase account (email confirmed, no password) and
+the invitee signs in with GitHub or Google using that address. No email is sent and no sign-in
+link is handed to the inviter (a link would let them sign in as the invitee). Removing
 a member takes effect on their next request. Public projects stay readable without signing in.
 
 Supabase settings: turn off open sign-up, set the Site URL to `CBOARD_WEB_ORIGIN` and allow the

@@ -370,17 +370,12 @@ export function createApiServer(options: ApiOptions): Server {
       const input = parseInvite(parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)));
       const invitation = await accounts.invite(actor, project, input.email, input.role, input.days);
       if (!invitation) throw new HttpError(500, "INTERNAL", "internal error");
-      // A link is a credential for the invited address, so it is issued once, here, and only
-      // when no account uses that address yet. Existing accounts just sign in as usual; the
-      // invitation is accepted then.
-      let link: string | null = null;
-      let linkStatus: "issued" | "existing_account" | "unavailable" = "unavailable";
-      if (await accounts.hasAccount(invitation.email)) linkStatus = "existing_account";
-      else if (auth.inviteLinks) {
-        link = await auth.inviteLinks.link(invitation.email, auth.redirectTo);
-        linkStatus = link === null ? "existing_account" : "issued";
-      }
-      sendJson(res, 201, { invitation, link, link_status: linkStatus });
+      // The invitee signs in with GitHub or Google as that address; the invitation is accepted
+      // then. No sign-in link is created (it would be a credential held by the inviter).
+      const account = auth.accountProvisioner
+        ? await auth.accountProvisioner.ensureAccount(invitation.email)
+        : "unmanaged";
+      sendJson(res, 201, { invitation, account });
       return;
     }
     if (mutating && s[0] === "invitations" && s[2] === "revoke" && s.length === 3) {
