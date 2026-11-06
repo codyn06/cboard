@@ -8,6 +8,10 @@ import { createApiServer, type ApiOptions } from "@cboard/api";
 import { CedarAuthorizationEvaluator } from "@cboard/authorization";
 import { createBoardSync, type BoardSync, type BoardSyncOptions } from "@cboard/board-sync";
 import { OperationService } from "@cboard/operation-service";
+import { createStaticHandler } from "./static.js";
+
+export * from "./config.js";
+export { createStaticHandler, isReservedPath } from "./static.js";
 
 export interface ServerOptions extends Omit<ApiOptions, "service"> {
   service?: ApiOptions["service"];
@@ -20,6 +24,8 @@ export interface ServerOptions extends Omit<ApiOptions, "service"> {
    * `notifyChanged` (agent writes, T7). Takes precedence over `boardSync`.
    */
   boards?: BoardSync;
+  /** Directory of the built web app; when set it is served with an SPA fallback. */
+  webDist?: string;
 }
 
 /** No sockets, database connections or signal handlers are created on import. */
@@ -41,6 +47,7 @@ export function createServer(options: ServerOptions) {
       allowedOrigins: options.allowedOrigins ?? [],
       ...(options.now ? { now: options.now } : {}),
     });
+  const web = options.webDist ? createStaticHandler(options.webDist) : undefined;
   const server = httpServer((req, res) => {
     void (async () => {
       if (req.url?.split("?")[0] === "/healthz") {
@@ -58,6 +65,7 @@ export function createServer(options: ServerOptions) {
       }
       if (await boards.handleRequest(req, res)) return;
       if (await options.handler?.(req, res)) return;
+      if (web && (await web(req, res))) return;
       listener.call(legacy, req, res);
     })().catch(() => {
       if (res.headersSent) res.destroy();

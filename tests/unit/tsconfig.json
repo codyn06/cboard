@@ -37,6 +37,9 @@
     },
     {
       "path": "../../packages/board-protocol"
+    },
+    {
+      "path": "../../apps/server"
     }
   ]
 }

@@ -236,6 +236,47 @@ contradiction highlighting, provenance details, neighbour expansion and polling.
 Requirements, Research, Plan and Handoff views are read-only and export Markdown.
 The separate Claude Code client/model-service test is deferred by the owner.
 
+## Hosted mode
+
+`CBOARD_HOSTED=1` runs the server for a TLS-terminating host (Render, Fly, a VM behind a proxy).
+One process on one port serves the web app (`apps/web/dist/site`, SPA fallback), `/v1`, `/ws`,
+`/mcp` and `/healthz`. Without the flag nothing changes: loopback bind, no web serving.
+
+| Variable                    | Meaning                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------- |
+| `CBOARD_HOSTED`             | `1` enables hosted mode.                                                                      |
+| `PORT`                      | Listen port on `0.0.0.0` (falls back to `CBOARD_API_PORT`, then 10000).                       |
+| `CBOARD_PG_RUNTIME_URL`     | Runtime-role database URL. Must carry `sslmode=verify-full` or `verify-ca`.                   |
+| `CBOARD_API_SESSION_SECRET` | At least 32 bytes.                                                                            |
+| `CBOARD_WEB_ORIGIN`         | Public origin, `https://` only, no path. Cookie/WS origin check; MCP Host and Origin allow-list. |
+| `CBOARD_WEB_EXTRA_ORIGINS`  | Optional comma-separated extra `https://` origins (Origin allow-list only).                   |
+| `CBOARD_WEB_DIST`           | Built web app directory (default `apps/web/dist/site`; the image sets `/app/apps/web/dist/site`). |
+| `CBOARD_SNAPSHOTS`          | Hosted default is off (no Chromium); set `on` to enable.                                      |
+
+`secureCookies` is always on in hosted mode. The server refuses to start (clear message, non-zero
+exit, no secret or database URL in the message) when: `CBOARD_API_DEV_MINT_TOKEN` is set to any
+value; the database URL lacks `sslmode=verify-full`/`verify-ca` (`require` encrypts without
+verifying the certificate, so it is refused too; add `sslrootcert=<path>` for a private CA);
+`CBOARD_SECURE_COOKIES` is `0`, `false` or `off`; the session secret is under 32 bytes;
+`CBOARD_WEB_ORIGIN` is missing, not https or not a bare origin; or `CBOARD_WEB_DIST` has no
+`index.html`. `/v1/dev/session` therefore answers 404.
+
+`/mcp` and `/v1/graph/*` check the `Host` header against the public host and the `Origin` header
+against the allowed origins' hosts (port-agnostic). A request with no `Origin` passes, because
+non-browser MCP clients send none; those requests still need a bearer token.
+
+```sh
+docker build -t cboard:hosted .
+docker run --rm -p 10000:10000 \
+  -e CBOARD_PG_RUNTIME_URL='postgres://<runtime-role>:<password>@<host>:5432/<db>?sslmode=verify-full' \
+  -e CBOARD_API_SESSION_SECRET='<32+ random bytes>' \
+  -e CBOARD_WEB_ORIGIN='https://<your-public-host>' \
+  cboard:hosted
+```
+
+The image is multi-stage on `node:24-bookworm-slim` pinned by digest, runs as the `node` user and
+contains no Chromium. The TLS proxy in front must forward the original `Host` header.
+
 ## Packages
 
 | Package                      | Purpose                                                          |

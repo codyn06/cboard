@@ -13,8 +13,10 @@ import {
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import {
   NodeStreamableHTTPServerTransport,
+  hostHeaderValidation,
   localhostHostValidation,
   localhostOriginValidation,
+  originValidation,
 } from "@modelcontextprotocol/node";
 import type pg from "pg";
 import { z } from "zod";
@@ -121,6 +123,16 @@ export interface GraphHandlerOptions {
   notifyBoardChanged?: (boardId: string) => Promise<void>;
   /** Board SVG snapshots (T8); without it render_board_snapshot answers SNAPSHOT_UNAVAILABLE. */
   snapshots?: SnapshotRenderer;
+  /**
+   * Hostnames accepted in the Host header (no ports). Absent: loopback only. Hosted mode passes the
+   * public host. IPv6 hostnames carry brackets.
+   */
+  allowedHosts?: string[];
+  /**
+   * Hostnames accepted in the Origin header (no scheme or port). Absent: loopback only. A request
+   * without an Origin header passes (non-browser MCP clients send none); a foreign one gets 403.
+   */
+  allowedOriginHostnames?: string[];
 }
 /** Leaves room for JSON escaping inside the 1 MiB board response budget. */
 const SNAPSHOT_MAX_SVG_BYTES = 768 * 1024;
@@ -130,8 +142,12 @@ export function createGraphHandler(options: GraphHandlerOptions) {
   const contributions = new ContributionService(options.pool, access);
   const boards = new AgentBoardService(options.pool, access, options.notifyBoardChanged);
   const key = sessionKeyFrom(options.sessionSecret);
-  const host = localhostHostValidation();
-  const origin = localhostOriginValidation();
+  const host = options.allowedHosts
+    ? hostHeaderValidation(options.allowedHosts)
+    : localhostHostValidation();
+  const origin = options.allowedOriginHostnames
+    ? originValidation(options.allowedOriginHostnames)
+    : localhostOriginValidation();
   const send = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, {
       "content-type": "application/json; charset=utf-8",
