@@ -101,6 +101,37 @@ describe("cboard_sign_in", () => {
     expect(await signIn(`sub-${newId()}`, email)).toBeNull();
   });
 
+  it("accepts invitations for the stored email, not a new address the identity reports", async () => {
+    const f = await seedProject(w, "private", { owner: "owner" });
+    const owner = f.users["owner"] ?? "";
+    const first = unique();
+    const other = unique();
+    const subject = `sub-${newId()}`;
+    await invite(owner, f.projectId, first, "viewer");
+    const user = (await signIn(subject, first)) ?? "";
+    const g = await seedProject(w, "private", { owner: "owner" });
+    await invite(g.users["owner"] ?? "", g.projectId, other, "editor");
+    // Same identity, now reporting another address: still the same user, and the invitation
+    // for the other address stays open.
+    expect(await signIn(subject, other)).toBe(user);
+    expect(await roleOf(g.projectId, user)).toBeNull();
+    const { rows } = await w.owner.query<{ accepted_at: Date | null }>(
+      "SELECT accepted_at FROM project_invitations WHERE email=$1",
+      [other],
+    );
+    expect(rows).toEqual([{ accepted_at: null }]);
+  });
+
+  it("serializes concurrent first sign-ins of one identity", async () => {
+    const f = await seedProject(w, "private", { owner: "owner" });
+    const email = unique();
+    await invite(f.users["owner"] ?? "", f.projectId, email, "viewer");
+    const subject = `sub-${newId()}`;
+    const ids = await Promise.all(Array.from({ length: 4 }, () => signIn(subject, email)));
+    expect(new Set(ids).size).toBe(1);
+    expect(ids[0]).not.toBeNull();
+  });
+
   it("re-adds a removed member who is invited again", async () => {
     const f = await seedProject(w, "private", { owner: "owner" });
     const owner = f.users["owner"] ?? "";

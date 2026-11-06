@@ -1,6 +1,8 @@
 -- Accounts and invitations (#29). The runtime reads these tables; every write goes through the
 -- SECURITY DEFINER functions below, which enforce invite-only sign-in and owner/admin rules in
 -- the database. Errors use SQLSTATE CB400 (bad input), CB403 (not allowed), CB409 (conflict).
+-- Trust boundary: the functions take the acting user as a parameter, so the runtime role can act
+-- as anyone; the API must only ever pass the principal from a verified session cookie.
 CREATE TABLE users (
  id uuid PRIMARY KEY,
  email text NOT NULL UNIQUE CHECK (email = lower(email) AND email ~ '^[^@\s]+@[^@\s]+$'),
@@ -47,8 +49,10 @@ $$;
 
 -- Maps a verified identity to a user. Order: known identity; a pre-provisioned user with this
 -- email and no identity from this provider (linked); an open invitation for this email (new user
--- with id p_new_id). Then accepts every open invitation for the email. Returns NULL and writes
--- nothing when none apply: invite-only sign-in.
+-- with id p_new_id). Then accepts every open invitation for the user's stored email (never for a
+-- different address the identity reports later). Returns NULL and writes nothing when none
+-- apply: invite-only sign-in. Concurrent first sign-ins for one identity or email are
+-- serialized by a transaction-scoped advisory lock on the email.
 CREATE FUNCTION cboard_sign_in(p_provider text, p_subject text, p_email text, p_new_id uuid)
  RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 DECLARE
@@ -56,9 +60,12 @@ DECLARE
  v_user uuid;
  v_linked boolean;
 BEGIN
+ PERFORM pg_advisory_xact_lock(hashtextextended('cboard_sign_in:' || v_email, 0));
  SELECT user_id INTO v_user FROM auth_identities
   WHERE provider = p_provider AND subject = p_subject;
- IF v_user IS NULL THEN
+ IF v_user IS NOT NULL THEN
+  SELECT email INTO v_email FROM users WHERE id = v_user;
+ ELSE
   SELECT u.id, EXISTS (SELECT 1 FROM auth_identities i
                         WHERE i.user_id = u.id AND i.provider = p_provider)
     INTO v_user, v_linked FROM users u WHERE u.email = v_email;

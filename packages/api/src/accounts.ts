@@ -1,10 +1,11 @@
 import { newId, isUuidV7, type Uuid } from "@cboard/contracts";
 import type { Db } from "@cboard/postgres";
 import { HttpError } from "./http.js";
+import type { SupabaseVerifier } from "./supabase-auth.js";
 
 /** Supabase login wiring for the API. Absent: the auth and members routes answer 404. */
 export interface AuthOptions {
-  verifier: import("./supabase-auth.js").SupabaseVerifier;
+  verifier: SupabaseVerifier;
   /** Public values the web app needs to start a Supabase sign-in. */
   publicConfig: { supabaseUrl: string; publishableKey: string };
   /** Generates invitation sign-in links; absent: invitations are created without a link. */
@@ -14,23 +15,31 @@ export interface AuthOptions {
 }
 
 export interface InviteLinks {
-  /** A one-time sign-in link for `email`. Never logged. */
-  link(email: string, redirectTo: string): Promise<string>;
+  /**
+   * A one-time link that creates the Supabase account for `email` and signs it in, or null when
+   * that address already has a Supabase account. Never a sign-in link for an existing account:
+   * whoever holds the link could sign in as that person. Never logged.
+   */
+  link(email: string, redirectTo: string): Promise<string | null>;
 }
 
 export const ROLES = ["admin", "editor", "viewer"] as const;
 export type InviteRole = (typeof ROLES)[number];
 const DEFAULT_INVITE_DAYS = 7;
 
-/** Maps the SQLSTATEs raised by migration 009 to HTTP errors; rethrows anything else. */
+/**
+ * Maps the SQLSTATEs raised by migration 009 to fixed HTTP errors (database text is never
+ * echoed); rethrows anything else.
+ */
 function mapDbError(error: unknown): never {
   const code = (error as { code?: unknown } | null)?.code;
-  const message = error instanceof Error ? error.message : "";
-  if (code === "CB403") throw new HttpError(403, "FORBIDDEN", message || "not allowed");
-  if (code === "CB400") throw new HttpError(400, "BAD_REQUEST", message || "bad request");
-  if (code === "CB409") throw new HttpError(409, "CONFLICT", message || "conflict");
+  if (code === "CB403") throw new HttpError(403, "FORBIDDEN", "not allowed for your role");
+  if (code === "CB400") throw new HttpError(400, "BAD_REQUEST", "invalid invitation");
+  if (code === "CB409") throw new HttpError(409, "CONFLICT", "already a member");
   throw error;
 }
+
+export type MemberRole = "owner" | InviteRole;
 
 export class Accounts {
   constructor(private readonly db: Db) {}
@@ -52,8 +61,8 @@ export class Accounts {
     return rows[0] ?? null;
   }
 
-  async role(project: Uuid, user: Uuid): Promise<string | null> {
-    const { rows } = await this.db.pool.query<{ role: string | null }>(
+  async role(project: Uuid, user: Uuid): Promise<MemberRole | null> {
+    const { rows } = await this.db.pool.query<{ role: MemberRole | null }>(
       "SELECT cboard_member_role($1, $2) AS role",
       [project, user],
     );
@@ -68,7 +77,7 @@ export class Accounts {
     }
     const members = await this.db.pool.query<{
       user_id: Uuid;
-      role: string;
+      role: MemberRole;
       email: string | null;
     }>(
       `SELECT m.user_id, m.role, u.email FROM project_members m LEFT JOIN users u ON u.id = m.user_id
@@ -79,7 +88,7 @@ export class Accounts {
     const invitations = await this.db.pool.query<{
       id: Uuid;
       email: string;
-      role: string;
+      role: InviteRole;
       created_at: Date;
       expires_at: Date;
     }>(
@@ -91,7 +100,15 @@ export class Accounts {
     return { your_role: role, members: members.rows, invitations: invitations.rows };
   }
 
-  async invite(actor: Uuid, project: Uuid, email: string, role: string, days: number) {
+  /** True when a cboard account already uses this email (no sign-in link may be issued). */
+  async hasAccount(email: string): Promise<boolean> {
+    const { rowCount } = await this.db.pool.query("SELECT 1 FROM users WHERE email = $1", [
+      email.toLowerCase(),
+    ]);
+    return rowCount !== 0;
+  }
+
+  async invite(actor: Uuid, project: Uuid, email: string, role: InviteRole, days: number) {
     const id = newId();
     try {
       await this.db.pool.query(
@@ -108,7 +125,7 @@ export class Accounts {
     const { rows } = await this.db.pool.query<{
       id: Uuid;
       email: string;
-      role: string;
+      role: InviteRole;
       expires_at: Date;
     }>(
       `SELECT id, email, role, expires_at FROM project_invitations
@@ -169,7 +186,8 @@ export function uuidSegment(value: string | undefined, name: string): Uuid {
 
 /**
  * Invitation links from the Supabase Admin API (`generate_link`), using the server-only secret
- * key. A new address gets an invite link; an existing Supabase user gets a magic link.
+ * key. Only `invite` links (which create the account) are issued; an address that already has a
+ * Supabase account gets none, so a link never signs anyone in to an existing account.
  */
 export function createSupabaseInviteLinks(options: {
   projectUrl: string;
@@ -178,7 +196,7 @@ export function createSupabaseInviteLinks(options: {
 }): InviteLinks {
   const doFetch = options.fetchImpl ?? fetch;
   const endpoint = `${options.projectUrl.replace(/\/+$/, "")}/auth/v1/admin/generate_link`;
-  async function generate(type: "invite" | "magiclink", email: string, redirectTo: string) {
+  async function generate(email: string, redirectTo: string) {
     const response = await doFetch(endpoint, {
       method: "POST",
       signal: AbortSignal.timeout(10_000),
@@ -187,7 +205,7 @@ export function createSupabaseInviteLinks(options: {
         authorization: `Bearer ${options.secretKey}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ type, email, redirect_to: redirectTo }),
+      body: JSON.stringify({ type: "invite", email, redirect_to: redirectTo }),
     });
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     const properties = body?.["properties"] as Record<string, unknown> | undefined;
@@ -196,11 +214,10 @@ export function createSupabaseInviteLinks(options: {
   }
   return {
     async link(email, redirectTo) {
-      let result = await generate("invite", email, redirectTo);
-      // The address already has a Supabase account (for example, invited to another project).
-      if (result.status === 422 || result.code === "email_exists") {
-        result = await generate("magiclink", email, redirectTo);
-      }
+      const result = await generate(email, redirectTo);
+      // The address already has a Supabase account: it signs in itself and the invitation is
+      // accepted then (cboard_sign_in accepts open invitations for the email).
+      if (result.status === 422 || result.code === "email_exists") return null;
       if (result.status !== 200 || typeof result.link !== "string") {
         throw new HttpError(502, "INVITE_LINK_FAILED", "Supabase did not return a sign-in link");
       }

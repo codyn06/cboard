@@ -16,14 +16,15 @@ function problemOf(e: unknown): string {
   }
   if (e instanceof ApiError && e.code === "CONFLICT") return "That person is already a member.";
   if (e instanceof ApiError && e.code === "INVITE_LINK_FAILED") {
-    return "The invitation was saved, but no sign-in link could be created. Try “Copy link” again.";
+    return "The invitation was saved, but no sign-in link could be created. Revoke it and invite again.";
   }
   return e instanceof Error ? e.message : String(e);
 }
 
 /**
  * Share project (#29): owners and admins invite people by email with a role and remove members.
- * There is no email delivery yet, so each invitation gives a sign-in link to copy and send.
+ * There is no email delivery yet: a new address gets a one-time link to send, shown once; a
+ * person who already has an account just signs in and the invitation applies then.
  */
 export function MembersDialog(props: {
   api: ApiClient;
@@ -94,8 +95,15 @@ export function MembersDialog(props: {
     void act(async () => {
       const result = await api.invite(projectId, email.trim(), role);
       setEmail("");
-      setLink(result.link ? { email: result.invitation.email, url: result.link } : null);
-      setStatus(`Invitation for ${result.invitation.email} created.`);
+      const who = result.invitation.email;
+      setLink(result.link ? { email: who, url: result.link } : null);
+      setStatus(
+        result.link_status === "existing_account"
+          ? `Invitation for ${who} created. They already have an account: ask them to sign in to cboard.`
+          : result.link_status === "unavailable"
+            ? `Invitation for ${who} created, but this server cannot make sign-in links.`
+            : `Invitation for ${who} created.`,
+      );
     });
   };
 
@@ -165,8 +173,9 @@ export function MembersDialog(props: {
           {link ? (
             <div className="app-invite-link">
               <p className="note">
-                Send this sign-in link to {link.email}. It works once and expires soon (one hour by
-                default); use “Copy link” under Pending invitations for a fresh one.
+                Send this link only to {link.email}: it signs in as them, works once and expires
+                soon (one hour by default). It is shown only now. If it expires, revoke the
+                invitation and invite again.
               </p>
               <input readOnly aria-label={`Sign-in link for ${link.email}`} value={link.url} />
               <button
@@ -220,20 +229,6 @@ export function MembersDialog(props: {
                   <li key={inv.id}>
                     <span className="app-member-who">{inv.email}</span>
                     <span className="app-pill">{ROLE_LABEL[inv.role]}</span>
-                    <button
-                      type="button"
-                      className="app-button app-button-s"
-                      disabled={busy}
-                      onClick={() => {
-                        void act(async () => {
-                          const { link: url } = await api.inviteLink(projectId, inv.id);
-                          setLink({ email: inv.email, url });
-                          await copy(url, inv.email);
-                        });
-                      }}
-                    >
-                      Copy link
-                    </button>
                     {inv.role !== "admin" || canInviteAdmin ? (
                       <button
                         type="button"

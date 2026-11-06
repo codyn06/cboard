@@ -370,32 +370,25 @@ export function createApiServer(options: ApiOptions): Server {
       const input = parseInvite(parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)));
       const invitation = await accounts.invite(actor, project, input.email, input.role, input.days);
       if (!invitation) throw new HttpError(500, "INTERNAL", "internal error");
-      const link = auth.inviteLinks
-        ? await auth.inviteLinks.link(invitation.email, auth.redirectTo)
-        : null;
-      sendJson(res, 201, { invitation, link });
+      // A link is a credential for the invited address, so it is issued once, here, and only
+      // when no account uses that address yet. Existing accounts just sign in as usual; the
+      // invitation is accepted then.
+      let link: string | null = null;
+      let linkStatus: "issued" | "existing_account" | "unavailable" = "unavailable";
+      if (await accounts.hasAccount(invitation.email)) linkStatus = "existing_account";
+      else if (auth.inviteLinks) {
+        link = await auth.inviteLinks.link(invitation.email, auth.redirectTo);
+        linkStatus = link === null ? "existing_account" : "issued";
+      }
+      sendJson(res, 201, { invitation, link, link_status: linkStatus });
       return;
     }
-    if (mutating && s[0] === "invitations" && s.length === 3) {
-      const id = uuidSegment(s[1], "invitation id");
-      if (s[2] === "revoke") {
-        if (!(await accounts.revoke(actor, id))) {
-          throw new HttpError(404, "NOT_FOUND", "no open invitation");
-        }
-        sendJson(res, 200, { ok: true });
-        return;
+    if (mutating && s[0] === "invitations" && s[2] === "revoke" && s.length === 3) {
+      if (!(await accounts.revoke(actor, uuidSegment(s[1], "invitation id")))) {
+        throw new HttpError(404, "NOT_FOUND", "no open invitation");
       }
-      if (s[2] === "link") {
-        // Only managers reach the invitation (members() checks the role).
-        await accounts.members(project, actor);
-        const invitation = await accounts.invitation(project, id);
-        if (!invitation) throw new HttpError(404, "NOT_FOUND", "no open invitation");
-        if (!auth.inviteLinks) throw new HttpError(501, "NOT_IMPLEMENTED", "links unavailable");
-        sendJson(res, 200, {
-          link: await auth.inviteLinks.link(invitation.email, auth.redirectTo),
-        });
-        return;
-      }
+      sendJson(res, 200, { ok: true });
+      return;
     }
     if (mutating && s[0] === "members" && s[2] === "remove" && s.length === 3) {
       const user = uuidSegment(s[1], "user id");

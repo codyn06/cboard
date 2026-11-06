@@ -171,6 +171,27 @@ describe("members API", () => {
     }
   });
 
+  it("never issues a sign-in link for an address that already has an account", async () => {
+    // Someone already signed in through another project's invitation.
+    const a = await seedProject(w, "private", { owner: "owner" });
+    const email = unique();
+    await api.request("POST", `/v1/projects/${a.projectId}/invitations`, {
+      login: api.login(a.users["owner"] as never),
+      body: { email, role: "viewer" },
+    });
+    expect((await exchange(`sub-${newId()}`, email)).status).toBe(201);
+    // Another project's owner invites the same address: no link (it would sign in as them).
+    const b = await seedProject(w, "private", { owner: "owner" });
+    const before = links.length;
+    const inv = await api.request("POST", `/v1/projects/${b.projectId}/invitations`, {
+      login: api.login(b.users["owner"] as never),
+      body: { email, role: "editor" },
+    });
+    expect(inv.status).toBe(201);
+    expect(inv.json).toMatchObject({ link: null, link_status: "existing_account" });
+    expect(links.length).toBe(before);
+  });
+
   it("revokes an invitation so it can no longer be used", async () => {
     const f = await seedProject(w, "private", { owner: "owner" });
     const owner = api.login(f.users["owner"] as never);
@@ -180,10 +201,11 @@ describe("members API", () => {
       body: { email, role: "viewer" },
     });
     const id = (inv.json as { invitation: { id: string } }).invitation.id;
-    const link = await api.request("POST", `/v1/projects/${f.projectId}/invitations/${id}/link`, {
+    // Links are issued once, at creation; there is no route to re-issue one.
+    const relink = await api.request("POST", `/v1/projects/${f.projectId}/invitations/${id}/link`, {
       login: owner,
     });
-    expect(link.status).toBe(200);
+    expect(relink.status).toBe(404);
     const revoke = await api.request(
       "POST",
       `/v1/projects/${f.projectId}/invitations/${id}/revoke`,
