@@ -1,0 +1,33 @@
+export const API_ROLES: string[];
+export const GRANT_CHECK_SQL: string;
+export function rolesSqlTemplate(): string;
+export function lockdownSql(): string;
+export function buildPoolerUrl(options: {
+  role: string;
+  password: string;
+  projectRef: string;
+  host: string;
+  port?: number | string;
+  database?: string;
+  caPath: string;
+}): string;
+export function buildUrls(
+  env: Record<string, string | undefined>,
+  secrets: { migrator: { password: string }; runtime: { password: string } },
+): { migrator: string; runtime: string };
+export function assertTlsUrl(value: string): string;
+export function maskUrl(value: string): string;
+export function renderRolesSql(
+  template: string,
+  verifiers: { migratorVerifier: string; runtimeVerifier: string },
+): string;
+export interface GrantViolation {
+  kind: string;
+  object: string;
+  grantee: string;
+  privilege: string;
+}
+export function findGrantViolations(client: {
+  query(sql: string): Promise<{ rows: unknown[] }>;
+}): Promise<GrantViolation[]>;
+export function formatViolations(rows: GrantViolation[]): string;
