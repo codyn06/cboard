@@ -41,8 +41,13 @@ checks that none came back. Design: `docs/research/hosting-and-deployment-2026-1
    `.local/supabase-01b-create-database.sql`, `.local/supabase-01c-database-grants.sql`. Run
    them in that order as `postgres` against the `postgres` database (SQL editor, or the
    Supabase MCP), **one at a time**: `CREATE DATABASE` (01b) cannot run inside a transaction
-   block, so a tool that wraps a whole script in `BEGIN`/`COMMIT` will fail. 01a and 01c are
-   idempotent and each safe on its own; 01b is not (it errors harmlessly if the database exists).
+   block, so a tool that wraps a whole script in `BEGIN`/`COMMIT` will fail. 01a is idempotent;
+   01b is not (it errors harmlessly if the database exists). 01c does `SET ROLE cboard_migrator`
+   for the database REVOKE/GRANT (as `postgres` with INHERIT FALSE they would otherwise be
+   silently ignored, leaving PUBLIC with CONNECT), so it must run while the membership from 01a
+   still exists: run 01a, 01b, 01c in order. If you run 01c later, it fails at `SET ROLE`; then
+   run `REVOKE ALL ON DATABASE cboard FROM PUBLIC; GRANT CONNECT ON DATABASE cboard TO
+   cboard_runtime;` as `cboard_migrator`, or just run step 5, which applies them first.
 3. **Download the CA.** Dashboard -> Project Settings -> Database -> SSL configuration ->
    download the certificate. Keep the file outside the repo or under `.local/`.
 4. **Find the pooler host.** Dashboard -> Connect -> Session pooler: `aws-<n>-<region>.pooler.supabase.com`.
@@ -103,6 +108,10 @@ FATAL (exit 1), all in schema `public`:
 - any function privilege granted to those roles, and EXECUTE granted to `PUBLIC` on any
   non-extension function (extension members keep their own grants);
 - any privilege on schema `public` for those roles, and `CREATE` on it for `PUBLIC`;
+- the current database's own ACL: anything granted to `PUBLIC` (a NULL ACL means the default
+  CONNECT/TEMPORARY for PUBLIC, so it counts) or CONNECT and the like to an API role. This is
+  FATAL when the login is a member of the database owner, otherwise a WARNING (on `postgres`
+  the owner is `supabase_admin`);
 - any default ACL (tables, sequences, functions, types, schemas) granting to those roles, or
   granting function EXECUTE to `PUBLIC`, when it is owned by a role the connected login is a
   member of.
@@ -114,12 +123,20 @@ member of it, so those entries cannot be cleared by this setup. They only affect
 database, where the check must report nothing at all (`migrate.js` fails on any finding there,
 warnings included). Turning the Data API off (step 8) neutralises them.
 
-`sql/02-lockdown.sql` revokes everything above that the caller is entitled to revoke. Not
-checked: grants outside `public`, RLS settings, and grants to roles other than these three.
+`sql/02-lockdown.sql` revokes everything above that the caller is entitled to revoke, except the
+database ACL, which belongs to 01c and to `migrate.js` (it runs the owner's REVOKE/GRANT first).
+Not checked: grants outside `public`, RLS settings, and grants to roles other than these three.
 
-## Open points to verify on the real project
+## Verified on the live project
 
-- Supavisor must route `<role>.<ref>` to a non-`postgres` database (`/cboard` in the URL).
-- `postgres` on Supabase is not a superuser; part 01a grants it `SET` on `cboard_migrator` for
-  `CREATE DATABASE ... OWNER`, and part 01c removes that membership again (and is safe to run on
-  its own).
+- Supavisor routes `cboard_migrator.<ref>` to the `cboard` database over `sslmode=verify-full`
+  with the Supabase root CA (session pooler, `aws-1-us-west-2`).
+- `postgres` is not a superuser and holds the temporary `cboard_migrator` membership
+  (`WITH SET TRUE, INHERIT FALSE`) from 01a; `CREATE DATABASE ... OWNER` works with it, and 01c
+  removes it again. With INHERIT FALSE it does not act as the owner, which is why the database
+  REVOKE/GRANT use `SET ROLE` (found on the live run: they were silently ignored before).
+
+## Still unverified
+
+- A second `postgres` login or a re-run of 01c after the membership is gone: 01c then needs the
+  `cboard_migrator` fallback above.

@@ -47,6 +47,18 @@ export function parsePort(value) {
   return Number(value);
 }
 
+/**
+ * Database-level access for the cboard database, run as its owner (cboard_migrator). Idempotent;
+ * migrate.js applies it before migrating so the grants heal even if sql/01c ran without effect.
+ */
+export const DATABASE_GRANTS_SQL = `
+DO $grants$
+BEGIN
+  EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO cboard_runtime', current_database());
+END
+$grants$`;
+
 const sqlDir = new URL("./sql/", import.meta.url);
 export const rolesSqlTemplate = () =>
   readFileSync(new URL("01-roles-and-database.sql", sqlDir), "utf8");
@@ -213,6 +225,15 @@ SELECT 'default_acl', 'owner=' || d.defaclrole::regrole::text || ' type=' || d.d
   FROM pg_default_acl d, aclexplode(d.defaclacl) a LEFT JOIN api g ON g.oid = a.grantee
  WHERE (d.defaclnamespace = 0 OR d.defaclnamespace = (SELECT oid FROM pub))
    AND (g.oid IS NOT NULL OR (a.grantee = 0 AND d.defaclobjtype = 'f' AND a.privilege_type = 'EXECUTE'))
+UNION ALL
+SELECT 'database', db.datname::text, coalesce(g.name, 'PUBLIC'), a.privilege_type,
+       CASE WHEN pg_has_role(current_user, db.datdba, 'MEMBER') THEN 'FATAL' ELSE 'WARNING' END
+  FROM pg_database db, aclexplode(db.datacl) a LEFT JOIN api g ON g.oid = a.grantee
+ WHERE db.datname = current_database() AND (g.oid IS NOT NULL OR a.grantee = 0)
+UNION ALL
+SELECT 'database', db.datname::text, 'PUBLIC', 'CONNECT,TEMPORARY (NULL acl = default)',
+       CASE WHEN pg_has_role(current_user, db.datdba, 'MEMBER') THEN 'FATAL' ELSE 'WARNING' END
+  FROM pg_database db WHERE db.datname = current_database() AND db.datacl IS NULL
 )
 SELECT kind, object, grantee, privilege, severity FROM findings ORDER BY severity, kind, object, grantee, privilege`;
 

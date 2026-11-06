@@ -5,6 +5,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   API_ROLES as LIB_API_ROLES,
+  DATABASE_GRANTS_SQL,
   GRANT_CHECK_SQL,
   failures,
   findGrantViolations,
@@ -35,6 +36,7 @@ const created: string[] = [];
 async function scratch(): Promise<{ name: string; url: string; admin: pg.Pool }> {
   const name = `cboard_sb_${randomBytes(6).toString("hex")}`;
   await server.query(`CREATE DATABASE ${name}`);
+  await server.query(`REVOKE ALL ON DATABASE ${name} FROM PUBLIC`);
   created.push(name);
   const url = withDatabase(required("CBOARD_PG_ADMIN_URL"), name);
   return { name, url, admin: new pg.Pool({ connectionString: url, max: 1 }) };
@@ -135,6 +137,12 @@ describe("Supabase Data API grant check", () => {
     const ownerUrl = withDatabase(required("CBOARD_PG_OWNER_URL"), name);
     const owner = new pg.Pool({ connectionString: ownerUrl, max: 1 });
     try {
+      // A fresh database has the default (NULL) ACL; the owner's idempotent database grants
+      // (what migrate.js applies first) close it.
+      expect((await findGrantViolations(owner)).map((r) => r.kind)).toEqual(["database"]);
+      await owner.query(DATABASE_GRANTS_SQL);
+      await owner.query(DATABASE_GRANTS_SQL);
+      expect(await findGrantViolations(owner)).toEqual([]);
       await admin.query(
         `ALTER DEFAULT PRIVILEGES FOR ROLE ${other} IN SCHEMA public GRANT SELECT ON TABLES TO anon`,
       );

@@ -1,5 +1,6 @@
 export const API_ROLES: string[];
 export const GRANT_CHECK_SQL: string;
+export const DATABASE_GRANTS_SQL: string;
 export function rolesSqlTemplate(): string;
 export function lockdownSql(): string;
 export function localPath(name: string): string;

@@ -8,6 +8,7 @@
 // URLs with passwords go to .local/ files only; stdout/stderr show masked URLs.
 import pg from "pg";
 import {
+  DATABASE_GRANTS_SQL,
   buildUrls,
   findGrantViolations,
   formatViolations,
@@ -41,6 +42,9 @@ async function main() {
     console.error(`database connection error: ${error.message}`);
   });
   try {
+    // Self-healing: database-level grants must be applied by the owner (this login), and a
+    // creator with INHERIT FALSE cannot do it from sql/01c.
+    await pool.query(DATABASE_GRANTS_SQL);
     console.log(JSON.stringify(await migrate(pool)));
     await pool.query(lockdownSql());
     const findings = await findGrantViolations(pool);

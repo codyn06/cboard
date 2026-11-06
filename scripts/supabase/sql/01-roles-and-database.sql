@@ -49,8 +49,15 @@ CREATE DATABASE cboard OWNER cboard_migrator;
 -- @part 01c-database-grants
 -- Database-level access, then drop the temporary membership. Only the runtime role may
 -- connect besides the owner; PUBLIC (and so anon/authenticated) may not.
+-- These two statements must run AS the database owner: with INHERIT FALSE the creator does not
+-- act as cboard_migrator, and PostgreSQL then ignores the REVOKE/GRANT with only a warning. So
+-- 01c must run while the membership granted by 01a still exists (SET ROLE fails once it is gone).
+-- If it is gone, run these two statements as cboard_migrator; scripts/supabase/migrate.js also
+-- applies them first thing, so a migrate run heals the grants either way.
+SET ROLE cboard_migrator;
 REVOKE ALL ON DATABASE cboard FROM PUBLIC;
 GRANT CONNECT ON DATABASE cboard TO cboard_runtime;
+RESET ROLE;
 DO $membership$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
