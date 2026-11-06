@@ -724,3 +724,107 @@ body:has(.app) {
     transition: none !important;
   }
 }
+
+/* Sign-in (#29). */
+.app-signin-providers {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+.app-signin-providers .app-button {
+  min-height: var(--touch);
+}
+.app-signin-or {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-4) 0 0;
+  color: var(--muted);
+  font-size: var(--text-s);
+}
+.app-signin-or::before,
+.app-signin-or::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.app-signin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.app-signin-actions > button {
+  min-height: var(--touch);
+}
+.app-signin-dev {
+  margin-top: var(--space-4);
+  font-size: var(--text-s);
+}
+.app-callback h1 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-xl);
+}
+.app-callback .app-button {
+  margin-top: var(--space-4);
+}
+
+/* Share project / members (#29). */
+.app-dialog.app-members {
+  width: min(560px, calc(100vw - 32px));
+}
+.app-members h3 {
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--text-m);
+}
+.app-invite {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0 var(--space-3);
+}
+.app-invite label:first-child {
+  grid-column: 1 / -1;
+}
+.app-invite button[type="submit"] {
+  min-height: var(--touch);
+  margin: var(--space-3) 0;
+}
+.app-invite-link {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--green-bg);
+}
+.app-invite-link .note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--green);
+}
+.app-invite-link input {
+  flex: 1;
+  min-width: 0;
+}
+.app-members-status:empty {
+  display: none;
+}
+.app-member-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.app-member-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--touch);
+  border-bottom: 1px solid var(--line);
+}
+.app-member-who {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-m);
+}

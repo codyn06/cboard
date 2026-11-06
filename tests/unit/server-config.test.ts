@@ -14,6 +14,9 @@ const hosted: Record<string, string> = {
   CBOARD_API_SESSION_SECRET: secret,
   CBOARD_WEB_ORIGIN: "https://cboard.example.com",
   PORT: "10000",
+  CBOARD_SUPABASE_URL: "https://ref.supabase.co",
+  CBOARD_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_x",
+  CBOARD_SUPABASE_SECRET_KEY: "sb_secret_x",
 };
 const refusal = (env: Record<string, string>) => {
   try {
@@ -31,6 +34,43 @@ const refusal = (env: Record<string, string>) => {
 const without = (env: Record<string, string>, key: string) => {
   return Object.fromEntries(Object.entries(env).filter(([name]) => name !== key));
 };
+
+describe("server config, Supabase Auth (#29)", () => {
+  it("is optional locally and parsed when set", () => {
+    expect(parseConfig(local).supabase).toBeUndefined();
+    expect(
+      parseConfig({
+        ...local,
+        CBOARD_SUPABASE_URL: "https://ref.supabase.co/",
+        CBOARD_SUPABASE_PUBLISHABLE_KEY: "pk",
+      }).supabase,
+    ).toEqual({ url: "https://ref.supabase.co", publishableKey: "pk" });
+  });
+  it("is required in hosted mode, including the secret key", () => {
+    expect(parseConfig(hosted).supabase).toEqual({
+      url: "https://ref.supabase.co",
+      publishableKey: "sb_publishable_x",
+      secretKey: "sb_secret_x",
+    });
+    for (const name of [
+      "CBOARD_SUPABASE_URL",
+      "CBOARD_SUPABASE_PUBLISHABLE_KEY",
+      "CBOARD_SUPABASE_SECRET_KEY",
+    ]) {
+      expect(() => parseConfig(without(hosted, name))).toThrow(ConfigError);
+    }
+  });
+  it("refuses a non-https or non-origin URL, and never echoes the keys", () => {
+    for (const url of ["http://ref.supabase.co", "https://ref.supabase.co/auth/v1", "nope"]) {
+      expect(() => parseConfig({ ...hosted, CBOARD_SUPABASE_URL: url })).toThrow(ConfigError);
+    }
+    try {
+      parseConfig({ ...hosted, CBOARD_SUPABASE_URL: "nope" });
+    } catch (error) {
+      expect((error as Error).message).not.toMatch(/sb_secret_x|sb_publishable_x/);
+    }
+  });
+});
 
 describe("server config, local mode", () => {
   it("keeps the loopback defaults", () => {

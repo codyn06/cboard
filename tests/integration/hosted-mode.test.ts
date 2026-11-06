@@ -49,6 +49,9 @@ function hostedServer() {
     CBOARD_API_SESSION_SECRET: "x".repeat(40),
     CBOARD_WEB_ORIGIN: publicOrigin,
     CBOARD_WEB_EXTRA_ORIGINS: "https://alt.example.com",
+    CBOARD_SUPABASE_URL: "https://ref.supabase.co",
+    CBOARD_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_x",
+    CBOARD_SUPABASE_SECRET_KEY: "sb_secret_x",
   });
   const sessionSecret = randomBytes(48);
   return start({

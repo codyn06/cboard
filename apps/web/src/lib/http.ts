@@ -6,6 +6,28 @@ export interface Session {
   session_id: string;
   expires_at: string;
   csrf_token: string;
+  /** Present for Supabase accounts (#29); null for development sessions. */
+  email?: string | null;
+}
+
+/** Public sign-in settings (GET /v1/auth/config); null when Supabase sign-in is off. */
+export interface AuthConfig {
+  supabase_url: string;
+  publishable_key: string;
+  dev_login: boolean;
+}
+
+export type MemberRole = "owner" | "admin" | "editor" | "viewer";
+export interface Members {
+  your_role: MemberRole;
+  members: { user_id: string; role: MemberRole; email: string | null }[];
+  invitations: {
+    id: string;
+    email: string;
+    role: MemberRole;
+    created_at: string;
+    expires_at: string;
+  }[];
 }
 
 export const CSRF_HEADER = "x-cboard-csrf";
@@ -138,6 +160,61 @@ export class ApiClient {
     const session = body as Session;
     this.csrf = session.csrf_token;
     return session;
+  }
+
+  /** Supabase sign-in settings, or null when the server has none (development). */
+  async authConfig(): Promise<AuthConfig | null> {
+    const { status, body } = await this.get("/v1/auth/config");
+    if (status === 404) return null;
+    if (status !== 200) throw errorOf(status, body);
+    return body as AuthConfig;
+  }
+
+  /** Exchanges a Supabase access token for the cboard session cookie (invite-only). */
+  async exchange(accessToken: string): Promise<Session> {
+    const response = await this.post(
+      "/v1/auth/session",
+      JSON.stringify({ access_token: accessToken }),
+      { "content-type": "application/json" },
+    );
+    const body = await json(response);
+    if (response.status !== 201) throw errorOf(response.status, body);
+    const session = body as Session;
+    this.csrf = session.csrf_token;
+    return session;
+  }
+
+  members(project: string): Promise<Members> {
+    return this.getOk(`/v1/projects/${project}/members`);
+  }
+
+  private async postOk<T>(path: string, body: unknown = {}): Promise<T> {
+    const response = await this.post(path, JSON.stringify(body), {
+      "content-type": "application/json",
+    });
+    const parsed = await json(response);
+    if (response.status !== 200 && response.status !== 201) throw errorOf(response.status, parsed);
+    return parsed as T;
+  }
+
+  invite(
+    project: string,
+    email: string,
+    role: Exclude<MemberRole, "owner">,
+  ): Promise<{
+    invitation: Members["invitations"][number];
+    /** Supabase account for the address: created now, already there, or not managed here. */
+    account: "created" | "exists" | "unmanaged";
+  }> {
+    return this.postOk(`/v1/projects/${project}/invitations`, { email, role });
+  }
+
+  async revokeInvitation(project: string, invitation: string): Promise<void> {
+    await this.postOk(`/v1/projects/${project}/invitations/${invitation}/revoke`);
+  }
+
+  async removeMember(project: string, user: string): Promise<void> {
+    await this.postOk(`/v1/projects/${project}/members/${user}/remove`);
   }
 
   async logout(): Promise<void> {

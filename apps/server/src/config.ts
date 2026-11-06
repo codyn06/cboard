@@ -31,6 +31,48 @@ export interface ServerConfig {
   caCert?: string;
   /** Hosted only: the sslmode of the database URL. */
   tlsMode?: "verify-full" | "verify-ca";
+  /** Supabase Auth (#29). Required in hosted mode; optional locally. */
+  supabase?: SupabaseConfig;
+}
+
+export interface SupabaseConfig {
+  /** https://<ref>.supabase.co */
+  url: string;
+  /** Public key the browser uses to start a sign-in. */
+  publishableKey: string;
+  /** Server-only key for creating invitees' accounts (Admin API). Never sent to the browser. */
+  secretKey?: string;
+}
+
+/** CBOARD_SUPABASE_URL / _PUBLISHABLE_KEY / _SECRET_KEY. All or none of URL + publishable key. */
+function parseSupabase(env: Env, hosted: boolean): SupabaseConfig | undefined {
+  const url = env["CBOARD_SUPABASE_URL"];
+  const publishableKey = env["CBOARD_SUPABASE_PUBLISHABLE_KEY"];
+  const secretKey = env["CBOARD_SUPABASE_SECRET_KEY"];
+  if (!url && !publishableKey && !secretKey) {
+    if (hosted) {
+      throw new ConfigError(
+        "Hosted mode requires CBOARD_SUPABASE_URL, CBOARD_SUPABASE_PUBLISHABLE_KEY and CBOARD_SUPABASE_SECRET_KEY",
+      );
+    }
+    return undefined;
+  }
+  if (!url || !publishableKey) {
+    throw new ConfigError("CBOARD_SUPABASE_URL and CBOARD_SUPABASE_PUBLISHABLE_KEY go together");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new ConfigError("CBOARD_SUPABASE_URL must be a URL such as https://<ref>.supabase.co");
+  }
+  if (parsed.protocol !== "https:" || parsed.origin !== url.replace(/\/$/, "")) {
+    throw new ConfigError("CBOARD_SUPABASE_URL must be a bare https origin");
+  }
+  if (hosted && !secretKey) {
+    throw new ConfigError("Hosted mode requires CBOARD_SUPABASE_SECRET_KEY (invitee accounts)");
+  }
+  return { url: parsed.origin, publishableKey, ...(secretKey ? { secretKey } : {}) };
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -130,6 +172,7 @@ export function parseConfig(env: Env): ServerConfig {
     .map((origin) => origin.trim())
     .filter(Boolean);
   const devMintToken = env["CBOARD_API_DEV_MINT_TOKEN"];
+  const supabase = parseSupabase(env, hosted);
 
   if (!hosted) {
     const webDist = env["CBOARD_WEB_DIST"];
@@ -146,6 +189,7 @@ export function parseConfig(env: Env): ServerConfig {
       secureCookies: false,
       ...(webDist ? { webDist } : {}),
       mcp: {},
+      ...(supabase ? { supabase } : {}),
     };
   }
 
@@ -176,6 +220,7 @@ export function parseConfig(env: Env): ServerConfig {
     tlsMode,
     ...(caCert ? { caCert } : {}),
     webDist: env["CBOARD_WEB_DIST"] || DEFAULT_WEB_DIST,
+    ...(supabase ? { supabase } : {}),
     // Host: the public host only. Origin: every allowed origin's host.
     mcp: {
       allowedHosts: origins.slice(0, 1).map((url) => url.hostname),
