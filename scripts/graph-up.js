@@ -8,6 +8,7 @@
 // Secrets stay in ignored files (.env, .local/cboard.pat); only headers mode prints the PAT.
 import { execFileSync, spawn } from "node:child_process";
 import { ensureSnapshotPage, snapshotPageStale } from "./snapshot-page.js";
+import { McpError, mcpCall } from "./graph-mcp.js";
 import {
   closeSync,
   existsSync,
@@ -53,30 +54,13 @@ function readPat() {
   return existsSync(patFile) ? readFileSync(patFile, "utf8").trim() : "";
 }
 
-// Returns "ok" | "unauthorized" | "error"; reports the project count, never content.
+// Returns "ok" | "unauthorized" | "error"; never reports content.
 async function checkPat(token) {
-  if (!token) return "unauthorized";
   try {
-    const res = await fetch(`${api}/mcp`, {
-      method: "POST",
-      signal: AbortSignal.timeout(5000),
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "list_projects", arguments: {} },
-      }),
-    });
-    if (res.status === 401 || res.status === 403) return "unauthorized";
-    const text = await res.text();
-    return res.ok && !/"isError"\s*:\s*true/.test(text) ? "ok" : "error";
-  } catch {
-    return "error";
+    await mcpCall({ api, token, name: "list_projects" });
+    return "ok";
+  } catch (error) {
+    return error instanceof McpError ? error.kind : "error";
   }
 }
 

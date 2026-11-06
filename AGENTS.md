@@ -32,6 +32,11 @@
   Structural application does not mean factual verification.
 - Use `graph_paths`, `graph_changed_since` and `graph_activity` for dependency and
   recency questions. Follow explicit continuation/truncation metadata.
+- A second SessionStart hook (`scripts/graph-brief.js`) puts the status node, recent activity
+  and recommended updates in context. Explore, Plan and reviewer briefs start with `query_graph`
+  (or the Graphify fallback). Keep the graph current: contribute when a decision is made, a PR
+  is opened or merged, a task changes status, and before ending a session. Run the
+  `cboard-context sync` the brief recommends when code nodes lag `HEAD`.
 - Keep Graphify as fallback while the production endpoint is unavailable. Every
   delegated brief must make `graphify query --graph <absolute graph path>` its
   first call when using that fallback. Do not edit global agent configuration.
