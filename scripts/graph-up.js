@@ -129,11 +129,28 @@ async function startServer() {
 async function ensureServer() {
   if (await healthy()) return;
   mkdirSync(local, { recursive: true });
-  let fd;
-  try {
-    fd = openSync(lockFile, "wx");
-  } catch {
-    if (Date.now() - statSync(lockFile).mtimeMs > 90_000) rmSync(lockFile, { force: true });
+  const tryLock = () => {
+    try {
+      return openSync(lockFile, "wx");
+    } catch {
+      return undefined;
+    }
+  };
+  let fd = tryLock();
+  if (fd === undefined) {
+    // A lock older than 90 s was left by a run that died; take it over rather than wait on it.
+    let stale;
+    try {
+      stale = Date.now() - statSync(lockFile).mtimeMs > 90_000;
+    } catch {
+      stale = true; // released between our open and stat
+    }
+    if (stale) {
+      rmSync(lockFile, { force: true });
+      fd = tryLock();
+    }
+  }
+  if (fd === undefined) {
     for (let i = 0; i < 120; i++) {
       if (await healthy()) return;
       await sleep(250);
