@@ -16,6 +16,7 @@ for it:
 | --- | --- | --- |
 | `ci.yml` | every PR, push to `main` | fast check (format, lint, typecheck) + actionlint; PRs into `production` also run the full tests |
 | `deploy.yml` | push to `production`, manual dispatch | checks (full), then migrate, then the Render deploy hook |
+| `backup.yml` | nightly 07:17 UTC, manual dispatch | encrypted `pg_dump` artifact; see [backup.md](backup.md) |
 
 Each `deploy.yml` stage `needs` the one before it, so if any stage fails, every later stage is
 skipped. Migrate runs `npm run supabase:migrate:ci` as `cboard_migrator`: migrations, then the
@@ -68,8 +69,10 @@ dispatch only works for workflows that exist on the default branch.
 | `SUPABASE_CA_CERT_PEM` | yes | the downloaded Supabase root CA (PEM text) |
 | `RENDER_DEPLOY_HOOK_URL` | yes | Render → service → Settings → Deploy Hook |
 
-Set values with `gh secret set NAME < file`, or with `gh secret set NAME` and paste at the
-prompt. Never put a value on the command line or in chat.
+Set values with `gh secret set NAME < file`, or run `gh secret set NAME` **in a real terminal**
+and paste at the prompt. Without a TTY (for example a `!` command inside an agent session)
+`gh` reads empty stdin and silently stores an **empty** secret. The deploy job then fails with
+"secret … is not set". Never put a value on the command line or in chat.
 
 The deploy job triggers the deploy and records the Render deploy ID. It does not wait for
 `live`, because a Render API key is account-wide and is deliberately kept out of GitHub.

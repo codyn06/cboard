@@ -13,6 +13,7 @@ export const MIGRATIONS = [
   "007_whiteboards.sql",
   "008_board_agent_scopes.sql",
   "009_accounts_and_invitations.sql",
+  "010_access_token_management.sql",
 ] as const;
 
 const BASELINE = "001_init.sql";

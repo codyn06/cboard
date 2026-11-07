@@ -18,6 +18,17 @@ export interface AuthConfig {
 }
 
 export type MemberRole = "owner" | "admin" | "editor" | "viewer";
+export type TokenScope =
+  "graph:read" | "graph:contribute" | "graph:context" | "board:read" | "board:write";
+export interface AccessToken {
+  id: string;
+  label: string;
+  scopes: TokenScope[];
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+  status: "active" | "expired" | "revoked";
+}
 export interface Members {
   your_role: MemberRole;
   members: { user_id: string; role: MemberRole; email: string | null }[];
@@ -215,6 +226,23 @@ export class ApiClient {
 
   async removeMember(project: string, user: string): Promise<void> {
     await this.postOk(`/v1/projects/${project}/members/${user}/remove`);
+  }
+
+  /** The signed-in member's own personal access tokens for a project (#33). */
+  accessTokens(project: string): Promise<{ your_role: MemberRole; tokens: AccessToken[] }> {
+    return this.getOk(`/v1/projects/${project}/tokens`);
+  }
+
+  /** Issues a token; the secret is in the response only, never again. */
+  issueAccessToken(
+    project: string,
+    input: { label: string; scopes: TokenScope[]; days: number },
+  ): Promise<Omit<AccessToken, "status" | "revoked_at"> & { token: string }> {
+    return this.postOk(`/v1/projects/${project}/tokens`, input);
+  }
+
+  async revokeAccessToken(project: string, token: string): Promise<void> {
+    await this.postOk(`/v1/projects/${project}/tokens/${token}/revoke`);
   }
 
   async logout(): Promise<void> {
