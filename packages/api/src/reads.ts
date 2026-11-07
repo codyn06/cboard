@@ -82,16 +82,21 @@ export class Reads {
   /** Runs reads against one consistent snapshot (repeatable read, read only). */
   async snapshot<T>(fn: (reads: Reads) => Promise<T>): Promise<T> {
     const client = await this.db.pool.connect();
+    let discard = false;
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const result = await fn(new Reads(this.db, client));
       await client.query("COMMIT");
       return result;
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      // A failed ROLLBACK leaves the session mid-transaction: destroy it, never pool it.
+      discard = await client.query("ROLLBACK").then(
+        () => false,
+        () => true,
+      );
       throw error;
     } finally {
-      client.release();
+      client.release(discard);
     }
   }
 

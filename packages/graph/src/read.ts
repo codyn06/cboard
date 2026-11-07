@@ -52,6 +52,7 @@ export class GraphReader {
   ): Promise<T> {
     id(projectId);
     const c = await this.pool.connect();
+    let discard = false;
     try {
       await c.query<Row>("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
       await c.query<Row>("SET LOCAL statement_timeout='3000ms'");
@@ -69,10 +70,14 @@ export class GraphReader {
       await c.query<Row>("COMMIT");
       return result;
     } catch (error) {
-      await c.query<Row>("ROLLBACK");
+      // A failed ROLLBACK leaves the session mid-transaction: destroy it, never pool it.
+      discard = await c.query<Row>("ROLLBACK").then(
+        () => false,
+        () => true,
+      );
       throw error;
     } finally {
-      c.release();
+      c.release(discard);
     }
   }
   private async edges(

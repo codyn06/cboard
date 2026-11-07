@@ -76,16 +76,22 @@ export class ContributionService {
   private async transaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
     for (let attempt = 0; attempt < 3; attempt++) {
       const client = await this.pool.connect();
+      let discard = false;
       try {
         await client.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
         const result = await fn(client);
         await client.query("COMMIT");
         return result;
       } catch (error) {
-        await client.query("ROLLBACK");
+        // A failed ROLLBACK (e.g. queued behind a statement that hit the client-side query
+        // timeout) leaves the session mid-transaction, holding the project lock: destroy it.
+        discard = await client.query("ROLLBACK").then(
+          () => false,
+          () => true,
+        );
         if (pgCode(error) !== "40001" || attempt === 2) throw error;
       } finally {
-        client.release();
+        client.release(discard);
       }
     }
     throw new GraphError(503, "RETRY", "Contribution transaction must be retried.");
