@@ -92,24 +92,59 @@ export function buildPoolerUrl({
   return assertTlsUrl(url.toString());
 }
 
-/** Migrator and runtime URLs from the secrets file and SUPABASE_* environment variables. */
-export function buildUrls(env, secrets) {
-  const missing = ["SUPABASE_PROJECT_REF", "SUPABASE_POOLER_HOST", "SUPABASE_CA_CERT"].filter(
-    (name) => !env[name],
-  );
+/** The pooler settings shared by every role's URL, validated from the environment. */
+function poolerSettings(env, extra = []) {
+  const missing = [
+    "SUPABASE_PROJECT_REF",
+    "SUPABASE_POOLER_HOST",
+    "SUPABASE_CA_CERT",
+    ...extra,
+  ].filter((name) => !env[name]);
   if (missing.length > 0) {
     throw new Error(`missing environment variable(s): ${missing.join(", ")}`);
   }
   const caPath = env["SUPABASE_CA_CERT"];
-  const common = {
+  if (!existsSync(caPath)) {
+    throw new Error("SUPABASE_CA_CERT must name the downloaded Supabase root CA file");
+  }
+  return {
     projectRef: env["SUPABASE_PROJECT_REF"],
     host: env["SUPABASE_POOLER_HOST"],
     port: parsePort(env["SUPABASE_POOLER_PORT"]),
     caPath,
   };
-  if (!existsSync(caPath)) {
-    throw new Error("SUPABASE_CA_CERT must name the downloaded Supabase root CA file");
+}
+
+/** CI: the migrator URL from the environment only (SUPABASE_MIGRATOR_PASSWORD), no .local/ files. */
+export function buildCiMigratorUrl(env) {
+  const common = poolerSettings(env, ["SUPABASE_MIGRATOR_PASSWORD"]);
+  return buildPoolerUrl({
+    ...common,
+    role: "cboard_migrator",
+    password: env["SUPABASE_MIGRATOR_PASSWORD"],
+  });
+}
+
+/**
+ * Migrates the cboard database as its owner, reapplies the Data API lockdown and fails on any
+ * grant-check finding (warnings included). `migrate` is packages/postgres's migrate().
+ */
+export async function runSupabaseMigration(pool, migrate) {
+  // Self-healing: database-level grants must be applied by the owner (this login), and a
+  // creator with INHERIT FALSE cannot do it from sql/01c.
+  await pool.query(DATABASE_GRANTS_SQL);
+  const result = await migrate(pool);
+  await pool.query(lockdownSql());
+  const findings = await findGrantViolations(pool);
+  if (findings.length > 0) {
+    throw new Error(`grant check failed in the cboard database:\n${formatViolations(findings)}`);
   }
+  return result;
+}
+
+/** Migrator and runtime URLs from the secrets file and SUPABASE_* environment variables. */
+export function buildUrls(env, secrets) {
+  const common = poolerSettings(env);
   return {
     migrator: buildPoolerUrl({
       ...common,

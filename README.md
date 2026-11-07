@@ -291,6 +291,15 @@ owner's email to their existing user id on a new hosted database:
 CBOARD_PG_OWNER_URL='<migrator URL>' node scripts/hosted/provision-user.js --email <owner email> --user-id <owner user id>
 ```
 
+### Deploying (#30)
+
+The `production` branch is what runs on the hosted site. A push to it runs
+`.github/workflows/deploy.yml` in three stages. First the full checks. Then the Supabase
+migration, run by `npm run supabase:migrate:ci` with lockdown and grant check. Last, the Render
+deploy hook for that commit. If any stage fails, every later stage is skipped. Releases, hotfixes,
+dry runs and the required secrets are described in [docs/runbooks/release.md](docs/runbooks/release.md).
+Direct pushes to `production` are refused by `.githooks/pre-push`.
+
 `/mcp` and `/v1/graph/*` check the `Host` header against the public host and the `Origin` header
 against the allowed origins' hosts (port-agnostic). A request with no `Origin` passes, because
 non-browser MCP clients send none; those requests still need a bearer token.

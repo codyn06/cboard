@@ -132,4 +132,40 @@ describe("supabase helper scripts", () => {
       expect(r.stderr).not.toContain("postgres://");
     }
   });
+
+  // CI: inputs come only from the environment; nothing is read from or written to .local/.
+  const ciPassword = "ci-secret-Pa55word";
+  const ciEnv = () => ({
+    ...goodEnv(),
+    SUPABASE_MIGRATOR_PASSWORD: ciPassword,
+    CBOARD_SUPABASE_LOCAL_DIR: path.join(dir, "ci-must-not-exist"),
+  });
+
+  it("migrate-ci.js --dry-run needs no .local/ files, masks the password and writes nothing", () => {
+    const before = readdirSync(dir).sort();
+    const result = run("migrate-ci.js", ciEnv(), "--dry-run");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("cboard_migrator.abcdefghijklmnopqrst:***@");
+    expect(result.stdout).not.toContain("cboard_runtime");
+    expect(result.stdout + result.stderr).not.toContain(ciPassword);
+    expect(readdirSync(dir).sort()).toEqual(before);
+    expect(existsSync(path.join(dir, "ci-must-not-exist"))).toBe(false);
+  });
+
+  it("migrate-ci.js fails with short messages when an input is missing or wrong", () => {
+    const cases = [
+      [{ SUPABASE_MIGRATOR_PASSWORD: "" }, "SUPABASE_MIGRATOR_PASSWORD"],
+      [{ SUPABASE_PROJECT_REF: "" }, "SUPABASE_PROJECT_REF"],
+      [{ SUPABASE_POOLER_HOST: "db.example.com" }, "pooler"],
+      [{ SUPABASE_CA_CERT: path.join(dir, "missing.crt") }, "SUPABASE_CA_CERT"],
+    ] as const;
+    for (const [override, message] of cases) {
+      const r = run("migrate-ci.js", { ...ciEnv(), ...override }, "--dry-run");
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(message);
+      expect(r.stderr).not.toMatch(/\n\s+at /);
+      expect(r.stderr).not.toContain("postgres://");
+      expect(r.stdout + r.stderr).not.toContain(ciPassword);
+    }
+  });
 });

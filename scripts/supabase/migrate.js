@@ -6,20 +6,11 @@
 //          SUPABASE_CA_CERT [, SUPABASE_POOLER_PORT], and `npm run build` (tsc -b) first.
 //   --dry-run  validates the inputs and builds the URLs; writes no file and does not connect.
 // URLs with passwords go to .local/ files only; stdout/stderr show masked URLs.
-import pg from "pg";
-import {
-  DATABASE_GRANTS_SQL,
-  buildUrls,
-  findGrantViolations,
-  formatViolations,
-  loadSecrets,
-  localPath,
-  lockdownSql,
-  maskUrl,
-  writeSecretFile,
-} from "./lib.js";
+// CI uses migrate-ci.js (environment only, no .local/ files).
+import { buildUrls, loadSecrets, localPath, maskUrl, writeSecretFile } from "./lib.js";
+import { migrateWithUrl, runCli } from "./run-migration.js";
 
-async function main() {
+await runCli("supabase:migrate", async () => {
   const urls = buildUrls(process.env, loadSecrets());
   console.log(`migrator URL: ${maskUrl(urls.migrator)}`);
   console.log(`runtime URL:  ${maskUrl(urls.runtime)}`);
@@ -31,37 +22,9 @@ async function main() {
   const runtimeFile = localPath("supabase-runtime-url.txt");
   writeSecretFile(migratorFile, `${urls.migrator}\n`);
   writeSecretFile(runtimeFile, `${urls.runtime}\n`);
-  console.log(`migrator URL written to ${migratorFile}  [GitHub Actions secret]`);
-  console.log(`runtime URL written to ${runtimeFile}  [Render env]`);
-
-  const { migrate } = await import("../../packages/postgres/dist/index.js").catch(() => {
-    throw new Error("packages/postgres/dist is missing; run `npx tsc -b` first");
-  });
-  const pool = new pg.Pool({ connectionString: urls.migrator, max: 1 });
-  pool.on("error", (error) => {
-    console.error(`database connection error: ${error.message}`);
-  });
-  try {
-    // Self-healing: database-level grants must be applied by the owner (this login), and a
-    // creator with INHERIT FALSE cannot do it from sql/01c.
-    await pool.query(DATABASE_GRANTS_SQL);
-    console.log(JSON.stringify(await migrate(pool)));
-    await pool.query(lockdownSql());
-    const findings = await findGrantViolations(pool);
-    if (findings.length > 0) {
-      throw new Error(`grant check failed in the cboard database:\n${formatViolations(findings)}`);
-    }
-    console.log("lockdown applied; grant check passed in the cboard database");
-  } finally {
-    await pool.end().catch(() => undefined);
-  }
-}
-
-try {
-  await main();
-} catch (error) {
-  console.error(
-    `supabase:migrate failed: ${error instanceof Error ? error.message : "unknown error"}`,
+  console.log(
+    `migrator URL written to ${migratorFile}  (local use; CI takes SUPABASE_MIGRATOR_PASSWORD)`,
   );
-  process.exitCode = 1;
-}
+  console.log(`runtime URL written to ${runtimeFile}  [Render env]`);
+  await migrateWithUrl(urls.migrator);
+});

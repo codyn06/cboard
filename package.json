@@ -31,6 +31,7 @@
     "supabase:secrets": "node scripts/supabase/generate-secrets.js",
     "supabase:setup": "node scripts/supabase/render-sql.js",
     "supabase:migrate": "tsc -b && node scripts/supabase/migrate.js",
+    "supabase:migrate:ci": "tsc -b && node scripts/supabase/migrate-ci.js",
     "supabase:check-grants": "node scripts/supabase/check-grants.js",
     "test:isolated": "node scripts/test-postgres-isolated.js",
     "test:browser": "node scripts/test-browser-isolated.js",

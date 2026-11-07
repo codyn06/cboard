@@ -1,0 +1,75 @@
+# Reusable checks. `fast` runs on every PR; `full` (database tests + Playwright) runs on PRs into
+# production and before every production deploy. `force_failure` exists only for the deploy
+# workflow's dry run, to prove that a failed check skips migration and deploy.
+name: checks
+
+on:
+  workflow_call:
+    inputs:
+      full:
+        description: Also run the PostgreSQL and Playwright suites.
+        type: boolean
+        default: false
+      force_failure:
+        description: Fail the fast check on purpose (dry-run evidence only).
+        type: boolean
+        default: false
+
+# Type-checked ESLint over the whole workspace needs more than the ~2 GB default heap.
+env:
+  NODE_OPTIONS: --max-old-space-size=6144
+
+permissions:
+  contents: read
+
+jobs:
+  fast:
+    name: fast check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Forced failure (dry run)
+        if: inputs.force_failure
+        run: |
+          echo "::error::force_failure is set: failing checks on purpose"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: npm run format:check
+      # typecheck runs tsc -b first: lint resolves workspace packages through their dist/ types.
+      - run: npm run typecheck
+      - run: npm run lint
+
+  full:
+    name: full tests
+    if: inputs.full
+    needs: fast
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CBOARD_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install PostgreSQL 17 (PGDG, matches local)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -yq postgresql-17
+          "$CBOARD_PG_BIN/initdb" --version
+      - uses: ./.github/actions/setup
+      - run: npm run test:isolated
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
+      - name: Upload Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-traces
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
