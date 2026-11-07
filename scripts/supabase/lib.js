@@ -92,7 +92,6 @@ export function buildPoolerUrl({
   return assertTlsUrl(url.toString());
 }
 
-/** Migrator and runtime URLs from the secrets file and SUPABASE_* environment variables. */
 /** The pooler settings shared by every role's URL, validated from the environment. */
 function poolerSettings(env, extra = []) {
   const missing = [
@@ -143,6 +142,7 @@ export async function runSupabaseMigration(pool, migrate) {
   return result;
 }
 
+/** Migrator and runtime URLs from the secrets file and SUPABASE_* environment variables. */
 export function buildUrls(env, secrets) {
   const common = poolerSettings(env);
   return {

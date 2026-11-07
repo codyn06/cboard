@@ -42,36 +42,48 @@ running until the new deploy is live.
 
 ## Rollback
 
-Code: dispatch `deploy.yml` on `production` after resetting `production` to the previous good
-commit (needs owner authorization), or redeploy that commit from the Render dashboard.
-Migrations are not rolled back. Write a forward fix instead.
+Code: reset `production` to the previous good commit (needs owner authorization), which deploys
+it. Or redeploy that commit from the Render dashboard. A dispatch of `deploy.yml` on
+`production` with `dry_run=false` redeploys the current tip. That is the only real deploy
+path besides a push. Migrations are not rolled back. Write a forward fix instead.
 
 ## Dry runs
 
 `gh workflow run deploy.yml --ref main -f dry_run=true` runs the checks, validates the migrate
-inputs without connecting, and prints the commit it would deploy. Add
-`-f force_check_failure=true` to see the checks fail, with migrate and deploy skipped. Any
-dispatch that is not on `production` is a dry run, whatever the inputs say.
+inputs without connecting, and prints the commit it would deploy. It needs the Supabase secrets
+below. Add `-f force_check_failure=true` to see the checks fail, with migrate and deploy
+skipped. Any dispatch that is not on `production` is a dry run, whatever the inputs say. A
+dispatch only works for workflows that exist on the default branch.
 
-## Secrets and variables (repository level)
+## Secrets (repository level)
 
-| Name | Kind | Source |
+| Name | Required | Source |
 | --- | --- | --- |
-| `SUPABASE_PROJECT_REF` | secret | Supabase project settings |
-| `SUPABASE_POOLER_HOST` | secret | `aws-<n>-<region>.pooler.supabase.com` |
-| `SUPABASE_POOLER_PORT` | secret, optional | session mode default 5432 |
-| `SUPABASE_MIGRATOR_PASSWORD` | secret | `.local/supabase-roles.json` → `migrator.password` |
-| `SUPABASE_CA_CERT_PEM` | secret | the downloaded Supabase root CA (PEM text) |
-| `RENDER_DEPLOY_HOOK_URL` | secret | Render → service → Settings → Deploy Hook |
-| `RENDER_API_KEY` | secret, optional | lets the deploy job wait for `live`; without it the job only triggers |
-| `RENDER_SERVICE_ID` | variable, optional | `srv-…`, used with `RENDER_API_KEY` |
-| `PRODUCTION_URL` | variable, optional | `https://<service>.onrender.com`, checked at `/healthz` after a deploy |
+| `SUPABASE_PROJECT_REF` | yes | Supabase project settings |
+| `SUPABASE_POOLER_HOST` | yes | `aws-<n>-<region>.pooler.supabase.com` |
+| `SUPABASE_POOLER_PORT` | no | session mode default 5432 |
+| `SUPABASE_MIGRATOR_PASSWORD` | yes | `.local/supabase-roles.json` → `migrator.password` |
+| `SUPABASE_CA_CERT_PEM` | yes | the downloaded Supabase root CA (PEM text) |
+| `RENDER_DEPLOY_HOOK_URL` | yes | Render → service → Settings → Deploy Hook |
 
-Set values with `gh secret set NAME < file` or `gh variable set NAME --body …`. Never put a
-value on the command line or in chat.
+Set values with `gh secret set NAME < file`, or with `gh secret set NAME` and paste at the
+prompt. Never put a value on the command line or in chat.
+
+The deploy job triggers the deploy and records the Render deploy ID. It does not wait for
+`live`, because a Render API key is account-wide and is deliberately kept out of GitHub.
+Confirm each deploy in the Render dashboard (or the Render MCP).
+
+### Residual risk
+
+GitHub Free does not offer environments with branch rules for private repos, so these are
+repository secrets. Any workflow run on any branch can read them, including a modified
+`deploy.yml` on a feature branch. The `DRY_RUN` gate protects against mistakes, not against
+someone with push access. Only the owner and owner-directed agents have push access. Moving to
+GitHub Pro (or a public repo) would allow a `production` environment restricted to the
+`production` branch.
 
 ## Local guard
 
-`.githooks/pre-push` (enabled by `scripts/install-git-hooks.sh`) refuses pushes to
-`refs/heads/production`. The owner-authorized exception is
-`ALLOW_PRODUCTION_PUSH=1 git push …`, used once to create the branch.
+`.githooks/pre-push` (enabled by `scripts/install-git-hooks.sh`, which sets `core.hooksPath`)
+refuses pushes to `refs/heads/production`, deletions included. The owner-authorized exception
+is `ALLOW_PRODUCTION_PUSH=1 git push …`, used once to create the branch.

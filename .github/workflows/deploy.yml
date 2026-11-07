@@ -23,7 +23,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-deploy
+  # Real deploys queue one at a time; dry runs on other refs do not wait behind them.
+  group: deploy-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -45,13 +46,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - uses: ./.github/actions/setup
       - name: Write the Supabase root CA
         env:
           SUPABASE_CA_CERT_PEM: ${{ secrets.SUPABASE_CA_CERT_PEM }}
@@ -79,59 +74,30 @@ jobs:
     name: deploy (Render)
     needs: migrate
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
       - name: Trigger the Render deploy hook for this commit
-        id: hook
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
         run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            [ -n "$RENDER_DEPLOY_HOOK_URL" ] || echo "::warning::secret RENDER_DEPLOY_HOOK_URL is not set"
+            echo "dry run: would deploy $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
             echo "::error::secret RENDER_DEPLOY_HOOK_URL is not set"
             exit 1
           fi
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "dry run: would deploy $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          response=$(curl -fsS -X POST "${RENDER_DEPLOY_HOOK_URL}&ref=${GITHUB_SHA}")
+          # Render hook URLs carry ?key=...; append ref with the right separator either way.
+          case "$RENDER_DEPLOY_HOOK_URL" in *\?*) sep='&' ;; *) sep='?' ;; esac
+          response=$(curl -fsS -X POST "${RENDER_DEPLOY_HOOK_URL}${sep}ref=${GITHUB_SHA}")
           deploy_id=$(printf '%s' "$response" | jq -r '.deploy.id // empty')
           if [ -z "$deploy_id" ]; then
             echo "::error::the deploy hook returned no deploy id"
             exit 1
           fi
-          echo "deploy_id=$deploy_id" >> "$GITHUB_OUTPUT"
-          echo "Render deploy $deploy_id started for $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Wait for the deploy to go live
-        if: env.DRY_RUN != 'true'
-        env:
-          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
-          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
-          DEPLOY_ID: ${{ steps.hook.outputs.deploy_id }}
-        run: |
-          if [ -z "$RENDER_API_KEY" ] || [ -z "$RENDER_SERVICE_ID" ]; then
-            echo "::warning::RENDER_API_KEY or RENDER_SERVICE_ID is not set: confirm deploy $DEPLOY_ID in the Render dashboard"
-            exit 0
-          fi
-          status=unknown
-          for _ in $(seq 1 90); do
-            status=$(curl -fsS -H "Authorization: Bearer $RENDER_API_KEY" \
-              "https://api.render.com/v1/services/$RENDER_SERVICE_ID/deploys/$DEPLOY_ID" | jq -r .status)
-            echo "deploy $DEPLOY_ID: $status"
-            case "$status" in
-              live) break ;;
-              build_failed|update_failed|canceled|pre_deploy_failed|deactivated)
-                echo "::error::deploy $DEPLOY_ID ended as $status"
-                exit 1 ;;
-            esac
-            sleep 10
-          done
-          if [ "$status" != "live" ]; then
-            echo "::error::deploy $DEPLOY_ID is not live after 15 minutes"
-            exit 1
-          fi
-          if [ -n "$PRODUCTION_URL" ]; then
-            curl -fsS --retry 5 --retry-delay 10 --retry-all-errors "$PRODUCTION_URL/healthz"
-          fi
-          echo "deploy $DEPLOY_ID is live" | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo "Render deploy $deploy_id started for $GITHUB_SHA."
+            echo "Confirm it reaches live in the Render dashboard (the workflow does not hold an API key)."
+          } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,16 @@
+# Node 24 with the npm cache, then `npm ci` without Playwright browsers (jobs that need a browser
+# install it themselves). Callers check out the repository first.
+name: setup
+description: Node 24 and npm ci
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 24
+        cache: npm
+    - run: npm ci
+      shell: bash
+      env:
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"

@@ -15,6 +15,10 @@ on:
         type: boolean
         default: false
 
+# Type-checked ESLint over the whole workspace needs more than the ~2 GB default heap.
+env:
+  NODE_OPTIONS: --max-old-space-size=6144
+
 permissions:
   contents: read
 
@@ -32,13 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - uses: ./.github/actions/setup
       - run: npm run format:check
       - run: npm run lint
       - run: npm run typecheck
@@ -55,10 +53,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: npm
       - name: Install PostgreSQL 17 (PGDG, matches local)
         run: |
           sudo apt-get update -q
@@ -66,9 +60,7 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -yq postgresql-17
           "$CBOARD_PG_BIN/initdb" --version
-      - run: npm ci
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - uses: ./.github/actions/setup
       - run: npm run test:isolated
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
