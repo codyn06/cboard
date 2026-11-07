@@ -81,7 +81,19 @@ export async function withDisposablePostgres(label, run) {
       throw new Error("initdb did not create a disposable cluster");
     }
     // -D always refers to the freshly initialized directory; no shared server is contacted.
-    command("pg_ctl", ["-D", data, "-l", log, "-o", `-h 127.0.0.1 -p ${port}`, "-w", "start"]);
+    // Unix-socket builds (e.g. Debian/PGDG) default to /var/run/postgresql, which an
+    // unprivileged user cannot write: keep the socket inside the instance directory.
+    const socketDir = process.platform === "win32" ? "" : ` -k '${temporary}'`;
+    command("pg_ctl", [
+      "-D",
+      data,
+      "-l",
+      log,
+      "-o",
+      `-h 127.0.0.1 -p ${port}${socketDir}`,
+      "-w",
+      "start",
+    ]);
     started = true;
     const url = (user) => `postgres://${user}@127.0.0.1:${port}/postgres`;
     const admin = new pg.Pool({ connectionString: url(adminName), max: 1 });
