@@ -38,8 +38,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: npm run format:check
-      - run: npm run lint
+      # typecheck runs tsc -b first: lint resolves workspace packages through their dist/ types.
       - run: npm run typecheck
+      - run: npm run lint
 
   full:
     name: full tests
