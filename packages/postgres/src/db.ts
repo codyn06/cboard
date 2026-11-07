@@ -478,18 +478,23 @@ export class Db {
   async tx<T>(isolation: Isolation, fn: (tx: Tx) => Promise<T>): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       const client = await this.pool.connect();
+      let discard = false;
       try {
         await client.query(`BEGIN ISOLATION LEVEL ${isolation}`);
         const result = await fn(new Tx(client));
         await client.query("COMMIT");
         return result;
       } catch (error) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        // A failed ROLLBACK leaves the session mid-transaction: destroy it, never pool it.
+        discard = await client.query("ROLLBACK").then(
+          () => false,
+          () => true,
+        );
         if (pgCode(error) !== SERIALIZATION_FAILURE) throw error;
         if (attempt >= MAX_ATTEMPTS) throw new SerializationRetryExhausted();
         await new Promise((resolve) => setTimeout(resolve, Math.random() * 10 * attempt));
       } finally {
-        client.release();
+        client.release(discard);
       }
     }
   }

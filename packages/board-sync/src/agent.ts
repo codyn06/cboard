@@ -263,16 +263,21 @@ export class AgentBoardService {
   ) {}
   private async tx<T>(fn: (db: pg.PoolClient) => Promise<T>): Promise<T> {
     const db = await this.pool.connect();
+    let discard = false;
     try {
       await db.query("BEGIN");
       const result = await fn(db);
       await db.query("COMMIT");
       return result;
     } catch (e) {
-      await db.query("ROLLBACK");
+      // A failed ROLLBACK leaves the session mid-transaction: destroy it, never pool it.
+      discard = await db.query("ROLLBACK").then(
+        () => false,
+        () => true,
+      );
       throw e;
     } finally {
-      db.release();
+      db.release(discard);
     }
   }
   private async board(db: pg.PoolClient, projectId: string, boardId: string): Promise<Board> {

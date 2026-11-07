@@ -104,6 +104,12 @@ function errorData(error: unknown) {
       code: error.code,
       message: error.message,
     };
+  // Clients only see INTERNAL; keep the cause in the server log (stack only: no pg `detail`,
+  // which can carry row values).
+  console.error(
+    "cboard mcp: unexpected error:",
+    error instanceof Error ? (error.stack ?? error.message) : String(error),
+  );
   return { status: 500, code: "INTERNAL", message: "Internal error." };
 }
 async function guarded(fn: () => Promise<unknown>, board = false): Promise<CallToolResult> {

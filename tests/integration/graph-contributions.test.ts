@@ -8,8 +8,9 @@ import { newId } from "@cboard/contracts";
 import { ContributionService, GraphReader, renderView } from "@cboard/graph";
 import { createGraphHandler } from "@cboard/mcp";
 import { createServer } from "../../apps/server/dist/index.js";
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { World } from "./harness.js";
+import { World, setupUrls } from "./harness.js";
 
 let w: World;
 beforeAll(async () => {
@@ -762,5 +763,36 @@ describe("paged graph reads with incident edges", () => {
     expect(pages).toBeGreaterThan(1);
     expect(seen.size).toBe(12);
     expect([...edges].sort()).toEqual([...applied.edgeIds].sort());
+  });
+});
+
+describe("contribution transactions after a client-side query timeout", () => {
+  it("does not leave the project lock held by a timed-out connection", async () => {
+    const f = await fixture();
+    const { runtime } = setupUrls();
+    // Two API instances: A gives up on statements quickly; B arrives after A failed.
+    const poolA = new pg.Pool({ connectionString: runtime, max: 1, query_timeout: 300 });
+    const poolB = new pg.Pool({ connectionString: runtime, max: 1, query_timeout: 3000 });
+    const blocker = await w.owner.connect();
+    try {
+      await blocker.query("SELECT pg_advisory_lock(hashtextextended($1,0))", [f.project]);
+      const a = new ContributionService(poolA, f.access);
+      await expect(
+        a.submitContribution(f.principal, f.project, {
+          contributionId: newId(),
+          nodes: [node("Submitted while the project was locked")],
+        }),
+      ).rejects.toThrow();
+      await blocker.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [f.project]);
+      const b = new ContributionService(poolB, f.access);
+      const receipt = await b.submitContribution(f.principal, f.project, {
+        contributionId: newId(),
+        nodes: [node("Submitted after the lock was released")],
+      });
+      expect(receipt.status).toBe("applied");
+    } finally {
+      blocker.release();
+      await Promise.all([poolA.end(), poolB.end()]);
+    }
   });
 });
