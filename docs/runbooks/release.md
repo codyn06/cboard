@@ -16,6 +16,7 @@ for it:
 | --- | --- | --- |
 | `ci.yml` | every PR, push to `main` | fast check (format, lint, typecheck) + actionlint; PRs into `production` also run the full tests |
 | `deploy.yml` | push to `production`, manual dispatch | checks (full), then migrate, then the Render deploy hook |
+| `backup.yml` | nightly 07:17 UTC, manual dispatch | encrypted `pg_dump` artifact; see [backup.md](backup.md) |
 
 Each `deploy.yml` stage `needs` the one before it, so if any stage fails, every later stage is
 skipped. Migrate runs `npm run supabase:migrate:ci` as `cboard_migrator`: migrations, then the
