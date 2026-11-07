@@ -3,6 +3,13 @@ name: ci
 
 on:
   pull_request:
+  # Run the checks (optionally the full suite) on any branch: gh workflow run ci.yml --ref <branch> -f full=true
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Also run the PostgreSQL and Playwright suites.
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -17,7 +24,7 @@ jobs:
   checks:
     uses: ./.github/workflows/checks.yml
     with:
-      full: ${{ github.base_ref == 'production' }}
+      full: ${{ github.base_ref == 'production' || inputs.full == true }}
 
   workflow-lint:
     name: workflow lint
