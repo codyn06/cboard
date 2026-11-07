@@ -144,12 +144,17 @@ export function remapProject(exported, ownerId) {
   return { projectId: exported.projectId, tables, droppedUsers: dropped };
 }
 
-/** Row count and a digest of the rows in key order, per table. */
+/**
+ * Row count and a digest of the rows, per table. Rows are sorted as JSON text first: the source
+ * and target can use different collations (local `C`, Supabase `en_US.UTF-8`), so SQL ORDER BY
+ * on text keys returns the same rows in a different order.
+ */
 export function summarize(data) {
   const out = {};
   for (const { name } of TABLES) {
     const hash = createHash("sha256");
-    for (const row of data.tables[name]) hash.update(JSON.stringify(row)).update("\n");
+    const lines = data.tables[name].map((row) => JSON.stringify(row)).sort();
+    for (const line of lines) hash.update(line).update("\n");
     out[name] = { rows: data.tables[name].length, digest: hash.digest("hex") };
   }
   return out;

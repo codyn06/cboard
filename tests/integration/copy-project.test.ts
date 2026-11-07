@@ -8,12 +8,16 @@ import { migrate } from "@cboard/postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  TABLES,
+  compareSummaries,
   copyProject,
   exportProject,
   remapProject,
   summarize,
   verifyCopy,
 } from "../../scripts/hosted/copy-project-lib.js";
+
+type Row = Record<string, unknown>;
 import { dropDatabaseAfterClose } from "./harness.js";
 
 function required(name: string): string {
@@ -155,6 +159,24 @@ async function seedSource(db: { owner: pg.Pool; runtime: pg.Pool }) {
 }
 
 describe("copy a project to a hosted database (#32)", () => {
+  it("summarizes rows independently of their order (collations differ between servers)", () => {
+    const empty = Object.fromEntries(TABLES.map(({ name }) => [name, [] as Row[]]));
+    const rows = [{ element_id: "B" }, { element_id: "a" }];
+    const one = summarize({ projectId: "p", tables: { ...empty, whiteboard_elements: rows } });
+    const two = summarize({
+      projectId: "p",
+      tables: { ...empty, whiteboard_elements: [...rows].reverse() },
+    });
+    expect(two).toEqual(one);
+    const changed = summarize({
+      projectId: "p",
+      tables: { ...empty, whiteboard_elements: [{ element_id: "B" }, { element_id: "c" }] },
+    });
+    expect(compareSummaries(one, changed)).toEqual([
+      "whiteboard_elements: same count, different content",
+    ]);
+  });
+
   it("copies once with ids preserved, users remapped and no local access, then is a no-op", async () => {
     const src = await database();
     const dst = await database();
