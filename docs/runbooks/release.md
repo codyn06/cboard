@@ -28,7 +28,9 @@ running until the new deploy is live.
 
 ## Release
 
-1. CI is green on `main`.
+1. CI is green on `main`, and the performance budgets pass on your machine:
+   `npm run test:browser -- --grep PERF_` (CI skips `PERF_` tests, because shared runners are too
+   noisy for them).
 2. Open a PR `main → production`: `gh pr create --base production --head main`.
 3. The PR runs the full tests. Merge it with **Create a merge commit**. GitHub's rebase and
    squash options rewrite commits, which makes `production` diverge from `main`.

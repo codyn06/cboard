@@ -66,7 +66,9 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npx tsc -b && npm run build:snapshot
       - run: npm run test:isolated
-      - run: npm run test:browser
+      # PERF_ budgets are measured on known hardware before a release (docs/runbooks/release.md);
+      # shared runners are too noisy to gate deploys on them.
+      - run: npm run test:browser -- --grep-invert PERF_
       - name: Upload Playwright traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
