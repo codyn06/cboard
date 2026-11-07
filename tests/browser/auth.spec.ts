@@ -24,6 +24,7 @@ const database = `cboard_auth_browser_${randomBytes(6).toString("hex")}`;
 const project = newId();
 const ownerId = newId();
 const ownerEmail = "owner@example.com";
+const ownerSubject = `sub-owner-${newId()}`;
 const invitedEmail = "invited@example.com";
 const provisioned: string[] = [];
 
@@ -223,7 +224,7 @@ test("an invited account signs in and sees the project with its role", async ({ 
 test("the owner invites someone, who is told how to sign in (no link is shown)", async ({
   page,
 }) => {
-  await stubSupabase(page, { [ownerEmail]: `sub-${newId()}` });
+  await stubSupabase(page, { [ownerEmail]: ownerSubject });
   await signIn(page, ownerEmail);
   await expect(page.locator(".app-account")).toContainText(ownerEmail);
   await page.goto(`/projects/${project}/graph`);
@@ -244,4 +245,32 @@ test("the owner invites someone, who is told how to sign in (no link is shown)",
   await expect(
     dialog.getByRole("listitem").filter({ hasText: "new.person@example.com" }),
   ).toContainText("Viewer");
+});
+
+test("a member creates an agent token, sees it once, and revokes it (#33)", async ({ page }) => {
+  await stubSupabase(page, { [ownerEmail]: ownerSubject });
+  await signIn(page, ownerEmail);
+  await expect(page.locator(".app-account")).toContainText(ownerEmail);
+  await page.goto(`/projects/${project}/graph`);
+  await page.getByRole("button", { name: "Agent tokens" }).click();
+  const dialog = page.getByRole("dialog", { name: /Agent tokens/ });
+  await dialog.getByLabel("Name", { exact: true }).fill("browser test agent");
+  await dialog.getByRole("checkbox", { name: /Submit graph contributions/ }).check();
+  await dialog.getByRole("button", { name: "Create token" }).click();
+  const secret = dialog.getByRole("textbox", { name: "New token" });
+  await expect(secret).toHaveValue(/^cbp_[A-Za-z0-9_-]{43}$/);
+  await expect(dialog.getByRole("status")).toContainText("it is not shown again");
+  const item = dialog.getByRole("listitem").filter({ hasText: "browser test agent" });
+  await expect(item).toContainText("graph:read, graph:contribute");
+  await expect(item).toContainText("active");
+
+  // Shown once: reopening the dialog lists the token without its secret.
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Agent tokens" }).click();
+  await expect(dialog.getByRole("textbox", { name: "New token" })).toHaveCount(0);
+
+  page.once("dialog", (confirm) => void confirm.accept());
+  await item.getByRole("button", { name: "Revoke" }).click();
+  await expect(item).toContainText("revoked");
+  await expect(item.getByRole("button", { name: "Revoke" })).toHaveCount(0);
 });

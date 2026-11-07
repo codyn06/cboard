@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClient, type AuthConfig, type Session } from "../lib/http.js";
 import { MembersDialog } from "./MembersDialog.js";
+import { TokensDialog } from "./TokensDialog.js";
 import { SignIn } from "./SignIn.js";
 import { DocumentsView } from "../docs/DocumentsView.js";
 import { GraphView } from "../graph/GraphView.js";
@@ -62,6 +63,7 @@ export function AppShell() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [tokensOpen, setTokensOpen] = useState(false);
   const [authConfig, setAuthConfig] = useState<AuthConfig | null | undefined>(undefined);
   const loginDialog = useRef<HTMLDialogElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -344,6 +346,20 @@ export function AppShell() {
               <span className="app-share-label">Share project</span>
             </button>
           )}
+          {session && project ? (
+            <button
+              type="button"
+              className="app-button app-share"
+              aria-haspopup="dialog"
+              aria-label="Agent tokens"
+              onClick={() => {
+                setTokensOpen(true);
+              }}
+            >
+              <Icon name="agents" />
+              <span className="app-share-label">Agent tokens</span>
+            </button>
+          ) : null}
         </header>
 
         <main className="app-content" id="app-content" tabIndex={-1}>
@@ -461,6 +477,17 @@ export function AppShell() {
           open={membersOpen}
           onClose={() => {
             setMembersOpen(false);
+          }}
+        />
+      ) : null}
+      {project && session ? (
+        <TokensDialog
+          api={api}
+          projectId={project.id}
+          projectTitle={project.title}
+          open={tokensOpen}
+          onClose={() => {
+            setTokensOpen(false);
           }}
         />
       ) : null}
