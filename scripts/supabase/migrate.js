@@ -6,16 +6,14 @@
 //          SUPABASE_CA_CERT [, SUPABASE_POOLER_PORT], and `npm run build` (tsc -b) first.
 //   --dry-run  validates the inputs and builds the URLs; writes no file and does not connect.
 // URLs with passwords go to .local/ files only; stdout/stderr show masked URLs.
+// CI uses migrate-ci.js (environment only, no .local/ files).
 import pg from "pg";
 import {
-  DATABASE_GRANTS_SQL,
   buildUrls,
-  findGrantViolations,
-  formatViolations,
   loadSecrets,
   localPath,
-  lockdownSql,
   maskUrl,
+  runSupabaseMigration,
   writeSecretFile,
 } from "./lib.js";
 
@@ -42,15 +40,7 @@ async function main() {
     console.error(`database connection error: ${error.message}`);
   });
   try {
-    // Self-healing: database-level grants must be applied by the owner (this login), and a
-    // creator with INHERIT FALSE cannot do it from sql/01c.
-    await pool.query(DATABASE_GRANTS_SQL);
-    console.log(JSON.stringify(await migrate(pool)));
-    await pool.query(lockdownSql());
-    const findings = await findGrantViolations(pool);
-    if (findings.length > 0) {
-      throw new Error(`grant check failed in the cboard database:\n${formatViolations(findings)}`);
-    }
+    console.log(JSON.stringify(await runSupabaseMigration(pool, migrate)));
     console.log("lockdown applied; grant check passed in the cboard database");
   } finally {
     await pool.end().catch(() => undefined);

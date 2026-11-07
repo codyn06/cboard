@@ -1,0 +1,137 @@
+# Production deploy: checks -> migrate (cboard_migrator, lockdown, grant check) -> Render deploy
+# hook for this exact commit. A failure at any stage skips every later stage (`needs`).
+# Runs for real only on a push to production, or a manual dispatch on production with
+# dry_run=false. Any other run is a dry run: migrate validates its inputs without connecting,
+# and deploy only prints what it would do. Runbook: docs/runbooks/release.md.
+name: deploy
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Validate only; no database connection and no deploy.
+        type: boolean
+        default: true
+      force_check_failure:
+        description: Fail the checks on purpose to prove that migrate and deploy are skipped.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+env:
+  DRY_RUN: ${{ github.event_name != 'push' && (inputs.dry_run || github.ref != 'refs/heads/production') }}
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+    with:
+      full: true
+      force_failure: ${{ inputs.force_check_failure == true }}
+
+  migrate:
+    name: migrate (Supabase)
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - name: Write the Supabase root CA
+        env:
+          SUPABASE_CA_CERT_PEM: ${{ secrets.SUPABASE_CA_CERT_PEM }}
+        run: |
+          if [ -z "$SUPABASE_CA_CERT_PEM" ]; then
+            echo "::error::secret SUPABASE_CA_CERT_PEM is not set"
+            exit 1
+          fi
+          printf '%s\n' "$SUPABASE_CA_CERT_PEM" > "$RUNNER_TEMP/supabase-ca.crt"
+      - name: Migrate, lock down, check grants
+        env:
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SUPABASE_POOLER_HOST: ${{ secrets.SUPABASE_POOLER_HOST }}
+          SUPABASE_POOLER_PORT: ${{ secrets.SUPABASE_POOLER_PORT }}
+          SUPABASE_MIGRATOR_PASSWORD: ${{ secrets.SUPABASE_MIGRATOR_PASSWORD }}
+          SUPABASE_CA_CERT: ${{ runner.temp }}/supabase-ca.crt
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npm run supabase:migrate:ci -- --dry-run
+          else
+            npm run supabase:migrate:ci
+          fi
+
+  deploy:
+    name: deploy (Render)
+    needs: migrate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Trigger the Render deploy hook for this commit
+        id: hook
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::error::secret RENDER_DEPLOY_HOOK_URL is not set"
+            exit 1
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "dry run: would deploy $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          response=$(curl -fsS -X POST "${RENDER_DEPLOY_HOOK_URL}&ref=${GITHUB_SHA}")
+          deploy_id=$(printf '%s' "$response" | jq -r '.deploy.id // empty')
+          if [ -z "$deploy_id" ]; then
+            echo "::error::the deploy hook returned no deploy id"
+            exit 1
+          fi
+          echo "deploy_id=$deploy_id" >> "$GITHUB_OUTPUT"
+          echo "Render deploy $deploy_id started for $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Wait for the deploy to go live
+        if: env.DRY_RUN != 'true'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          DEPLOY_ID: ${{ steps.hook.outputs.deploy_id }}
+        run: |
+          if [ -z "$RENDER_API_KEY" ] || [ -z "$RENDER_SERVICE_ID" ]; then
+            echo "::warning::RENDER_API_KEY or RENDER_SERVICE_ID is not set: confirm deploy $DEPLOY_ID in the Render dashboard"
+            exit 0
+          fi
+          status=unknown
+          for _ in $(seq 1 90); do
+            status=$(curl -fsS -H "Authorization: Bearer $RENDER_API_KEY" \
+              "https://api.render.com/v1/services/$RENDER_SERVICE_ID/deploys/$DEPLOY_ID" | jq -r .status)
+            echo "deploy $DEPLOY_ID: $status"
+            case "$status" in
+              live) break ;;
+              build_failed|update_failed|canceled|pre_deploy_failed|deactivated)
+                echo "::error::deploy $DEPLOY_ID ended as $status"
+                exit 1 ;;
+            esac
+            sleep 10
+          done
+          if [ "$status" != "live" ]; then
+            echo "::error::deploy $DEPLOY_ID is not live after 15 minutes"
+            exit 1
+          fi
+          if [ -n "$PRODUCTION_URL" ]; then
+            curl -fsS --retry 5 --retry-delay 10 --retry-all-errors "$PRODUCTION_URL/healthz"
+          fi
+          echo "deploy $DEPLOY_ID is live" | tee -a "$GITHUB_STEP_SUMMARY"

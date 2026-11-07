@@ -24,6 +24,11 @@ export function buildUrls(
   env: Record<string, string | undefined>,
   secrets: { migrator: { password: string }; runtime: { password: string } },
 ): { migrator: string; runtime: string };
+export function buildCiMigratorUrl(env: Record<string, string | undefined>): string;
+export function runSupabaseMigration(
+  pool: { query(sql: string): Promise<{ rows: unknown[] }> },
+  migrate: (pool: never) => Promise<unknown>,
+): Promise<unknown>;
 export function assertTlsUrl(value: string): string;
 export function maskUrl(value: string): string;
 export function splitParts(sql: string): Record<string, string>;
