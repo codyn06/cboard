@@ -62,8 +62,10 @@ jobs:
           sudo apt-get install -yq postgresql-17
           "$CBOARD_PG_BIN/initdb" --version
       - uses: ./.github/actions/setup
-      - run: npm run test:isolated
+      # Chromium and the built snapshot page are needed by the board-snapshot integration tests too.
       - run: npx playwright install --with-deps chromium
+      - run: npx tsc -b && npm run build:snapshot
+      - run: npm run test:isolated
       - run: npm run test:browser
       - name: Upload Playwright traces
         if: failure()
