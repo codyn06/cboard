@@ -291,6 +291,21 @@ owner's email to their existing user id on a new hosted database:
 CBOARD_PG_OWNER_URL='<migrator URL>' node scripts/hosted/provision-user.js --email <owner email> --user-id <owner user id>
 ```
 
+To copy a local project to the hosted database once (#32), run `npm run hosted:copy-project`. It
+reads from the local `CBOARD_PG_OWNER_URL` (`.env`) and writes to the hosted migrator URL.
+
+```sh
+npm run hosted:copy-project -- --project <id> --owner <owner user id> \
+  --target-url-file .local/supabase-migrator-url.txt [--dry-run | --verify-only]
+```
+
+Ids are preserved, and the project's local human users become the owner. Local agent grants,
+tokens, invitations and other members are not copied. The import is a single transaction that
+switches off the default-board and element insert triggers while it runs, then switches them back
+on. Afterwards the script compares row counts and content digests with the source and runs a graph
+query as the owner. Running it again against an identical copy does nothing. If the hosted copy
+differs from local, the script reports the differences and writes nothing.
+
 ### Deploying (#30)
 
 The `production` branch is what runs on the hosted site. A push to it runs
