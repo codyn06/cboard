@@ -14,6 +14,7 @@ import {
 import type { OperationService } from "@cboard/operation-service";
 import type { Db } from "@cboard/postgres";
 import { Accounts, parseInvite, uuidSegment, type AuthOptions } from "./accounts.js";
+import { AccessTokens, parseTokenRequest } from "./tokens.js";
 import { checkCrossSite, isEncrypted } from "./guard.js";
 import { SupabaseTokenError } from "./supabase-auth.js";
 import {
@@ -160,6 +161,7 @@ export function createApiServer(options: ApiOptions): Server {
   const allowedOrigins = options.allowedOrigins ?? [];
   const reads = new Reads(options.db);
   const accounts = new Accounts(options.db);
+  const tokens = new AccessTokens(options.db);
 
   const secureFor = (req: IncomingMessage): boolean =>
     options.secureCookies === true || isEncrypted(req);
@@ -396,6 +398,42 @@ export function createApiServer(options: ApiOptions): Server {
     throw notFound();
   }
 
+  /**
+   * Personal access tokens (#33). `s` is the path after /v1/projects/:projectId/tokens; the caller
+   * is a session principal (and CSRF-checked when mutating). Bearer tokens never reach here, so a
+   * token cannot issue more tokens.
+   */
+  async function projectTokens(
+    project: Uuid,
+    s: string[],
+    req: IncomingMessage,
+    res: ServerResponse,
+    claims: SessionClaims,
+    mutating: boolean,
+  ) {
+    const actor = claims.principal_id;
+    if (!mutating && s.length === 0) {
+      sendJson(res, 200, await tokens.list(project, actor));
+      return;
+    }
+    if (mutating && s.length === 0) {
+      if (!isJsonContentType(req)) throw unsupportedType();
+      const input = parseTokenRequest(parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)));
+      sendJson(res, 201, await tokens.issue(project, actor, input), {
+        "cache-control": "no-store",
+      });
+      return;
+    }
+    if (mutating && s[1] === "revoke" && s.length === 2) {
+      if (!(await tokens.revoke(project, actor, uuidSegment(s[0], "token id")))) {
+        throw new HttpError(404, "NOT_FOUND", "no active token");
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    throw notFound();
+  }
+
   /** `s` is the path after /v1/workspaces/:workspaceId. */
   async function getWorkspaceRead(
     workspace: Uuid,
@@ -543,6 +581,9 @@ export function createApiServer(options: ApiOptions): Server {
         display_name: profile?.display_name ?? null,
       });
       return;
+    }
+    if (s[1] === "projects" && s[3] === "tokens") {
+      return projectTokens(uuidSegment(s[2], "project id"), s.slice(4), req, res, claims, mutating);
     }
     if (s[1] === "projects" && s.length >= 4) {
       return projectMembers(
