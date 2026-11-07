@@ -66,3 +66,4 @@ To restore for real into a new Supabase project:
 
 | Date | Backup run | Result | By |
 | --- | --- | --- | --- |
+| 2026-11-07 | [42403208874](https://github.com/codyn06/cboard/actions/runs/42403208874) (main `6450e4c`) | PASS: 62 tables, 51 rows, latest migration 009 | owner + Claude Code |
