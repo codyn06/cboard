@@ -33,6 +33,8 @@
     "supabase:migrate": "tsc -b && node scripts/supabase/migrate.js",
     "supabase:migrate:ci": "tsc -b && node scripts/supabase/migrate-ci.js",
     "supabase:check-grants": "node scripts/supabase/check-grants.js",
+    "backup:dump:ci": "node scripts/backup/dump-ci.js",
+    "backup:restore-drill": "node scripts/backup/restore-drill.js",
     "test:isolated": "node scripts/test-postgres-isolated.js",
     "test:browser": "node scripts/test-browser-isolated.js",
     "test:browser:external": "node scripts/test-browser-external.js",

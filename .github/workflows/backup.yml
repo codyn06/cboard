@@ -1,0 +1,77 @@
+# Nightly backup (#31): pg_dump of the hosted cboard database as cboard_migrator, encrypted with
+# age to the public key in the BACKUP_AGE_RECIPIENT repository variable, uploaded as a 30-day
+# artifact with a data-free manifest. The private key never enters GitHub. Scheduled runs use
+# the default branch. Runbook (setup, restore drill): docs/runbooks/backup.md.
+name: backup
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Validate the inputs only; no database connection and no artifact.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CBOARD_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the PostgreSQL 17 client (PGDG) and age
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -yq postgresql-client-17 age
+          "$CBOARD_PG_BIN/pg_dump" --version
+          age --version
+      - uses: ./.github/actions/setup
+      - name: Write the Supabase root CA
+        env:
+          SUPABASE_CA_CERT_PEM: ${{ secrets.SUPABASE_CA_CERT_PEM }}
+        run: |
+          if [ -z "$SUPABASE_CA_CERT_PEM" ]; then
+            echo "::error::secret SUPABASE_CA_CERT_PEM is not set"
+            exit 1
+          fi
+          printf '%s\n' "$SUPABASE_CA_CERT_PEM" > "$RUNNER_TEMP/supabase-ca.crt"
+      - name: Dump, encrypt, write the manifest
+        env:
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SUPABASE_POOLER_HOST: ${{ secrets.SUPABASE_POOLER_HOST }}
+          SUPABASE_POOLER_PORT: ${{ secrets.SUPABASE_POOLER_PORT }}
+          SUPABASE_MIGRATOR_PASSWORD: ${{ secrets.SUPABASE_MIGRATOR_PASSWORD }}
+          SUPABASE_CA_CERT: ${{ runner.temp }}/supabase-ca.crt
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+          BACKUP_OUT_DIR: ${{ runner.temp }}/backup-out
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npm run backup:dump:ci -- --dry-run
+          else
+            npm run backup:dump:ci
+          fi
+      - name: Upload the encrypted backup
+        if: inputs.dry_run != true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cboard-backup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/backup-out/cboard.dump.age
+            ${{ runner.temp }}/backup-out/manifest.json
+          retention-days: 30
+          if-no-files-found: error
