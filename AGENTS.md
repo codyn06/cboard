@@ -10,22 +10,25 @@
 
 ## Graph-first orientation (owner D-23)
 
-- Connect to the cboard graph at the start of every session. Claude Code does it
-  automatically: `.mcp.json` registers `cboard` (`http://127.0.0.1:5394/mcp`) with a
-  `headersHelper`, and the `.claude/settings.json` SessionStart hook runs
-  `scripts/graph-up.js`. That script starts the repo-local PostgreSQL and the API
-  if they are down, applies migrations, checks the PAT with `list_projects`, and
-  issues a new dev PAT if the stored one is rejected. Confirm with
-  `list_projects`. If the tools are missing or failing, run `npm run graph:up`, then
-  reconnect (`/mcp` in Claude Code). Other clients: run `npm run graph:up` first and
-  send `Authorization: Bearer <.local/cboard.pat or $CBOARD_PAT>`. Run
-  `npm run graph:status` to check and `npm run graph:down` to stop the server before
-  `npm run dev`, which binds the same port. `npm start` (and `npm run start:mobile`) stops it
-  for you and serves the same `/mcp`, so the connection keeps working. Restart it after switching branches, so
-  the server runs current code. This connection is for orientation only. It is not
-  the deferred Claude Code client check.
-- Orient with the local cboard MCP `query_graph` before rereading project docs.
-  Use the project ID printed by `npm run dev:seed`; bearer credentials stay in
+- Connect to the cboard graph at the start of every session. Since the #33 cutover the
+  working graph is the hosted one (`https://cboard-fij7.onrender.com/mcp`); the local graph
+  is no longer written. Claude Code connects automatically: `.mcp.json` registers `cboard`
+  with a `headersHelper`, and the `.claude/settings.json` SessionStart hook runs
+  `scripts/graph-up.js`, which checks the hosted PAT with `list_projects`. The PAT lives in
+  `.local/cboard-hosted.pat` (or `$CBOARD_PAT`); the owner creates it in the web app with the
+  **Agent tokens** button (scopes graph:read, graph:contribute, graph:context, at most 90
+  days) and replaces it when it expires or is revoked. The hosted service sleeps when idle, so
+  the first call can take up to a minute. Confirm with `list_projects`; if the tools are
+  missing or failing, run `npm run graph:status`, then reconnect (`/mcp` in Claude Code).
+  Other clients send `Authorization: Bearer <.local/cboard-hosted.pat>` to the same URL.
+- Local graph (development and tests only): set `CBOARD_GRAPH_URL=http://127.0.0.1:5394`
+  before starting the client. `scripts/graph-up.js` then starts the repo-local PostgreSQL
+  and the API if they are down, applies migrations, and issues a new dev PAT
+  (`.local/cboard.pat`) if the stored one is rejected. `npm run graph:down` stops that server
+  before `npm run dev`, which binds the same port; `npm start` stops it for you. This
+  connection is for orientation only. It is not the deferred Claude Code client check.
+- Orient with the cboard MCP `query_graph` before rereading project docs. The project ID is
+  `019a4000-0000-7000-8000-000000000011`; bearer credentials stay in
   environment/private client configuration. `get_project` returns the registry.
 - Submit decisions, progress/status and handoff notes through `submit_contribution`
   with provenance. Never write graph tables or local prototype state directly.

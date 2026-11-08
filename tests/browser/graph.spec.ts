@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createServer as createVite, type ViteDevServer } from "vite";
 import pg from "pg";
 import { newId } from "@cboard/contracts";
-import { Db, migrate } from "@cboard/postgres";
+import { Db, dropDatabaseAfterClose, migrate } from "@cboard/postgres";
 import { AccessService, issueAccessToken } from "@cboard/access";
 import { ContributionService, renderView, GraphReader } from "@cboard/graph";
 import { createGraphHandler } from "@cboard/mcp";
@@ -134,7 +134,7 @@ test.afterAll(async () => {
   await runtime?.end();
   await owner?.end();
   if (admin) {
-    await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+    await dropDatabaseAfterClose(admin, database);
     await admin.end();
   }
 });

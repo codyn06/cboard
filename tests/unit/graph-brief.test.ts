@@ -74,6 +74,20 @@ describe("graph brief", () => {
     });
     expect(brief).toMatch(/Code nodes are at d1b865f, 12 commit\(s\) behind HEAD/);
     expect(brief).toContain(`npx cboard-context sync --project ${project.id}`);
+    expect(brief).toContain("--server http://127.0.0.1:5394");
+  });
+
+  it("points the code-context sync at the graph in use (#33 cutover)", () => {
+    const brief = buildBrief({
+      project,
+      revision: 190,
+      status,
+      activity,
+      freshness: { codeCommit: "d1b865fe281257598af3172b82a9e00b6c67f31d", codeCommitsBehind: 1 },
+      sync: { server: "https://cboard.example.org", patFile: ".local/cboard-hosted.pat" },
+    });
+    expect(brief).toContain("CBOARD_PAT=$(cat .local/cboard-hosted.pat)");
+    expect(brief).toContain("--server https://cboard.example.org --token-env");
   });
 
   it("makes no freshness recommendation when the graph is current", () => {
