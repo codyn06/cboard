@@ -36,6 +36,7 @@
     "backup:dump:ci": "node scripts/backup/dump-ci.js",
     "backup:restore-drill": "node scripts/backup/restore-drill.js",
     "hosted:copy-project": "tsc -b && node scripts/hosted/copy-project.js",
+    "hosted:replay-graph": "node scripts/hosted/replay-graph.js",
     "test:isolated": "node scripts/test-postgres-isolated.js",
     "test:browser": "node scripts/test-browser-isolated.js",
     "test:browser:external": "node scripts/test-browser-external.js",
