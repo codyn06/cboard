@@ -12,7 +12,7 @@ import {
 import { CedarAuthorizationEvaluator } from "@cboard/authorization";
 import { newId, type Uuid } from "@cboard/contracts";
 import { OperationService } from "@cboard/operation-service";
-import { Db, migrate } from "@cboard/postgres";
+import { Db, dropDatabaseAfterClose, migrate } from "@cboard/postgres";
 import type { JournalDevConfig } from "@cboard/ink-core";
 import pg from "pg";
 
@@ -226,7 +226,7 @@ export async function startInkServer(env: InkServerEnv): Promise<InkServer> {
       await db.close();
       await owner.end();
       try {
-        await admin.query(`DROP DATABASE ${database} WITH (FORCE)`);
+        await dropDatabaseAfterClose(admin, database);
       } finally {
         await admin.end();
       }

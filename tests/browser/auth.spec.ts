@@ -11,7 +11,7 @@ import { createServer as createVite, type ViteDevServer } from "vite";
 import pg from "pg";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type JWK } from "jose";
 import { newId } from "@cboard/contracts";
-import { Db, migrate } from "@cboard/postgres";
+import { Db, dropDatabaseAfterClose, migrate } from "@cboard/postgres";
 import { createSupabaseVerifier } from "@cboard/api";
 import { createGraphHandler } from "@cboard/mcp";
 import { createServer } from "../../apps/server/dist/index.js";
@@ -117,7 +117,7 @@ test.afterAll(async () => {
   await runtime?.end();
   await owner?.end();
   if (admin) {
-    await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+    await dropDatabaseAfterClose(admin, database);
     await admin.end();
   }
 });
