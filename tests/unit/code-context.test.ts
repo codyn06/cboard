@@ -292,14 +292,19 @@ describe("ContextApi.submit", () => {
     const headers = calls[0]!.init.headers as Record<string, string>;
     expect(headers.authorization).toBe("Bearer secret");
     expect(headers.accept).toContain("application/json");
-    expect(JSON.parse(calls[0]!.init.body as string)).toMatchObject({
-      jsonrpc: "2.0",
-      method: "tools/call",
-      params: {
-        name: "submit_contribution",
-        arguments: { project_id: project, contribution: body },
-      },
-    });
+    const sent = JSON.parse(calls[0]!.init.body as string) as {
+      params: { name: string; arguments: Record<string, unknown> };
+    };
+    expect(sent).toMatchObject({ jsonrpc: "2.0", method: "tools/call" });
+    expect(sent.params.name).toBe("submit_contribution");
+    // #65: the contribution travels base64-encoded so the CDN firewall cannot pattern-match it.
+    expect(Object.keys(sent.params.arguments).sort()).toEqual(["contribution_b64", "project_id"]);
+    expect(sent.params.arguments.project_id).toBe(project);
+    expect(
+      JSON.parse(
+        Buffer.from(sent.params.arguments.contribution_b64 as string, "base64").toString(),
+      ),
+    ).toEqual(body);
   });
   it("throws the tool error code when the MCP tool fails", async () => {
     await withFetch(
