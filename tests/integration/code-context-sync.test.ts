@@ -137,6 +137,60 @@ it("syncs through real HTTP idempotently, revises per-commit edge provenance, an
     expect(all.nodes.find((n) => n.clientKey === "omega")?.lifecycle).toBe("superseded");
     expect((await reconcile(api, removed, namespace)).contributions).toBe(0);
     expect((await api.all({ namespace: "code:unrelated" })).nodes).toHaveLength(2);
+
+    // #65: the encoded form needs exactly one of contribution / contribution_b64, and valid base64 JSON.
+    const callSubmit = async (args: Record<string, unknown>) => {
+      const response = await fetch(
+        `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/mcp`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${pat.token}`,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "submit_contribution", arguments: { project_id: project, ...args } },
+          }),
+        },
+      );
+      const reply = (await response.json()) as {
+        result: { isError?: boolean; content: { text: string }[] };
+      };
+      return {
+        isError: reply.result.isError === true,
+        payload: JSON.parse(reply.result.content[0]?.text ?? "null") as { code?: string },
+      };
+    };
+    const minimal = {
+      contributionId: newId(),
+      nodes: [
+        {
+          type: "idea",
+          title: "Encoded " + newId(),
+          provenance: [{ kind: "url", ref: "https://example.com/e" }],
+        },
+      ],
+    };
+    const encoded = Buffer.from(JSON.stringify(minimal)).toString("base64");
+    expect(await callSubmit({})).toMatchObject({
+      isError: true,
+      payload: { code: "INVALID_REQUEST" },
+    });
+    expect(await callSubmit({ contribution: minimal, contribution_b64: encoded })).toMatchObject({
+      isError: true,
+      payload: { code: "INVALID_REQUEST" },
+    });
+    expect(await callSubmit({ contribution_b64: "not base64!" })).toMatchObject({
+      isError: true,
+      payload: { code: "INVALID_REQUEST" },
+    });
+    expect(
+      await callSubmit({ contribution_b64: Buffer.from("{oops").toString("base64") }),
+    ).toMatchObject({ isError: true, payload: { code: "INVALID_REQUEST" } });
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) =>

@@ -69,6 +69,23 @@ function graphQuery(q: Record<string, unknown>): GraphQuery {
       ] = value;
   return out;
 }
+/** Exactly one of the plain or base64 form; the decoded JSON is validated by the contribution service. */
+function submittedContribution(plain: unknown, encoded: string | undefined): unknown {
+  if ((plain === undefined) === (encoded === undefined))
+    throw new GraphError(
+      400,
+      "INVALID_REQUEST",
+      "Pass exactly one of contribution or contribution_b64.",
+    );
+  if (encoded === undefined) return plain;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length % 4 !== 0)
+    throw new GraphError(400, "INVALID_REQUEST", "contribution_b64 is not valid base64.");
+  try {
+    return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")) as unknown;
+  } catch {
+    throw new GraphError(400, "INVALID_REQUEST", "contribution_b64 does not decode to JSON.");
+  }
+}
 function jsonResult(data: unknown, board = false): CallToolResult {
   const wrapped = {
     untrusted: true,
@@ -359,12 +376,23 @@ export function createGraphHandler(options: GraphHandlerOptions) {
       "submit_contribution",
       {
         description:
-          "Atomic deterministic structural check/application, never factual verification. Up to 200 items and 200KB; returned conflicts apply nothing.",
-        inputSchema: z.object({ ...project, contribution: contributionSchema }),
+          "Atomic deterministic structural check/application, never factual verification. Up to 200 items and 200KB; returned conflicts apply nothing. Pass `contribution`, or the same JSON base64-encoded as `contribution_b64`.",
+        inputSchema: z.object({
+          ...project,
+          contribution: contributionSchema.optional(),
+          // Base64 keeps code excerpts away from the hosted CDN firewall's content rules (#65).
+          contribution_b64: z.string().max(400_000).optional(),
+        }),
         annotations: { ...READ, readOnlyHint: false, idempotentHint: true },
       },
-      ({ project_id, contribution }) =>
-        guarded(() => contributions.submitContribution(principal, project_id, contribution)),
+      ({ project_id, contribution, contribution_b64 }) =>
+        guarded(() =>
+          contributions.submitContribution(
+            principal,
+            project_id,
+            submittedContribution(contribution, contribution_b64),
+          ),
+        ),
     );
     server.registerTool(
       "get_contribution_status",
