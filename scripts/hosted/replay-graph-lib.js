@@ -256,10 +256,13 @@ export function compareGraphs(local, target, map) {
 export async function readGraph(call, projectId) {
   const nodes = [];
   for (let cursor; ;) {
+    // Small node pages: query_graph also gathers the page's edges and trims the response to its
+    // byte budget by re-serializing it, which on a large page blocks a small hosted instance for
+    // seconds (its health check then fails). Edges are read separately below.
     const page = await call("query_graph", {
       project_id: projectId,
       include_inactive: true,
-      limit: 300,
+      limit: 50,
       ...(cursor ? { cursor } : {}),
     });
     const data = page.data ?? page;
