@@ -1,14 +1,18 @@
 /* global process, console, setTimeout, fetch, AbortSignal */
-// Ensures the local cboard graph (PostgreSQL -> API -> /mcp) is running and the
-// agent PAT works. Idempotent and safe to run concurrently.
+// Connects agents to the cboard graph. By default that is the hosted graph (#33 cutover): this
+// script only checks the hosted PAT (.local/cboard-hosted.pat or $CBOARD_PAT) and never starts
+// anything. With CBOARD_GRAPH_URL=http://127.0.0.1:5394 it ensures the local graph
+// (PostgreSQL -> API -> /mcp) is running and the dev PAT works. Idempotent and safe to run
+// concurrently.
 //   node scripts/graph-up.js            bring up, print status (npm run graph:up)
 //   node scripts/graph-up.js --headers  bring up, print MCP auth headers JSON (Claude Code headersHelper)
 //   node scripts/graph-up.js --status   check only, never start anything
 //   node scripts/graph-up.js --down     stop the API server this script started
-// Secrets stay in ignored files (.env, .local/cboard.pat); only headers mode prints the PAT.
+// Secrets stay in ignored files (.env, .local/*.pat); only headers mode prints the PAT.
 import { execFileSync, spawn } from "node:child_process";
 import { ensureSnapshotPage, snapshotPageStale } from "./snapshot-page.js";
 import { McpError, mcpCall } from "./graph-mcp.js";
+import { graphTarget } from "./graph-target.js";
 import {
   closeSync,
   existsSync,
@@ -28,18 +32,17 @@ process.chdir(root);
 const mode = process.argv[2] ?? "--up";
 const log = (msg) => console.error(`cboard graph: ${msg}`);
 const local = join(root, ".local");
-const patFile = join(local, "cboard.pat");
 const pidFile = join(local, "graph-server.pid");
 const lockFile = join(local, "graph-up.lock");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-if (!existsSync(".env")) {
+if (existsSync(".env")) loadEnvFile(".env");
+const target = graphTarget(process.env, root);
+const { api, patFile } = target;
+if (!target.hosted && !existsSync(".env")) {
   log("missing .env; run `npm start` once (it creates the local database and .env)");
   process.exit(1);
 }
-loadEnvFile(".env");
-const port = process.env.CBOARD_API_PORT ?? "5394";
-const api = `http://127.0.0.1:${port}`;
 
 async function healthy() {
   try {
@@ -54,10 +57,11 @@ function readPat() {
   return existsSync(patFile) ? readFileSync(patFile, "utf8").trim() : "";
 }
 
-// Returns "ok" | "unauthorized" | "error"; never reports content.
+// Returns "ok" | "unauthorized" | "error"; never reports content. The hosted service may need
+// up to a minute to wake from idle.
 async function checkPat(token) {
   try {
-    await mcpCall({ api, token, name: "list_projects" });
+    await mcpCall({ api, token, name: "list_projects", timeoutMs: target.hosted ? 75_000 : 5000 });
     return "ok";
   } catch (error) {
     return error instanceof McpError ? error.kind : "error";
@@ -176,6 +180,25 @@ function reseed() {
   return token;
 }
 
+// The hosted graph: nothing to start and no dev PAT to issue; tokens come from the web app.
+async function hosted() {
+  const token = readPat();
+  const fix =
+    "create one in cboard (Agent tokens button in the project header, scopes graph:read, graph:contribute, " +
+    "graph:context) and save it to .local/cboard-hosted.pat";
+  if (mode === "--headers") {
+    // No network call here: Claude Code waits on this helper, and the service may be asleep.
+    if (!token) throw new Error(`no hosted PAT; ${fix}`);
+    console.log(JSON.stringify({ Authorization: `Bearer ${token}` }));
+    return;
+  }
+  const state = token ? await checkPat(token) : "unauthorized";
+  if (state === "ok") log(`CONNECTED (${api}/mcp)`);
+  else if (state === "unauthorized") log(`hosted PAT ${token ? "rejected" : "missing"}; ${fix}`);
+  else log(`hosted graph unreachable (${api}); retry, or check the service`);
+  if (state !== "ok") process.exitCode = 1;
+}
+
 async function main() {
   if (mode === "--down") {
     if (!existsSync(pidFile)) return log("no server started by graph-up");
@@ -188,6 +211,7 @@ async function main() {
     rmSync(pidFile, { force: true });
     return;
   }
+  if (target.hosted) return hosted();
   if (mode === "--status") {
     if (!(await healthy())) {
       log(`DOWN (${api}); run: npm run graph:up`);

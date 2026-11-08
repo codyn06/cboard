@@ -7,10 +7,11 @@
 // `status_update` node is used. CBOARD_PROJECT_ID picks the project (default: the first listed).
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadEnvFile } from "node:process";
 import { mcpCall } from "./graph-mcp.js";
+import { graphTarget } from "./graph-target.js";
 
 const DEFAULT_MAX_BYTES = 3000;
 const BODY_BYTES = 1000;
@@ -44,7 +45,9 @@ const UPDATE_RULE =
   "Keep the graph current: submit_contribution (real SHA provenance) when a decision is made, a " +
   "PR is opened or merged, a task changes status, and before the session ends (update the status node).";
 
-function recommendations(project, freshness = {}) {
+const LOCAL_SYNC = { server: "http://127.0.0.1:5394", patFile: ".local/cboard.pat" };
+
+function recommendations(project, freshness = {}, sync = LOCAL_SYNC) {
   const out = [];
   if ((freshness.commitsAfterStatus ?? 0) > 0) {
     out.push(
@@ -54,7 +57,7 @@ function recommendations(project, freshness = {}) {
   if (freshness.codeCommit && (freshness.codeCommitsBehind ?? 0) > 0) {
     out.push(
       `- Code nodes are at ${freshness.codeCommit.slice(0, 7)}, ${String(freshness.codeCommitsBehind)} commit(s) behind HEAD: ` +
-        `before code work run \`CBOARD_PAT=$(cat .local/cboard.pat) npx cboard-context sync --project ${project.id} --repo . --server http://127.0.0.1:5394 --token-env CBOARD_PAT\`.`,
+        `before code work run \`CBOARD_PAT=$(cat ${sync.patFile}) npx cboard-context sync --project ${project.id} --repo . --server ${sync.server} --token-env CBOARD_PAT\`.`,
     );
   }
   return out.length ? `Recommended graph updates:\n${out.join("\n")}` : "";
@@ -66,13 +69,14 @@ export function buildBrief({
   status,
   activity,
   freshness,
+  sync,
   maxBytes = DEFAULT_MAX_BYTES,
 }) {
   const head = [
     `cboard graph brief: project "${project.title}" (${project.id}), revision ${String(revision)}.`,
     RULE,
     UPDATE_RULE,
-    recommendations(project, freshness),
+    recommendations(project, freshness, sync),
   ]
     .filter(Boolean)
     .join("\n");
@@ -123,9 +127,25 @@ export function gitRepo(cwd) {
   };
 }
 
-export async function runBrief({ api, token, fetchImpl, statusNodeId, projectId, repo }) {
+export async function runBrief({
+  api,
+  token,
+  fetchImpl,
+  statusNodeId,
+  projectId,
+  repo,
+  sync,
+  timeoutMs,
+}) {
   const call = (name, args) =>
-    mcpCall({ api, token, name, args, ...(fetchImpl ? { fetchImpl } : {}) });
+    mcpCall({
+      api,
+      token,
+      name,
+      args,
+      ...(fetchImpl ? { fetchImpl } : {}),
+      ...(timeoutMs ? { timeoutMs } : {}),
+    });
   try {
     const projects = (await call("list_projects", {})).data ?? [];
     const project = projects.find((p) => p.id === projectId) ?? projects[0];
@@ -168,6 +188,7 @@ export async function runBrief({ api, token, fetchImpl, statusNodeId, projectId,
       status,
       activity: activity?.items ?? [],
       freshness,
+      sync,
     });
   } catch {
     return "cboard graph brief unavailable; run `npm run graph:up`, then query the graph (`query_graph`) before planning.";
@@ -178,13 +199,12 @@ async function main() {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   if (existsSync(join(root, ".env"))) loadEnvFile(join(root, ".env"));
   const local = join(root, ".local");
-  const patFile = join(local, "cboard.pat");
+  const { hosted, api, patFile } = graphTarget(process.env, root);
   const token =
     process.env.CBOARD_PAT?.trim() ||
     (existsSync(patFile) ? readFileSync(patFile, "utf8").trim() : "");
-  const api = `http://127.0.0.1:${process.env.CBOARD_API_PORT ?? "5394"}`;
-  // SessionStart hooks run in parallel: wait (bounded) for graph-up.js to bring the API up.
-  for (let i = 0; i < 100; i++) {
+  // SessionStart hooks run in parallel: wait (bounded) for graph-up.js to bring the local API up.
+  for (let i = 0; !hosted && i < 100; i++) {
     const ok = await fetch(`${api}/healthz`, { signal: AbortSignal.timeout(1000) }).then(
       (r) => r.ok,
       () => false,
@@ -202,6 +222,9 @@ async function main() {
     statusNodeId,
     projectId: process.env.CBOARD_PROJECT_ID,
     repo: gitRepo(root),
+    sync: { server: api, patFile: relative(root, patFile).replaceAll("\\", "/") },
+    // The hosted service may need up to a minute to wake from idle.
+    ...(hosted ? { timeoutMs: 50_000 } : {}),
   });
   console.log(hookOutput(brief));
 }

@@ -20,6 +20,11 @@ interface BriefFreshness {
   codeCommit?: string;
   codeCommitsBehind?: number;
 }
+/** Where the recommended `cboard-context sync` sends code nodes. */
+interface BriefSync {
+  server: string;
+  patFile: string;
+}
 interface BriefRepo {
   commitsAfter(iso: string): number | null;
   commitsSince(sha: string): number | null;
@@ -32,6 +37,7 @@ export function buildBrief(options: {
   status: BriefNode | null;
   activity: BriefActivity[];
   freshness?: BriefFreshness;
+  sync?: BriefSync;
   maxBytes?: number;
 }): string;
 export function hookOutput(context: string): string;
@@ -42,4 +48,6 @@ export function runBrief(options: {
   statusNodeId?: string;
   projectId?: string;
   repo?: BriefRepo;
+  sync?: BriefSync;
+  timeoutMs?: number;
 }): Promise<string>;
