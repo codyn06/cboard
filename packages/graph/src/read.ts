@@ -25,6 +25,34 @@ function bound(value: number, min: number, max: number): number {
   return value;
 }
 const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v), "utf8");
+/**
+ * Serialized size of a result while its lists are trimmed to the byte budget (#60). Each list item
+ * is measured once; the result's size is then the size of its other fields plus each list's items
+ * and separating commas, exactly what `bytes(result)` would return. Re-serializing the whole
+ * result per dropped item instead made one large read block a small server for seconds.
+ */
+function budgetMeter<R extends object>(lists: (keyof R & string)[]) {
+  const sizes = new WeakMap<object, number>();
+  const itemBytes = (item: object) => {
+    let size = sizes.get(item);
+    if (size === undefined) {
+      size = bytes(item);
+      sizes.set(item, size);
+    }
+    return size;
+  };
+  return (result: R): number => {
+    const rest = { ...result } as Record<string, unknown>;
+    let total = 0;
+    for (const key of lists) {
+      const items = result[key] as unknown as object[];
+      rest[key] = [];
+      for (const item of items) total += itemBytes(item);
+      total += Math.max(items.length - 1, 0);
+    }
+    return total + bytes(rest);
+  };
+}
 // Materialization makes visibility a boundary before search, traversal and aggregation.
 const visible = `WITH n AS MATERIALIZED (
  SELECT g.*, t.layer, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance
@@ -164,7 +192,8 @@ export class GraphReader {
         : {}),
     };
     // Reserve space for continuation metadata. Never slice serialized JSON.
-    while (bytes(result) > 74000 && (result.edges.length || result.nodes.length)) {
+    const size = budgetMeter<GraphResult>(["nodes", "edges"]);
+    while (size(result) > 74000 && (result.edges.length || result.nodes.length)) {
       result.truncated = true;
       if (q.incidentEdges && result.nodes.length > 1) {
         // Paged readers resume at nextCursor, so drop trailing nodes (and edges that touch
@@ -275,7 +304,8 @@ export class GraphReader {
         edges: e.rows.slice(0, 300).map((r) => edgeFrom(r, r.provenance)),
         truncated: e.rows.length > 300,
       };
-      while (bytes(result) > 74000 && result.edges.length) {
+      const size = budgetMeter<typeof result>(["edges"]);
+      while (size(result) > 74000 && result.edges.length) {
         result.edges.pop();
         result.truncated = true;
       }
