@@ -11,7 +11,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import pg from "pg";
-import { mcpCall } from "../graph-mcp.js";
+import { McpError, mcpCall } from "../graph-mcp.js";
 import { assertUuid } from "./copy-project-lib.js";
 import {
   buildPayload,
@@ -60,8 +60,21 @@ async function main() {
   if (target === localApi) throw new Error("target is the local graph");
   const localToken = process.env.CBOARD_PAT ?? readFileSync(".local/cboard.pat", "utf8").trim();
 
-  const onTarget = (name, args) =>
-    mcpCall({ api: target, token: targetToken, name, args, timeoutMs: 90_000 });
+  // The free hosted instance sometimes fails a call under load (a failed request, a gateway page
+  // instead of JSON). Every call here is safe to repeat: reads change nothing, and a contribution
+  // that was applied returns its stored receipt instead of applying again. A large code-sync
+  // contribution can take minutes, hence the long timeout.
+  const onTarget = async (name, args) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await mcpCall({ api: target, token: targetToken, name, args, timeoutMs: 300_000 });
+      } catch (error) {
+        if (attempt >= 3 || (error instanceof McpError && error.kind === "unauthorized"))
+          throw error;
+        log(`${name}: attempt ${String(attempt)} failed (${String(error.message)}); retrying`);
+      }
+    }
+  };
   const onLocal = (name, args) =>
     mcpCall({ api: localApi, token: localToken, name, args, timeoutMs: 30_000 });
   const head = async (call) =>
@@ -106,6 +119,7 @@ async function main() {
     return;
   }
 
+  let started = Date.now();
   const before = await head(onTarget);
   const checkOnly = values["check-only"];
   if (!checkOnly && !values.resume && before !== after)
@@ -126,7 +140,8 @@ async function main() {
       ).data,
     {
       onProgress: (done, total) => {
-        if (done % 5 === 0 || done === total) log(`${String(done)}/${String(total)} contributions`);
+        log(`${String(done)}/${String(total)} contributions (${String(Date.now() - started)} ms)`);
+        started = Date.now();
       },
     },
   );
