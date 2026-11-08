@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { extract } from "@cboard/code-context";
 import { chunks, reconcile, ContextApi } from "../../packages/code-context/src/api.js";
+import { contributionSchema } from "../../packages/graph/src/types.js";
 import type {
   Contribution,
   NodeInput,
@@ -143,6 +144,18 @@ describe("code context batching and reconciliation", () => {
     }
     expect(() => chunks([{ ...node("huge"), body: "x".repeat(200000) }], envelope)).toThrow();
   });
+  // The server measures the contribution after the MCP tool schema fills defaults (aliases,
+  // edges, revisions…), so a batch must also fit the budget in its parsed form.
+  it("keeps batches within the server byte budget after schema defaults are applied", () => {
+    const nodes = Array.from({ length: 600 }, (_, i) => ({
+      ...node(String(i)),
+      body: "x".repeat(900),
+    }));
+    for (const group of chunks(nodes, envelope)) {
+      const parsed = contributionSchema.parse(envelope(group));
+      expect(Buffer.byteLength(JSON.stringify(parsed))).toBeLessThanOrEqual(200000);
+    }
+  });
   it("uses authoritative nodes, revises changes, and supersedes missing entities with retained provenance", async () => {
     const existing: RemoteNode[] = ["same", "changed", "removed"].map((key, i) => ({
       ...node(key),
@@ -226,5 +239,87 @@ describe("code context batching and reconciliation", () => {
       "batch applied nothing",
     );
     expect(calls).toBe(1);
+  });
+});
+
+describe("ContextApi.submit", () => {
+  const project = "019a4000-0000-7000-8000-000000000011";
+  const body: Contribution = {
+    contributionId: "c1",
+    summary: "s",
+    nodes: [],
+    edges: [],
+    revisions: [],
+    edgeRevisions: [],
+  };
+  const receipt = { contributionId: "c1", status: "applied", conflicts: [], nodeIds: ["n1"] };
+  const mcpReply = (result: unknown) =>
+    new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  const toolText = (payload: unknown) => ({
+    content: [{ type: "text", text: JSON.stringify(payload) }],
+  });
+  async function withFetch(reply: Response, run: (api: ContextApi) => Promise<void>) {
+    const original = globalThis.fetch;
+    const calls: { url: string; init: RequestInit }[] = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return reply;
+    }) as typeof fetch;
+    try {
+      await run(new ContextApi("https://graph.example/", project, "secret"));
+    } finally {
+      globalThis.fetch = original;
+    }
+    return calls;
+  }
+
+  // A CDN web application firewall in front of the hosted service blocks the REST contribution
+  // route for code-sync payloads; the MCP tool accepts the same contribution.
+  it("submits through the MCP submit_contribution tool and unwraps the receipt", async () => {
+    let result: unknown;
+    const calls = await withFetch(
+      mcpReply(toolText({ untrusted: true, notice: "n", data: receipt })),
+      async (api) => {
+        result = await api.submit(body);
+      },
+    );
+    expect(result).toEqual(receipt);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("https://graph.example/mcp");
+    const headers = calls[0]!.init.headers as Record<string, string>;
+    expect(headers.authorization).toBe("Bearer secret");
+    expect(headers.accept).toContain("application/json");
+    expect(JSON.parse(calls[0]!.init.body as string)).toMatchObject({
+      jsonrpc: "2.0",
+      method: "tools/call",
+      params: {
+        name: "submit_contribution",
+        arguments: { project_id: project, contribution: body },
+      },
+    });
+  });
+  it("throws the tool error code when the MCP tool fails", async () => {
+    await withFetch(
+      mcpReply({ isError: true, ...toolText({ code: "FORBIDDEN", message: "no" }) }),
+      async (api) => {
+        await expect(api.submit(body)).rejects.toThrow("Graph MCP submit_contribution: FORBIDDEN");
+      },
+    );
+  });
+  it("still refuses a returned contribution", async () => {
+    await withFetch(
+      mcpReply(toolText({ data: { ...receipt, status: "returned", conflicts: [{ code: "X" }] } })),
+      async (api) => {
+        await expect(api.submit(body)).rejects.toThrow("batch applied nothing");
+      },
+    );
+  });
+  it("reports a non-OK HTTP status", async () => {
+    await withFetch(new Response("<html>Blocked</html>", { status: 403 }), async (api) => {
+      await expect(api.submit(body)).rejects.toThrow("Graph HTTP 403");
+    });
   });
 });
