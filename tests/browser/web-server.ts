@@ -7,7 +7,7 @@ import { CedarAuthorizationEvaluator } from "@cboard/authorization";
 import { newId, type Uuid } from "@cboard/contracts";
 import { IngestionService } from "@cboard/ingest";
 import { OperationService } from "@cboard/operation-service";
-import { Db, migrate } from "@cboard/postgres";
+import { Db, dropDatabaseAfterClose, migrate } from "@cboard/postgres";
 import pg from "pg";
 import { createServer as createVite, type ViteDevServer } from "vite";
 
@@ -227,7 +227,7 @@ export async function startWebStack(env: WebServerEnv): Promise<WebStack> {
       await db.close();
       await owner.end();
       try {
-        await admin.query(`DROP DATABASE ${database} WITH (FORCE)`);
+        await dropDatabaseAfterClose(admin, database);
       } finally {
         await admin.end();
       }
