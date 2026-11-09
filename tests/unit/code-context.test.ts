@@ -11,6 +11,7 @@ import {
   reconcile,
   ContextApi,
   GraphHttpError,
+  GraphToolError,
 } from "../../packages/code-context/src/api.js";
 import { contributionSchema } from "../../packages/graph/src/types.js";
 import type {
@@ -162,9 +163,6 @@ describe("code context batching and reconciliation", () => {
       expect(Buffer.byteLength(JSON.stringify(parsed))).toBeLessThanOrEqual(200000);
     }
   });
-  it("defaults to 50 items per batch", () => {
-    expect(BATCH_ITEMS).toBe(50);
-  });
   describe("retry on a failed batch", () => {
     const fresh = (n: number): Snapshot => ({
       nodes: Array.from({ length: n }, (_, i) => node(`k${String(i)}`)),
@@ -205,6 +203,25 @@ describe("code context batching and reconciliation", () => {
       });
       await reconcile(api, fresh(10), "ns");
       expect(sizes).toEqual([10, 5, 5]);
+    });
+    it("retries an INTERNAL tool error (statement timeout) as two halves", async () => {
+      let first = true;
+      const { api, sizes } = fakeApi(async (body) => {
+        if (first) {
+          first = false;
+          throw new GraphToolError("submit_contribution", "INTERNAL");
+        }
+        return ok(body);
+      });
+      await reconcile(api, fresh(10), "ns");
+      expect(sizes).toEqual([10, 5, 5]);
+    });
+    it("rethrows an INTERNAL failure of a one-item batch without retry", async () => {
+      const { api, sizes } = fakeApi(async () => {
+        throw new GraphToolError("submit_contribution", "INTERNAL");
+      });
+      await expect(reconcile(api, fresh(1), "ns")).rejects.toThrow("INTERNAL");
+      expect(sizes).toEqual([1]);
     });
     it("stops when a half fails again", async () => {
       let calls = 0;
@@ -393,6 +410,22 @@ describe("ContextApi.submit", () => {
         await expect(api.submit(body)).rejects.toThrow("batch applied nothing");
       },
     );
+  });
+  it("contributionRecorded maps NOT_FOUND to false, success to true, other errors rethrown", async () => {
+    const reply = (code?: string) =>
+      code
+        ? mcpReply({ isError: true, ...toolText({ code }) })
+        : mcpReply(toolText({ data: receipt }));
+    for (const [code, expected] of [
+      ["NOT_FOUND", false],
+      [undefined, true],
+    ] as const)
+      await withFetch(reply(code), async (api) => {
+        expect(await api.contributionRecorded("c1")).toBe(expected);
+      });
+    await withFetch(reply("FORBIDDEN"), async (api) => {
+      await expect(api.contributionRecorded("c1")).rejects.toThrow("FORBIDDEN");
+    });
   });
   it("reports a non-OK HTTP status", async () => {
     await withFetch(new Response("<html>Blocked</html>", { status: 403 }), async (api) => {

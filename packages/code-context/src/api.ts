@@ -196,10 +196,17 @@ export function chunks<T>(items: T[], make: (items: T[]) => Contribution): T[][]
   if (current.length) result.push(current);
   return result;
 }
-/** A failure that proves the transaction did not commit: server error or statement timeout. */
+/**
+ * A failure that suggests the transaction did not commit. A PostgreSQL statement timeout reaches
+ * the client through the MCP tool wrapper as HTTP 200 with isError and the code "INTERNAL" (the raw
+ * 57014/"timeout" text is never exposed), so that exact code is matched. HTTP 5xx only comes from a
+ * gateway or proxy in front of the server.
+ * Known race: after a 502/504 the server may still commit after get_contribution_status returned
+ * NOT_FOUND; the halves then hit conflicts and the run stops. That is safe but not self-healing.
+ */
 function isRolledBack(error: unknown): boolean {
   if (error instanceof GraphHttpError) return error.status >= 500;
-  return error instanceof GraphToolError && /timeout|internal|57014/i.test(error.code);
+  return error instanceof GraphToolError && error.code === "INTERNAL";
 }
 /**
  * Submits one batch. On a server error or statement timeout the batch is retried once as two
