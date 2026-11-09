@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildBrief,
@@ -185,19 +188,43 @@ describe("release lag", () => {
     "Merge branch 'x' into main",
   ];
 
-  it("says production is up to date", () => {
-    expect(formatReleaseLag({ count: 0, subjects: [], productionSha: "abcdef1234567" })).toBe(
-      "production up to date (abcdef1).",
+  const sha = "abcdef1234567";
+
+  it("says there is nothing unreleased from main", () => {
+    expect(formatReleaseLag({ count: 0, subjects: [], productionSha: sha, ahead: 0 })).toBe(
+      "production: no unreleased commits from main (production branch tip abcdef1)",
+    );
+  });
+
+  it("notes commits production has that main lacks", () => {
+    expect(formatReleaseLag({ count: 0, subjects: [], productionSha: sha, ahead: 3 })).toBe(
+      "production: no unreleased commits from main (production branch tip abcdef1); production has 3 commits not on main",
+    );
+    expect(
+      formatReleaseLag({ count: 1, subjects: [merges[0] ?? ""], productionSha: sha, ahead: 2 }),
+    ).toBe(
+      "production: 1 commits behind main (unreleased: #67). Hosted runs production branch tip abcdef1; production has 2 commits not on main.",
     );
   });
 
   it("lists unreleased PRs, skips production back-merges and branch-name refs", () => {
-    const line = formatReleaseLag({ count: 5, subjects: merges, productionSha: "abcdef1234567" });
+    const line = formatReleaseLag({ count: 5, subjects: merges, productionSha: sha });
     expect(line).toBe(
       "production: 5 commits behind main (unreleased: #67, #66). Hosted runs production branch tip abcdef1.",
     );
     expect(line).not.toContain("#65");
     expect(line).not.toContain("#70");
+  });
+
+  it("omits the PR list when only hotfix back-merges are ahead", () => {
+    const line = formatReleaseLag({
+      count: 2,
+      subjects: ["Merge pull request #70 from codyn06/production"],
+      productionSha: sha,
+    });
+    expect(line).toBe(
+      "production: 2 commits behind main. Hosted runs production branch tip abcdef1.",
+    );
   });
 
   it("says release state unknown when the lag cannot be computed", () => {
@@ -211,24 +238,32 @@ describe("release lag", () => {
     const base = { project, revision: 1, status: null, activity: [] };
     const lag = buildBrief({
       ...base,
-      release: { count: 2, subjects: merges, productionSha: "abcdef1234567" },
+      release: { count: 2, subjects: merges, productionSha: sha },
     });
     expect(lag).toContain("2 commits behind main");
     expect(lag).toContain("Hosted lacks unreleased fixes; do not assume merged PRs are live");
-    const ok = buildBrief({
-      ...base,
-      release: { count: 0, subjects: [], productionSha: "abcdef1234567" },
-    });
-    expect(ok).toContain("production up to date");
+    const ok = buildBrief({ ...base, release: { count: 0, subjects: [], productionSha: sha } });
+    expect(ok).toContain("no unreleased commits from main");
     expect(ok).not.toContain("Hosted lacks unreleased fixes");
     expect(buildBrief({ ...base, release: null })).not.toContain("Hosted lacks unreleased fixes");
   });
 
-  it("releaseLag never throws outside a repo", () => {
-    expect(releaseLag("/nonexistent-dir-for-test")).toEqual({
-      count: null,
-      subjects: [],
-      productionSha: null,
-    });
+  it("omits the release line when release is undefined", () => {
+    const brief = buildBrief({ project, revision: 1, status: null, activity: [] });
+    expect(brief).not.toContain("production");
+  });
+
+  it("releaseLag never throws in an existing directory that is not a repo", () => {
+    const dir = mkdtempSync(join(tmpdir(), "brief-norepo-"));
+    try {
+      expect(releaseLag(dir)).toEqual({
+        count: null,
+        subjects: [],
+        productionSha: null,
+        ahead: 0,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

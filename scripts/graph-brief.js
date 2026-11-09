@@ -47,14 +47,23 @@ const UPDATE_RULE =
 
 const LOCAL_SYNC = { server: "http://127.0.0.1:5394", patFile: ".local/cboard.pat" };
 
-const FETCH_TIMEOUT_MS = 8000;
+// Hook budget (.claude/settings.json: 60 s). releaseLag worst case: fetch 5 s + 4 local git calls
+// at 1.5 s each = 11 s, run before the hosted wait; the hosted wait is capped at 40 s per call, so
+// the first (wake-up) call finishes by ~51 s, leaving ~9 s slack.
+const FETCH_TIMEOUT_MS = 5000;
+const GIT_TIMEOUT_MS = 1500;
+const HOSTED_TIMEOUT_MS = 40_000;
 
 /** One line on how far `production` lags `main` (hosted runs the production branch tip). */
 export function formatReleaseLag(release) {
   const unknown = "production: release state unknown.";
   if (!release || typeof release.count !== "number" || !release.productionSha) return unknown;
   const sha = release.productionSha.slice(0, 7);
-  if (release.count === 0) return `production up to date (${sha}).`;
+  const ahead =
+    release.ahead > 0 ? `; production has ${String(release.ahead)} commits not on main` : "";
+  if (release.count === 0) {
+    return `production: no unreleased commits from main (production branch tip ${sha})${ahead}`;
+  }
   const prs = [];
   for (const subject of release.subjects ?? []) {
     const m = /^Merge pull request #(\d+) from (\S+)/.exec(subject);
@@ -62,28 +71,50 @@ export function formatReleaseLag(release) {
     if (m && m[2] !== "codyn06/production") prs.push(`#${m[1]}`);
   }
   const list = prs.length ? ` (unreleased: ${prs.join(", ")})` : "";
-  return `production: ${String(release.count)} commits behind main${list}. Hosted runs production branch tip ${sha}.`;
+  // count is first-parent commits on main, the same walk as the PR list.
+  return `production: ${String(release.count)} commits behind main${list}. Hosted runs production branch tip ${sha}${ahead}.`;
 }
 
 /** Fetches origin main/production and measures the lag; never throws. */
 export function releaseLag(cwd) {
-  const unknown = { count: null, subjects: [], productionSha: null };
-  const git = (args, timeout) =>
+  const unknown = { count: null, subjects: [], productionSha: null, ahead: 0 };
+  const git = (args, timeout, extra = {}) =>
     execFileSync("git", args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
-      ...(timeout ? { timeout } : {}),
+      timeout,
+      ...extra,
     }).trim();
   try {
-    git(["fetch", "--quiet", "origin", "main", "production"], FETCH_TIMEOUT_MS);
-    const productionSha = git(["rev-parse", "origin/production"]);
+    git(
+      [
+        "-c",
+        "http.lowSpeedLimit=1000",
+        "-c",
+        "http.lowSpeedTime=4",
+        "fetch",
+        "--quiet",
+        "origin",
+        "main",
+        "production",
+      ],
+      FETCH_TIMEOUT_MS,
+      {
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+        killSignal: "SIGKILL",
+      },
+    );
+    const productionSha = git(["rev-parse", "origin/production"], GIT_TIMEOUT_MS);
     const range = "origin/production..origin/main";
-    const count = Number(git(["rev-list", "--count", range]));
-    if (!Number.isFinite(count) || !productionSha) return unknown;
-    const log = git(["log", "--merges", "--first-parent", "--format=%s", range]);
-    return { count, subjects: log ? log.split("\n") : [], productionSha };
+    const count = Number(git(["rev-list", "--count", "--first-parent", range], GIT_TIMEOUT_MS));
+    const ahead = Number(
+      git(["rev-list", "--count", "origin/main..origin/production"], GIT_TIMEOUT_MS),
+    );
+    if (!Number.isFinite(count) || !Number.isFinite(ahead) || !productionSha) return unknown;
+    const log = git(["log", "--merges", "--first-parent", "--format=%s", range], GIT_TIMEOUT_MS);
+    return { count, subjects: log ? log.split("\n") : [], productionSha, ahead };
   } catch {
     return unknown;
   }
@@ -274,7 +305,7 @@ async function main() {
     release: releaseLag(root),
     sync: { server: api, patFile: relative(root, patFile).replaceAll("\\", "/") },
     // The hosted service may need up to a minute to wake from idle.
-    ...(hosted ? { timeoutMs: 50_000 } : {}),
+    ...(hosted ? { timeoutMs: HOSTED_TIMEOUT_MS } : {}),
   });
   console.log(hookOutput(brief));
 }

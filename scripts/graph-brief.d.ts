@@ -35,6 +35,8 @@ export interface BriefRelease {
   /** First-parent merge subjects in origin/production..origin/main. */
   subjects: string[];
   productionSha: string | null;
+  /** Commits on origin/production not on origin/main. */
+  ahead?: number;
 }
 export function gitRepo(cwd: string): BriefRepo;
 export function formatReleaseLag(release: BriefRelease | null | undefined): string;
