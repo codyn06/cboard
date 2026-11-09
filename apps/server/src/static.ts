@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, posix, resolve, sep } from "node:path";
+import { HOSTED_HEADERS, htmlCsp } from "./headers.js";
 
 const TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -40,18 +41,16 @@ const HASHED = /-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/;
 export interface StaticOptions {
   /** Hosted mode: referrer, framing and HSTS headers on every response. */
   securityHeaders?: boolean;
+  /** Extra connect-src origins in the HTML Content-Security-Policy (the Supabase project). */
+  connectSources?: readonly string[];
 }
-
-// No full CSP yet: Excalidraw needs testing under one. frame-ancestors alone blocks clickjacking.
-const HARDENING: Readonly<Record<string, string>> = {
-  "referrer-policy": "no-referrer",
-  "x-frame-options": "DENY",
-  "content-security-policy": "frame-ancestors 'none'",
-  "strict-transport-security": "max-age=31536000",
-};
 
 export function createStaticHandler(rootDir: string, options: StaticOptions = {}) {
   const root = resolve(rootDir);
+  const htmlHeaders = {
+    ...HOSTED_HEADERS,
+    "content-security-policy": htmlCsp(options.connectSources),
+  };
   let rootReal: Promise<string> | undefined;
   const realRoot = () => (rootReal ??= realpath(root));
 
@@ -67,7 +66,11 @@ export function createStaticHandler(rootDir: string, options: StaticOptions = {}
       "content-length": size,
       "cache-control": cache,
       "x-content-type-options": "nosniff",
-      ...(options.securityHeaders ? HARDENING : {}),
+      ...(options.securityHeaders
+        ? extname(file).toLowerCase() === ".html"
+          ? htmlHeaders
+          : HOSTED_HEADERS
+        : {}),
     });
     if (req.method === "HEAD") {
       res.end();

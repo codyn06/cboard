@@ -150,8 +150,16 @@ describe("static web app", () => {
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
       expect(res.headers.get("referrer-policy")).toBe("no-referrer");
       expect(res.headers.get("x-frame-options")).toBe("DENY");
-      expect(res.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
-      expect(res.headers.get("strict-transport-security")).toBe("max-age=31536000");
+      const csp = res.headers.get("content-security-policy") ?? "";
+      if (path.startsWith("/assets/")) expect(csp).toBe("frame-ancestors 'none'");
+      else {
+        expect(csp).toContain("default-src 'self'");
+        expect(csp).toContain("frame-ancestors 'none'");
+        expect(csp).not.toContain("'unsafe-eval'");
+      }
+      expect(res.headers.get("strict-transport-security")).toBe(
+        "max-age=31536000; includeSubDomains",
+      );
     }
   });
 });

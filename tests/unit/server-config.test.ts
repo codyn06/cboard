@@ -246,3 +246,32 @@ describe("hosted CA certificate", () => {
     expect(text).not.toContain("secret-body");
   });
 });
+
+describe("server config, limits and proxy trust (#35)", () => {
+  it("local mode has no rate limits and ignores X-Forwarded-For", () => {
+    const config = parseConfig(local);
+    expect(config.rateLimits).toBeUndefined();
+    expect(config.trustedProxyHops).toBe(0);
+  });
+  it("hosted mode has default limits and trusts three proxy hops", () => {
+    const config = parseConfig(hosted);
+    expect(config.trustedProxyHops).toBe(3);
+    expect(config.rateLimits?.auth?.ip).toEqual({ limit: 20, windowMs: 60_000 });
+    expect(config.rateLimits?.mcp?.principal?.limit).toBeGreaterThan(0);
+  });
+  it("accepts overrides and refuses bad values", () => {
+    const config = parseConfig({
+      ...hosted,
+      CBOARD_RATE_LIMIT_AUTH_IP: "5",
+      CBOARD_RATE_LIMIT_UPLOAD_PRINCIPAL: "0",
+      CBOARD_TRUST_PROXY: "0",
+    });
+    expect(config.rateLimits?.auth?.ip?.limit).toBe(5);
+    expect(config.rateLimits?.upload?.principal).toBeUndefined();
+    expect(config.trustedProxyHops).toBe(0);
+    expect(refusal({ ...hosted, CBOARD_RATE_LIMIT_MCP_IP: "-1" })).toContain(
+      "CBOARD_RATE_LIMIT_MCP_IP",
+    );
+    expect(refusal({ ...hosted, CBOARD_TRUST_PROXY: "x" })).toContain("CBOARD_TRUST_PROXY");
+  });
+});

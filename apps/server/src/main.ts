@@ -88,6 +88,9 @@ async function main() {
       ...(config.secureCookies ? { secureCookies: true } : {}),
       ...(webDist ? { webDist } : {}),
       ...(config.hosted ? { webSecurityHeaders: true } : {}),
+      ...(config.supabase ? { connectSources: [config.supabase.url] } : {}),
+      ...(config.rateLimits ? { rateLimits: config.rateLimits } : {}),
+      trustedProxyHops: config.trustedProxyHops,
       ...(config.supabase ? { auth: authOptions(config.supabase) } : {}),
     });
     const activeServer = server;

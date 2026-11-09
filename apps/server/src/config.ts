@@ -1,4 +1,5 @@
 import type { PoolConfig } from "pg";
+import { DEFAULT_RATE_LIMITS, type RateLimitConfig, type RateRule } from "./limits.js";
 
 /** Pure environment parsing for `main.ts`. Errors never include secret values or the database URL. */
 export class ConfigError extends Error {
@@ -33,6 +34,50 @@ export interface ServerConfig {
   tlsMode?: "verify-full" | "verify-ca";
   /** Supabase Auth (#29). Required in hosted mode; optional locally. */
   supabase?: SupabaseConfig;
+  /**
+   * Proxies that append to X-Forwarded-For (CBOARD_TRUST_PROXY).
+   * 3 (Cloudflare, Render load balancer, Render internal hop); 0 ignores the header. Local: 0.
+   */
+  trustedProxyHops: number;
+  /** Hosted only: rate limits. Local mode has none, so tests and development are unaffected. */
+  rateLimits?: RateLimitConfig;
+}
+
+const LIMIT_BUCKETS = ["auth", "mcp", "contributions", "upload"] as const;
+
+/**
+ * Hosted defaults, overridable per bucket and key with CBOARD_RATE_LIMIT_<BUCKET>_<IP|PRINCIPAL>
+ * (requests per minute; 0 removes that rule), e.g. CBOARD_RATE_LIMIT_AUTH_IP=10.
+ */
+function parseRateLimits(env: Env): RateLimitConfig {
+  const result: Record<string, { ip?: RateRule; principal?: RateRule }> = {};
+  for (const bucket of LIMIT_BUCKETS) {
+    const rules: { ip?: RateRule; principal?: RateRule } = {};
+    for (const key of ["ip", "principal"] as const) {
+      const name = `CBOARD_RATE_LIMIT_${bucket.toUpperCase()}_${key.toUpperCase()}`;
+      const raw = env[name];
+      let rule = DEFAULT_RATE_LIMITS[bucket]?.[key];
+      if (raw !== undefined && raw !== "") {
+        const perMinute = Number(raw);
+        if (!Number.isInteger(perMinute) || perMinute < 0) {
+          throw new ConfigError(`${name} must be a non-negative integer (requests per minute)`);
+        }
+        rule = perMinute === 0 ? undefined : { limit: perMinute, windowMs: 60_000 };
+      }
+      if (rule) rules[key] = rule;
+    }
+    result[bucket] = rules;
+  }
+  return result as RateLimitConfig;
+}
+
+function parseTrustProxy(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === "") return fallback;
+  const hops = Number(raw);
+  if (!Number.isInteger(hops) || hops < 0 || hops > 10) {
+    throw new ConfigError("CBOARD_TRUST_PROXY must be a number of proxy hops from 0 to 10");
+  }
+  return hops;
 }
 
 export interface SupabaseConfig {
@@ -189,6 +234,7 @@ export function parseConfig(env: Env): ServerConfig {
       secureCookies: false,
       ...(webDist ? { webDist } : {}),
       mcp: {},
+      trustedProxyHops: parseTrustProxy(env["CBOARD_TRUST_PROXY"], 0),
       ...(supabase ? { supabase } : {}),
     };
   }
@@ -220,6 +266,8 @@ export function parseConfig(env: Env): ServerConfig {
     tlsMode,
     ...(caCert ? { caCert } : {}),
     webDist: env["CBOARD_WEB_DIST"] || DEFAULT_WEB_DIST,
+    trustedProxyHops: parseTrustProxy(env["CBOARD_TRUST_PROXY"], 3),
+    rateLimits: parseRateLimits(env),
     ...(supabase ? { supabase } : {}),
     // Host: the public host only. Origin: every allowed origin's host.
     mcp: {

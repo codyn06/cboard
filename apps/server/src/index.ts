@@ -8,9 +8,13 @@ import { createApiServer, type ApiOptions } from "@cboard/api";
 import { CedarAuthorizationEvaluator } from "@cboard/authorization";
 import { createBoardSync, type BoardSync, type BoardSyncOptions } from "@cboard/board-sync";
 import { OperationService } from "@cboard/operation-service";
+import { HOSTED_HEADERS } from "./headers.js";
+import { createRequestLimiter, type RateLimitConfig } from "./limits.js";
 import { createStaticHandler } from "./static.js";
 
 export * from "./config.js";
+export * from "./headers.js";
+export * from "./limits.js";
 export { createStaticHandler, isReservedPath } from "./static.js";
 
 export interface ServerOptions extends Omit<ApiOptions, "service"> {
@@ -26,8 +30,14 @@ export interface ServerOptions extends Omit<ApiOptions, "service"> {
   boards?: BoardSync;
   /** Directory of the built web app; when set it is served with an SPA fallback. */
   webDist?: string;
-  /** Hosted mode: add referrer, framing and HSTS headers to static responses. */
+  /** Hosted mode: HSTS, nosniff, referrer and framing headers on every response (CSP on HTML). */
   webSecurityHeaders?: boolean;
+  /** Extra connect-src origins for the HTML CSP (the Supabase project origin). */
+  connectSources?: readonly string[];
+  /** Per-route rate limits (hosted). Absent: no limiting, so tests and local dev are unaffected. */
+  rateLimits?: RateLimitConfig;
+  /** Proxies that append to X-Forwarded-For after the client; 0 (default) ignores the header. */
+  trustedProxyHops?: number;
 }
 
 /** No sockets, database connections or signal handlers are created on import. */
@@ -52,10 +62,22 @@ export function createServer(options: ServerOptions) {
   const web = options.webDist
     ? createStaticHandler(options.webDist, {
         securityHeaders: options.webSecurityHeaders === true,
+        ...(options.connectSources ? { connectSources: options.connectSources } : {}),
+      })
+    : undefined;
+  const limited = options.rateLimits
+    ? createRequestLimiter({
+        config: options.rateLimits,
+        trustedHops: options.trustedProxyHops ?? 0,
       })
     : undefined;
   const server = httpServer((req, res) => {
     void (async () => {
+      // Defaults merged into every writeHead below, so API, MCP, 429 and error responses carry them.
+      if (options.webSecurityHeaders) {
+        for (const [name, value] of Object.entries(HOSTED_HEADERS)) res.setHeader(name, value);
+      }
+      if (limited?.(req, res)) return;
       if (req.url?.split("?")[0] === "/healthz") {
         if (req.method !== "GET") {
           res.writeHead(405, { allow: "GET" }).end();
