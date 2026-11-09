@@ -1,6 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Contribution, EdgeInput, Receipt, Result, Snapshot } from "./model.js";
 
+export class GraphHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`Graph HTTP ${String(status)}`);
+  }
+}
+export class GraphToolError extends Error {
+  constructor(
+    readonly tool: string,
+    readonly code: string,
+  ) {
+    super(`Graph MCP ${tool}: ${code}`);
+  }
+}
+
 export class ContextApi {
   private readonly base: string;
   private readonly mcp: string;
@@ -54,7 +68,7 @@ export class ContextApi {
         params: { name, arguments: args },
       }),
     });
-    if (!response.ok) throw new Error(`Graph HTTP ${String(response.status)}`);
+    if (!response.ok) throw new GraphHttpError(response.status);
     const reply = (await response.json()) as {
       error?: { message?: string };
       result?: { isError?: boolean; content?: { text?: string }[] };
@@ -63,10 +77,23 @@ export class ContextApi {
     if (reply.error || typeof text !== "string")
       throw new Error(`Graph MCP ${name}: ${reply.error?.message ?? "malformed response"}`);
     const payload = JSON.parse(text) as { code?: string; truncated?: boolean; data?: T };
-    if (reply.result?.isError) throw new Error(`Graph MCP ${name}: ${payload.code ?? "error"}`);
+    if (reply.result?.isError) throw new GraphToolError(name, payload.code ?? "error");
     if (payload.truncated || payload.data === undefined)
       throw new Error(`Graph MCP ${name}: response truncated`);
     return payload.data;
+  }
+  /** True when the server has recorded this contribution (it was applied or deliberately returned). */
+  async contributionRecorded(id: string): Promise<boolean> {
+    try {
+      await this.callTool("get_contribution_status", {
+        project_id: this.project,
+        contribution_id: id,
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof GraphToolError && error.code === "NOT_FOUND") return false;
+      throw error;
+    }
   }
   async query(filters: Record<string, string>): Promise<Result> {
     return this.request(`/query?${new URLSearchParams(filters)}`);
@@ -142,16 +169,21 @@ export class ContextApi {
 
 /**
  * The server allows 200,000 bytes, measured after the MCP tool schema fills defaults (aliases,
- * namespace, properties…). Batches leave 20,000 bytes (100 per item at 200 items) for those.
+ * namespace, properties…). Batches leave 20,000 bytes for those.
  */
 const BATCH_BYTES = 180_000;
+/**
+ * Each contribution is one SERIALIZABLE transaction with pairwise similarity() queries, so cost
+ * grows roughly quadratically with batch size; 50 stays under the 5 s statement timeout (#43).
+ */
+export const BATCH_ITEMS = 50;
 export function chunks<T>(items: T[], make: (items: T[]) => Contribution): T[][] {
   const result: T[][] = [];
   let current: T[] = [];
   for (const item of items) {
     const candidate = [...current, item];
     if (
-      candidate.length > 200 ||
+      candidate.length > BATCH_ITEMS ||
       Buffer.byteLength(JSON.stringify(make(candidate))) > BATCH_BYTES
     ) {
       if (!current.length) throw new Error("Single contribution item exceeds 200KB");
@@ -163,6 +195,34 @@ export function chunks<T>(items: T[], make: (items: T[]) => Contribution): T[][]
   }
   if (current.length) result.push(current);
   return result;
+}
+/** A failure that proves the transaction did not commit: server error or statement timeout. */
+function isRolledBack(error: unknown): boolean {
+  if (error instanceof GraphHttpError) return error.status >= 500;
+  return error instanceof GraphToolError && /timeout|internal|57014/i.test(error.code);
+}
+/**
+ * Submits one batch. On a server error or statement timeout the batch is retried once as two
+ * halves, but only after the server confirms it never recorded the original contribution. A
+ * failure of either half propagates and stops the run. Returns one receipt per submitted piece.
+ */
+export async function submitBatch<T>(
+  api: ContextApi,
+  group: T[],
+  make: (items: T[]) => Contribution,
+): Promise<{ items: T[]; receipt: Receipt }[]> {
+  const whole = make(group);
+  try {
+    return [{ items: group, receipt: await api.submit(whole) }];
+  } catch (error) {
+    if (group.length < 2 || !isRolledBack(error)) throw error;
+    if (await api.contributionRecorded(whole.contributionId)) throw error;
+    const mid = Math.ceil(group.length / 2);
+    const out: { items: T[]; receipt: Receipt }[] = [];
+    for (const half of [group.slice(0, mid), group.slice(mid)])
+      out.push({ items: half, receipt: await api.submit(make(half)) });
+    return out;
+  }
 }
 function stable(value: unknown): string {
   const sort = (v: unknown): unknown =>
@@ -250,20 +310,23 @@ export async function reconcile(
     revisions: [],
     edgeRevisions: [],
   });
-  for (const group of chunks(fresh, (nodes) => ({ ...empty(), nodes }))) {
-    const receipt = await api.submit({ ...empty(), nodes: group });
-    contributions++;
-    if (receipt.nodeIds.length !== group.length) throw new Error("Receipt node mapping incomplete");
-    group.forEach((n, i) => {
-      const id = receipt.nodeIds[i];
-      if (!id) throw new Error("Missing node receipt id");
-      ids.set(n.clientKey, id);
-    });
-  }
-  for (const group of chunks(revisions, (revisions) => ({ ...empty(), revisions }))) {
-    await api.submit({ ...empty(), revisions: group });
-    contributions++;
-  }
+  for (const batch of chunks(fresh, (nodes) => ({ ...empty(), nodes })))
+    for (const { items: group, receipt } of await submitBatch(api, batch, (nodes) => ({
+      ...empty(),
+      nodes,
+    }))) {
+      contributions++;
+      if (receipt.nodeIds.length !== group.length)
+        throw new Error("Receipt node mapping incomplete");
+      group.forEach((n, i) => {
+        const id = receipt.nodeIds[i];
+        if (!id) throw new Error("Missing node receipt id");
+        ids.set(n.clientKey, id);
+      });
+    }
+  for (const batch of chunks(revisions, (revisions) => ({ ...empty(), revisions })))
+    contributions += (await submitBatch(api, batch, (revisions) => ({ ...empty(), revisions })))
+      .length;
   const currentEdges = new Map((await api.allEdges(namespace)).map((e) => [e.id, e]));
   const desiredEdges = snapshot.edges.map((e) => {
     const from = ids.get(e.from),
@@ -307,10 +370,8 @@ export async function reconcile(
   );
   const wanted = new Set(edges.map(edgeKey));
   const missing = edges.filter((e) => !active.has(edgeKey(e)));
-  for (const group of chunks(missing, (edges) => ({ ...empty(), edges }))) {
-    await api.submit({ ...empty(), edges: group });
-    contributions++;
-  }
+  for (const batch of chunks(missing, (edges) => ({ ...empty(), edges })))
+    contributions += (await submitBatch(api, batch, (edges) => ({ ...empty(), edges }))).length;
   const activeByKey = new Map<string, Result["edges"][number]>();
   const duplicateIds = new Set<string>();
   for (const edge of [...currentEdges.values()]
@@ -355,10 +416,10 @@ export async function reconcile(
         : "Absent from repository snapshot",
     }))
     .concat(updated);
-  for (const group of chunks(edgeRevisions, (edgeRevisions) => ({ ...empty(), edgeRevisions }))) {
-    await api.submit({ ...empty(), edgeRevisions: group });
-    contributions++;
-  }
+  for (const batch of chunks(edgeRevisions, (edgeRevisions) => ({ ...empty(), edgeRevisions })))
+    contributions += (
+      await submitBatch(api, batch, (edgeRevisions) => ({ ...empty(), edgeRevisions }))
+    ).length;
   return {
     contributions,
     digest: createHash("sha256").update(JSON.stringify(snapshot)).digest("hex"),
