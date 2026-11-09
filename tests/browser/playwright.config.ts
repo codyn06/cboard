@@ -71,6 +71,8 @@ export default defineConfig({
     { name: "auth", testMatch: "auth.spec.ts" },
     // T5 boards against the in-process fake board server (board-fake-server.ts); no database.
     { name: "boards", testMatch: "boards.spec.ts" },
+    // #35 production bundle under the hosted Content-Security-Policy; builds apps/web, no database.
+    { name: "csp", testMatch: "csp.spec.ts" },
     // Canvas gate and sync measurements (production build); writes test-results/perf/.
     { name: "boards-perf", testMatch: "boards-perf.spec.ts" },
   ],
