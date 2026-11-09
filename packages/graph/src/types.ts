@@ -32,12 +32,16 @@ const nodeType = z.enum(
 );
 const derivation = z.enum(["extracted", "inferred", "ambiguous"]);
 const lifecycle = z.enum(["active", "superseded", "merged_into", "withdrawn"]);
+// Shared constraints. Revision fields must NOT carry defaults (#58): Zod 4 applies
+// `.default()` even under `.optional()`, which would turn an omitted value into []/{} and wipe it.
+const aliasesSchema = z.array(z.string().min(1).max(300)).max(30);
+const propertiesSchema = z.record(z.string(), z.unknown());
 const fields = {
   title: z.string().min(1).max(300),
   body: z.string().max(8192).default(""),
   status: z.string().max(80).optional(),
-  aliases: z.array(z.string().min(1).max(300)).max(30).default([]),
-  properties: z.record(z.string(), z.unknown()).default({}),
+  aliases: aliasesSchema.default([]),
+  properties: propertiesSchema.default({}),
   provenance,
   derivation: derivation.default("extracted"),
 };
@@ -57,8 +61,8 @@ export const revisionSchema = z
     title: fields.title.optional(),
     body: z.string().max(8192).optional(),
     status: fields.status,
-    aliases: z.array(z.string().min(1).max(300)).max(30).optional(),
-    properties: z.record(z.string(), z.unknown()).optional(),
+    aliases: aliasesSchema.optional(),
+    properties: propertiesSchema.optional(),
     lifecycle: lifecycle.optional(),
     reason: z.string().min(1).max(2000).optional(),
     mergedInto: z.uuid().optional(),
@@ -73,7 +77,7 @@ export const edgeInputSchema = z
     to: z.string().min(1),
     provenance,
     derivation: derivation.default("extracted"),
-    properties: z.record(z.string(), z.unknown()).default({}),
+    properties: propertiesSchema.default({}),
   })
   .strict();
 export const contributionSchema = z
@@ -94,7 +98,7 @@ export const contributionSchema = z
             from: z.uuid().optional(),
             to: z.uuid().optional(),
             provenance,
-            properties: z.record(z.string(), z.unknown()).optional(),
+            properties: propertiesSchema.optional(),
             derivation: derivation.optional(),
             lifecycle: lifecycle.optional(),
             reason: z.string().min(1).max(2000).optional(),

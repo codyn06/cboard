@@ -816,82 +816,99 @@ describe("revisions that omit properties and aliases (#58)", () => {
   const edgeProps = async (f: Awaited<ReturnType<typeof fixture>>) =>
     (await f.reader.queryEdges(f.principal, f.project)).edges[0]!.properties;
 
-  it("keeps node and edge data when a revision leaves them out, and clears on explicit empty values", async () => {
+  it("keeps node aliases and properties when a revision only changes the title", async () => {
     const { f, initial } = await seeded();
     const id = initial.nodeIds[0]!;
-    const edgeId = initial.edgeIds[0]!;
     const kept = await f.service.submitContribution(f.principal, f.project, {
       contributionId: newId(),
       revisions: [{ nodeId: id, expectedRevision: 1, title: "Renamed only", provenance: source }],
-      edgeRevisions: [{ edgeId, expectedRevision: 1, provenance: source }],
     });
     expect(kept.status).toBe("applied");
-    const node1 = (await f.reader.getNode(f.principal, f.project, id)).node;
-    expect(node1.title).toBe("Renamed only");
-    expect(node1.aliases).toEqual(["Kept alias"]);
-    expect(node1.properties).toEqual({ k: 1 });
-    expect(await edgeProps(f)).toEqual({ e: "kept" });
+    const n = (await f.reader.getNode(f.principal, f.project, id)).node;
+    expect(n.title).toBe("Renamed only");
+    expect(n.aliases).toEqual(["Kept alias"]);
+    expect(n.properties).toEqual({ k: 1 });
+  });
 
+  it("keeps edge properties when an edge revision omits them", async () => {
+    const { f, initial } = await seeded();
+    const kept = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      edgeRevisions: [{ edgeId: initial.edgeIds[0]!, expectedRevision: 1, provenance: source }],
+    });
+    expect(kept.status).toBe("applied");
+    expect(await edgeProps(f)).toEqual({ e: "kept" });
+  });
+
+  it("clears node and edge data on explicit empty values", async () => {
+    const { f, initial } = await seeded();
+    const id = initial.nodeIds[0]!;
     const cleared = await f.service.submitContribution(f.principal, f.project, {
       contributionId: newId(),
       revisions: [
-        { nodeId: id, expectedRevision: 2, aliases: [], properties: {}, provenance: source },
+        { nodeId: id, expectedRevision: 1, aliases: [], properties: {}, provenance: source },
       ],
-      edgeRevisions: [{ edgeId, expectedRevision: 2, properties: {}, provenance: source }],
+      edgeRevisions: [
+        { edgeId: initial.edgeIds[0]!, expectedRevision: 1, properties: {}, provenance: source },
+      ],
     });
     expect(cleared.status).toBe("applied");
-    const node2 = (await f.reader.getNode(f.principal, f.project, id)).node;
-    expect(node2.aliases).toEqual([]);
-    expect(node2.properties).toEqual({});
+    const n = (await f.reader.getNode(f.principal, f.project, id)).node;
+    expect(n.aliases).toEqual([]);
+    expect(n.properties).toEqual({});
     expect(await edgeProps(f)).toEqual({});
   });
 
-  it("keeps data through the MCP submit_contribution contribution argument", async () => {
-    const { f, initial } = await seeded();
-    const secret = randomBytes(48);
-    const server = createServer({
-      db: w.db,
-      sessionSecret: secret,
-      handler: createGraphHandler({ pool: w.runtimePool, sessionSecret: secret }),
-    });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
-    const client = new Client({ name: "integration", version: "1" });
-    try {
-      await client.connect(
-        new StreamableHTTPClientTransport(new URL(url + "/mcp"), {
-          requestInit: { headers: { authorization: `Bearer ${f.pat.token}` } },
-        }),
-      );
-      const r = await client.callTool({
-        name: "submit_contribution",
-        arguments: {
-          project_id: f.project,
-          contribution: {
-            contributionId: newId(),
-            revisions: [
-              {
-                nodeId: initial.nodeIds[0],
-                expectedRevision: 1,
-                title: "Renamed via MCP",
-                provenance: source,
-              },
-            ],
-            edgeRevisions: [
-              { edgeId: initial.edgeIds[0], expectedRevision: 1, provenance: source },
-            ],
-          },
-        },
+  it.each(["contribution", "contribution_b64"] as const)(
+    "keeps data through MCP submit_contribution %s",
+    async (form) => {
+      const { f, initial } = await seeded();
+      const secret = randomBytes(48);
+      const server = createServer({
+        db: w.db,
+        sessionSecret: secret,
+        handler: createGraphHandler({ pool: w.runtimePool, sessionSecret: secret }),
       });
-      expect(r.isError).not.toBe(true);
-      const n = (await f.reader.getNode(f.principal, f.project, initial.nodeIds[0]!)).node;
-      expect(n.title).toBe("Renamed via MCP");
-      expect(n.aliases).toEqual(["Kept alias"]);
-      expect(n.properties).toEqual({ k: 1 });
-      expect(await edgeProps(f)).toEqual({ e: "kept" });
-    } finally {
-      await client.close();
-      await new Promise((r) => server.close(r));
-    }
-  });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+      const client = new Client({ name: "integration", version: "1" });
+      try {
+        await client.connect(
+          new StreamableHTTPClientTransport(new URL(url + "/mcp"), {
+            requestInit: { headers: { authorization: `Bearer ${f.pat.token}` } },
+          }),
+        );
+        const contribution = {
+          contributionId: newId(),
+          revisions: [
+            {
+              nodeId: initial.nodeIds[0],
+              expectedRevision: 1,
+              title: "Renamed via MCP",
+              provenance: source,
+            },
+          ],
+          edgeRevisions: [{ edgeId: initial.edgeIds[0], expectedRevision: 1, provenance: source }],
+        };
+        const r = await client.callTool({
+          name: "submit_contribution",
+          arguments: {
+            project_id: f.project,
+            ...(form === "contribution"
+              ? { contribution }
+              : { contribution_b64: Buffer.from(JSON.stringify(contribution)).toString("base64") }),
+          },
+        });
+        expect(r.isError).not.toBe(true);
+        const n = (await f.reader.getNode(f.principal, f.project, initial.nodeIds[0]!)).node;
+        expect(n.title).toBe("Renamed via MCP");
+        expect(n.aliases).toEqual(["Kept alias"]);
+        expect(n.properties).toEqual({ k: 1 });
+        expect(await edgeProps(f)).toEqual({ e: "kept" });
+      } finally {
+        await client.close();
+        await new Promise((r) => server.close(r));
+      }
+    },
+  );
 });
