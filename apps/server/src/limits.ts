@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isIP } from "node:net";
 
 /** One fixed window: at most `limit` hits per `windowMs`. */
 export interface RateRule {
@@ -9,10 +10,15 @@ export interface RateRule {
 
 export type LimitBucket = "auth" | "mcp" | "contributions" | "upload";
 
-/** Per-bucket rules. `ip` always applies; `principal` applies when a credential is presented. */
-export type RateLimitConfig = Readonly<
-  Record<LimitBucket, { ip?: RateRule; principal?: RateRule } | undefined>
->;
+export interface BucketRules {
+  /** Per client address. */
+  ip?: RateRule;
+  /** Per presented credential (hashed), when there is one. */
+  principal?: RateRule;
+  /** All clients together: a ceiling that rotating addresses cannot get around. */
+  global?: RateRule;
+}
+export type RateLimitConfig = Readonly<Record<LimitBucket, BucketRules | undefined>>;
 
 interface Window {
   start: number;
@@ -62,8 +68,9 @@ export class RateLimiter {
     for (const [key, window] of this.windows) {
       if (now - window.start >= window.windowMs) this.windows.delete(key);
     }
-    // Still full of live windows: drop the oldest tenth (Map iterates in insertion order).
-    let drop = this.windows.size >= this.maxKeys ? Math.ceil(this.maxKeys / 10) : 0;
+    // Still nearly full of live windows: drop the oldest tenth now, so the next sweep is far off
+    // (Map iterates in insertion order).
+    let drop = this.windows.size > this.maxKeys * 0.9 ? Math.ceil(this.maxKeys / 10) : 0;
     for (const key of this.windows.keys()) {
       if (drop-- <= 0) break;
       this.windows.delete(key);
@@ -74,32 +81,70 @@ export class RateLimiter {
 type HeaderBag = Readonly<Record<string, string | string[] | undefined>>;
 
 /**
- * The client address. `trustedHops` is how many proxies append to X-Forwarded-For (each adds the
- * address it saw): 0 ignores the header and uses the socket (default; the header is
- * client-controlled). Otherwise the client is the entry `trustedHops` positions from the right.
- * Entries further left are attacker-chosen and never read. A missing or too-short header falls back to the socket address.
+ * Which header names the client address. `none`: the socket address only (X-Forwarded-For and
+ * CF-Connecting-IP are client-controlled when nothing trusted sits in front). `cloudflare`:
+ * CF-Connecting-IP, which Cloudflare overwrites on every request (Render's edge is Cloudflare).
+ * A number n: X-Forwarded-For with n proxies appending, the client being the entry n from the
+ * right (explicit opt-in; entries further left are attacker-chosen and never read).
+ */
+export type TrustProxy = "none" | "cloudflare" | number;
+
+const MAX_KEY = 64;
+
+/**
+ * The client address, or the socket address when the trusted header is missing or not an IP.
  *
- * Render (verified 2026-11-09): all inbound traffic passes Cloudflare, then Render's load
- * balancer, and docs (https://render.com/articles/how-render-handles-ddos-attacks) say to read
- * the client from x-forwarded-for, not the socket. Observed headers (arcjet/arcjet-js#3899) are
- * "<client>, <cloudflare edge>, <render 10.x hop>", so the client sits 3 from the right and the
- * right-most entry is an internal proxy shared by all users. Hence the hop count, default 3.
+ * Render (checked 2026-11-09): inbound traffic passes Cloudflare, then Render's load balancer
+ * (https://render.com/articles/how-render-handles-ddos-attacks). Observed requests carry
+ * "x-forwarded-for: <client>, <cloudflare edge>, <render 10.x hop>" plus cf-connecting-ip and
+ * true-client-ip equal to the client (arcjet/arcjet-js#3899). The right-most XFF entry is an
+ * internal proxy shared by all users, so the hosted default is Cloudflare's own header.
  */
 export function clientIp(
   req: { headers: HeaderBag; socket: { remoteAddress?: string | undefined } },
-  trustedHops: number,
+  trust: TrustProxy,
 ): string {
-  const socket = req.socket.remoteAddress ?? "unknown";
-  if (trustedHops <= 0) return socket;
-  const raw = req.headers["x-forwarded-for"];
-  const joined = Array.isArray(raw) ? raw.join(",") : raw;
-  if (!joined) return socket;
-  const entries = joined
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-  const entry = entries[entries.length - trustedHops];
-  return entry ?? socket;
+  const socket = (req.socket.remoteAddress ?? "unknown").slice(0, MAX_KEY);
+  let candidate: string | undefined;
+  if (trust === "cloudflare") {
+    const raw = req.headers["cf-connecting-ip"];
+    candidate = typeof raw === "string" ? raw.trim() : undefined;
+  } else if (typeof trust === "number" && trust > 0) {
+    const raw = req.headers["x-forwarded-for"];
+    const joined = Array.isArray(raw) ? raw.join(",") : raw;
+    const entries = (joined ?? "")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    candidate = entries[entries.length - trust];
+  }
+  return candidate !== undefined && isIP(candidate) !== 0 ? candidate.slice(0, MAX_KEY) : socket;
+}
+
+function isPrivate(address: string | undefined): boolean {
+  if (!address) return false;
+  const a = address.replace(/^::ffff:/i, "").toLowerCase();
+  return (
+    /^(10\.|127\.|192\.168\.|169\.254\.)/.test(a) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(a) ||
+    a === "::1" ||
+    /^f[cd]/.test(a)
+  );
+}
+
+/** What the proxy chain looks like, never any address: for checking the setup on the real host. */
+export function proxyShape(req: {
+  headers: HeaderBag;
+  socket: { remoteAddress?: string | undefined };
+}) {
+  const xff = req.headers["x-forwarded-for"];
+  const joined = Array.isArray(xff) ? xff.join(",") : xff;
+  return {
+    xffEntries: (joined ?? "").split(",").filter((entry) => entry.trim() !== "").length,
+    cfConnectingIp: req.headers["cf-connecting-ip"] !== undefined,
+    trueClientIp: req.headers["true-client-ip"] !== undefined,
+    socketPrivate: isPrivate(req.socket.remoteAddress),
+  };
 }
 
 const UUID = /^[0-9a-f-]{36}$/i;
@@ -136,34 +181,28 @@ export function principalKey(headers: HeaderBag): string | undefined {
   return createHash("sha256").update(credential).digest("hex").slice(0, 32);
 }
 
-/** Sends 429 and returns true when the request is over a limit; false lets it continue. */
+/**
+ * Sends 429 and returns true when the request is over a limit; false lets it continue. The first
+ * request logs the proxy shape once (counts and flags only, never an address or credential).
+ */
 export function createRequestLimiter(options: {
   config: RateLimitConfig;
-  trustedHops: number;
+  trust: TrustProxy;
   now?: () => number;
+  log?: (line: string) => void;
 }): (req: IncomingMessage, res: ServerResponse) => boolean {
-  const limiter = new RateLimiter(options.now ? { now: options.now } : {});
-  return (req, res) => {
-    const pathname = (req.url ?? "/").split("?")[0] ?? "/";
-    const bucket = limitBucket(req.method ?? "GET", pathname);
-    const rules = bucket ? options.config[bucket] : undefined;
-    if (!bucket || !rules) return false;
-    let retryAfter = 0;
-    if (rules.ip) {
-      const ip = clientIp(req, options.trustedHops);
-      retryAfter = Math.max(
-        retryAfter,
-        limiter.hit(`${bucket}:ip:${ip}`, rules.ip).retryAfterSeconds,
-      );
-    }
-    const principal = rules.principal ? principalKey(req.headers) : undefined;
-    if (rules.principal && principal) {
-      retryAfter = Math.max(
-        retryAfter,
-        limiter.hit(`${bucket}:p:${principal}`, rules.principal).retryAfterSeconds,
-      );
-    }
-    if (retryAfter === 0) return false;
+  const clock = options.now ? { now: options.now } : {};
+  // Credentials are attacker-chosen, so their keys live apart: garbage values cannot evict
+  // address buckets.
+  const addresses = new RateLimiter(clock);
+  const principals = new RateLimiter(clock);
+  const log =
+    options.log ??
+    ((line: string) => {
+      console.warn(line);
+    });
+  let shapeLogged = false;
+  const deny = (res: ServerResponse, retryAfter: number) => {
     res
       .writeHead(429, {
         "content-type": "application/json",
@@ -173,13 +212,51 @@ export function createRequestLimiter(options: {
       .end('{"error":"RATE_LIMITED"}');
     return true;
   };
+  return (req, res) => {
+    if (!shapeLogged && options.trust !== "none") {
+      shapeLogged = true;
+      log(
+        JSON.stringify({
+          component: "limits",
+          event: "proxy_shape",
+          trust: options.trust,
+          ...proxyShape(req),
+        }),
+      );
+    }
+    let pathname: string;
+    try {
+      // Same parse as the route handlers, so the limiter and the router agree on the path.
+      pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    } catch {
+      return false;
+    }
+    const bucket = limitBucket(req.method ?? "GET", pathname);
+    const rules = bucket ? options.config[bucket] : undefined;
+    if (!bucket || !rules) return false;
+    // Checked in order; a refused request does not spend the later (shared) allowances.
+    if (rules.ip) {
+      const hit = addresses.hit(`${bucket}:ip:${clientIp(req, options.trust)}`, rules.ip);
+      if (!hit.allowed) return deny(res, hit.retryAfterSeconds);
+    }
+    const principal = rules.principal ? principalKey(req.headers) : undefined;
+    if (rules.principal && principal) {
+      const hit = principals.hit(`${bucket}:p:${principal}`, rules.principal);
+      if (!hit.allowed) return deny(res, hit.retryAfterSeconds);
+    }
+    if (rules.global) {
+      const hit = addresses.hit(`${bucket}:global`, rules.global);
+      if (!hit.allowed) return deny(res, hit.retryAfterSeconds);
+    }
+    return false;
+  };
 }
 
 const MINUTE = 60_000;
 
 /** Hosted defaults per minute. Generous for people and agents; tight for sign-in. */
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
-  auth: { ip: { limit: 20, windowMs: MINUTE } },
+  auth: { ip: { limit: 20, windowMs: MINUTE }, global: { limit: 300, windowMs: MINUTE } },
   mcp: { ip: { limit: 600, windowMs: MINUTE }, principal: { limit: 300, windowMs: MINUTE } },
   contributions: {
     ip: { limit: 120, windowMs: MINUTE },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RateLimiter, clientIp, limitBucket, principalKey } from "@cboard/server";
+import { RateLimiter, clientIp, limitBucket, principalKey, proxyShape } from "@cboard/server";
 
 const req = (headers: Record<string, string | string[]>, remoteAddress: string | undefined) => ({
   headers,
@@ -7,24 +7,63 @@ const req = (headers: Record<string, string | string[]>, remoteAddress: string |
 });
 
 describe("clientIp", () => {
-  it("uses the socket address when no proxy is trusted, ignoring X-Forwarded-For", () => {
-    expect(clientIp(req({ "x-forwarded-for": "1.1.1.1" }, "9.9.9.9"), 0)).toBe("9.9.9.9");
+  const cf = { "cf-connecting-ip": "81.97.145.24", "x-forwarded-for": "6.6.6.6, 1.1.1.1" };
+  it("uses the socket address when no proxy is trusted, ignoring every forwarded header", () => {
+    expect(clientIp(req(cf, "9.9.9.9"), "none")).toBe("9.9.9.9");
+    expect(clientIp(req(cf, "9.9.9.9"), 0)).toBe("9.9.9.9");
   });
-  it("counts trusted hops from the right, so client-prepended entries are ignored", () => {
+  it("cloudflare mode reads CF-Connecting-IP only, and only if it is an IP", () => {
+    expect(clientIp(req(cf, "10.226.0.1"), "cloudflare")).toBe("81.97.145.24");
+    expect(clientIp(req({ "cf-connecting-ip": "2001:db8::1" }, "x"), "cloudflare")).toBe(
+      "2001:db8::1",
+    );
+    expect(clientIp(req({ "cf-connecting-ip": "not-an-ip" }, "9.9.9.9"), "cloudflare")).toBe(
+      "9.9.9.9",
+    );
+    expect(clientIp(req({ "cf-connecting-ip": "a".repeat(500) }, "9.9.9.9"), "cloudflare")).toBe(
+      "9.9.9.9",
+    );
+    expect(clientIp(req({ "x-forwarded-for": "1.1.1.1" }, "9.9.9.9"), "cloudflare")).toBe(
+      "9.9.9.9",
+    );
+    expect(
+      clientIp(req({ "cf-connecting-ip": ["1.1.1.1", "2.2.2.2"] }, "9.9.9.9"), "cloudflare"),
+    ).toBe("9.9.9.9");
+  });
+  it("hop mode counts from the right, so client-prepended entries are ignored", () => {
     // client-chosen "6.6.6.6", then the real client, a Cloudflare edge, the Render hop.
     const xff = "6.6.6.6, 81.97.145.24, 172.71.195.123, 10.226.90.65";
     expect(clientIp(req({ "x-forwarded-for": xff }, "10.226.0.1"), 3)).toBe("81.97.145.24");
-    expect(clientIp(req({ "x-forwarded-for": "81.97.145.24, 172.71.1.1, 10.1.1.1" }, "x"), 3)).toBe(
-      "81.97.145.24",
-    );
   });
-  it("joins repeated header lines and tolerates spaces", () => {
+  it("hop mode joins repeated lines and tolerates spaces", () => {
     expect(clientIp(req({ "x-forwarded-for": ["5.5.5.5,", " 7.7.7.7"] }, "x"), 2)).toBe("5.5.5.5");
   });
-  it("falls back to the socket when the header is missing or too short", () => {
+  it("hop mode falls back to the socket when the header is missing, short or not an IP", () => {
     expect(clientIp(req({}, "9.9.9.9"), 3)).toBe("9.9.9.9");
     expect(clientIp(req({ "x-forwarded-for": "1.1.1.1, 2.2.2.2" }, "9.9.9.9"), 3)).toBe("9.9.9.9");
-    expect(clientIp(req({}, undefined), 0)).toBe("unknown");
+    expect(clientIp(req({ "x-forwarded-for": "evil, 2.2.2.2" }, "9.9.9.9"), 2)).toBe("9.9.9.9");
+    expect(clientIp(req({}, undefined), "none")).toBe("unknown");
+  });
+});
+
+describe("proxyShape", () => {
+  it("reports counts and flags, never addresses", () => {
+    const shape = proxyShape(
+      req(
+        {
+          "x-forwarded-for": "81.97.145.24, 172.71.1.1, 10.1.1.1",
+          "cf-connecting-ip": "81.97.145.24",
+        },
+        "10.226.0.1",
+      ),
+    );
+    expect(shape).toEqual({
+      xffEntries: 3,
+      cfConnectingIp: true,
+      trueClientIp: false,
+      socketPrivate: true,
+    });
+    expect(proxyShape(req({}, "8.8.8.8")).socketPrivate).toBe(false);
   });
 });
 
@@ -53,6 +92,8 @@ describe("RateLimiter", () => {
     expect(limiter.size).toBeLessThanOrEqual(2);
     for (let i = 0; i < 1000; i++) limiter.hit(`z${String(i)}`, rule);
     expect(limiter.size).toBeLessThanOrEqual(100);
+    // A full map of live windows is cut to 80-90% at once, not swept again on every new key.
+    expect(limiter.size).toBeGreaterThan(70);
   });
 });
 

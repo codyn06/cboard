@@ -157,9 +157,7 @@ describe("static web app", () => {
         expect(csp).toContain("frame-ancestors 'none'");
         expect(csp).not.toContain("'unsafe-eval'");
       }
-      expect(res.headers.get("strict-transport-security")).toBe(
-        "max-age=31536000; includeSubDomains",
-      );
+      expect(res.headers.get("strict-transport-security")).toBe("max-age=31536000");
     }
   });
 });

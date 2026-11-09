@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createGraphHandler } from "@cboard/mcp";
 import { createServer, parseConfig } from "../../apps/server/dist/index.js";
 import { World } from "./harness.js";
@@ -145,9 +145,7 @@ describe("hosted server composition", () => {
     const base = `http://127.0.0.1:${String(port)}`;
     const page = await fetch(base + "/boards/abc");
     expect(page.status).toBe(200);
-    expect(page.headers.get("strict-transport-security")).toBe(
-      "max-age=31536000; includeSubDomains",
-    );
+    expect(page.headers.get("strict-transport-security")).toBe("max-age=31536000");
     expect(page.headers.get("x-frame-options")).toBe("DENY");
     expect(await page.text()).toContain("<title>cboard</title>");
     const health = await fetch(base + "/healthz");
@@ -170,7 +168,7 @@ describe("hosted server composition", () => {
 });
 
 const HOSTED = {
-  "strict-transport-security": "max-age=31536000; includeSubDomains",
+  "strict-transport-security": "max-age=31536000",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
 };
@@ -238,8 +236,8 @@ describe("hosted rate limits (#35)", () => {
     // Other routes are untouched.
     expect((await fetch(base + "/healthz")).status).toBe(200);
   });
-  it("limits per client address behind a trusted proxy and ignores spoofed entries", async () => {
-    const port = await hostedServer({ rateLimits: limits, trustedProxyHops: 1 });
+  it("hop-count mode limits per client address and ignores client-prepended entries", async () => {
+    const port = await hostedServer({ rateLimits: limits, trustProxy: 1 });
     const base = `http://127.0.0.1:${String(port)}`;
     const from = (ip: string, spoof = "6.6.6.6") => ({ "x-forwarded-for": `${spoof}, ${ip}` });
     for (let i = 0; i < 2; i++) {
@@ -247,6 +245,66 @@ describe("hosted rate limits (#35)", () => {
     }
     expect((await post(base, "/v1/auth/session", from("1.1.1.1", "7.7.7.7"))).status).toBe(429);
     expect((await post(base, "/v1/auth/session", from("2.2.2.2"))).status).not.toBe(429);
+  });
+  it("cloudflare mode keys on CF-Connecting-IP; other modes ignore it", async () => {
+    const trusted = `http://127.0.0.1:${String(await hostedServer({ rateLimits: limits, trustProxy: "cloudflare" }))}`;
+    const cf = (ip: string) => ({ "cf-connecting-ip": ip, "x-forwarded-for": "6.6.6.6" });
+    await post(trusted, "/v1/auth/session", cf("1.1.1.1"));
+    await post(trusted, "/v1/auth/session", cf("1.1.1.1"));
+    expect((await post(trusted, "/v1/auth/session", cf("1.1.1.1"))).status).toBe(429);
+    expect((await post(trusted, "/v1/auth/session", cf("2.2.2.2"))).status).not.toBe(429);
+    // Untrusted: a rotating header buys nothing, every request is the same socket address.
+    const plain = `http://127.0.0.1:${String(await hostedServer({ rateLimits: limits }))}`;
+    await post(plain, "/v1/auth/session", cf("3.3.3.3"));
+    await post(plain, "/v1/auth/session", cf("4.4.4.4"));
+    expect((await post(plain, "/v1/auth/session", cf("5.5.5.5"))).status).toBe(429);
+  });
+  it("logs only the proxy shape, once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const port = await hostedServer({ rateLimits: limits, trustProxy: "cloudflare" });
+      const base = `http://127.0.0.1:${String(port)}`;
+      await fetch(base + "/healthz", {
+        headers: { "cf-connecting-ip": "81.97.145.24", "x-forwarded-for": "81.97.145.24, 9.9.9.9" },
+      });
+      await fetch(base + "/healthz");
+      const lines = warn.mock.calls.map((call) => String(call[0]));
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({
+        event: "proxy_shape",
+        xffEntries: 2,
+        cfConnectingIp: true,
+        trueClientIp: false,
+        socketPrivate: true,
+      });
+      expect(lines[0]).not.toContain("81.97.145.24");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it("applies a global ceiling to sign-in across addresses", async () => {
+    const port = await hostedServer({
+      rateLimits: { ...limits, auth: { global: { limit: 3, windowMs: minute } } },
+      trustProxy: "cloudflare",
+    });
+    const base = `http://127.0.0.1:${String(port)}`;
+    const from = (ip: string) => ({ "cf-connecting-ip": ip });
+    for (const ip of ["1.1.1.1", "2.2.2.2", "3.3.3.3"]) {
+      expect((await post(base, "/v1/auth/session", from(ip))).status).not.toBe(429);
+    }
+    const limited = await post(base, "/v1/auth/session", from("4.4.4.4"));
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+  });
+  it("matches the route the handlers match: backslashes and absolute-form targets", async () => {
+    const port = await hostedServer({ rateLimits: limits });
+    const host = { host: "cboard.example.com", "content-type": "application/json" };
+    await call(port, "/v1/auth/session", host);
+    await call(port, "/v1/auth/session", host);
+    // new URL() reads "\\" as "/" and an absolute-form target by its path, as the handlers do.
+    expect(await call(port, "/v1\\auth\\session", host)).toBe(429);
+    expect(await call(port, "http://cboard.example.com/v1/auth/session", host)).toBe(429);
+    expect(await call(port, "/v1/auth/session?x=1", host)).toBe(429);
   });
   it("limits per presented credential on /mcp", async () => {
     const port = await hostedServer({ rateLimits: limits });

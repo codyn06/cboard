@@ -9,7 +9,7 @@ import { CedarAuthorizationEvaluator } from "@cboard/authorization";
 import { createBoardSync, type BoardSync, type BoardSyncOptions } from "@cboard/board-sync";
 import { OperationService } from "@cboard/operation-service";
 import { HOSTED_HEADERS } from "./headers.js";
-import { createRequestLimiter, type RateLimitConfig } from "./limits.js";
+import { createRequestLimiter, type RateLimitConfig, type TrustProxy } from "./limits.js";
 import { createStaticHandler } from "./static.js";
 
 export * from "./config.js";
@@ -36,8 +36,8 @@ export interface ServerOptions extends Omit<ApiOptions, "service"> {
   connectSources?: readonly string[];
   /** Per-route rate limits (hosted). Absent: no limiting, so tests and local dev are unaffected. */
   rateLimits?: RateLimitConfig;
-  /** Proxies that append to X-Forwarded-For after the client; 0 (default) ignores the header. */
-  trustedProxyHops?: number;
+  /** How the client address is found for rate limits; default `none` (socket address only). */
+  trustProxy?: TrustProxy;
 }
 
 /** No sockets, database connections or signal handlers are created on import. */
@@ -68,7 +68,7 @@ export function createServer(options: ServerOptions) {
   const limited = options.rateLimits
     ? createRequestLimiter({
         config: options.rateLimits,
-        trustedHops: options.trustedProxyHops ?? 0,
+        trust: options.trustProxy ?? "none",
       })
     : undefined;
   const server = httpServer((req, res) => {

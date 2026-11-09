@@ -90,7 +90,7 @@ async function main() {
       ...(config.hosted ? { webSecurityHeaders: true } : {}),
       ...(config.supabase ? { connectSources: [config.supabase.url] } : {}),
       ...(config.rateLimits ? { rateLimits: config.rateLimits } : {}),
-      trustedProxyHops: config.trustedProxyHops,
+      trustProxy: config.trustProxy,
       ...(config.supabase ? { auth: authOptions(config.supabase) } : {}),
     });
     const activeServer = server;
