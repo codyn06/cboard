@@ -14,6 +14,8 @@ import { PROJECT, startBoardsStack, type BoardsStack } from "./boards-stack.js";
 let stack: BoardsStack;
 
 test.beforeAll(async () => {
+  // Includes a production `vite build` of apps/web.
+  test.setTimeout(180_000);
   stack = await startBoardsStack("hosted");
 });
 test.afterAll(async () => {
@@ -22,7 +24,7 @@ test.afterAll(async () => {
 
 declare global {
   interface Window {
-    __csp?: { directive: string; blocked: string }[];
+    __csp?: { directive: string; blocked: string; source: string }[];
   }
 }
 
@@ -54,14 +56,18 @@ test("a board opens, draws and types under the hosted CSP", async ({ browser }) 
   const problems: string[] = [];
   const requested: string[] = [];
   page.on("console", (message) => {
-    // Resource-blocking console lines duplicate the violation events checked below.
-    // Failed loads are judged from the response and violation events below.
     const text = message.text();
+    const where = message.location().url;
+    // Blocked-by-CSP loads of Excalidraw's esm.sh fallback fonts (see the header comment), the
+    // fake server's missing sign-in config route, and the zod eval probe.
     const expected =
-      text.startsWith("Failed to load resource") ||
-      text.includes(EXCALIDRAW_FALLBACK) ||
-      text.includes("Refused to evaluate a string as JavaScript");
-    if (message.type() === "error" && !expected) problems.push(`console: ${message.text()}`);
+      (text.startsWith(`Loading the font '${EXCALIDRAW_FALLBACK}`) && text.includes("font-src")) ||
+      (text.startsWith("Failed to load resource") &&
+        text.includes("ERR_BLOCKED_BY_CSP") &&
+        where.startsWith(EXCALIDRAW_FALLBACK)) ||
+      (text.startsWith("Failed to load resource") && where.endsWith("/v1/auth/config")) ||
+      (text.includes("Refused to evaluate a string as JavaScript") && text.includes("script-src"));
+    if (message.type() === "error" && !expected) problems.push(`console: ${text} (${where})`);
   });
   page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
   page.on("response", (response) => {
@@ -74,7 +80,11 @@ test("a board opens, draws and types under the hosted CSP", async ({ browser }) 
   await page.addInitScript(() => {
     window.__csp = [];
     document.addEventListener("securitypolicyviolation", (event) => {
-      window.__csp?.push({ directive: event.violatedDirective, blocked: event.blockedURI });
+      window.__csp?.push({
+        directive: event.violatedDirective,
+        blocked: event.blockedURI,
+        source: event.sourceFile,
+      });
     });
   });
   const response = await page.goto(`/projects/${PROJECT}/boards/h-sketch`);
@@ -98,9 +108,20 @@ test("a board opens, draws and types under the hosted CSP", async ({ browser }) 
   await page.waitForTimeout(500);
 
   const violations = await page.evaluate(() => window.__csp ?? []);
+  const evalProbes = violations.filter(
+    (v) => v.directive.startsWith("script-src") && v.blocked === "eval",
+  );
+  // zod runs its eval probe once (cached), from one of this app's own bundles. Read that bundle
+  // to prove the violation is the probe: `Function("")` guarded by zod's `jitless` switch.
+  expect(evalProbes.length).toBeLessThanOrEqual(1);
+  for (const probe of evalProbes) {
+    expect(probe.source.startsWith(`${stack.webOrigin}/assets/`)).toBe(true);
+    const bundle = await (await page.request.get(probe.source)).text();
+    expect(bundle).toMatch(/jitless[\s\S]{0,200}Function\(``\)/);
+  }
   const unexpected = violations.filter(
     (v) =>
-      !(v.directive.startsWith("script-src") && v.blocked === "eval") &&
+      !evalProbes.includes(v) &&
       !(v.directive.startsWith("font-src") && v.blocked.startsWith(EXCALIDRAW_FALLBACK)),
   );
   expect(unexpected).toEqual([]);

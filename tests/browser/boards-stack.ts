@@ -107,12 +107,19 @@ export async function startBoardsStack(kind: "dev" | "preview" | "hosted"): Prom
   if (kind === "hosted") {
     outDir = mkdtempSync(join(tmpdir(), "cboard-csp-build-"));
     delete process.env["VITE_CBOARD_TEST_HOOK"];
-    await build({
-      root: webRoot,
-      configFile,
-      logLevel: "warn",
-      build: { outDir, emptyOutDir: true },
-    });
+    try {
+      await build({
+        root: webRoot,
+        configFile,
+        logLevel: "warn",
+        build: { outDir, emptyOutDir: true },
+      });
+    } catch (error) {
+      // beforeAll failed, so afterAll's close() has nothing to clean: do it here.
+      rmSync(outDir, { recursive: true, force: true });
+      await fake.close();
+      throw error;
+    }
     const target = new URL(fake.origin);
     const web = createStaticHandler(outDir, {
       securityHeaders: true,
