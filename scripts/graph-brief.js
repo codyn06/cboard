@@ -54,7 +54,7 @@ const FETCH_TIMEOUT_MS = 5000;
 const GIT_TIMEOUT_MS = 1500;
 const HOSTED_TIMEOUT_MS = 40_000;
 
-/** One line on how far `production` lags `main` (hosted runs the production branch tip). */
+/** One line on how far `production` lags `main`; Git refs do not verify the live deployment. */
 export function formatReleaseLag(release) {
   const unknown = "production: release state unknown.";
   if (!release || typeof release.count !== "number" || !release.productionSha) return unknown;
@@ -72,7 +72,7 @@ export function formatReleaseLag(release) {
   }
   const list = prs.length ? ` (unreleased: ${prs.join(", ")})` : "";
   // count is first-parent commits on main, the same walk as the PR list.
-  return `production: ${String(release.count)} commits behind main${list}. Hosted runs production branch tip ${sha}${ahead}.`;
+  return `production: ${String(release.count)} commits behind main${list}. Production branch tip ${sha}${ahead}.`;
 }
 
 /** Fetches origin main/production and measures the lag; never throws. */

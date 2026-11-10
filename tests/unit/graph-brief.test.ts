@@ -203,14 +203,14 @@ describe("release lag", () => {
     expect(
       formatReleaseLag({ count: 1, subjects: [merges[0] ?? ""], productionSha: sha, ahead: 2 }),
     ).toBe(
-      "production: 1 commits behind main (unreleased: #67). Hosted runs production branch tip abcdef1; production has 2 commits not on main.",
+      "production: 1 commits behind main (unreleased: #67). Production branch tip abcdef1; production has 2 commits not on main.",
     );
   });
 
   it("lists unreleased PRs, skips production back-merges and branch-name refs", () => {
     const line = formatReleaseLag({ count: 5, subjects: merges, productionSha: sha });
     expect(line).toBe(
-      "production: 5 commits behind main (unreleased: #67, #66). Hosted runs production branch tip abcdef1.",
+      "production: 5 commits behind main (unreleased: #67, #66). Production branch tip abcdef1.",
     );
     expect(line).not.toContain("#65");
     expect(line).not.toContain("#70");
@@ -223,7 +223,7 @@ describe("release lag", () => {
       productionSha: sha,
     });
     expect(line).toBe(
-      "production: 2 commits behind main. Hosted runs production branch tip abcdef1.",
+      "production: 2 commits behind main. Production branch tip abcdef1.",
     );
   });
 
