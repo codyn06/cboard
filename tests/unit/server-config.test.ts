@@ -44,13 +44,14 @@ describe("server config, Supabase Auth (#29)", () => {
         CBOARD_SUPABASE_URL: "https://ref.supabase.co/",
         CBOARD_SUPABASE_PUBLISHABLE_KEY: "pk",
       }).supabase,
-    ).toEqual({ url: "https://ref.supabase.co", publishableKey: "pk" });
+    ).toEqual({ url: "https://ref.supabase.co", publishableKey: "pk", emailSignIn: false });
   });
   it("is required in hosted mode, including the secret key", () => {
     expect(parseConfig(hosted).supabase).toEqual({
       url: "https://ref.supabase.co",
       publishableKey: "sb_publishable_x",
       secretKey: "sb_secret_x",
+      emailSignIn: false,
     });
     for (const name of [
       "CBOARD_SUPABASE_URL",
@@ -113,6 +114,23 @@ describe("server config, local mode", () => {
   });
   it.each(["true", "yes", "on", "", "2"])("refuses CBOARD_HOSTED=%j", (value) => {
     expect(() => parseConfig({ ...local, CBOARD_HOSTED: value })).toThrow(/CBOARD_HOSTED/);
+  });
+});
+
+describe("CBOARD_AUTH_EMAIL_SIGNIN (#44)", () => {
+  it("is off unless set to 1", () => {
+    expect(parseConfig(hosted).supabase?.emailSignIn).toBe(false);
+    expect(parseConfig({ ...hosted, CBOARD_AUTH_EMAIL_SIGNIN: "0" }).supabase?.emailSignIn).toBe(
+      false,
+    );
+    expect(parseConfig({ ...hosted, CBOARD_AUTH_EMAIL_SIGNIN: "1" }).supabase?.emailSignIn).toBe(
+      true,
+    );
+  });
+  it.each(["true", "yes", "on", "", "2"])("refuses CBOARD_AUTH_EMAIL_SIGNIN=%j", (value) => {
+    expect(() => parseConfig({ ...hosted, CBOARD_AUTH_EMAIL_SIGNIN: value })).toThrow(
+      /CBOARD_AUTH_EMAIL_SIGNIN/,
+    );
   });
 });
 

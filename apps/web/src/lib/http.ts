@@ -14,6 +14,7 @@ export interface Session {
 export interface AuthConfig {
   supabase_url: string;
   publishable_key: string;
+  email_signin: boolean;
   dev_login: boolean;
 }
 

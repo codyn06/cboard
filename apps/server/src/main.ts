@@ -19,7 +19,11 @@ import { createServer } from "./index.js";
 function authOptions(supabase: SupabaseConfig): AuthOptions {
   return {
     verifier: createSupabaseVerifier({ issuer: supabaseIssuer(supabase.url) }),
-    publicConfig: { supabaseUrl: supabase.url, publishableKey: supabase.publishableKey },
+    publicConfig: {
+      supabaseUrl: supabase.url,
+      publishableKey: supabase.publishableKey,
+      emailSignIn: supabase.emailSignIn,
+    },
     ...(supabase.secretKey
       ? {
           accountProvisioner: createSupabaseAccountProvisioner({
