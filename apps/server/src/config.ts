@@ -99,6 +99,8 @@ export interface SupabaseConfig {
   publishableKey: string;
   /** Server-only key for creating invitees' accounts (Admin API). Never sent to the browser. */
   secretKey?: string;
+  /** Show email + password and emailed-link sign-in (needs SMTP; CBOARD_AUTH_EMAIL_SIGNIN=1). */
+  emailSignIn: boolean;
 }
 
 /** CBOARD_SUPABASE_URL / _PUBLISHABLE_KEY / _SECRET_KEY. All or none of URL + publishable key. */
@@ -106,6 +108,10 @@ function parseSupabase(env: Env, hosted: boolean): SupabaseConfig | undefined {
   const url = env["CBOARD_SUPABASE_URL"];
   const publishableKey = env["CBOARD_SUPABASE_PUBLISHABLE_KEY"];
   const secretKey = env["CBOARD_SUPABASE_SECRET_KEY"];
+  const emailFlag = env["CBOARD_AUTH_EMAIL_SIGNIN"];
+  if (emailFlag !== undefined && emailFlag !== "0" && emailFlag !== "1") {
+    throw new ConfigError("CBOARD_AUTH_EMAIL_SIGNIN must be unset, 0 or 1");
+  }
   if (!url && !publishableKey && !secretKey) {
     if (hosted) {
       throw new ConfigError(
@@ -129,7 +135,12 @@ function parseSupabase(env: Env, hosted: boolean): SupabaseConfig | undefined {
   if (hosted && !secretKey) {
     throw new ConfigError("Hosted mode requires CBOARD_SUPABASE_SECRET_KEY (invitee accounts)");
   }
-  return { url: parsed.origin, publishableKey, ...(secretKey ? { secretKey } : {}) };
+  return {
+    url: parsed.origin,
+    publishableKey,
+    emailSignIn: emailFlag === "1",
+    ...(secretKey ? { secretKey } : {}),
+  };
 }
 
 type Env = Readonly<Record<string, string | undefined>>;

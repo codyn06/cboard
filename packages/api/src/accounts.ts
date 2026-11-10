@@ -7,7 +7,7 @@ import type { SupabaseVerifier } from "./supabase-auth.js";
 export interface AuthOptions {
   verifier: SupabaseVerifier;
   /** Public values the web app needs to start a Supabase sign-in. */
-  publicConfig: { supabaseUrl: string; publishableKey: string };
+  publicConfig: { supabaseUrl: string; publishableKey: string; emailSignIn: boolean };
   /** Creates Supabase accounts for invited addresses; absent: invitees must already have one. */
   accountProvisioner?: AccountProvisioner;
 }

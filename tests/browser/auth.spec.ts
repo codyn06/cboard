@@ -75,7 +75,7 @@ test.beforeAll(async () => {
         issuer: ISSUER,
         jwks: createLocalJWKSet({ keys: [jwk] }),
       }),
-      publicConfig: { supabaseUrl: STUB, publishableKey: "sb_publishable_test" },
+      publicConfig: { supabaseUrl: STUB, publishableKey: "sb_publishable_test", emailSignIn: true },
       accountProvisioner: {
         ensureAccount: (email) => {
           provisioned.push(email);
