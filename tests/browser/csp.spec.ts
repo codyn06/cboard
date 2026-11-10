@@ -59,8 +59,12 @@ test("a board opens, draws and types under the hosted CSP", async ({ browser }) 
     const text = message.text();
     const where = message.location().url;
     // Blocked-by-CSP loads of Excalidraw's esm.sh fallback fonts (see the header comment), the
-    // fake server's missing sign-in config route, and the zod eval probe.
+    // fake server's missing sign-in config route, the zod eval probe, and Chromium's default-off
+    // `unload` policy (Chrome's unload deprecation, not our headers) reported for Excalidraw's
+    // unload listener in this app's own bundle; the listener simply does not run.
     const expected =
+      (text.startsWith("Permissions policy violation: unload is not allowed") &&
+        where.startsWith(`${stack.webOrigin}/assets/`)) ||
       (text.startsWith(`Loading the font '${EXCALIDRAW_FALLBACK}`) && text.includes("font-src")) ||
       (text.startsWith("Failed to load resource") &&
         text.includes("ERR_BLOCKED_BY_CSP") &&
