@@ -23,7 +23,8 @@ export function signInProblem(error: unknown): string {
 type Busy = null | Provider | "password" | "link";
 
 /**
- * Sign-in for the hosted site (#29): GitHub, Google, email + password, or an emailed link.
+ * Sign-in for the hosted site (#29): GitHub or Google; email + password and emailed links only when the server enables them
+ * (CBOARD_AUTH_EMAIL_SIGNIN=1, needs SMTP).
  * Invite-only: accounts are created by invitation, never here. In development (no Supabase
  * config) the development form is shown instead.
  */
@@ -101,50 +102,59 @@ export function SignIn(props: {
           </button>
         ))}
       </div>
-      <p className="app-signin-or">
-        <span>or</span>
-      </p>
-      <form onSubmit={onPassword} aria-label="Sign in with email">
-        <label htmlFor="signin-email">
-          Email
-          <input
-            id="signin-email"
-            type="email"
-            autoComplete="email"
-            required
-            value={email}
-            onChange={(e) => {
-              setEmail(e.target.value);
-            }}
-          />
-        </label>
-        <label htmlFor="signin-password">
-          Password
-          <input
-            id="signin-password"
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-            }}
-          />
-        </label>
-        <div className="app-signin-actions">
-          <button type="submit" disabled={busy !== null || !password}>
-            {busy === "password" ? "Signing in…" : "Sign in"}
-          </button>
-          <button type="button" className="app-button" disabled={busy !== null} onClick={onLink}>
-            {busy === "link" ? "Sending…" : "Email me a sign-in link"}
-          </button>
-        </div>
-      </form>
+      {config.email_signin ? (
+        <>
+          <p className="app-signin-or">
+            <span>or</span>
+          </p>
+          <form onSubmit={onPassword} aria-label="Sign in with email">
+            <label htmlFor="signin-email">
+              Email
+              <input
+                id="signin-email"
+                type="email"
+                autoComplete="email"
+                required
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                }}
+              />
+            </label>
+            <label htmlFor="signin-password">
+              Password
+              <input
+                id="signin-password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                }}
+              />
+            </label>
+            <div className="app-signin-actions">
+              <button type="submit" disabled={busy !== null || !password}>
+                {busy === "password" ? "Signing in…" : "Sign in"}
+              </button>
+              <button
+                type="button"
+                className="app-button"
+                disabled={busy !== null}
+                onClick={onLink}
+              >
+                {busy === "link" ? "Sending…" : "Email me a sign-in link"}
+              </button>
+            </div>
+          </form>
+        </>
+      ) : null}
       {error ? (
         <p role="alert" className="app-error">
           {error}
         </p>
       ) : null}
-      {sent ? (
+      {config.email_signin && sent ? (
         <p role="status" className="note">
           If {sent} has been invited, a sign-in link is on its way. Open it on this device.
         </p>

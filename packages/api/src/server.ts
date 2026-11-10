@@ -560,6 +560,7 @@ export function createApiServer(options: ApiOptions): Server {
         sendJson(res, 200, {
           supabase_url: options.auth.publicConfig.supabaseUrl,
           publishable_key: options.auth.publicConfig.publishableKey,
+          email_signin: options.auth.publicConfig.emailSignIn,
           dev_login: options.devMintToken !== undefined,
         });
         return;

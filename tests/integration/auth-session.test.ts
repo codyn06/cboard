@@ -12,6 +12,7 @@ const ISSUER = "https://test.supabase.co/auth/v1";
 let w: World;
 let api: RunningApi;
 let key: CryptoKey;
+let jwk: JWK;
 /** Addresses the fake Supabase already knows; ensureAccount adds to it. */
 const supabaseAccounts = new Set<string>();
 
@@ -19,7 +20,7 @@ beforeAll(async () => {
   w = await World.create();
   const pair = await generateKeyPair("ES256", { extractable: true });
   key = pair.privateKey;
-  const jwk: JWK = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "ES256" };
+  jwk = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "ES256" };
   const accountProvisioner: AccountProvisioner = {
     ensureAccount: (email) => {
       if (supabaseAccounts.has(email)) return Promise.resolve("exists");
@@ -33,7 +34,11 @@ beforeAll(async () => {
         issuer: ISSUER,
         jwks: createLocalJWKSet({ keys: [jwk] }),
       }),
-      publicConfig: { supabaseUrl: "https://test.supabase.co", publishableKey: "sb_publishable_x" },
+      publicConfig: {
+        supabaseUrl: "https://test.supabase.co",
+        publishableKey: "sb_publishable_x",
+        emailSignIn: false,
+      },
       accountProvisioner,
     },
   });
@@ -77,8 +82,31 @@ describe("POST /v1/auth/session", () => {
     expect(r.json).toEqual({
       supabase_url: "https://test.supabase.co",
       publishable_key: "sb_publishable_x",
+      email_signin: false,
       dev_login: false,
     });
+  });
+
+  it("publishes email_signin true when the server enables it", async () => {
+    const on = await startApi(w, {
+      auth: {
+        verifier: createSupabaseVerifier({
+          issuer: ISSUER,
+          jwks: createLocalJWKSet({ keys: [jwk] }),
+        }),
+        publicConfig: {
+          supabaseUrl: "https://test.supabase.co",
+          publishableKey: "sb_publishable_x",
+          emailSignIn: true,
+        },
+      },
+    });
+    try {
+      const r = await on.request("GET", "/v1/auth/config");
+      expect(r.json).toMatchObject({ email_signin: true });
+    } finally {
+      await on.close();
+    }
   });
 
   it("refuses an uninvited account with 403 NOT_INVITED and no cookie", async () => {
