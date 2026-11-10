@@ -5,7 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { extract } from "@cboard/code-context";
-import { chunks, reconcile, ContextApi } from "../../packages/code-context/src/api.js";
+import {
+  BATCH_ITEMS,
+  chunks,
+  reconcile,
+  ContextApi,
+  GraphHttpError,
+  GraphToolError,
+} from "../../packages/code-context/src/api.js";
 import { contributionSchema } from "../../packages/graph/src/types.js";
 import type {
   Contribution,
@@ -139,7 +146,7 @@ describe("code context batching and reconciliation", () => {
     const groups = chunks(nodes, envelope);
     expect(groups.flat()).toEqual(nodes);
     for (const group of groups) {
-      expect(group.length).toBeLessThanOrEqual(200);
+      expect(group.length).toBeLessThanOrEqual(BATCH_ITEMS);
       expect(Buffer.byteLength(JSON.stringify(envelope(group)))).toBeLessThanOrEqual(200000);
     }
     expect(() => chunks([{ ...node("huge"), body: "x".repeat(200000) }], envelope)).toThrow();
@@ -155,6 +162,88 @@ describe("code context batching and reconciliation", () => {
       const parsed = contributionSchema.parse(envelope(group));
       expect(Buffer.byteLength(JSON.stringify(parsed))).toBeLessThanOrEqual(200000);
     }
+  });
+  describe("retry on a failed batch", () => {
+    const fresh = (n: number): Snapshot => ({
+      nodes: Array.from({ length: n }, (_, i) => node(`k${String(i)}`)),
+      edges: [],
+    });
+    const fakeApi = (
+      submit: (body: Contribution) => Promise<unknown>,
+      recorded = false,
+    ): { api: ContextApi; sizes: number[] } => {
+      const sizes: number[] = [];
+      const api = {
+        nodeEdges: async () => [],
+        allEdges: async () => [],
+        all: async () => ({ nodes: [], edges: [], revision: 1, truncated: false }),
+        contributionRecorded: async () => recorded,
+        submit: async (body: Contribution) => {
+          sizes.push(body.nodes.length);
+          return submit(body);
+        },
+      } as unknown as ContextApi;
+      return { api, sizes };
+    };
+    const ok = (body: Contribution) => ({
+      status: "applied",
+      nodeIds: body.nodes.map((n) => `id-${n.clientKey}`),
+      edgeIds: [],
+      graphRevision: 2,
+      conflicts: [],
+    });
+    it("retries a 500 batch once as two halves and applies both", async () => {
+      let first = true;
+      const { api, sizes } = fakeApi(async (body) => {
+        if (first) {
+          first = false;
+          throw new GraphHttpError(500);
+        }
+        return ok(body);
+      });
+      await reconcile(api, fresh(10), "ns");
+      expect(sizes).toEqual([10, 5, 5]);
+    });
+    it("retries an INTERNAL tool error (statement timeout) as two halves", async () => {
+      let first = true;
+      const { api, sizes } = fakeApi(async (body) => {
+        if (first) {
+          first = false;
+          throw new GraphToolError("submit_contribution", "INTERNAL");
+        }
+        return ok(body);
+      });
+      await reconcile(api, fresh(10), "ns");
+      expect(sizes).toEqual([10, 5, 5]);
+    });
+    it("rethrows an INTERNAL failure of a one-item batch without retry", async () => {
+      const { api, sizes } = fakeApi(async () => {
+        throw new GraphToolError("submit_contribution", "INTERNAL");
+      });
+      await expect(reconcile(api, fresh(1), "ns")).rejects.toThrow("INTERNAL");
+      expect(sizes).toEqual([1]);
+    });
+    it("stops when a half fails again", async () => {
+      let calls = 0;
+      const { api, sizes } = fakeApi(async (body) => {
+        if (++calls <= 2) throw new GraphHttpError(500);
+        return ok(body);
+      });
+      await expect(reconcile(api, fresh(10), "ns")).rejects.toThrow("Graph HTTP 500");
+      expect(sizes).toEqual([10, 5]);
+    });
+    it("does not retry a 4xx or a batch the server already recorded", async () => {
+      const a = fakeApi(async () => {
+        throw new GraphHttpError(403);
+      });
+      await expect(reconcile(a.api, fresh(10), "ns")).rejects.toThrow("Graph HTTP 403");
+      expect(a.sizes).toEqual([10]);
+      const b = fakeApi(async () => {
+        throw new GraphHttpError(502);
+      }, true);
+      await expect(reconcile(b.api, fresh(10), "ns")).rejects.toThrow("Graph HTTP 502");
+      expect(b.sizes).toEqual([10]);
+    });
   });
   it("uses authoritative nodes, revises changes, and supersedes missing entities with retained provenance", async () => {
     const existing: RemoteNode[] = ["same", "changed", "removed"].map((key, i) => ({
@@ -321,6 +410,22 @@ describe("ContextApi.submit", () => {
         await expect(api.submit(body)).rejects.toThrow("batch applied nothing");
       },
     );
+  });
+  it("contributionRecorded maps NOT_FOUND to false, success to true, other errors rethrown", async () => {
+    const reply = (code?: string) =>
+      code
+        ? mcpReply({ isError: true, ...toolText({ code }) })
+        : mcpReply(toolText({ data: receipt }));
+    for (const [code, expected] of [
+      ["NOT_FOUND", false],
+      [undefined, true],
+    ] as const)
+      await withFetch(reply(code), async (api) => {
+        expect(await api.contributionRecorded("c1")).toBe(expected);
+      });
+    await withFetch(reply("FORBIDDEN"), async (api) => {
+      await expect(api.contributionRecorded("c1")).rejects.toThrow("FORBIDDEN");
+    });
   });
   it("reports a non-OK HTTP status", async () => {
     await withFetch(new Response("<html>Blocked</html>", { status: 403 }), async (api) => {
