@@ -222,9 +222,7 @@ describe("release lag", () => {
       subjects: ["Merge pull request #70 from codyn06/production"],
       productionSha: sha,
     });
-    expect(line).toBe(
-      "production: 2 commits behind main. Production branch tip abcdef1.",
-    );
+    expect(line).toBe("production: 2 commits behind main. Production branch tip abcdef1.");
   });
 
   it("says release state unknown when the lag cannot be computed", () => {
