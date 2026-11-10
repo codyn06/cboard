@@ -1,3 +1,4 @@
+import { readCookie, SESSION_COOKIE_NAME } from "@cboard/api";
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
@@ -171,12 +172,12 @@ export function limitBucket(method: string, pathname: string): LimitBucket | und
 }
 
 /** An opaque key for the presented credential (bearer token or session cookie), never the credential. */
-export function principalKey(headers: HeaderBag): string | undefined {
+export function principalKey(headers: HeaderBag, cookieOnly = false): string | undefined {
   const auth = headers["authorization"];
   const bearer = typeof auth === "string" ? /^Bearer\s+(\S+)$/i.exec(auth)?.[1] : undefined;
   const cookie = typeof headers["cookie"] === "string" ? headers["cookie"] : "";
-  const session = /(?:^|;\s*)cboard_session=([^;]+)/.exec(cookie)?.[1];
-  const credential = bearer ?? session;
+  const session = readCookie(cookie, SESSION_COOKIE_NAME);
+  const credential = cookieOnly ? session : (bearer ?? session);
   if (!credential) return undefined;
   return createHash("sha256").update(credential).digest("hex").slice(0, 32);
 }
@@ -239,7 +240,7 @@ export function createRequestLimiter(options: {
       const hit = addresses.hit(`${bucket}:ip:${clientIp(req, options.trust)}`, rules.ip);
       if (!hit.allowed) return deny(res, hit.retryAfterSeconds);
     }
-    const principal = rules.principal ? principalKey(req.headers) : undefined;
+    const principal = rules.principal ? principalKey(req.headers, bucket === "upload") : undefined;
     if (rules.principal && principal) {
       const hit = principals.hit(`${bucket}:p:${principal}`, rules.principal);
       if (!hit.allowed) return deny(res, hit.retryAfterSeconds);

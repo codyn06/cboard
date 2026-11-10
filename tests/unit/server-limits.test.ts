@@ -120,3 +120,22 @@ describe("limitBucket and principalKey", () => {
     expect(principalKey({})).toBeUndefined();
   });
 });
+
+describe("route credential consistency", () => {
+  it("uses the same upload session despite irrelevant bearer headers or cookie whitespace", () => {
+    const expected = principalKey({ cookie: "cboard_session=valid-session" }, true);
+    expect(expected).toBeDefined();
+    for (const token of ["first", "second"]) {
+      expect(
+        principalKey(
+          { cookie: " cboard_session = valid-session ; other=x", authorization: "Bearer " + token },
+          true,
+        ),
+      ).toBe(expected);
+    }
+    expect(principalKey({ authorization: "Bearer ignored" }, true)).toBeUndefined();
+    expect(
+      principalKey({ cookie: "cboard_session=valid-session", authorization: "Bearer real-token" }),
+    ).toBe(principalKey({ authorization: "Bearer real-token" }));
+  });
+});
