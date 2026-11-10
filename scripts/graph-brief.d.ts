@@ -29,7 +29,18 @@ interface BriefRepo {
   commitsAfter(iso: string): number | null;
   commitsSince(sha: string): number | null;
 }
+export interface BriefRelease {
+  /** Commits on origin/main not in origin/production; null when unknown. */
+  count: number | null;
+  /** First-parent merge subjects in origin/production..origin/main. */
+  subjects: string[];
+  productionSha: string | null;
+  /** Commits on origin/production not on origin/main. */
+  ahead?: number;
+}
 export function gitRepo(cwd: string): BriefRepo;
+export function formatReleaseLag(release: BriefRelease | null | undefined): string;
+export function releaseLag(cwd: string): BriefRelease;
 export function pickStatusNode<T extends BriefNode>(nodes: T[] | undefined): T | null;
 export function buildBrief(options: {
   project: BriefProject;
@@ -38,6 +49,7 @@ export function buildBrief(options: {
   activity: BriefActivity[];
   freshness?: BriefFreshness;
   sync?: BriefSync;
+  release?: BriefRelease | null;
   maxBytes?: number;
 }): string;
 export function hookOutput(context: string): string;
@@ -49,5 +61,6 @@ export function runBrief(options: {
   projectId?: string;
   repo?: BriefRepo;
   sync?: BriefSync;
+  release?: BriefRelease | null;
   timeoutMs?: number;
 }): Promise<string>;

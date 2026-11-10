@@ -47,8 +47,84 @@ const UPDATE_RULE =
 
 const LOCAL_SYNC = { server: "http://127.0.0.1:5394", patFile: ".local/cboard.pat" };
 
-function recommendations(project, freshness = {}, sync = LOCAL_SYNC) {
+// Hook budget (.claude/settings.json: 60 s). releaseLag worst case: fetch 5 s + 4 local git calls
+// at 1.5 s each = 11 s, run before the hosted wait; the hosted wait is capped at 40 s per call, so
+// the first (wake-up) call finishes by ~51 s, leaving ~9 s slack.
+const FETCH_TIMEOUT_MS = 5000;
+const GIT_TIMEOUT_MS = 1500;
+const HOSTED_TIMEOUT_MS = 40_000;
+
+/** One line on how far `production` lags `main`; Git refs do not verify the live deployment. */
+export function formatReleaseLag(release) {
+  const unknown = "production: release state unknown.";
+  if (!release || typeof release.count !== "number" || !release.productionSha) return unknown;
+  const sha = release.productionSha.slice(0, 7);
+  const ahead =
+    release.ahead > 0 ? `; production has ${String(release.ahead)} commits not on main` : "";
+  if (release.count === 0) {
+    return `production: no unreleased commits from main (production branch tip ${sha})${ahead}`;
+  }
+  const prs = [];
+  for (const subject of release.subjects ?? []) {
+    const m = /^Merge pull request #(\d+) from (\S+)/.exec(subject);
+    // Hotfix back-merges from production are not unreleased work.
+    if (m && m[2] !== "codyn06/production") prs.push(`#${m[1]}`);
+  }
+  const list = prs.length ? ` (unreleased: ${prs.join(", ")})` : "";
+  // count is first-parent commits on main, the same walk as the PR list.
+  return `production: ${String(release.count)} commits behind main${list}. Production branch tip ${sha}${ahead}.`;
+}
+
+/** Fetches origin main/production and measures the lag; never throws. */
+export function releaseLag(cwd) {
+  const unknown = { count: null, subjects: [], productionSha: null, ahead: 0 };
+  const git = (args, timeout, extra = {}) =>
+    execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+      timeout,
+      ...extra,
+    }).trim();
+  try {
+    git(
+      [
+        "-c",
+        "http.lowSpeedLimit=1000",
+        "-c",
+        "http.lowSpeedTime=4",
+        "fetch",
+        "--quiet",
+        "origin",
+        "main",
+        "production",
+      ],
+      FETCH_TIMEOUT_MS,
+      {
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+        killSignal: "SIGKILL",
+      },
+    );
+    const productionSha = git(["rev-parse", "origin/production"], GIT_TIMEOUT_MS);
+    const range = "origin/production..origin/main";
+    const count = Number(git(["rev-list", "--count", "--first-parent", range], GIT_TIMEOUT_MS));
+    const ahead = Number(
+      git(["rev-list", "--count", "origin/main..origin/production"], GIT_TIMEOUT_MS),
+    );
+    if (!Number.isFinite(count) || !Number.isFinite(ahead) || !productionSha) return unknown;
+    const log = git(["log", "--merges", "--first-parent", "--format=%s", range], GIT_TIMEOUT_MS);
+    return { count, subjects: log ? log.split("\n") : [], productionSha, ahead };
+  } catch {
+    return unknown;
+  }
+}
+
+function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = null) {
   const out = [];
+  if (typeof release?.count === "number" && release.count > 0) {
+    out.push("- Hosted lacks unreleased fixes; do not assume merged PRs are live.");
+  }
   if ((freshness.commitsAfterStatus ?? 0) > 0) {
     out.push(
       `- Status node predates ${String(freshness.commitsAfterStatus)} commit(s) on HEAD: update it with submit_contribution.`,
@@ -70,13 +146,15 @@ export function buildBrief({
   activity,
   freshness,
   sync,
+  release,
   maxBytes = DEFAULT_MAX_BYTES,
 }) {
   const head = [
     `cboard graph brief: project "${project.title}" (${project.id}), revision ${String(revision)}.`,
+    ...(release === undefined ? [] : [formatReleaseLag(release)]),
     RULE,
     UPDATE_RULE,
-    recommendations(project, freshness, sync),
+    recommendations(project, freshness, sync, release),
   ]
     .filter(Boolean)
     .join("\n");
@@ -135,6 +213,7 @@ export async function runBrief({
   projectId,
   repo,
   sync,
+  release,
   timeoutMs,
 }) {
   const call = (name, args) =>
@@ -189,6 +268,7 @@ export async function runBrief({
       activity: activity?.items ?? [],
       freshness,
       sync,
+      release,
     });
   } catch {
     return "cboard graph brief unavailable; run `npm run graph:up`, then query the graph (`query_graph`) before planning.";
@@ -222,9 +302,10 @@ async function main() {
     statusNodeId,
     projectId: process.env.CBOARD_PROJECT_ID,
     repo: gitRepo(root),
+    release: releaseLag(root),
     sync: { server: api, patFile: relative(root, patFile).replaceAll("\\", "/") },
     // The hosted service may need up to a minute to wake from idle.
-    ...(hosted ? { timeoutMs: 50_000 } : {}),
+    ...(hosted ? { timeoutMs: HOSTED_TIMEOUT_MS } : {}),
   });
   console.log(hookOutput(brief));
 }
