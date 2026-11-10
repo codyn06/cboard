@@ -1,4 +1,10 @@
 import type { PoolConfig } from "pg";
+import {
+  DEFAULT_RATE_LIMITS,
+  type BucketRules,
+  type RateLimitConfig,
+  type TrustProxy,
+} from "./limits.js";
 
 /** Pure environment parsing for `main.ts`. Errors never include secret values or the database URL. */
 export class ConfigError extends Error {
@@ -33,6 +39,57 @@ export interface ServerConfig {
   tlsMode?: "verify-full" | "verify-ca";
   /** Supabase Auth (#29). Required in hosted mode; optional locally. */
   supabase?: SupabaseConfig;
+  /**
+   * How the client address is found (CBOARD_TRUST_PROXY): `none` (socket only; local default),
+   * `cloudflare` (CF-Connecting-IP; hosted default) or a number of X-Forwarded-For proxies.
+   */
+  trustProxy: TrustProxy;
+  /** Hosted only: rate limits. Local mode has none, so tests and development are unaffected. */
+  rateLimits?: RateLimitConfig;
+}
+
+const LIMIT_BUCKETS = ["auth", "mcp", "contributions", "upload"] as const;
+
+/** Digits only: "1e3", "-1", "0x10" and " 5 x" are refused. */
+function strictInt(name: string, raw: string): number {
+  const text = raw.trim();
+  if (!/^\d+$/.test(text)) throw new ConfigError(`${name} must be a non-negative integer`);
+  return Number(text);
+}
+
+/**
+ * Hosted defaults, overridable per bucket and key with
+ * CBOARD_RATE_LIMIT_<BUCKET>_<IP|PRINCIPAL|GLOBAL> (requests per minute; 0 removes that rule),
+ * e.g. CBOARD_RATE_LIMIT_AUTH_IP=10. GLOBAL counts all clients together.
+ */
+function parseRateLimits(env: Env): RateLimitConfig {
+  const result: Record<string, BucketRules> = {};
+  for (const bucket of LIMIT_BUCKETS) {
+    const rules: BucketRules = {};
+    for (const key of ["ip", "principal", "global"] as const) {
+      const name = `CBOARD_RATE_LIMIT_${bucket.toUpperCase()}_${key.toUpperCase()}`;
+      const raw = env[name];
+      let rule = DEFAULT_RATE_LIMITS[bucket]?.[key];
+      if (raw !== undefined && raw.trim() !== "") {
+        const perMinute = strictInt(name, raw);
+        rule = perMinute === 0 ? undefined : { limit: perMinute, windowMs: 60_000 };
+      }
+      if (rule) rules[key] = rule;
+    }
+    result[bucket] = rules;
+  }
+  return result as RateLimitConfig;
+}
+
+/** Unset: the default. `0`/`off`/`none`: socket only. `cloudflare`. A number: XFF hop count. */
+function parseTrustProxy(raw: string | undefined, fallback: TrustProxy): TrustProxy {
+  const text = raw?.trim().toLowerCase();
+  if (text === undefined || text === "") return fallback;
+  if (text === "off" || text === "none") return "none";
+  if (text === "cloudflare") return "cloudflare";
+  const hops = strictInt("CBOARD_TRUST_PROXY", text);
+  if (hops > 10) throw new ConfigError("CBOARD_TRUST_PROXY hop count must be at most 10");
+  return hops === 0 ? "none" : hops;
 }
 
 export interface SupabaseConfig {
@@ -189,6 +246,7 @@ export function parseConfig(env: Env): ServerConfig {
       secureCookies: false,
       ...(webDist ? { webDist } : {}),
       mcp: {},
+      trustProxy: parseTrustProxy(env["CBOARD_TRUST_PROXY"], "none"),
       ...(supabase ? { supabase } : {}),
     };
   }
@@ -220,6 +278,8 @@ export function parseConfig(env: Env): ServerConfig {
     tlsMode,
     ...(caCert ? { caCert } : {}),
     webDist: env["CBOARD_WEB_DIST"] || DEFAULT_WEB_DIST,
+    trustProxy: parseTrustProxy(env["CBOARD_TRUST_PROXY"], "cloudflare"),
+    rateLimits: parseRateLimits(env),
     ...(supabase ? { supabase } : {}),
     // Host: the public host only. Origin: every allowed origin's host.
     mcp: {

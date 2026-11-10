@@ -23,6 +23,10 @@ concurrency:
 jobs:
   checks:
     uses: ./.github/workflows/checks.yml
+    # The secrets job (gitleaks) lists PR commits; a called workflow can't exceed the caller's grant.
+    permissions:
+      contents: read
+      pull-requests: read
     with:
       full: ${{ github.base_ref == 'production' || inputs.full == true }}
 
