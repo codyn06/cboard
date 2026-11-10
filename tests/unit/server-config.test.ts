@@ -246,3 +246,51 @@ describe("hosted CA certificate", () => {
     expect(text).not.toContain("secret-body");
   });
 });
+
+describe("server config, limits and proxy trust (#35)", () => {
+  it("local mode has no rate limits and ignores forwarded headers", () => {
+    const config = parseConfig(local);
+    expect(config.rateLimits).toBeUndefined();
+    expect(config.trustProxy).toBe("none");
+  });
+  it("hosted mode has default limits, a global sign-in ceiling and trusts Cloudflare", () => {
+    const config = parseConfig(hosted);
+    expect(config.trustProxy).toBe("cloudflare");
+    expect(config.rateLimits?.auth?.ip).toEqual({ limit: 20, windowMs: 60_000 });
+    expect(config.rateLimits?.auth?.global).toEqual({ limit: 300, windowMs: 60_000 });
+    expect(config.rateLimits?.mcp?.principal?.limit).toBeGreaterThan(0);
+  });
+  it("accepts overrides", () => {
+    const config = parseConfig({
+      ...hosted,
+      CBOARD_RATE_LIMIT_AUTH_IP: " 5 ",
+      CBOARD_RATE_LIMIT_AUTH_GLOBAL: "50",
+      CBOARD_RATE_LIMIT_UPLOAD_PRINCIPAL: "0",
+    });
+    expect(config.rateLimits?.auth?.ip?.limit).toBe(5);
+    expect(config.rateLimits?.auth?.global?.limit).toBe(50);
+    expect(config.rateLimits?.upload?.principal).toBeUndefined();
+  });
+  it.each([
+    ["0", "none"],
+    ["off", "none"],
+    ["cloudflare", "cloudflare"],
+    [" Cloudflare ", "cloudflare"],
+    ["3", 3],
+  ])("CBOARD_TRUST_PROXY=%j", (value, expected) => {
+    expect(parseConfig({ ...hosted, CBOARD_TRUST_PROXY: value }).trustProxy).toBe(expected);
+  });
+  it.each(["x", "-1", "1e1", "0x2", "2.5", "11", "3 hops"])(
+    "refuses CBOARD_TRUST_PROXY=%j, naming only the variable",
+    (value) => {
+      expect(refusal({ ...hosted, CBOARD_TRUST_PROXY: value })).toContain("CBOARD_TRUST_PROXY");
+    },
+  );
+  it.each(["-1", "1e3", "0x10", "5.5", "ten", "10 20"])(
+    "refuses a rate limit of %j, naming only the variable",
+    (value) => {
+      const message = refusal({ ...hosted, CBOARD_RATE_LIMIT_MCP_IP: value });
+      expect(message).toContain("CBOARD_RATE_LIMIT_MCP_IP");
+    },
+  );
+});

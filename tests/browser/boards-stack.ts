@@ -1,9 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
+import { connect } from "node:net";
+import { HOSTED_HEADERS, createStaticHandler } from "@cboard/server";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext } from "@playwright/test";
-import { build, createServer, preview, type PreviewServer, type ViteDevServer } from "vite";
+import { build, createServer, preview } from "vite";
 import { startFakeBoardServer, type FakeBoard, type FakeServer } from "./board-fake-server.js";
 
 /**
@@ -71,9 +74,18 @@ export interface BoardsStack {
 
 const webRoot = fileURLToPath(new URL("../../apps/web", import.meta.url));
 
-export async function startBoardsStack(kind: "dev" | "preview"): Promise<BoardsStack> {
+/**
+ * `hosted`: the production bundle behind the server's own static handler with hosted security
+ * headers (HSTS, CSP on HTML), the way Render serves it. `/v1`, `/mcp` and `/ws` go to the fake
+ * board server through a plain proxy. Used by the CSP spec (CBOARD_BOARDS_CSP_PORT, default 5496).
+ */
+export async function startBoardsStack(kind: "dev" | "preview" | "hosted"): Promise<BoardsStack> {
   const webPort =
-    kind === "dev" ? port("CBOARD_BOARDS_WEB_PORT", 5493) : port("CBOARD_BOARDS_PERF_PORT", 5495);
+    kind === "dev"
+      ? port("CBOARD_BOARDS_WEB_PORT", 5493)
+      : kind === "preview"
+        ? port("CBOARD_BOARDS_PERF_PORT", 5495)
+        : port("CBOARD_BOARDS_CSP_PORT", 5496);
   const webOrigin = `http://127.0.0.1:${String(webPort)}`;
   const fake = await startFakeBoardServer({
     boards: BOARDS,
@@ -90,9 +102,74 @@ export async function startBoardsStack(kind: "dev" | "preview"): Promise<BoardsS
     "/ws": { target: fake.origin, ws: true },
   };
   const configFile = join(webRoot, "vite.config.ts");
-  let server: ViteDevServer | PreviewServer;
+  let server: { close(): Promise<unknown> };
   let outDir: string | null = null;
-  if (kind === "dev") {
+  if (kind === "hosted") {
+    outDir = mkdtempSync(join(tmpdir(), "cboard-csp-build-"));
+    delete process.env["VITE_CBOARD_TEST_HOOK"];
+    try {
+      await build({
+        root: webRoot,
+        configFile,
+        logLevel: "warn",
+        build: { outDir, emptyOutDir: true },
+      });
+    } catch (error) {
+      // beforeAll failed, so afterAll's close() has nothing to clean: do it here.
+      rmSync(outDir, { recursive: true, force: true });
+      await fake.close();
+      throw error;
+    }
+    const target = new URL(fake.origin);
+    const web = createStaticHandler(outDir, {
+      securityHeaders: true,
+      connectSources: ["https://ref.supabase.co"],
+    });
+    const http = createHttpServer((req, res) => {
+      void web(req, res).then((handled) => {
+        if (handled) return;
+        for (const [name, value] of Object.entries(HOSTED_HEADERS)) res.setHeader(name, value);
+        const upstream = httpRequest(
+          {
+            host: target.hostname,
+            port: target.port,
+            path: req.url,
+            method: req.method,
+            headers: req.headers,
+          },
+          (answer) => {
+            res.writeHead(answer.statusCode ?? 502, answer.headers);
+            answer.pipe(res);
+          },
+        );
+        upstream.on("error", () => res.writeHead(502).end());
+        req.pipe(upstream);
+      });
+    });
+    http.on("upgrade", (req, socket, head) => {
+      const upstream = connect(Number(target.port), target.hostname, () => {
+        const lines = Object.entries(req.headers).map(([k, v]) => `${k}: ${String(v)}`);
+        upstream.write(
+          `${req.method ?? "GET"} ${req.url ?? "/"} HTTP/1.1\r\n${lines.join("\r\n")}\r\n\r\n`,
+        );
+        upstream.write(head);
+        upstream.pipe(socket);
+        socket.pipe(upstream);
+      });
+      upstream.on("error", () => socket.destroy());
+      socket.on("error", () => upstream.destroy());
+    });
+    await new Promise<void>((resolve) => http.listen(webPort, "127.0.0.1", resolve));
+    server = {
+      close: () =>
+        new Promise<void>((resolve) => {
+          http.closeAllConnections();
+          http.close(() => {
+            resolve();
+          });
+        }),
+    };
+  } else if (kind === "dev") {
     // Watcher and HMR off so a file save cannot reload the page in the middle of a test.
     const dev = await createServer({
       root: webRoot,

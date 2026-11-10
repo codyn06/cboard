@@ -33,6 +33,10 @@ env:
 jobs:
   checks:
     uses: ./.github/workflows/checks.yml
+    # The secrets job (gitleaks) needs pull-requests: read; a called workflow can't exceed the caller's grant.
+    permissions:
+      contents: read
+      pull-requests: read
     with:
       full: true
       force_failure: ${{ inputs.force_check_failure == true }}
