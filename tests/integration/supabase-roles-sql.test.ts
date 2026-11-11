@@ -37,9 +37,14 @@ beforeAll(async () => {
   // The disposable cluster leaves cboard_migrator INHERIT; sql/01 insists on NOINHERIT (as
   // scripts/start.js creates it), so match that here and restore it afterwards.
   await server.query("ALTER ROLE cboard_migrator NOINHERIT");
+  // cboard_readonly is cluster-global: created if missing (as sql/01a would) and never dropped,
+  // so parallel test files and reruns share it harmlessly.
+  await server.query(
+    "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='cboard_readonly') THEN CREATE ROLE cboard_readonly LOGIN NOINHERIT; END IF; END $$",
+  );
   await server.query(`CREATE ROLE ${creator} LOGIN CREATEROLE CREATEDB`);
   await server.query(
-    `GRANT cboard_migrator, cboard_runtime TO ${creator} WITH ADMIN TRUE, SET FALSE, INHERIT FALSE`,
+    `GRANT cboard_migrator, cboard_runtime, cboard_readonly TO ${creator} WITH ADMIN TRUE, SET FALSE, INHERIT FALSE`,
   );
 });
 
@@ -61,6 +66,7 @@ describe("sql/01 as a non-superuser creator (Supabase postgres)", () => {
       renderRolesSql(rolesSqlTemplate(), {
         migratorVerifier: scramVerifier("migrator-pw"),
         runtimeVerifier: scramVerifier("runtime-pw"),
+        readonlyVerifier: scramVerifier("readonly-pw"),
       }),
     );
     const client = new pg.Client({
@@ -76,6 +82,14 @@ describe("sql/01 as a non-superuser creator (Supabase postgres)", () => {
       );
       const acl = rows[0]?.datacl ?? "";
       expect(acl).toContain("cboard_runtime=c/cboard_migrator");
+      expect(acl).toContain("cboard_readonly=c/cboard_migrator");
+      const role = await client.query<{ rolconnlimit: number; rolconfig: string[] }>(
+        "SELECT rolconnlimit, rolconfig FROM pg_roles WHERE rolname = 'cboard_readonly'",
+      );
+      expect(role.rows[0]?.rolconnlimit).toBe(2);
+      expect(role.rows[0]?.rolconfig).toEqual(
+        expect.arrayContaining(["default_transaction_read_only=on", "statement_timeout=15s"]),
+      );
       expect(acl.split(",").some((entry) => entry.replace(/[{}"]/g, "").startsWith("="))).toBe(
         false,
       );

@@ -1,6 +1,7 @@
 export const API_ROLES: string[];
 export const GRANT_CHECK_SQL: string;
 export const DATABASE_GRANTS_SQL: string;
+export const READONLY_GRANTS_SQL: string;
 export function rolesSqlTemplate(): string;
 export function lockdownSql(): string;
 export function localPath(name: string): string;
@@ -8,6 +9,7 @@ export function writeSecretFile(file: string, content: string): void;
 export function loadSecrets(): {
   migrator: { password: string; verifier: string };
   runtime: { password: string; verifier: string };
+  readonly?: { password: string; verifier: string };
   sessionSecret: string;
 };
 export function parsePort(value: string | number | undefined): number;
@@ -22,8 +24,12 @@ export function buildPoolerUrl(options: {
 }): string;
 export function buildUrls(
   env: Record<string, string | undefined>,
-  secrets: { migrator: { password: string }; runtime: { password: string } },
-): { migrator: string; runtime: string };
+  secrets: {
+    migrator: { password: string };
+    runtime: { password: string };
+    readonly?: { password: string };
+  },
+): { migrator: string; runtime: string; readonly?: string };
 export function buildCiMigratorUrl(env: Record<string, string | undefined>): string;
 export function runSupabaseMigration(
   pool: { query(sql: string): Promise<{ rows: unknown[] }> },
@@ -34,7 +40,7 @@ export function maskUrl(value: string): string;
 export function splitParts(sql: string): Record<string, string>;
 export function renderRolesSql(
   template: string,
-  verifiers: { migratorVerifier: string; runtimeVerifier: string },
+  verifiers: { migratorVerifier: string; runtimeVerifier: string; readonlyVerifier: string },
 ): string;
 export interface GrantViolation {
   kind: string;

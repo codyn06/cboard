@@ -59,6 +59,25 @@ BEGIN
 END
 $grants$`;
 
+/**
+ * SELECT-only access for cboard_readonly (sql/01a), run as the owner after every migration so new
+ * tables are covered. Does nothing where the role does not exist (local and test databases).
+ * access_tokens (token hashes) stays unreadable.
+ */
+export const READONLY_GRANTS_SQL = `
+DO $readonly$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cboard_readonly') THEN
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO cboard_readonly', current_database());
+    GRANT USAGE ON SCHEMA public TO cboard_readonly;
+    GRANT SELECT ON ALL TABLES IN SCHEMA public TO cboard_readonly;
+    IF to_regclass('public.access_tokens') IS NOT NULL THEN
+      REVOKE ALL ON TABLE public.access_tokens FROM cboard_readonly;
+    END IF;
+  END IF;
+END
+$readonly$`;
+
 const sqlDir = new URL("./sql/", import.meta.url);
 export const rolesSqlTemplate = () =>
   readFileSync(new URL("01-roles-and-database.sql", sqlDir), "utf8");
@@ -135,6 +154,7 @@ export async function runSupabaseMigration(pool, migrate) {
   await pool.query(DATABASE_GRANTS_SQL);
   const result = await migrate(pool);
   await pool.query(lockdownSql());
+  await pool.query(READONLY_GRANTS_SQL);
   const findings = await findGrantViolations(pool);
   if (findings.length > 0) {
     throw new Error(`grant check failed in the cboard database:\n${formatViolations(findings)}`);
@@ -156,6 +176,15 @@ export function buildUrls(env, secrets) {
       role: "cboard_runtime",
       password: secrets.runtime.password,
     }),
+    ...(secrets.readonly?.password
+      ? {
+          readonly: buildPoolerUrl({
+            ...common,
+            role: "cboard_readonly",
+            password: secrets.readonly.password,
+          }),
+        }
+      : {}),
   };
 }
 
@@ -201,13 +230,14 @@ export function splitParts(sql) {
 }
 
 /** Fills the verifier placeholders; only well-formed SCRAM verifiers are ever interpolated. */
-export function renderRolesSql(template, { migratorVerifier, runtimeVerifier }) {
-  for (const verifier of [migratorVerifier, runtimeVerifier]) {
+export function renderRolesSql(template, { migratorVerifier, runtimeVerifier, readonlyVerifier }) {
+  for (const verifier of [migratorVerifier, runtimeVerifier, readonlyVerifier]) {
     if (!isScramVerifier(verifier)) throw new Error("expected a SCRAM-SHA-256 verifier");
   }
   return template
     .replaceAll("{{MIGRATOR_VERIFIER}}", migratorVerifier)
-    .replaceAll("{{RUNTIME_VERIFIER}}", runtimeVerifier);
+    .replaceAll("{{RUNTIME_VERIFIER}}", runtimeVerifier)
+    .replaceAll("{{READONLY_VERIFIER}}", readonlyVerifier);
 }
 
 const ROLE_LIST = API_ROLES.map((role) => `'${role}'`).join(",");
