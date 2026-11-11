@@ -373,6 +373,14 @@ it("syncs into a created project without touching another project's graph", asyn
     expect(syncedB.contributions).toBeGreaterThan(0);
     expect((await apiB.all({ namespace })).nodes).toHaveLength(3);
     expect((await apiA.all({ namespace })).nodes).toHaveLength(2);
+
+    // Over HTTP, each project's token is refused on the other project.
+    await expect(new ContextApi(base, a.id, b.token).all({ namespace })).rejects.toThrow();
+    await expect(new ContextApi(base, b.id, a.token).all({ namespace })).rejects.toThrow();
+    await expect(
+      reconcile(new ContextApi(base, a.id, b.token), snapshot("repo-b", ["w"]), namespace),
+    ).rejects.toThrow();
+    expect((await apiA.all({ namespace })).nodes).toHaveLength(2);
   } finally {
     await sessionApi.close();
     server.closeAllConnections();

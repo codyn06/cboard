@@ -44,7 +44,6 @@ export interface Members {
 
 export const CSRF_HEADER = "x-cboard-csrf";
 
-/** A refusal or failure that carries no usable receipt. */
 export type ProjectVisibility = "private" | "public";
 
 export interface ProjectSummary {
@@ -54,6 +53,7 @@ export interface ProjectSummary {
   readContext: boolean;
 }
 
+/** A refusal or failure that carries no usable receipt. */
 export class ApiError extends Error {
   constructor(
     readonly status: number,

@@ -31,7 +31,7 @@ async function main() {
     // work under dev login as they do after hosted sign-in.
     for (const role of ["owner", "editor", "viewer"]) {
       await client.query(
-        "INSERT INTO users(id,email,display_name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+        "INSERT INTO users(id,email,display_name) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING",
         [ids[role], `${role}@dev.cboard.local`, `Dev ${role}`],
       );
     }

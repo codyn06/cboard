@@ -4,7 +4,8 @@ import { Icon } from "./Icon.js";
 
 function problemOf(e: unknown): string {
   if (e instanceof ApiError && e.code === "CONFLICT") {
-    return "You own the maximum of 50 projects. Archive or hand one over first.";
+    // Cap mirrors MAX_OWNED_PROJECTS (packages/api/src/projects.ts) and migration 011.
+    return "You already own the maximum of 50 projects.";
   }
   if (e instanceof ApiError && e.status === 400) {
     return "Enter a project name of 1 to 200 characters.";
@@ -28,6 +29,8 @@ export function NewProjectDialog(props: {
   const [title, setTitle] = useState("");
   const [visibility, setVisibility] = useState<ProjectVisibility>("private");
   const [busy, setBusy] = useState(false);
+  // Synchronous guard: two quick submits can both run before `busy` re-renders.
+  const inFlight = useRef(false);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
@@ -44,20 +47,24 @@ export function NewProjectDialog(props: {
 
   const onSubmit = (e: SyntheticEvent) => {
     e.preventDefault();
+    if (inFlight.current) return;
     const name = title.trim();
     if (!name) {
       setProblem("Enter a project name.");
       return;
     }
+    inFlight.current = true;
     setBusy(true);
     setProblem(null);
     api.createProject({ title: name, visibility }).then(
       (created) => {
+        inFlight.current = false;
         setBusy(false);
         props.onCreated(created.id);
         dialog.current?.close();
       },
       (err: unknown) => {
+        inFlight.current = false;
         setBusy(false);
         setProblem(problemOf(err));
       },
@@ -70,6 +77,10 @@ export function NewProjectDialog(props: {
       className="app-dialog"
       aria-labelledby="new-project-title"
       onClose={props.onClose}
+      onCancel={(e) => {
+        // Escape must not close the dialog while the request is in flight.
+        if (busy) e.preventDefault();
+      }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) e.currentTarget.close();
       }}
@@ -78,6 +89,7 @@ export function NewProjectDialog(props: {
         type="button"
         className="app-icon-button app-dialog-close"
         aria-label="Close"
+        disabled={busy}
         onClick={() => dialog.current?.close()}
       >
         <Icon name="close" />
@@ -86,7 +98,7 @@ export function NewProjectDialog(props: {
       <p className="note">
         A project holds its own knowledge graph, whiteboards and members. You become its owner.
       </p>
-      <form onSubmit={onSubmit} aria-label="Create a project">
+      <form onSubmit={onSubmit} noValidate aria-label="Create a project">
         <label htmlFor="new-project-name">
           Project name
           <input

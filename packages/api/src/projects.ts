@@ -3,6 +3,7 @@ import type { Db } from "@cboard/postgres";
 import { HttpError } from "./http.js";
 
 export type ProjectVisibility = "private" | "public";
+// Keep in sync with cboard_create_project (migration 011) and NewProjectDialog's message.
 export const MAX_OWNED_PROJECTS = 50;
 
 export interface CreatedProject {

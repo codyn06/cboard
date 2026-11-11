@@ -278,11 +278,17 @@ test("a member creates an agent token, sees it once, and revokes it (#33)", asyn
 test("a member creates a project, opens its boards and issues a token there (#77)", async ({
   page,
 }) => {
+  // A distinct board name in the seeded project, so the board list shows which project is open.
+  await owner.query(
+    "UPDATE whiteboards SET name='Seeded project board' WHERE project_id=$1 AND surface='human'",
+    [project],
+  );
   await stubSupabase(page, { [ownerEmail]: ownerSubject });
   await signIn(page, ownerEmail);
   await expect(page.locator(".app-account")).toContainText(ownerEmail);
   await page.goto(`/projects/${project}/graph`);
   const picker = page.getByLabel("Project", { exact: true });
+  const boardList = page.getByRole("navigation", { name: "Boards" });
   await expect(picker).toContainText("Invite-only project");
 
   await page.getByRole("button", { name: "New project" }).click();
@@ -298,6 +304,8 @@ test("a member creates a project, opens its boards and issues a token there (#77
   await expect(dialog).toBeHidden();
   await expect(picker.locator("option:checked")).toHaveText("Browser created project");
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Browser created project");
+  await expect(boardList.getByRole("link").first()).toBeVisible();
+  await expect(boardList).not.toContainText("Seeded project board");
 
   // The project exists with its default boards and the creator as owner.
   const rows = await owner.query<{ visibility: string; owner_id: string; boards: string }>(
@@ -323,4 +331,5 @@ test("a member creates a project, opens its boards and issues a token there (#77
   await picker.selectOption(project);
   await expect(page).toHaveURL(new RegExp(`/projects/${project}/boards`));
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Invite-only project");
+  await expect(boardList).toContainText("Seeded project board");
 });
