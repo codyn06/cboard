@@ -34,6 +34,7 @@
     "supabase:migrate:ci": "tsc -b && node scripts/supabase/migrate-ci.js",
     "supabase:check-grants": "node scripts/supabase/check-grants.js",
     "backup:dump:ci": "node scripts/backup/dump-ci.js",
+    "backup:relink": "node scripts/backup/relink.js",
     "backup:restore-drill": "node scripts/backup/restore-drill.js",
     "hosted:copy-project": "tsc -b && node scripts/hosted/copy-project.js",
     "hosted:replay-graph": "node scripts/hosted/replay-graph.js",

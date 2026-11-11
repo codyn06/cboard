@@ -18,8 +18,10 @@ database every night at 07:17 UTC, and on demand.
   The manifest has no data, only: time, commit, `pg_dump` and server versions, latest migration,
   exact row counts per table, and the size and sha256 of the encrypted file. Artifacts are kept
   **30 days**.
-- Not backed up: Supabase's own `postgres` database (Auth users). After losing the project, people
-  sign in again and get new Supabase user ids.
+- Not backed up: Supabase Auth (its `auth` schema in the `postgres` database). cboard keeps its own
+  `users` and `auth_identities`, but each identity stores the Supabase user id (`sub`). After losing
+  the project, every user signs in with a new `sub`, and `cboard_sign_in` refuses them because their
+  email already has a Supabase identity. `npm run backup:relink` fixes that (see below).
 
 The job reuses the secrets of `deploy.yml` (see [release.md](release.md#secrets-repository-level)).
 Its only new input is `BACKUP_AGE_RECIPIENT`.
@@ -50,6 +52,10 @@ disables schedules after 60 days without repository activity. Re-enable it with
      grants are created there as NOLOGIN stand-ins.
    - It compares row counts and migrations with the manifest, prints **PASS** or the
      differences, and removes everything.
+   - It also rehearses the relink on the restored copy: it clears the identities, signs in with a
+     fresh `sub` for one existing user and expects that user's existing id. The output line is
+     `relink: PASS (N identities cleared; sign-in re-linked an existing user)`, `relink: FAIL`
+     (exit code 1) or `relink: skipped (no users with a Supabase identity)`.
 3. Add a line to the drill log below.
 
 To restore for real into a new Supabase project:
@@ -60,7 +66,40 @@ To restore for real into a new Supabase project:
    `pg_restore --exit-on-error --no-owner --role=cboard_migrator -d "<migrator URL>" cboard.dump`.
 4. Run `npm run supabase:migrate`. It reapplies the database grants, the lockdown and the grant
    check.
-5. Delete the plaintext dump.
+5. Run `npm run backup:relink -- --url "<migrator URL>" --yes`. It deletes every `supabase` row in
+   `auth_identities` in one transaction and prints the count; users, memberships and data stay.
+   Then each user signs in again with the same provider and email. Google and GitHub verify the
+   email, and email sign-in is off by default (`CBOARD_AUTH_EMAIL_SIGNIN`), so this is the same
+   trust as an invitation. The first sign-in with a new `sub` links it to the existing user; a
+   second, different `sub` for that email is refused as before. Do it before announcing the site is
+   back.
+6. Delete the plaintext dump.
+
+## Free-tier pausing (#52)
+
+Source: Supabase KB
+[Do Supabase projects pause when they're inactive?](https://supabase.com/kb/faqs/platform/free-project-pausing)
+(updated 2026-10-27) and the
+[docs](https://supabase.com/docs/guides/platform/free-project-pausing).
+
+- A Free project with too little database activity over a week is paused. Opening the dashboard
+  and real app requests count. A few requests a day is usually enough, but not guaranteed.
+- Supabase sends a warning email about a week before. A paused project keeps its data.
+- Restore with Dashboard, then the project, then **Resume project**. This is possible for up to
+  1 year.
+- Not documented: whether direct or pooler Postgres connections (what `backup.yml` makes) count as
+  activity. We do not rely on them.
+
+So `.github/workflows/keepalive.yml` requests `GET /healthz` of the hosted app once a day
+(19:41 UTC, and on demand). `/healthz` runs `SELECT 1` through the app's pool, so each request
+is a real app request that queries the database. It also wakes Render, and a failed run emails
+the person who last changed the schedule. The URL is the repository variable `HOSTED_URL`, default
+`https://cboard-fij7.onrender.com`.
+
+GitHub disables schedules after 60 days without repository activity: `gh workflow enable keepalive.yml`.
+
+If a pause warning email arrives anyway: open the Supabase dashboard (that counts as activity), run
+`gh workflow run keepalive.yml`, and note it on #52.
 
 ## Drill log
 
