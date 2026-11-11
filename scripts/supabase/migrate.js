@@ -26,5 +26,10 @@ await runCli("supabase:migrate", async () => {
     `migrator URL written to ${migratorFile}  (local use; CI takes SUPABASE_MIGRATOR_PASSWORD)`,
   );
   console.log(`runtime URL written to ${runtimeFile}  [Render env]`);
+  if (urls.readonly) {
+    const readonlyFile = localPath("supabase-readonly-url.txt");
+    writeSecretFile(readonlyFile, `${urls.readonly}\n`);
+    console.log(`read-only URL written to ${readonlyFile}  (local checks only)`);
+  }
   await migrateWithUrl(urls.migrator);
 });

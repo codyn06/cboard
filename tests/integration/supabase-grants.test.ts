@@ -7,10 +7,12 @@ import {
   API_ROLES as LIB_API_ROLES,
   DATABASE_GRANTS_SQL,
   GRANT_CHECK_SQL,
+  READONLY_GRANTS_SQL,
   failures,
   findGrantViolations,
   formatViolations,
   lockdownSql,
+  runSupabaseMigration,
 } from "../../scripts/supabase/lib.js";
 import { dropDatabaseAfterClose } from "./harness.js";
 
@@ -49,6 +51,10 @@ beforeAll(async () => {
       `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='${role}') THEN CREATE ROLE ${role} NOLOGIN; END IF; END $$`,
     );
   }
+  // sql/01a's read-only role, likewise created if missing and never dropped.
+  await server.query(
+    "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='cboard_readonly') THEN CREATE ROLE cboard_readonly LOGIN NOINHERIT; END IF; END $$",
+  );
 });
 
 afterAll(async () => {
@@ -224,6 +230,42 @@ describe("Supabase Data API grant check", () => {
     } finally {
       await owner.end();
       await runtime.end();
+    }
+  });
+
+  it("gives cboard_readonly SELECT on every table but access_tokens, and nothing else", async () => {
+    const name = `cboard_sb_${randomBytes(6).toString("hex")}`;
+    await server.query(`CREATE DATABASE ${name} OWNER cboard_migrator`);
+    created.push(name);
+    const owner = new pg.Pool({
+      connectionString: withDatabase(required("CBOARD_PG_OWNER_URL"), name),
+      max: 1,
+    });
+    try {
+      // What migrate.js runs: database grants, migrations, lockdown, read-only grants, check.
+      await runSupabaseMigration(owner, migrate);
+      await owner.query(READONLY_GRANTS_SQL); // idempotent
+      const { rows } = await owner.query<{
+        table: string;
+        can_select: boolean;
+        can_write: boolean;
+      }>(
+        `SELECT c.relname AS table,
+                has_table_privilege('cboard_readonly', c.oid, 'SELECT') AS can_select,
+                has_table_privilege('cboard_readonly', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE') AS can_write
+           FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p')`,
+      );
+      expect(rows.length).toBeGreaterThan(10);
+      expect(rows.some((r) => r.can_write)).toBe(false);
+      expect(rows.find((r) => r.table === "access_tokens")?.can_select).toBe(false);
+      expect(rows.filter((r) => r.table !== "access_tokens").every((r) => r.can_select)).toBe(true);
+      const db = await owner.query<{ ok: boolean }>(
+        "SELECT has_database_privilege('cboard_readonly', current_database(), 'CONNECT') AS ok",
+      );
+      expect(db.rows[0]?.ok).toBe(true);
+      expect(await findGrantViolations(owner)).toEqual([]);
+    } finally {
+      await owner.end();
     }
   });
 });

@@ -16,7 +16,15 @@ import { runCli } from "../supabase/run-migration.js";
 import { compareManifest, restoreAndCollect } from "./lib.js";
 
 // Roles a Supabase-hosted dump may name in grants; created NOLOGIN in the disposable instance.
-const SUPABASE_ROLES = ["postgres", "supabase_admin", "anon", "authenticated", "service_role"];
+// cboard_readonly (sql/01a) holds SELECT grants on the hosted cboard tables.
+const SUPABASE_ROLES = [
+  "postgres",
+  "supabase_admin",
+  "anon",
+  "authenticated",
+  "service_role",
+  "cboard_readonly",
+];
 
 await runCli("backup:restore-drill", async () => {
   const { values, positionals } = parseArgs({
