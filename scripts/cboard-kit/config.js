@@ -10,7 +10,7 @@
 // Environment overrides: CBOARD_GRAPH_URL (a 127.0.0.1/localhost URL selects the local dev graph),
 // CBOARD_PROJECT_ID, and the token variable named by "tokenEnv" (default CBOARD_PAT).
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const CONFIG_FILE = ".cboard.json";
@@ -66,11 +66,18 @@ export function validateTokenEnv(name) {
   }
 }
 
-/** A path from .cboard.json must be relative and stay inside the repository root. */
+/**
+ * A path from .cboard.json must be relative and stay inside the repository root. The file is
+ * shared across machines, so Windows and POSIX absolute forms and `..` segments with either
+ * separator are refused on every platform.
+ */
 export function validateRepoPath(root, path, key) {
   const rel = relative(root, resolve(root, path));
   if (
     isAbsolute(path) ||
+    win32.isAbsolute(path) ||
+    posix.isAbsolute(path) ||
+    path.split(/[\\/]/).includes("..") ||
     rel === "" ||
     rel === ".." ||
     rel.startsWith(`..${sep}`) ||

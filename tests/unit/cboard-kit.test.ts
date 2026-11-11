@@ -85,7 +85,17 @@ describe("kit config", () => {
   });
 
   it("rejects absolute or escaping token files and non-CBOARD token variables", () => {
-    for (const tokenFile of ["../../.ssh/id_rsa", "/etc/passwd", "C:\\secret", ".", ".."]) {
+    // Windows and POSIX forms are refused on every platform (.cboard.json is shared).
+    for (const tokenFile of [
+      "../../.ssh/id_rsa",
+      "..\\..\\.ssh\\id_rsa",
+      "/etc/passwd",
+      "C:\\secret",
+      "\\\\host\\share\\x",
+      "a/../../x",
+      ".",
+      "..",
+    ]) {
       expect(() => resolveConfig({}, repo({ ...base, tokenFile }))).toThrow(
         "inside the repository",
       );
