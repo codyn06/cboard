@@ -1,0 +1,32 @@
+export const CONFIG_FILE: string;
+export const DEFAULT_SERVER: string;
+export const DEFAULT_TOKEN_FILE: string;
+export const DEFAULT_TOKEN_ENV: string;
+export const LOCAL_TOKEN_FILE: string;
+export const DEFAULT_SYNC_COMMAND: string;
+export class ConfigError extends Error {}
+export interface CboardConfig {
+  root: string;
+  /** False when no .cboard.json exists (defaults only). */
+  configured: boolean;
+  hosted: boolean;
+  api: string;
+  projectId: string | undefined;
+  tokenEnv: string;
+  tokenFile: string;
+  tokenFileRel: string;
+  releaseBranch: string | undefined;
+  statusNodeFile: string | undefined;
+  syncCommand: string;
+}
+export function findRoot(start: string): string | null;
+export function readConfigFile(root: string): Record<string, unknown> | null;
+export function resolveConfig(
+  env: Record<string, string | undefined>,
+  root: string,
+  options?: { required?: boolean },
+): CboardConfig;
+export function readToken(config: CboardConfig, env: Record<string, string | undefined>): string;
+export function locateRoot(cwd: string, importMetaUrl: string): string;
+export function isMain(importMetaUrl: string): boolean;
+export function tokenFix(config: CboardConfig): string;
