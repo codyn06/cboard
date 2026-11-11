@@ -17,7 +17,11 @@ function mapDbError(error: unknown): never {
   if (code === "CB403") throw new HttpError(403, "FORBIDDEN", "not allowed");
   if (code === "CB400") throw new HttpError(400, "BAD_REQUEST", "invalid project request");
   if (code === "CB409") {
-    throw new HttpError(409, "CONFLICT", `you can own at most ${String(MAX_OWNED_PROJECTS)} projects`);
+    throw new HttpError(
+      409,
+      "CONFLICT",
+      `you can own at most ${String(MAX_OWNED_PROJECTS)} projects`,
+    );
   }
   throw error;
 }

@@ -7,6 +7,7 @@ import { ContributionService, GraphReader } from "@cboard/graph";
 import { ContextApi, reconcile, type Snapshot } from "@cboard/code-context";
 import { createGraphHandler } from "@cboard/mcp";
 import { createServer } from "../../apps/server/dist/index.js";
+import { startApi } from "./api-helpers.js";
 import { World } from "./harness.js";
 let w: World;
 beforeAll(async () => {
@@ -302,6 +303,78 @@ it("keeps extracted nodes private in a public project", async () => {
       reader.getNode({ kind: "anonymous" }, project, extracted?.id ?? ""),
     ).rejects.toMatchObject({ status: 404 });
   } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) =>
+      server.close(() => {
+        resolve();
+      }),
+    );
+  }
+});
+
+// #77: a context sync pointed at a self-service project (`--project B`) lands only there.
+// Both projects and their tokens are created through the session API, as a user would.
+it("syncs into a created project without touching another project's graph", async () => {
+  const sessionApi = await startApi(w);
+  const user = newId();
+  await w.owner.query("INSERT INTO users(id,email) VALUES($1,$2)", [user, `${user}@example.org`]);
+  const secret = randomBytes(48);
+  const server = createServer({
+    db: w.db,
+    sessionSecret: secret,
+    handler: createGraphHandler({ pool: w.runtimePool, sessionSecret: secret }),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  try {
+    const login = sessionApi.login(user);
+    const projectWithToken = async (title: string) => {
+      const created = await sessionApi.request("POST", "/v1/projects", { login, body: { title } });
+      expect(created.status).toBe(201);
+      const id = (created.json as { id: string }).id;
+      const issued = await sessionApi.request("POST", `/v1/projects/${id}/tokens`, {
+        login,
+        body: { label: "extractor", scopes: ["graph:read", "graph:context"], days: 7 },
+      });
+      expect(issued.status).toBe(201);
+      return { id, token: (issued.json as { token: string }).token };
+    };
+    const [a, b] = [await projectWithToken("Sync A"), await projectWithToken("Sync B")];
+    const apiA = new ContextApi(base, a.id, a.token);
+    const apiB = new ContextApi(base, b.id, b.token);
+    const namespace = "code:self-service";
+    const snapshot = (repo: string, names: string[]): Snapshot => ({
+      nodes: names.map((name) => ({
+        clientKey: name,
+        namespace,
+        type: "symbol",
+        title: `${repo} ${name} ${newId()}`,
+        body: `function ${name}(){}`,
+        properties: {},
+        provenance: [
+          {
+            kind: "repo" as const,
+            repo,
+            commit: "e".repeat(40),
+            path: `src/${name}.ts`,
+            startLine: 1,
+            endLine: 1,
+          },
+        ],
+        derivation: "extracted" as const,
+      })),
+      edges: [],
+    });
+    const syncedA = await reconcile(apiA, snapshot("repo-a", ["one", "two"]), namespace);
+    expect(syncedA.contributions).toBeGreaterThan(0);
+    expect((await apiA.all({ namespace })).nodes).toHaveLength(2);
+
+    const syncedB = await reconcile(apiB, snapshot("repo-b", ["x", "y", "z"]), namespace);
+    expect(syncedB.contributions).toBeGreaterThan(0);
+    expect((await apiB.all({ namespace })).nodes).toHaveLength(3);
+    expect((await apiA.all({ namespace })).nodes).toHaveLength(2);
+  } finally {
+    await sessionApi.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) =>
       server.close(() => {

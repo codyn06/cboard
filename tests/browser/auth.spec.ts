@@ -274,3 +274,53 @@ test("a member creates an agent token, sees it once, and revokes it (#33)", asyn
   await expect(item).toContainText("revoked");
   await expect(item.getByRole("button", { name: "Revoke" })).toHaveCount(0);
 });
+
+test("a member creates a project, opens its boards and issues a token there (#77)", async ({
+  page,
+}) => {
+  await stubSupabase(page, { [ownerEmail]: ownerSubject });
+  await signIn(page, ownerEmail);
+  await expect(page.locator(".app-account")).toContainText(ownerEmail);
+  await page.goto(`/projects/${project}/graph`);
+  const picker = page.getByLabel("Project", { exact: true });
+  await expect(picker).toContainText("Invite-only project");
+
+  await page.getByRole("button", { name: "New project" }).click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await expect(dialog.getByRole("textbox", { name: "Project name" })).toBeFocused();
+  await expect(dialog.getByRole("radio", { name: /Private/ })).toBeChecked();
+  await dialog.getByRole("textbox", { name: "Project name" }).fill("Browser created project");
+  await dialog.getByRole("textbox", { name: "Project name" }).press("Enter");
+
+  await expect(page).toHaveURL(/\/projects\/[0-9a-f-]{36}\/boards/);
+  const created = /\/projects\/([0-9a-f-]{36})\//.exec(page.url())?.[1] ?? "";
+  expect(created).not.toBe(project);
+  await expect(dialog).toBeHidden();
+  await expect(picker.locator("option:checked")).toHaveText("Browser created project");
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Browser created project");
+
+  // The project exists with its default boards and the creator as owner.
+  const rows = await owner.query<{ visibility: string; owner_id: string; boards: string }>(
+    `SELECT p.visibility, p.owner_id,
+            (SELECT count(*) FROM whiteboards w WHERE w.project_id = p.id)::text AS boards
+       FROM projects p WHERE p.id = $1`,
+    [created],
+  );
+  expect(rows.rows[0]).toEqual({ visibility: "private", owner_id: ownerId, boards: "2" });
+
+  // Tokens are scoped to the new project.
+  await page.getByRole("button", { name: "Agent tokens" }).click();
+  const tokens = page.getByRole("dialog", { name: /Agent tokens/ });
+  await expect(tokens).toContainText("Browser created project");
+  await tokens.getByLabel("Name", { exact: true }).fill("new project agent");
+  await tokens.getByRole("button", { name: "Create token" }).click();
+  await expect(tokens.getByRole("textbox", { name: "New token" })).toHaveValue(
+    /^cbp_[A-Za-z0-9_-]{43}$/,
+  );
+  await tokens.getByRole("button", { name: "Close" }).click();
+
+  // Switching back shows the seeded project.
+  await picker.selectOption(project);
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/boards`));
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Invite-only project");
+});
