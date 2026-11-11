@@ -50,18 +50,24 @@ describe("roles SQL template", () => {
   it("embeds only verifiers and rejects anything else", () => {
     const migratorVerifier = scramVerifier("one");
     const runtimeVerifier = scramVerifier("two");
-    const sql = renderRolesSql(rolesSqlTemplate(), { migratorVerifier, runtimeVerifier });
+    const readonlyVerifier = scramVerifier("three");
+    const verifiers = { migratorVerifier, runtimeVerifier, readonlyVerifier };
+    const sql = renderRolesSql(rolesSqlTemplate(), verifiers);
     expect(sql).toContain(migratorVerifier);
     expect(sql).toContain(runtimeVerifier);
+    expect(sql).toContain(readonlyVerifier);
     expect(sql).not.toContain("{{");
     expect(() =>
-      renderRolesSql(rolesSqlTemplate(), { migratorVerifier: "plaintext", runtimeVerifier }),
+      renderRolesSql(rolesSqlTemplate(), { ...verifiers, migratorVerifier: "plaintext" }),
     ).toThrow();
     expect(() =>
       renderRolesSql(rolesSqlTemplate(), {
+        ...verifiers,
         migratorVerifier: `${migratorVerifier}'; DROP ROLE x; --`,
-        runtimeVerifier,
       }),
+    ).toThrow();
+    expect(() =>
+      renderRolesSql(rolesSqlTemplate(), { ...verifiers, readonlyVerifier: "plaintext" }),
     ).toThrow();
   });
 });

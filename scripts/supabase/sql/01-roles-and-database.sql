@@ -18,7 +18,8 @@ BEGIN
   FOR spec IN
     SELECT * FROM (VALUES
       ('cboard_migrator', '{{MIGRATOR_VERIFIER}}'),
-      ('cboard_runtime', '{{RUNTIME_VERIFIER}}')
+      ('cboard_runtime', '{{RUNTIME_VERIFIER}}'),
+      ('cboard_readonly', '{{READONLY_VERIFIER}}')
     ) AS t(name, verifier)
   LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = spec.name) THEN
@@ -36,6 +37,14 @@ BEGIN
       EXECUTE format('ALTER ROLE %I PASSWORD %L', spec.name, spec.verifier);
     END IF;
   END LOOP;
+  -- cboard_readonly is for the owner's and agents' read-only checks of production data. Its
+  -- table grants are SELECT only (scripts/supabase/lib.js READONLY_GRANTS_SQL, applied on every
+  -- migrate); these settings keep it small and read-only by default. It must exist before a
+  -- backup is restored, because the dump carries its grants (pg_restore --exit-on-error).
+  EXECUTE 'ALTER ROLE cboard_readonly CONNECTION LIMIT 2';
+  EXECUTE 'ALTER ROLE cboard_readonly SET default_transaction_read_only = on';
+  EXECUTE 'ALTER ROLE cboard_readonly SET statement_timeout = ''15s''';
+  EXECUTE 'ALTER ROLE cboard_readonly SET idle_in_transaction_session_timeout = ''30s''';
   -- CREATE DATABASE ... OWNER needs SET on the owner role. Supabase's `postgres` is not a
   -- superuser, so give it that for part b only (part c removes it again).
   EXECUTE 'GRANT cboard_migrator TO CURRENT_USER WITH SET TRUE, INHERIT FALSE';
@@ -47,8 +56,8 @@ $roles$;
 CREATE DATABASE cboard OWNER cboard_migrator;
 
 -- @part 01c-database-grants
--- Database-level access, then drop the temporary membership. Only the runtime role may
--- connect besides the owner; PUBLIC (and so anon/authenticated) may not.
+-- Database-level access, then drop the temporary membership. Only the runtime and read-only
+-- roles may connect besides the owner; PUBLIC (and so anon/authenticated) may not.
 -- These two statements must run AS the database owner: with INHERIT FALSE the creator does not
 -- act as cboard_migrator, and PostgreSQL then ignores the REVOKE/GRANT with only a warning. So
 -- 01c must run while the membership granted by 01a still exists (SET ROLE fails once it is gone).
@@ -57,6 +66,7 @@ CREATE DATABASE cboard OWNER cboard_migrator;
 SET ROLE cboard_migrator;
 REVOKE ALL ON DATABASE cboard FROM PUBLIC;
 GRANT CONNECT ON DATABASE cboard TO cboard_runtime;
+GRANT CONNECT ON DATABASE cboard TO cboard_readonly;
 RESET ROLE;
 DO $membership$
 BEGIN

@@ -14,9 +14,13 @@ import {
 
 try {
   const secrets = loadSecrets();
+  if (!secrets.readonly?.verifier) {
+    throw new Error('no cboard_readonly secret; run "npm run supabase:secrets -- --add-readonly"');
+  }
   const sql = renderRolesSql(rolesSqlTemplate(), {
     migratorVerifier: secrets.migrator.verifier,
     runtimeVerifier: secrets.runtime.verifier,
+    readonlyVerifier: secrets.readonly.verifier,
   });
   const files = { "supabase-01-roles-and-database.sql": sql };
   for (const [name, body] of Object.entries(splitParts(sql))) files[`supabase-${name}.sql`] = body;
