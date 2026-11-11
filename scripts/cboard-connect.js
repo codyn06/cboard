@@ -146,6 +146,11 @@ export function connect(options = {}) {
   if (typeof config.tokenFile !== "string" || typeof config.tokenEnv !== "string") {
     throw new ConnectError(`${CONFIG_FILE}: tokenFile and tokenEnv must be strings`);
   }
+  // Parse the files we merge before writing anything, so a broken file aborts with no changes.
+  const mcpFile = join(repo, ".mcp.json");
+  const mcp = readJson(mcpFile) ?? {};
+  const settingsFile = join(repo, ".claude", "settings.json");
+  const settings = options.hooks === false ? {} : (readJson(settingsFile) ?? {});
   if (!existing || !same(existing, config)) put(join(repo, CONFIG_FILE), json(config));
 
   // 2. The kit.
@@ -166,8 +171,6 @@ export function connect(options = {}) {
     : `node ${KIT_DIR}/brief.js || true`;
 
   // 3. .mcp.json
-  const mcpFile = join(repo, ".mcp.json");
-  const mcp = readJson(mcpFile) ?? {};
   const before = JSON.stringify(mcp);
   if (!isObject(mcp.mcpServers)) mcp.mcpServers = {};
   const entry = isObject(mcp.mcpServers.cboard) ? mcp.mcpServers.cboard : {};
@@ -200,8 +203,6 @@ export function connect(options = {}) {
 
   // 4. .claude/settings.json
   if (options.hooks !== false) {
-    const settingsFile = join(repo, ".claude", "settings.json");
-    const settings = readJson(settingsFile) ?? {};
     const was = JSON.stringify(settings);
     const enabled = Array.isArray(settings.enabledMcpjsonServers)
       ? settings.enabledMcpjsonServers

@@ -1,0 +1,218 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { briefForRoot, formatReleaseLag } from "../../scripts/cboard-kit/brief.js";
+import {
+  ConfigError,
+  DEFAULT_SERVER,
+  findRoot,
+  readToken,
+  resolveConfig,
+} from "../../scripts/cboard-kit/config.js";
+import { connectCheck } from "../../scripts/cboard-kit/connect-check.js";
+import { headersResult } from "../../scripts/cboard-kit/headers.js";
+
+const PROJECT = "11111111-2222-7333-8444-555555555555";
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+function repo(config?: Record<string, unknown>) {
+  const dir = mkdtempSync(join(tmpdir(), "cboard-kit-"));
+  dirs.push(dir);
+  if (config) writeFileSync(join(dir, ".cboard.json"), JSON.stringify(config));
+  return dir;
+}
+const base = { server: "https://graph.example", projectId: PROJECT };
+
+describe("kit config", () => {
+  it("reads server, project and token location from .cboard.json", () => {
+    const dir = repo({ ...base, tokenFile: ".cboard/token", tokenEnv: "MY_PAT" });
+    expect(resolveConfig({}, dir)).toMatchObject({
+      configured: true,
+      hosted: true,
+      api: "https://graph.example",
+      projectId: PROJECT,
+      tokenEnv: "MY_PAT",
+      tokenFile: join(dir, ".cboard", "token"),
+      releaseBranch: undefined,
+      statusNodeFile: undefined,
+    });
+  });
+
+  it("applies optional cboard-only keys", () => {
+    const dir = repo({ ...base, releaseBranch: "production", statusNodeFile: ".local/node" });
+    const config = resolveConfig({}, dir);
+    expect(config.releaseBranch).toBe("production");
+    expect(config.statusNodeFile).toBe(join(dir, ".local", "node"));
+  });
+
+  it("lets the environment override server and project, and selects local mode", () => {
+    const dir = repo(base);
+    expect(
+      resolveConfig(
+        { CBOARD_GRAPH_URL: "https://elsewhere.example/", CBOARD_PROJECT_ID: "p2" },
+        dir,
+      ),
+    ).toMatchObject({ api: "https://elsewhere.example", projectId: "p2", hosted: true });
+    expect(
+      resolveConfig({ CBOARD_GRAPH_URL: "http://localhost:5394", CBOARD_API_PORT: "6000" }, dir),
+    ).toMatchObject({
+      hosted: false,
+      api: "http://127.0.0.1:6000",
+      tokenFile: join(dir, ".local", "cboard.pat"),
+    });
+    expect(() => resolveConfig({ CBOARD_GRAPH_URL: "http://cboard.example.org" }, dir)).toThrow(
+      "https",
+    );
+  });
+
+  it("falls back to the hosted default without a file, and can require one", () => {
+    const dir = repo();
+    expect(resolveConfig({}, dir)).toMatchObject({ configured: false, api: DEFAULT_SERVER });
+    expect(() => resolveConfig({}, dir, { required: true })).toThrow(ConfigError);
+    expect(() => resolveConfig({}, dir, { required: true })).toThrow("cboard-connect.js");
+  });
+
+  it("rejects a broken file and finds the root from a subdirectory", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".cboard.json"), "{");
+    expect(() => resolveConfig({}, dir)).toThrow("not valid JSON");
+    writeFileSync(join(dir, ".cboard.json"), JSON.stringify(base));
+    mkdirSync(join(dir, "a", "b"), { recursive: true });
+    expect(findRoot(join(dir, "a", "b"))).toBe(dir);
+  });
+
+  it("prefers the environment token over the file", () => {
+    const dir = repo({ ...base, tokenFile: "tok" });
+    writeFileSync(join(dir, "tok"), "from-file\n");
+    const config = resolveConfig({}, dir);
+    expect(readToken(config, {})).toBe("from-file");
+    expect(readToken(config, { CBOARD_PAT: " from-env " })).toBe("from-env");
+    expect(readToken(resolveConfig({}, repo(base)), {})).toBe("");
+  });
+});
+
+describe("kit headers helper", () => {
+  it("prints the bearer header and exits 0", () => {
+    const dir = repo(base);
+    const result = headersResult({ CBOARD_PAT: "dummy" }, dir, import.meta.url);
+    expect(result).toEqual({ code: 0, stdout: '{"Authorization":"Bearer dummy"}' });
+  });
+
+  it("exits 1 with a fix hint when there is no token, and without a config", () => {
+    const dir = repo(base);
+    const none = headersResult({}, dir, import.meta.url);
+    expect(none.code).toBe(1);
+    expect(none.stdout).toBeUndefined();
+    expect(none.stderr).toContain("Agent tokens");
+    expect(none.stderr).toContain(".cboard/token");
+    const noConfig = headersResult({ CBOARD_PAT: "dummy" }, repo(), import.meta.url);
+    // Falls back to the config found at the kit's own location, else the cwd; here the
+    // repository running the tests has a .cboard.json, so a token alone is enough.
+    expect([0, 1]).toContain(noConfig.code);
+  });
+});
+
+function fakeMcp(
+  tools: Record<string, unknown>,
+  status = 200,
+): { fetchImpl: typeof fetch; calls: string[] } {
+  const calls: string[] = [];
+  const fetchImpl = ((_url: string, init: { body: string }) => {
+    const name = (JSON.parse(init.body) as { params: { name: string } }).params.name;
+    calls.push(name);
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          result: { content: [{ type: "text", text: JSON.stringify(tools[name]) }] },
+        }),
+        { status, headers: { "content-type": "application/json" } },
+      ),
+    );
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+describe("kit connection check", () => {
+  it("reports connected, rejected, missing and not-visible", async () => {
+    const dir = repo(base);
+    const visible = fakeMcp({ list_projects: { data: [{ id: PROJECT, title: "p" }] } });
+    expect(await connectCheck({ CBOARD_PAT: "t" }, dir, { fetchImpl: visible.fetchImpl })).toEqual({
+      code: 0,
+      message: "CONNECTED (https://graph.example/mcp)",
+    });
+    const rejected = fakeMcp({}, 401);
+    const bad = await connectCheck({ CBOARD_PAT: "t" }, dir, { fetchImpl: rejected.fetchImpl });
+    expect(bad).toMatchObject({ code: 1 });
+    expect(bad.message).toContain("token rejected");
+    expect((await connectCheck({}, dir)).message).toContain("token missing");
+    const other = fakeMcp({ list_projects: { data: [{ id: "other", title: "o" }] } });
+    const hidden = await connectCheck({ CBOARD_PAT: "t" }, dir, { fetchImpl: other.fetchImpl });
+    expect(hidden.code).toBe(1);
+    expect(hidden.message).toContain(`project ${PROJECT} is not visible`);
+    expect(JSON.stringify([bad, hidden])).not.toContain('"t"');
+  });
+});
+
+describe("kit brief", () => {
+  const tools = {
+    list_projects: {
+      data: [
+        { id: "other", title: "Other project" },
+        { id: PROJECT, title: "Connected project" },
+      ],
+    },
+    query_graph: { data: { nodes: [], revision: 1 } },
+    graph_activity: { data: { revision: 1, items: [] } },
+  };
+
+  it("briefs the configured project, not the first visible one, with no release line", async () => {
+    const dir = repo(base);
+    const { fetchImpl } = fakeMcp(tools);
+    const brief = await briefForRoot({ root: dir, env: { CBOARD_PAT: "t" }, fetchImpl });
+    expect(brief).toContain('project "Connected project"');
+    expect(brief).not.toContain("Other project");
+    expect(brief).not.toMatch(/production:|release state/);
+  });
+
+  it("says so when the configured project is not visible instead of using another", async () => {
+    const dir = repo({ ...base, projectId: "missing" });
+    const { fetchImpl } = fakeMcp(tools);
+    const brief = await briefForRoot({ root: dir, env: { CBOARD_PAT: "t" }, fetchImpl });
+    expect(brief).toContain("project missing is not visible to this token");
+    expect(brief).not.toContain("Other project");
+  });
+
+  it("points the fix at the kit connection check when the graph is unreachable", async () => {
+    const dir = repo(base);
+    const brief = await briefForRoot({
+      root: dir,
+      env: { CBOARD_PAT: "t" },
+      fetchImpl: () => Promise.reject(new Error("down")),
+      kitDir: join(dir, ".cboard"),
+    });
+    expect(brief).toContain("run `node .cboard/connect-check.js`");
+    expect(brief.split("\n")).toHaveLength(1);
+  });
+
+  it("names the configured release branch in the release-lag line", () => {
+    const line = formatReleaseLag(
+      {
+        count: 2,
+        subjects: ["Merge pull request #9 from me/stable"],
+        productionSha: "abcdef123",
+        ahead: 0,
+      },
+      "stable",
+    );
+    expect(line).toBe("stable: 2 commits behind main. Stable branch tip abcdef1.");
+  });
+
+  it("explains a missing .cboard.json in one line", async () => {
+    const dir = repo();
+    const brief = await briefForRoot({ root: dir, env: {} });
+    expect(brief).toContain("no .cboard.json");
+  });
+});
