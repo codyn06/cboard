@@ -11,7 +11,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import pg from "pg";
+import { resolve } from "node:path";
 import { McpError, mcpCall } from "../graph-mcp.js";
+import { readConfigFile } from "../cboard-kit/config.js";
 import { assertUuid } from "./copy-project-lib.js";
 import {
   buildPayload,
@@ -21,7 +23,8 @@ import {
   replay,
 } from "./replay-graph-lib.js";
 
-const CBOARD_PROJECT = "019a4000-0000-7000-8000-000000000011";
+// The cboard project this repository is connected to (.cboard.json).
+const CBOARD_PROJECT = readConfigFile(resolve(import.meta.dirname, "..", ".."))?.projectId;
 const log = (msg) => console.log(`replay-graph: ${msg}`);
 
 function readToken(path) {
