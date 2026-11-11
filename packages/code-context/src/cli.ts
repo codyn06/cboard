@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, writeFile, rename } from "node:fs/promises";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ContextApi, reconcile } from "./api.js";
 import { extract } from "./extract.js";
@@ -56,25 +56,83 @@ export function repoConfig(root: string): RepoConfig {
   return config;
 }
 
-/** Explicit flags win over environment, which wins over .cboard.json. The token is never logged. */
+// The hosted service; keep equal to DEFAULT_SERVER in scripts/cboard-kit/config.js.
+const DEFAULT_SERVER = "https://cboard-fij7.onrender.com";
+const TOKEN_ENV = /^CBOARD_[A-Z0-9_]+$/;
+
+const isLocalHost = (url: URL) => url.hostname === "127.0.0.1" || url.hostname === "localhost";
+
+/** A path from .cboard.json must be relative and stay inside the repository. */
+function insideRepo(root: string, path: string, key: string) {
+  const rel = relative(root, resolve(root, path));
+  if (
+    isAbsolute(path) ||
+    rel === "" ||
+    rel === ".." ||
+    rel.startsWith(`..${sep}`) ||
+    isAbsolute(rel)
+  )
+    throw new Error(`.cboard.json: ${key} must be a relative path inside the repository`);
+  return resolve(root, path);
+}
+
+/**
+ * Which server, project and token a sync uses. Explicit flags win over the environment, which
+ * wins over .cboard.json. .cboard.json is tracked, so a cloned repository must not be able to
+ * steer a token elsewhere: these rules mirror resolveConfig in scripts/cboard-kit/config.js
+ * (keep them in step): tokenEnv must be CBOARD_*, tokenFile must stay inside the repository, a
+ * non-default server named only by the file needs CBOARD_TRUSTED_SERVERS, non-local servers
+ * must be https, and a local server never receives the hosted token file. The token is never logged.
+ */
 export function resolveSync(args: Record<string, string>, root: string) {
   const config = repoConfig(root);
+  const hasConfig = existsSync(resolve(root, ".cboard.json"));
   const project = args.project ?? process.env.CBOARD_PROJECT_ID ?? config.projectId;
   if (!project)
     throw new Error("--project is required (or run cboard-connect so .cboard.json names it)");
+  const trusted = args.server ?? process.env.CBOARD_GRAPH_URL?.trim();
+  const configured =
+    trusted ?? config.server ?? (hasConfig ? DEFAULT_SERVER : "http://127.0.0.1:5394");
+  let url: URL;
+  try {
+    url = new URL(configured);
+  } catch {
+    throw new Error(`server URL is not valid: ${configured}`);
+  }
+  const local = isLocalHost(url);
+  if (!local && url.protocol !== "https:") throw new Error("the cboard server must use https");
+  if (local && url.protocol !== "http:" && url.protocol !== "https:")
+    throw new Error("the cboard server must use http or https");
+  if (!local && !trusted) {
+    const origins = [DEFAULT_SERVER, ...(process.env.CBOARD_TRUSTED_SERVERS ?? "").split(",")]
+      .map((entry) => {
+        try {
+          return new URL(entry.trim()).origin;
+        } catch {
+          return "";
+        }
+      })
+      .filter(Boolean);
+    if (!origins.includes(url.origin))
+      throw new Error(
+        `.cboard.json names the server ${url.origin}, which is not the default cboard server; no token is sent there. If you trust it, set CBOARD_TRUSTED_SERVERS=${url.origin}`,
+      );
+  }
   const tokenEnv = args["token-env"] ?? config.tokenEnv ?? "CBOARD_PAT";
-  let token = process.env[tokenEnv]?.trim();
-  if (!token && !args["token-env"] && config.tokenFile) {
-    const file = isAbsolute(config.tokenFile) ? config.tokenFile : resolve(root, config.tokenFile);
+  if (!args["token-env"] && !TOKEN_ENV.test(tokenEnv))
+    throw new Error(`.cboard.json: tokenEnv must match ${String(TOKEN_ENV)}`);
+  const fileName = local ? ".local/cboard.pat" : (config.tokenFile ?? ".cboard/token");
+  let token =
+    process.env[tokenEnv]?.trim() || (args["token-env"] ? "" : process.env.CBOARD_PAT?.trim());
+  if (!token && !args["token-env"]) {
+    const file = insideRepo(root, fileName, "tokenFile");
     if (existsSync(file)) token = readFileSync(file, "utf8").trim();
   }
   if (!token)
     throw new Error(
-      `PAT is empty: set ${tokenEnv} or save it to ${config.tokenFile ?? "the token file"} (requires graph:read and graph:context)`,
+      `PAT is empty: set ${tokenEnv} or save it to ${fileName} (requires graph:read and graph:context)`,
     );
-  const server =
-    args.server ?? process.env.CBOARD_GRAPH_URL?.trim() ?? config.server ?? "http://127.0.0.1:5394";
-  return { project, token, server };
+  return { project, token, server: configured };
 }
 export async function sync(argv: string[]) {
   const args = options(argv);

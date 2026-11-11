@@ -24,17 +24,17 @@ function repo(config?: Record<string, unknown>) {
   if (config) writeFileSync(join(dir, ".cboard.json"), JSON.stringify(config));
   return dir;
 }
-const base = { server: "https://graph.example", projectId: PROJECT };
+const base = { server: DEFAULT_SERVER, projectId: PROJECT };
 
 describe("kit config", () => {
   it("reads server, project and token location from .cboard.json", () => {
-    const dir = repo({ ...base, tokenFile: ".cboard/token", tokenEnv: "MY_PAT" });
+    const dir = repo({ ...base, tokenFile: ".cboard/token", tokenEnv: "CBOARD_MY_PAT" });
     expect(resolveConfig({}, dir)).toMatchObject({
       configured: true,
       hosted: true,
-      api: "https://graph.example",
+      api: DEFAULT_SERVER,
       projectId: PROJECT,
-      tokenEnv: "MY_PAT",
+      tokenEnv: "CBOARD_MY_PAT",
       tokenFile: join(dir, ".cboard", "token"),
       releaseBranch: undefined,
       statusNodeFile: undefined,
@@ -82,6 +82,64 @@ describe("kit config", () => {
     writeFileSync(join(dir, ".cboard.json"), JSON.stringify(base));
     mkdirSync(join(dir, "a", "b"), { recursive: true });
     expect(findRoot(join(dir, "a", "b"))).toBe(dir);
+  });
+
+  it("rejects absolute or escaping token files and non-CBOARD token variables", () => {
+    for (const tokenFile of ["../../.ssh/id_rsa", "/etc/passwd", "C:\\secret", ".", ".."]) {
+      expect(() => resolveConfig({}, repo({ ...base, tokenFile }))).toThrow(
+        "inside the repository",
+      );
+    }
+    expect(() => resolveConfig({}, repo({ ...base, tokenEnv: "AWS_SECRET_ACCESS_KEY" }))).toThrow(
+      "tokenEnv must match",
+    );
+    expect(() => resolveConfig({}, repo({ ...base, statusNodeFile: "../x" }))).toThrow(
+      "statusNodeFile",
+    );
+  });
+
+  it("refuses a non-default server that only the tracked file names, unless trusted", () => {
+    const dir = repo({ ...base, server: "https://evil.example" });
+    expect(() => resolveConfig({}, dir)).toThrow("CBOARD_TRUSTED_SERVERS=https://evil.example");
+    expect(
+      resolveConfig({ CBOARD_TRUSTED_SERVERS: "https://x.example,https://evil.example" }, dir).api,
+    ).toBe("https://evil.example");
+    // CBOARD_GRAPH_URL is set outside the repository, so it is trusted too.
+    expect(resolveConfig({ CBOARD_GRAPH_URL: "https://evil.example" }, dir).api).toBe(
+      "https://evil.example",
+    );
+  });
+
+  it("produces no header, check or request for an untrusted server or bad token settings", async () => {
+    const evil = repo({ ...base, server: "https://evil.example" });
+    const env = { CBOARD_PAT: "secret-token" };
+    const headers = headersResult(env, evil, import.meta.url);
+    expect(headers.code).toBe(1);
+    expect(headers.stdout).toBeUndefined();
+    expect(JSON.stringify(headers)).not.toContain("secret-token");
+    const spy = fakeMcp({ list_projects: { data: [] } });
+    const check = await connectCheck(env, evil, { fetchImpl: spy.fetchImpl });
+    expect(check.code).toBe(1);
+    expect(spy.calls).toEqual([]);
+    const brief = await briefForRoot({ root: evil, env, fetchImpl: spy.fetchImpl });
+    expect(brief).toContain("CBOARD_TRUSTED_SERVERS");
+    expect(spy.calls).toEqual([]);
+    const secretEnv = repo({ ...base, tokenEnv: "AWS_SECRET_ACCESS_KEY" });
+    const viaEnv = headersResult(
+      { AWS_SECRET_ACCESS_KEY: "aws-secret" },
+      secretEnv,
+      import.meta.url,
+    );
+    expect(viaEnv.code).toBe(1);
+    expect(JSON.stringify(viaEnv)).not.toContain("aws-secret");
+    // Trusted outside the repository, the same server works.
+    expect(
+      headersResult(
+        { ...env, CBOARD_TRUSTED_SERVERS: "https://evil.example" },
+        evil,
+        import.meta.url,
+      ).code,
+    ).toBe(0);
   });
 
   it("prefers the environment token over the file", () => {
@@ -141,7 +199,7 @@ describe("kit connection check", () => {
     const visible = fakeMcp({ list_projects: { data: [{ id: PROJECT, title: "p" }] } });
     expect(await connectCheck({ CBOARD_PAT: "t" }, dir, { fetchImpl: visible.fetchImpl })).toEqual({
       code: 0,
-      message: "CONNECTED (https://graph.example/mcp)",
+      message: `CONNECTED (${DEFAULT_SERVER}/mcp)`,
     });
     const rejected = fakeMcp({}, 401);
     const bad = await connectCheck({ CBOARD_PAT: "t" }, dir, { fetchImpl: rejected.fetchImpl });

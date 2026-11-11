@@ -30,3 +30,9 @@ export function readToken(config: CboardConfig, env: Record<string, string | und
 export function locateRoot(cwd: string, importMetaUrl: string): string;
 export function isMain(importMetaUrl: string): boolean;
 export function tokenFix(config: CboardConfig): string;
+export const TOKEN_ENV_PATTERN: RegExp;
+export function isLocalHost(url: URL): boolean;
+export function isLocalOrHttps(url: URL): boolean;
+export function isTrustedServer(origin: string, env: Record<string, string | undefined>): boolean;
+export function validateTokenEnv(name: string): void;
+export function validateRepoPath(root: string, path: string, key: string): void;

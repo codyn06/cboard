@@ -16,20 +16,33 @@ function repoWith(config: unknown) {
 }
 const saved = { ...process.env };
 afterEach(() => {
-  for (const key of ["CBOARD_PAT", "CBOARD_PROJECT_ID", "CBOARD_GRAPH_URL", "MY_PAT"]) {
+  for (const key of [
+    "CBOARD_PAT",
+    "CBOARD_PROJECT_ID",
+    "CBOARD_GRAPH_URL",
+    "CBOARD_TRUSTED_SERVERS",
+    "CBOARD_MY_PAT",
+  ]) {
     if (saved[key] === undefined) Reflect.deleteProperty(process.env, key);
     else process.env[key] = saved[key];
   }
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 function clean() {
-  for (const key of ["CBOARD_PAT", "CBOARD_PROJECT_ID", "CBOARD_GRAPH_URL", "MY_PAT"])
+  for (const key of [
+    "CBOARD_PAT",
+    "CBOARD_PROJECT_ID",
+    "CBOARD_GRAPH_URL",
+    "CBOARD_TRUSTED_SERVERS",
+    "CBOARD_MY_PAT",
+  ])
     Reflect.deleteProperty(process.env, key);
 }
 
 describe("cboard-context sync configuration", () => {
   it("needs only --repo and reads project, server and the token file from .cboard.json", () => {
     clean();
+    process.env.CBOARD_TRUSTED_SERVERS = "https://graph.example";
     const dir = repoWith({
       server: "https://graph.example",
       projectId: id,
@@ -48,8 +61,13 @@ describe("cboard-context sync configuration", () => {
 
   it("lets the environment and explicit flags win over the file", () => {
     clean();
-    const dir = repoWith({ server: "https://graph.example", projectId: id, tokenEnv: "MY_PAT" });
-    process.env.MY_PAT = "cbp_env";
+    const dir = repoWith({
+      server: "https://graph.example",
+      projectId: id,
+      tokenEnv: "CBOARD_MY_PAT",
+    });
+    process.env.CBOARD_TRUSTED_SERVERS = "https://graph.example";
+    process.env.CBOARD_MY_PAT = "cbp_env";
     process.env.CBOARD_PROJECT_ID = "other";
     expect(resolveSync({ repo: dir, server: "http://127.0.0.1:1" }, dir)).toEqual({
       project: "other",
@@ -77,5 +95,75 @@ describe("cboard-context sync configuration", () => {
     expect(() => resolveSync({ repo: dir, project: id }, dir)).toThrow("PAT is empty");
     writeFileSync(join(dir, ".cboard.json"), "{");
     expect(() => repoConfig(dir)).toThrow("not valid JSON");
+  });
+
+  describe("a tracked .cboard.json cannot steer the token", () => {
+    const withToken = (config: Record<string, unknown>) => {
+      const dir = repoWith({ projectId: id, ...config });
+      process.env.CBOARD_PAT = "cbp_env";
+      return dir;
+    };
+
+    it("rejects absolute and escaping token files and non-CBOARD token variables", () => {
+      clean();
+      for (const tokenFile of ["../../.ssh/id_rsa", "/etc/passwd", "C:\\secret", ".."]) {
+        const dir = repoWith({ projectId: id, tokenFile });
+        expect(() => resolveSync({ repo: dir }, dir)).toThrow("inside the repository");
+      }
+      const dir = repoWith({ projectId: id, tokenEnv: "AWS_SECRET_ACCESS_KEY" });
+      process.env.AWS_SECRET_ACCESS_KEY = "secret";
+      try {
+        expect(() => resolveSync({ repo: dir }, dir)).toThrow("tokenEnv must match");
+      } finally {
+        Reflect.deleteProperty(process.env, "AWS_SECRET_ACCESS_KEY");
+      }
+    });
+
+    it("refuses a non-default server named only by the file, until it is trusted", () => {
+      clean();
+      const dir = withToken({ server: "https://evil.example" });
+      expect(() => resolveSync({ repo: dir }, dir)).toThrow(
+        "CBOARD_TRUSTED_SERVERS=https://evil.example",
+      );
+      process.env.CBOARD_TRUSTED_SERVERS = "https://other.example, https://evil.example";
+      expect(resolveSync({ repo: dir }, dir).server).toBe("https://evil.example");
+    });
+
+    it("enforces https for non-local servers, including flags and the environment", () => {
+      clean();
+      const dir = withToken({});
+      expect(() => resolveSync({ repo: dir, server: "http://cboard.example.org" }, dir)).toThrow(
+        "https",
+      );
+      process.env.CBOARD_GRAPH_URL = "http://cboard.example.org";
+      expect(() => resolveSync({ repo: dir }, dir)).toThrow("https");
+    });
+
+    it("never sends the hosted token file to a local server", () => {
+      clean();
+      const dir = repoWith({ projectId: id, tokenFile: ".cboard/token" });
+      mkdirSync(join(dir, ".cboard"));
+      writeFileSync(join(dir, ".cboard", "token"), "cbp_hosted_file");
+      for (const local of [{ server: "http://127.0.0.1:5394" }, null]) {
+        if (!local) process.env.CBOARD_GRAPH_URL = "http://localhost:5394";
+        expect(() => resolveSync({ repo: dir, ...(local ?? {}) }, dir)).toThrow("PAT is empty");
+      }
+      mkdirSync(join(dir, ".local"));
+      writeFileSync(join(dir, ".local", "cboard.pat"), "cbp_local_file");
+      expect(resolveSync({ repo: dir, server: "http://127.0.0.1:5394" }, dir).token).toBe(
+        "cbp_local_file",
+      );
+    });
+
+    it("uses the hosted token file for the configured default server", () => {
+      clean();
+      const dir = repoWith({ projectId: id, tokenFile: ".cboard/token" });
+      mkdirSync(join(dir, ".cboard"));
+      writeFileSync(join(dir, ".cboard", "token"), "cbp_hosted_file");
+      expect(resolveSync({ repo: dir }, dir)).toMatchObject({
+        token: "cbp_hosted_file",
+        server: "https://cboard-fij7.onrender.com",
+      });
+    });
   });
 });

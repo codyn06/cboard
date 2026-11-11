@@ -262,6 +262,13 @@ The server defaults to the hosted service; it is named in one place
 - adds the token file to `.gitignore` and warns (exit 1 with `--strict`) if Git tracks it. It
   never reads or prints the token.
 
+`.cboard.json` is tracked, so it cannot send your token just anywhere: `tokenFile` must be a
+relative path inside the repository, `tokenEnv` must look like `CBOARD_*`, and a server other
+than the default hosted one is refused unless you trust it outside the repository by exporting
+`CBOARD_TRUSTED_SERVERS=<origin>[,<origin>]` (or `CBOARD_GRAPH_URL`). Non-local servers must use
+https. Note that `CBOARD_GRAPH_URL` is global: exporting it for local cboard development
+repoints the `.mcp.json` URL of every connected repository.
+
 Rerunning with the same arguments changes nothing. Create a token with the **Agent tokens**
 button (scopes graph:read, graph:contribute, graph:context) and save it to `.cboard/token`.
 Code nodes sync with `cboard-context`, which reads the same `.cboard.json` (build it once with

@@ -289,6 +289,50 @@ describe("cboard-connect", () => {
     expect(existsSync(join(dir, "AGENTS.md"))).toBe(false);
   });
 
+  it("rejects unsafe token settings in an existing .cboard.json without writing anything", () => {
+    for (const bad of [
+      { tokenFile: "../../.ssh/id_rsa" },
+      { tokenFile: "/etc/passwd" },
+      { tokenEnv: "AWS_SECRET_ACCESS_KEY" },
+    ]) {
+      const dir = repo();
+      writeFileSync(join(dir, ".cboard.json"), JSON.stringify({ projectId: PROJECT, ...bad }));
+      expect(() => run(dir)).toThrow(ConnectError);
+      expect(existsSync(join(dir, ".mcp.json"))).toBe(false);
+      expect(existsSync(join(dir, ".cboard"))).toBe(false);
+    }
+  });
+
+  it("tells the user to trust a non-default server and not otherwise", () => {
+    const dir = repo();
+    expect(run(dir, { server: "https://other.example" }).lines.join("\n")).toContain(
+      "CBOARD_TRUSTED_SERVERS=https://other.example",
+    );
+    expect(run(repo()).lines.join("\n")).not.toContain("CBOARD_TRUSTED_SERVERS");
+  });
+
+  it("keeps CRLF line endings stable and unmixed in AGENTS.md and .gitignore", () => {
+    const dir = repo();
+    writeFileSync(join(dir, "AGENTS.md"), "# Mine\r\n\r\ntext\r\n");
+    writeFileSync(join(dir, ".gitignore"), "node_modules/\r\n");
+    run(dir);
+    const first = snapshot(dir);
+    expect(first["AGENTS.md"]).not.toMatch(/[^\r]\n/);
+    expect(first["AGENTS.md"]).toContain("<cboard-checkout>");
+    expect(first[".gitignore"]).toBe("node_modules/\r\n.cboard/token\r\n");
+    expect(run(dir).changed).toEqual([]);
+    run(dir, { project: OTHER_PROJECT });
+    expect(read(dir, "AGENTS.md")).not.toMatch(/[^\r]\n/);
+    expect(read(dir, "AGENTS.md").split(BLOCK_START)).toHaveLength(2);
+  });
+
+  it("leaves no temporary files behind", () => {
+    const dir = repo();
+    run(dir);
+    run(dir, { server: "https://other.example" });
+    expect(Object.keys(snapshot(dir)).filter((f) => f.includes(".tmp-"))).toEqual([]);
+  });
+
   it("works outside a Git repository", () => {
     const dir = repo({ git: false });
     expect(run(dir).code).toBe(0);

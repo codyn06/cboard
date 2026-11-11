@@ -10,7 +10,7 @@
 // Environment overrides: CBOARD_GRAPH_URL (a 127.0.0.1/localhost URL selects the local dev graph),
 // CBOARD_PROJECT_ID, and the token variable named by "tokenEnv" (default CBOARD_PAT).
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const CONFIG_FILE = ".cboard.json";
@@ -25,6 +25,60 @@ export class ConfigError extends Error {
   constructor(message) {
     super(message);
     this.name = "ConfigError";
+  }
+}
+
+export const TOKEN_ENV_PATTERN = /^CBOARD_[A-Z0-9_]+$/;
+
+export function isLocalHost(url) {
+  return url.hostname === "127.0.0.1" || url.hostname === "localhost";
+}
+
+/** A local server (http allowed) or an https one; no other scheme may carry a token. */
+export function isLocalOrHttps(url) {
+  return isLocalHost(url)
+    ? url.protocol === "http:" || url.protocol === "https:"
+    : url.protocol === "https:";
+}
+
+/** Servers the user trusted outside the repository: the default, CBOARD_TRUSTED_SERVERS, CBOARD_GRAPH_URL. */
+export function isTrustedServer(origin, env) {
+  const trusted = [
+    DEFAULT_SERVER,
+    env.CBOARD_GRAPH_URL ?? "",
+    ...(env.CBOARD_TRUSTED_SERVERS ?? "").split(","),
+  ];
+  return trusted.some((entry) => {
+    try {
+      return entry.trim() !== "" && new URL(entry.trim()).origin === origin;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Only CBOARD_* variables may be read as a token, so a config cannot name a secret like AWS_*. */
+export function validateTokenEnv(name) {
+  if (!TOKEN_ENV_PATTERN.test(name)) {
+    throw new ConfigError(
+      `${CONFIG_FILE}: tokenEnv must match ${String(TOKEN_ENV_PATTERN)} (got "${name}")`,
+    );
+  }
+}
+
+/** A path from .cboard.json must be relative and stay inside the repository root. */
+export function validateRepoPath(root, path, key) {
+  const rel = relative(root, resolve(root, path));
+  if (
+    isAbsolute(path) ||
+    rel === "" ||
+    rel === ".." ||
+    rel.startsWith(`..${sep}`) ||
+    isAbsolute(rel)
+  ) {
+    throw new ConfigError(
+      `${CONFIG_FILE}: ${key} must be a relative path inside the repository (got "${path}")`,
+    );
   }
 }
 
@@ -70,20 +124,33 @@ export function resolveConfig(env, root, options = {}) {
       `no ${CONFIG_FILE} in ${root}; run \`node <cboard-checkout>/scripts/cboard-connect.js --project <uuid>\` in this repository`,
     );
   }
-  const configured = env.CBOARD_GRAPH_URL?.trim() || str(file?.server) || DEFAULT_SERVER;
+  // .cboard.json is tracked, so a cloned repository controls it: it must not be able to steer a
+  // token to another host or make us read another file. Keep packages/code-context/src/cli.ts
+  // (resolveSync) in step with these rules.
+  const fromEnv = env.CBOARD_GRAPH_URL?.trim();
+  const configured = fromEnv || str(file?.server) || DEFAULT_SERVER;
   let url;
   try {
     url = new URL(configured);
   } catch {
     throw new ConfigError(`server URL is not valid: ${configured}`);
   }
-  const local = url.hostname === "127.0.0.1" || url.hostname === "localhost";
-  if (!local && url.protocol !== "https:")
-    throw new ConfigError("the cboard server must use https");
+  if (!isLocalOrHttps(url)) throw new ConfigError("the cboard server must use https");
+  const local = isLocalHost(url);
+  if (!local && !fromEnv && !isTrustedServer(url.origin, env)) {
+    throw new ConfigError(
+      `${CONFIG_FILE} names the server ${url.origin}, which is not the default cboard server; ` +
+        `no token is sent there. If you trust it, set CBOARD_TRUSTED_SERVERS=${url.origin}`,
+    );
+  }
   const tokenEnv = str(file?.tokenEnv) ?? DEFAULT_TOKEN_ENV;
-  const tokenFile = local ? LOCAL_TOKEN_FILE : (str(file?.tokenFile) ?? DEFAULT_TOKEN_FILE);
+  validateTokenEnv(tokenEnv);
+  const configuredTokenFile = str(file?.tokenFile) ?? DEFAULT_TOKEN_FILE;
+  validateRepoPath(root, configuredTokenFile, "tokenFile");
+  const tokenFile = local ? LOCAL_TOKEN_FILE : configuredTokenFile;
   const statusNodeFile = str(file?.statusNodeFile);
-  const abs = (path) => (isAbsolute(path) ? path : join(root, path));
+  if (statusNodeFile) validateRepoPath(root, statusNodeFile, "statusNodeFile");
+  const abs = (path) => join(root, path);
   return {
     root,
     configured: file !== null,

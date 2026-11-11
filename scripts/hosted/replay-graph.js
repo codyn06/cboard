@@ -46,6 +46,7 @@ async function main() {
       "allow-insecure-target": { type: "boolean", default: false },
     },
   });
+  if (!values.project) throw new Error("--project is required (or set projectId in .cboard.json)");
   const projectId = assertUuid(values.project, "--project");
   const after = Number(values.after);
   if (!Number.isSafeInteger(after) || after < 0) throw new Error("--after must be a revision");
