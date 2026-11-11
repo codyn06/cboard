@@ -10,12 +10,14 @@
 
 ## Graph-first orientation (owner D-23)
 
-- Connect to the cboard graph at the start of every session. Since the #33 cutover the
-  working graph is the hosted one (`https://cboard-fij7.onrender.com/mcp`); the local graph
-  is no longer written. Claude Code connects automatically: `.mcp.json` registers `cboard`
+- Connect to the cboard graph at the start of every session. Which graph and project this
+  repository uses is set in `.cboard.json` (server, project ID, token file). Since the #33
+  cutover the working graph is the hosted one; the local graph is no longer written. Other
+  repositories join the same way (`scripts/cboard-connect.js`, README "Connect another
+  repository"). Claude Code connects automatically: `.mcp.json` registers `cboard`
   with a `headersHelper`, and the `.claude/settings.json` SessionStart hook runs
   `scripts/graph-up.js`, which checks the hosted PAT with `list_projects`. The PAT lives in
-  `.local/cboard-hosted.pat` (or `$CBOARD_PAT`); the owner creates it in the web app with the
+  the token file named in `.cboard.json` (`.local/cboard-hosted.pat`) or `$CBOARD_PAT`; the owner creates it in the web app with the
   **Agent tokens** button (scopes graph:read, graph:contribute, graph:context, at most 90
   days) and replaces it when it expires or is revoked. The hosted service sleeps when idle, so
   the first call can take up to a minute. Confirm with `list_projects`; if the tools are
@@ -27,8 +29,8 @@
   (`.local/cboard.pat`) if the stored one is rejected. `npm run graph:down` stops that server
   before `npm run dev`, which binds the same port; `npm start` stops it for you. This
   connection is for orientation only. It is not the deferred Claude Code client check.
-- Orient with the cboard MCP `query_graph` before rereading project docs. The project ID is
-  `019a4000-0000-7000-8000-000000000011`; bearer credentials stay in
+- Orient with the cboard MCP `query_graph` before rereading project docs. The project ID is the
+  `projectId` in `.cboard.json`; bearer credentials stay in
   environment/private client configuration. `get_project` returns the registry.
 - Submit decisions, progress/status and handoff notes through `submit_contribution`
   with provenance. Never write graph tables or local prototype state directly.

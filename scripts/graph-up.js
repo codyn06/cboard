@@ -12,6 +12,8 @@
 import { execFileSync, spawn } from "node:child_process";
 import { ensureSnapshotPage, snapshotPageStale } from "./snapshot-page.js";
 import { McpError, mcpCall } from "./graph-mcp.js";
+import { connectCheck } from "./cboard-kit/connect-check.js";
+import { headersResult } from "./cboard-kit/headers.js";
 import { graphTarget } from "./graph-target.js";
 import {
   closeSync,
@@ -181,22 +183,20 @@ function reseed() {
 }
 
 // The hosted graph: nothing to start and no dev PAT to issue; tokens come from the web app.
-async function hosted() {
-  const token = readPat();
-  const fix =
-    "create one in cboard (Agent tokens button in the project header, scopes graph:read, graph:contribute, " +
-    "graph:context) and save it to .local/cboard-hosted.pat";
+// The portable kit does the work, so a connected repository and this one behave the same.
+function hosted() {
   if (mode === "--headers") {
     // No network call here: Claude Code waits on this helper, and the service may be asleep.
-    if (!token) throw new Error(`no hosted PAT; ${fix}`);
-    console.log(JSON.stringify({ Authorization: `Bearer ${token}` }));
+    const result = headersResult(process.env, root, import.meta.url);
+    if (result.stdout) console.log(result.stdout);
+    if (result.stderr) log(result.stderr);
+    process.exitCode = result.code;
     return;
   }
-  const state = token ? await checkPat(token) : "unauthorized";
-  if (state === "ok") log(`CONNECTED (${api}/mcp)`);
-  else if (state === "unauthorized") log(`hosted PAT ${token ? "rejected" : "missing"}; ${fix}`);
-  else log(`hosted graph unreachable (${api}); retry, or check the service`);
-  if (state !== "ok") process.exitCode = 1;
+  return connectCheck(process.env, root).then((result) => {
+    log(result.message);
+    process.exitCode = result.code;
+  });
 }
 
 async function main() {

@@ -236,6 +236,61 @@ contradiction highlighting, provenance details, neighbour expansion and polling.
 Requirements, Research, Plan and Handoff views are read-only and export Markdown.
 The separate Claude Code client/model-service test is deferred by the owner.
 
+## Connect another repository
+
+Any repository can use a cboard project the way this one does (MCP registration, session
+hooks that show the graph brief, graph-first agent guidance, code sync). Create the
+project in the web app, then run this from the target repository with a cboard checkout:
+
+```sh
+node <cboard-checkout>/scripts/cboard-connect.js --project <project-uuid> [--server <https url>]
+# options: --repo <path> --no-hooks --no-agents --strict
+```
+
+The server defaults to the hosted service; it is named in one place
+(`scripts/cboard-kit/config.js`). The command:
+
+- writes `.cboard.json` (`server`, `projectId`, `tokenFile`, `tokenEnv`; no secrets), keeping
+  other keys. `CBOARD_GRAPH_URL`, `CBOARD_PROJECT_ID` and `CBOARD_PAT` override it at run time;
+- copies the dependency-free kit into `.cboard/` (generated files, do not edit; rerun to update);
+- sets only `mcpServers.cboard` in `.mcp.json` and adds `cboard` plus two SessionStart hooks
+  (connection check and brief) to `.claude/settings.json`; other servers, hooks and keys are
+  untouched. If you edited the cboard entry yourself, `url` and `headersHelper` are kept (and
+  reported) unless they look generated or you pass `--server` (for `url`);
+- inserts a `<!-- cboard:start -->` block in `AGENTS.md` (orient with `query_graph`, contribute
+  with `submit_contribution`, how to sync); text outside the markers is never touched;
+- adds the token file to `.gitignore` and warns (exit 1 with `--strict`) if Git tracks it. It
+  never reads or prints the token.
+
+`.cboard.json` is tracked, so it cannot send your token just anywhere: `tokenFile` must be a
+relative path inside the repository, `tokenEnv` must look like `CBOARD_*`, and a server other
+than the default hosted one is refused unless you trust it outside the repository by exporting
+`CBOARD_TRUSTED_SERVERS=<origin>[,<origin>]` (or `CBOARD_GRAPH_URL`). Non-local servers must use
+https. Note that `CBOARD_GRAPH_URL` is global: exporting it for local cboard development
+repoints the `.mcp.json` URL of every connected repository.
+
+Rerunning with the same arguments changes nothing. Create a token with the **Agent tokens**
+button (scopes graph:read, graph:contribute, graph:context) and save it to `.cboard/token`.
+Code nodes sync with `cboard-context`, which reads the same `.cboard.json` (build it once with
+`npx tsc -b packages/code-context` in the cboard checkout):
+
+```sh
+CBOARD_PAT=$(cat .cboard/token) node <cboard-checkout>/packages/code-context/bin/cboard-context.js sync --repo .
+```
+
+Codex has no hooks here; add this to `~/.codex/config.toml` and export the token as
+`CBOARD_PAT` (key names follow the Codex streamable-HTTP MCP format; check the current Codex
+docs if it does not connect):
+
+```toml
+[mcp_servers.cboard]
+url = "https://cboard-fij7.onrender.com/mcp"
+bearer_token_env_var = "CBOARD_PAT"
+```
+
+This repository is connected the same way (`.cboard.json` also sets `releaseBranch` and
+`statusNodeFile`, which enable the release-lag line and a pinned status node in the brief).
+
 ## Hosted mode
 
 `CBOARD_HOSTED=1` runs the server for a TLS-terminating host (Render, Fly, a VM behind a proxy).

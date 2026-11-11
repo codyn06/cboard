@@ -1,0 +1,118 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { issueAccessToken } from "@cboard/access";
+import { newId, type Uuid } from "@cboard/contracts";
+import { createGraphHandler } from "@cboard/mcp";
+import { createServer } from "../../apps/server/dist/index.js";
+import { briefForRoot } from "../../scripts/cboard-kit/brief.js";
+import { connectCheck } from "../../scripts/cboard-kit/connect-check.js";
+import { startApi, type RunningApi } from "./api-helpers.js";
+import { World } from "./harness.js";
+
+// #78: a repository connected to a project created through POST /v1/projects is briefed from
+// that project (by .cboard.json), never from another project the token could see.
+let w: World;
+let api: RunningApi;
+let server: ReturnType<typeof createServer>;
+let port: string;
+const dirs: string[] = [];
+beforeAll(async () => {
+  w = await World.create();
+  api = await startApi(w);
+  const secret = randomBytes(48);
+  server = createServer({
+    db: w.db,
+    sessionSecret: secret,
+    handler: createGraphHandler({ pool: w.runtimePool, sessionSecret: secret }),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  port = String((server.address() as AddressInfo).port);
+});
+afterAll(async () => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  await new Promise<void>((resolve) =>
+    server.close(() => {
+      resolve();
+    }),
+  );
+  await api.close();
+  await w.close();
+});
+
+async function createProject(user: Uuid, title: string) {
+  const res = await api.request("POST", "/v1/projects", {
+    login: api.login(user),
+    body: { title },
+  });
+  expect(res.status).toBe(201);
+  return (res.json as { id: string }).id;
+}
+
+async function tokenFor(user: Uuid, project: string) {
+  const client = newId();
+  const grant = newId();
+  await w.owner.query("INSERT INTO agent_clients VALUES($1,$2,'connect test')", [client, user]);
+  await w.owner.query(
+    "INSERT INTO agent_grants VALUES($1,$2,$3,$4,ARRAY['graph:read','graph:contribute','graph:context'],NULL)",
+    [grant, client, project, user],
+  );
+  return (await issueAccessToken(w.owner, grant, new Date(Date.now() + 3600000))).token;
+}
+
+function connectedRepo(projectId: string) {
+  const dir = mkdtempSync(join(tmpdir(), "cboard-connect-it-"));
+  dirs.push(dir);
+  writeFileSync(
+    join(dir, ".cboard.json"),
+    JSON.stringify({ server: "https://cboard.example.org", projectId, tokenEnv: "CBOARD_PAT" }),
+  );
+  return dir;
+}
+
+it("briefs the project named in .cboard.json, not another project", async () => {
+  const user = newId();
+  await w.owner.query("INSERT INTO users(id,email) VALUES($1,$2)", [user, `${user}@example.org`]);
+  const projectA = await createProject(user, "Connect test A");
+  const projectB = await createProject(user, "Connect test B");
+  const tokenA = await tokenFor(user, projectA);
+  const tokenB = await tokenFor(user, projectB);
+  // CBOARD_GRAPH_URL selects the local test API (the env override in .cboard.json resolution).
+  const local = {
+    CBOARD_GRAPH_URL: `http://127.0.0.1:${port}`,
+    CBOARD_API_PORT: port,
+  };
+
+  const briefB = await briefForRoot({
+    root: connectedRepo(projectB),
+    env: { ...local, CBOARD_PAT: tokenB },
+  });
+  expect(briefB).toContain('project "Connect test B"');
+  expect(briefB).toContain(projectB);
+  expect(briefB).not.toContain("Connect test A");
+
+  const briefA = await briefForRoot({
+    root: connectedRepo(projectA),
+    env: { ...local, CBOARD_PAT: tokenA },
+  });
+  expect(briefA).toContain('project "Connect test A"');
+  expect(briefA).not.toContain("Connect test B");
+
+  // The wrong token for the configured project does not fall back to the project it can see.
+  const mismatched = await briefForRoot({
+    root: connectedRepo(projectA),
+    env: { ...local, CBOARD_PAT: tokenB },
+  });
+  expect(mismatched).toContain(`project ${projectA} is not visible to this token`);
+  expect(mismatched).not.toContain("Connect test B");
+
+  expect(
+    await connectCheck({ ...local, CBOARD_PAT: tokenB }, connectedRepo(projectB)),
+  ).toMatchObject({ code: 0 });
+  expect(
+    await connectCheck({ ...local, CBOARD_PAT: tokenB }, connectedRepo(projectA)),
+  ).toMatchObject({ code: 1 });
+});

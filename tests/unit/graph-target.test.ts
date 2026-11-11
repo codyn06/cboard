@@ -1,16 +1,35 @@
-// #33 cutover: agents use the hosted graph unless CBOARD_GRAPH_URL points at a local one.
+// Agents use the server in .cboard.json (hosted by default) unless CBOARD_GRAPH_URL points at a
+// local graph.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { HOSTED_GRAPH, graphTarget } from "../../scripts/graph-target.js";
 
-const root = join("repo");
+const root = mkdtempSync(join(tmpdir(), "cboard-target-"));
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+writeFileSync(
+  join(root, ".cboard.json"),
+  JSON.stringify({ server: HOSTED_GRAPH, projectId: "p", tokenFile: ".local/cboard-hosted.pat" }),
+);
 
 describe("graph target", () => {
-  it("defaults to the hosted graph and its own PAT file", () => {
+  it("defaults to the configured hosted graph and its own PAT file", () => {
     expect(graphTarget({}, root)).toEqual({
       hosted: true,
       api: HOSTED_GRAPH,
       patFile: join(root, ".local", "cboard-hosted.pat"),
+    });
+  });
+
+  it("uses the hosted default and .cboard/token without a .cboard.json", () => {
+    const empty = join(root, "no-config");
+    expect(graphTarget({}, empty)).toEqual({
+      hosted: true,
+      api: HOSTED_GRAPH,
+      patFile: join(empty, ".cboard", "token"),
     });
   });
 
