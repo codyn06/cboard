@@ -152,8 +152,15 @@ export async function dumpWithManifest({ url, file }) {
  * Creates `database` (owned by cboard_migrator) through `adminUrl`, restores `file` into it
  * with owners and grants, and returns its manifest. `standInRoles` are created NOLOGIN first
  * when missing, for grants in the dump that name roles outside cboard (e.g. Supabase's).
+ * `afterRestore(client)` runs on the restored database once the manifest is collected.
  */
-export async function restoreAndCollect({ adminUrl, database, file, standInRoles = [] }) {
+export async function restoreAndCollect({
+  adminUrl,
+  database,
+  file,
+  standInRoles = [],
+  afterRestore,
+}) {
   for (const name of [database, ...standInRoles]) {
     if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) throw new Error(`unsafe identifier: ${name}`);
   }
@@ -178,8 +185,50 @@ export async function restoreAndCollect({ adminUrl, database, file, standInRoles
   const client = new pg.Client({ connectionString: target.toString() });
   await client.connect();
   try {
-    return await collectManifest(client);
+    const manifest = await collectManifest(client);
+    // Runs after the manifest, so it may change data without affecting the comparison.
+    if (afterRestore) await afterRestore(client);
+    return manifest;
   } finally {
     await client.end().catch(() => undefined);
   }
+}
+
+/**
+ * After a restore into a new Supabase project every user has a new Supabase `sub`, and
+ * cboard_sign_in refuses an email whose user already has a 'supabase' identity. Deleting those
+ * identities (one transaction; users, memberships and data stay) lets each user's next sign-in
+ * link the new sub. Returns the number of identities deleted. Needs a single connection (Client).
+ */
+export async function relinkIdentities(client) {
+  await client.query("BEGIN");
+  try {
+    const { rowCount } = await client.query(
+      "DELETE FROM auth_identities WHERE provider = 'supabase'",
+    );
+    await client.query("COMMIT");
+    return rowCount ?? 0;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Restore-drill check: relinks, then signs in with a fresh sub for one existing user's email and
+ * expects that user's existing id. status is "pass", "fail" or "skipped" (no users with a Supabase identity).
+ */
+export async function verifyRelink(client) {
+  const { rows } = await client.query(
+    `SELECT u.id, u.email FROM auth_identities i JOIN users u ON u.id = i.user_id
+      WHERE i.provider = 'supabase' ORDER BY u.created_at, u.id LIMIT 1`,
+  );
+  const cleared = await relinkIdentities(client);
+  const user = rows[0];
+  if (!user) return { status: "skipped", cleared };
+  const { rows: result } = await client.query(
+    "SELECT cboard_sign_in('supabase', gen_random_uuid()::text, $1, gen_random_uuid()) AS id",
+    [user.email],
+  );
+  return { status: result[0]?.id === user.id ? "pass" : "fail", cleared };
 }

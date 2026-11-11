@@ -4,7 +4,7 @@
 import { sync } from "../dist/cli.js";
 if (process.argv[2] !== "sync") {
   console.error(
-    "Usage: cboard-context sync --project UUID --repo PATH --server URL --token-env CBOARD_PAT",
+    "Usage: cboard-context sync --repo PATH [--project UUID --server URL --token-env CBOARD_PAT]",
   );
   process.exitCode = 1;
 } else {

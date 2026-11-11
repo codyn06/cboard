@@ -14,6 +14,7 @@ import {
 import type { OperationService } from "@cboard/operation-service";
 import type { Db } from "@cboard/postgres";
 import { Accounts, parseInvite, uuidSegment, type AuthOptions } from "./accounts.js";
+import { Projects, parseProjectRequest } from "./projects.js";
 import { AccessTokens, parseTokenRequest } from "./tokens.js";
 import { checkCrossSite, isEncrypted } from "./guard.js";
 import { SupabaseTokenError } from "./supabase-auth.js";
@@ -162,6 +163,7 @@ export function createApiServer(options: ApiOptions): Server {
   const reads = new Reads(options.db);
   const accounts = new Accounts(options.db);
   const tokens = new AccessTokens(options.db);
+  const projects = new Projects(options.db);
 
   const secureFor = (req: IncomingMessage): boolean =>
     options.secureCookies === true || isEncrypted(req);
@@ -580,6 +582,14 @@ export function createApiServer(options: ApiOptions): Server {
         csrf_token: csrfTokenFor(key, claims.session_id),
         email: profile?.email ?? null,
         display_name: profile?.display_name ?? null,
+      });
+      return;
+    }
+    if (mutating && s[1] === "projects" && s.length === 2) {
+      if (!isJsonContentType(req)) throw unsupportedType();
+      const input = parseProjectRequest(parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)));
+      sendJson(res, 201, await projects.create(claims.principal_id, input), {
+        "cache-control": "no-store",
       });
       return;
     }

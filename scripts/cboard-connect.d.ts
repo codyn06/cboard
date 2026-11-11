@@ -1,0 +1,15 @@
+export const CBOARD_ROOT: string;
+export const KIT_FILES: string[];
+export const KIT_DIR: string;
+export const BLOCK_START: string;
+export const BLOCK_END: string;
+export class ConnectError extends Error {}
+export function connect(options?: {
+  repo?: string;
+  project?: string;
+  server?: string;
+  hooks?: boolean;
+  agents?: boolean;
+  strict?: boolean;
+  env?: Record<string, string | undefined>;
+}): { code: number; changed: string[]; warnings: string[]; lines: string[] };

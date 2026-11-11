@@ -1,0 +1,8 @@
+{
+  "server": "https://cboard-fij7.onrender.com",
+  "projectId": "019a4000-0000-7000-8000-000000000011",
+  "tokenFile": ".local/cboard-hosted.pat",
+  "tokenEnv": "CBOARD_PAT",
+  "releaseBranch": "production",
+  "statusNodeFile": ".local/graph-status-node"
+}

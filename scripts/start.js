@@ -29,6 +29,7 @@ const local = join(root, ".local");
 const dbMeta = join(local, "dev-db.json");
 const patFile = join(local, "cboard.pat");
 const ownerId = "019a4000-0000-7000-8000-000000000001";
+// The reserved local dev seed project (scripts/dev-seed.js), not a connected project.
 const privateProject = "019a4000-0000-7000-8000-000000000011";
 const say = (msg) => console.log(`cboard start: ${msg}`);
 

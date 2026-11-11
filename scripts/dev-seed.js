@@ -27,6 +27,14 @@ async function main() {
     await client.query("BEGIN");
     // Serialize reruns so checking the reserved IDs and creating them is atomic.
     await client.query("SELECT pg_advisory_xact_lock(5394, 1)");
+    // Account rows for the dev users, so account-backed actions (e.g. creating a project, #77)
+    // work under dev login as they do after hosted sign-in.
+    for (const role of ["owner", "editor", "viewer"]) {
+      await client.query(
+        "INSERT INTO users(id,email,display_name) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING",
+        [ids[role], `${role}@dev.cboard.local`, `Dev ${role}`],
+      );
+    }
     for (const visibility of ["private", "public"]) {
       const id = ids[visibility];
       const title = visibility === "private" ? "cboard" : "cboard dev public";

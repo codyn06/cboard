@@ -141,7 +141,9 @@ Ordered by risk. "Exists" = already in the code.
    Streamable HTTP (DNS-rebinding defence): `/mcp` already enforces it for localhost; hosted
    mode must swap in an allow-list of the public origin, not drop the check.
 8. **Backups.** Nightly `pg_dump` from GitHub Actions (pg_dump 17) to an encrypted artifact or
-   private storage; restore tested once. The job also keeps the Supabase project from pausing.
+   private storage; restore tested once. The job also keeps the Supabase project from pausing
+   (unverified: whether Postgres connections count as activity; see
+   [the backup runbook](../runbooks/backup.md), #52).
 
 ### Should have before inviting more than a few people
 9. **Rate limits and size limits** per IP and principal on session exchange, MCP calls,

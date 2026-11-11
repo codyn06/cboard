@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,7 +11,9 @@ import {
   dumpWithManifest,
   parseAgeRecipient,
   pgEnvFromUrl,
+  relinkIdentities,
   restoreAndCollect,
+  verifyRelink,
 } from "../../scripts/backup/lib.js";
 import { dropDatabaseAfterClose } from "./harness.js";
 
@@ -119,12 +121,17 @@ describe("dump and restore", () => {
     expect(manifest.latestMigration).toMatch(/^\d{3}_.+\.sql$/);
     expect(manifest.serverVersion).toMatch(/^\d+/);
 
+    let relinkCheck: unknown;
     const restored = await restoreAndCollect({
       adminUrl: required("CBOARD_PG_ADMIN_URL"),
       database: target,
       file,
+      afterRestore: async (client) => {
+        relinkCheck = await verifyRelink(client);
+      },
     });
     expect(compareManifest(manifest, restored)).toEqual([]);
+    expect(relinkCheck).toEqual({ status: "skipped", cleared: 0 });
 
     const runtime = new pg.Pool({
       connectionString: withDatabase(required("CBOARD_PG_RUNTIME_URL"), target),
@@ -152,6 +159,64 @@ describe("dump and restore", () => {
       ]);
     } finally {
       await admin.end();
+    }
+  });
+});
+
+describe("relink after restore into a new Supabase project (#51)", () => {
+  it("lets a user sign in with a new sub once, keeps data, and still refuses a second sub", async () => {
+    const name = `cboard_bk_${randomBytes(6).toString("hex")}`;
+    await server.query(`CREATE DATABASE ${name} OWNER cboard_migrator`);
+    created.push(name);
+    const url = withDatabase(required("CBOARD_PG_OWNER_URL"), name);
+    const pool = new pg.Pool({ connectionString: url, max: 1 });
+    try {
+      await migrate(pool);
+    } finally {
+      await pool.end();
+    }
+    const client = new pg.Client({ connectionString: url });
+    await client.connect();
+    try {
+      const userId = randomUUID();
+      const projectId = randomUUID();
+      const email = `u${randomBytes(6).toString("hex")}@example.com`;
+      await client.query("INSERT INTO users (id, email) VALUES ($1, $2)", [userId, email]);
+      await client.query(
+        "INSERT INTO auth_identities (provider, subject, user_id) VALUES ('supabase', 'old-sub', $1)",
+        [userId],
+      );
+      await client.query(
+        "INSERT INTO projects (id, title, visibility, owner_id) VALUES ($1, 'p', 'private', $2)",
+        [projectId, userId],
+      );
+      await client.query(
+        "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'owner')",
+        [projectId, userId],
+      );
+      const signIn = async (sub: string) =>
+        (
+          await client.query<{ id: string | null }>(
+            "SELECT cboard_sign_in('supabase', $1, $2, $3) AS id",
+            [sub, email, randomUUID()],
+          )
+        ).rows[0]?.id ?? null;
+
+      expect(await signIn("new-sub-1")).toBeNull();
+      expect(await relinkIdentities(client)).toBe(1);
+      expect(await signIn("new-sub-1")).toBe(userId);
+      expect(await signIn("new-sub-2")).toBeNull();
+      const members = await client.query(
+        "SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2 AND removed_at IS NULL",
+        [projectId, userId],
+      );
+      expect(members.rowCount).toBe(1);
+      expect((await client.query("SELECT 1 FROM users")).rowCount).toBe(1);
+
+      // The drill's own check: relink, then sign in again with a fresh sub.
+      expect(await verifyRelink(client)).toEqual({ status: "pass", cleared: 1 });
+    } finally {
+      await client.end();
     }
   });
 });
