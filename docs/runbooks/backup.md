@@ -106,3 +106,4 @@ If a pause warning email arrives anyway: open the Supabase dashboard (that count
 | Date | Backup run | Result | By |
 | --- | --- | --- | --- |
 | 2026-11-07 | [42403208874](https://github.com/codyn06/cboard/actions/runs/42403208874) (main `6450e4c`) | PASS: 62 tables, 51 rows, latest migration 009 | owner + Claude Code |
+| 2026-11-11 | [42845723573](https://github.com/codyn06/cboard/actions/runs/42845723573) (main `69be7dd`) | PASS: 62 tables, 183804 rows, latest migration 010; relink PASS (1 identity cleared, sign-in re-linked an existing user) | owner + Claude Code |
