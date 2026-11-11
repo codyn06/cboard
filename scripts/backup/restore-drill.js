@@ -13,7 +13,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { withDisposablePostgres } from "../disposable-postgres.js";
 import { runCli } from "../supabase/run-migration.js";
-import { compareManifest, restoreAndCollect } from "./lib.js";
+import { compareManifest, restoreAndCollect, verifyRelink } from "./lib.js";
 
 // Roles a Supabase-hosted dump may name in grants; created NOLOGIN in the disposable instance.
 // cboard_readonly (sql/01a) holds SELECT grants on the hosted cboard tables.
@@ -51,12 +51,17 @@ await runCli("backup:restore-drill", async () => {
       ["-d", "-i", values.identity, "-o", plain, encrypted],
       { stdio: ["ignore", "inherit", "inherit"], windowsHide: true },
     );
+    let relink = { status: "skipped", cleared: 0 };
     const restored = await withDisposablePostgres("restore-drill", (urls) =>
       restoreAndCollect({
         adminUrl: urls.CBOARD_PG_ADMIN_URL,
         database: "cboard",
         file: plain,
         standInRoles: SUPABASE_ROLES,
+        // #51: the relink a real restore needs, proven on the restored copy.
+        afterRestore: async (client) => {
+          relink = await verifyRelink(client);
+        },
       }),
     );
     const problems = compareManifest(manifest, restored);
@@ -68,9 +73,14 @@ await runCli("backup:restore-drill", async () => {
         `restored: ${Object.keys(restored.tables).length} tables, ${rows} rows, ` +
           `latest migration ${restored.latestMigration}`,
         problems.length === 0 ? "PASS" : `FAIL\n${problems.map((p) => `  - ${p}`).join("\n")}`,
+        relink.status === "pass"
+          ? `relink: PASS (${relink.cleared} identities cleared; sign-in re-linked an existing user)`
+          : relink.status === "skipped"
+            ? "relink: skipped (no users)"
+            : `relink: FAIL (${relink.cleared} identities cleared; sign-in did not return the existing user)`,
       ].join("\n"),
     );
-    if (problems.length > 0) process.exitCode = 1;
+    if (problems.length > 0 || relink.status === "fail") process.exitCode = 1;
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
