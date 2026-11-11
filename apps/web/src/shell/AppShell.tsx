@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClient, type AuthConfig, type Session } from "../lib/http.js";
 import { MembersDialog } from "./MembersDialog.js";
+import { NewProjectDialog } from "./NewProjectDialog.js";
 import { TokensDialog } from "./TokensDialog.js";
 import { SignIn } from "./SignIn.js";
 import { DocumentsView } from "../docs/DocumentsView.js";
@@ -36,12 +37,6 @@ const SURFACES: { surface: Surface; label: string; short: string; icon: IconName
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-async function loadProjects(): Promise<Project[]> {
-  const response = await fetch("/v1/graph/projects", { credentials: "same-origin" });
-  if (!response.ok) throw new Error(`Projects could not be loaded (${String(response.status)}).`);
-  return ((await response.json()) as { projects: Project[] }).projects;
-}
-
 /** A control the design shows whose feature does not exist yet (owner decision 2026-11-04). */
 function Soon({ icon, label }: { icon: IconName; label: string }) {
   return (
@@ -64,13 +59,14 @@ export function AppShell() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [tokensOpen, setTokensOpen] = useState(false);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [authConfig, setAuthConfig] = useState<AuthConfig | null | undefined>(undefined);
   const loginDialog = useRef<HTMLDialogElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
 
   const refresh = useCallback(() => {
-    loadProjects().then(
+    api.listProjects().then(
       (list) => {
         setProjects({ state: "ready", projects: list });
       },
@@ -207,6 +203,19 @@ export function AppShell() {
             </option>
           ))}
         </select>
+        {session ? (
+          <button
+            type="button"
+            className="app-button app-new-project"
+            aria-haspopup="dialog"
+            onClick={() => {
+              setNewProjectOpen(true);
+            }}
+          >
+            <Icon name="projects" />
+            New project
+          </button>
+        ) : null}
 
         <nav aria-label="Views" className="app-nav">
           {SURFACES.map((s) => (
@@ -468,6 +477,19 @@ export function AppShell() {
           />
         )}
       </dialog>
+      {session ? (
+        <NewProjectDialog
+          api={api}
+          open={newProjectOpen}
+          onClose={() => {
+            setNewProjectOpen(false);
+          }}
+          onCreated={(id) => {
+            refresh();
+            navigate(to(id, "boards"));
+          }}
+        />
+      ) : null}
       {project ? (
         <MembersDialog
           api={api}

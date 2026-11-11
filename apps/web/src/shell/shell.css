@@ -863,3 +863,14 @@ body:has(.app) {
   font-size: var(--text-s);
   overflow-wrap: anywhere;
 }
+
+/* New project dialog (#77) */
+.app-dialog-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.app-new-project {
+  width: 100%;
+  margin-top: var(--space-2);
+}

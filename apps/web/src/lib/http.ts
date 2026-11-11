@@ -44,6 +44,15 @@ export interface Members {
 
 export const CSRF_HEADER = "x-cboard-csrf";
 
+export type ProjectVisibility = "private" | "public";
+
+export interface ProjectSummary {
+  id: string;
+  title: string;
+  visibility: string;
+  readContext: boolean;
+}
+
 /** A refusal or failure that carries no usable receipt. */
 export class ApiError extends Error {
   constructor(
@@ -196,8 +205,23 @@ export class ApiClient {
     return session;
   }
 
+  /** Projects the viewer can read (members, plus public ones). */
+  async listProjects(): Promise<ProjectSummary[]> {
+    const { status, body } = await this.get("/v1/graph/projects");
+    if (status !== 200) throw new Error(`Projects could not be loaded (${String(status)}).`);
+    return (body as { projects: ProjectSummary[] }).projects;
+  }
+
+  /** Creates a project the signed-in person owns (#77). */
+  createProject(input: {
+    title: string;
+    visibility: ProjectVisibility;
+  }): Promise<{ id: string; title: string; visibility: ProjectVisibility }> {
+    return this.postOk("/v1/projects", input);
+  }
+
   members(project: string): Promise<Members> {
-    return this.getOk(`/v1/projects/${project}/members`);
+    return this.getOk(`/v1/projects/${encodeURIComponent(project)}/members`);
   }
 
   private async postOk<T>(path: string, body: unknown = {}): Promise<T> {
@@ -231,7 +255,7 @@ export class ApiClient {
 
   /** The signed-in member's own personal access tokens for a project (#33). */
   accessTokens(project: string): Promise<{ your_role: MemberRole; tokens: AccessToken[] }> {
-    return this.getOk(`/v1/projects/${project}/tokens`);
+    return this.getOk(`/v1/projects/${encodeURIComponent(project)}/tokens`);
   }
 
   /** Issues a token; the secret is in the response only, never again. */
@@ -239,11 +263,13 @@ export class ApiClient {
     project: string,
     input: { label: string; scopes: TokenScope[]; days: number },
   ): Promise<Omit<AccessToken, "status" | "revoked_at"> & { token: string }> {
-    return this.postOk(`/v1/projects/${project}/tokens`, input);
+    return this.postOk(`/v1/projects/${encodeURIComponent(project)}/tokens`, input);
   }
 
   async revokeAccessToken(project: string, token: string): Promise<void> {
-    await this.postOk(`/v1/projects/${project}/tokens/${token}/revoke`);
+    await this.postOk(
+      `/v1/projects/${encodeURIComponent(project)}/tokens/${encodeURIComponent(token)}/revoke`,
+    );
   }
 
   async logout(): Promise<void> {
