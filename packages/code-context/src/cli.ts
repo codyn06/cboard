@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, writeFile, rename } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ContextApi, reconcile } from "./api.js";
 import { extract } from "./extract.js";
@@ -62,11 +62,18 @@ const TOKEN_ENV = /^CBOARD_[A-Z0-9_]+$/;
 
 const isLocalHost = (url: URL) => url.hostname === "127.0.0.1" || url.hostname === "localhost";
 
-/** A path from .cboard.json must be relative and stay inside the repository. */
+/**
+ * A path from .cboard.json must be relative and stay inside the repository. Mirrors
+ * validateRepoPath in scripts/cboard-kit/config.js: Windows and POSIX absolute forms and `..`
+ * segments with either separator are refused on every platform.
+ */
 function insideRepo(root: string, path: string, key: string) {
   const rel = relative(root, resolve(root, path));
   if (
     isAbsolute(path) ||
+    win32.isAbsolute(path) ||
+    posix.isAbsolute(path) ||
+    path.split(/[\\/]/).includes("..") ||
     rel === "" ||
     rel === ".." ||
     rel.startsWith(`..${sep}`) ||

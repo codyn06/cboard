@@ -106,7 +106,15 @@ describe("cboard-context sync configuration", () => {
 
     it("rejects absolute and escaping token files and non-CBOARD token variables", () => {
       clean();
-      for (const tokenFile of ["../../.ssh/id_rsa", "/etc/passwd", "C:\\secret", ".."]) {
+      // Windows and POSIX forms are refused on every platform (.cboard.json is shared).
+      for (const tokenFile of [
+        "../../.ssh/id_rsa",
+        "..\\..\\.ssh\\id_rsa",
+        "/etc/passwd",
+        "C:\\secret",
+        "\\\\host\\share\\x",
+        "..",
+      ]) {
         const dir = repoWith({ projectId: id, tokenFile });
         expect(() => resolveSync({ repo: dir }, dir)).toThrow("inside the repository");
       }
