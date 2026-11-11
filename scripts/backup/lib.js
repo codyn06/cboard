@@ -216,7 +216,7 @@ export async function relinkIdentities(client) {
 
 /**
  * Restore-drill check: relinks, then signs in with a fresh sub for one existing user's email and
- * expects that user's existing id. status is "pass", "fail" or "skipped" (no linked users).
+ * expects that user's existing id. status is "pass", "fail" or "skipped" (no users with a Supabase identity).
  */
 export async function verifyRelink(client) {
   const { rows } = await client.query(

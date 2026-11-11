@@ -55,7 +55,7 @@ disables schedules after 60 days without repository activity. Re-enable it with
    - It also rehearses the relink on the restored copy: it clears the identities, signs in with a
      fresh `sub` for one existing user and expects that user's existing id. The output line is
      `relink: PASS (N identities cleared; sign-in re-linked an existing user)`, `relink: FAIL`
-     (exit code 1) or `relink: skipped (no users)`.
+     (exit code 1) or `relink: skipped (no users with a Supabase identity)`.
 3. Add a line to the drill log below.
 
 To restore for real into a new Supabase project:

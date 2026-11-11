@@ -76,7 +76,7 @@ await runCli("backup:restore-drill", async () => {
         relink.status === "pass"
           ? `relink: PASS (${relink.cleared} identities cleared; sign-in re-linked an existing user)`
           : relink.status === "skipped"
-            ? "relink: skipped (no users)"
+            ? "relink: skipped (no users with a Supabase identity)"
             : `relink: FAIL (${relink.cleared} identities cleared; sign-in did not return the existing user)`,
       ].join("\n"),
     );
