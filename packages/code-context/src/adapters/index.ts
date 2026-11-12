@@ -1,13 +1,24 @@
 import { Parser, type Node } from "web-tree-sitter";
 import { compileQuery, loadGrammar } from "./grammar.js";
+import { csharpAdapter } from "./csharp.js";
+import { goAdapter } from "./go.js";
+import { javaAdapter } from "./java.js";
 import { pythonAdapter } from "./python.js";
+import { rustAdapter } from "./rust.js";
 import { typescriptAdapters } from "./typescript.js";
 import type { LanguageAdapter } from "./types.js";
 
 export type { GrammarSource, LanguageAdapter, Use, WalkContext } from "./types.js";
 
 /** Adapters by language name (the values of the table in languages.ts). One entry per parsed language. */
-const adapters: Record<string, LanguageAdapter> = { ...typescriptAdapters, python: pythonAdapter };
+const adapters: Record<string, LanguageAdapter> = {
+  ...typescriptAdapters,
+  python: pythonAdapter,
+  go: goAdapter,
+  rust: rustAdapter,
+  java: javaAdapter,
+  csharp: csharpAdapter,
+};
 
 export const adapterFor = (language: string): LanguageAdapter | undefined => adapters[language];
 export const parsedLanguages = (): string[] => Object.keys(adapters);
