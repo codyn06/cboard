@@ -158,10 +158,20 @@ export interface Conflict {
   item?: number;
   currentRevision?: number;
 }
+/** Non-blocking guidance on a contribution (ORPHAN_NODE, STATUS_UNKNOWN, WEAK_RELATION). */
+export interface ContributionWarning {
+  code: string;
+  message: string;
+  /** Which input array the warning is about; `item` is the index in that array. */
+  field?: "nodes" | "revisions" | "edges" | "edgeRevisions";
+  item?: number;
+}
 export interface ContributionReceipt {
   contributionId: string;
   status: "applied" | "returned";
   conflicts: Conflict[];
+  /** Always present on new receipts; receipts stored before warnings existed read back as []. */
+  warnings: ContributionWarning[];
   nodeIds: string[];
   edgeIds: string[];
   graphRevision: number;
