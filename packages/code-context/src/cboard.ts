@@ -19,10 +19,11 @@ Options:
 `;
 
 const CONNECT_HELP = `Usage: cboard connect --project <uuid> [--server <https url>] [--repo <path>]
-                      [--no-hooks] [--no-agents] [--no-skill] [--strict]
+                      [--no-hooks] [--no-agents] [--no-skill] [--strict] [--codex]
 
 Writes .cboard.json, the committed kit in .cboard/ (hooks and the MCP header helper run it, never npx),
-.mcp.json, the SessionStart hooks, an AGENTS.md block and the cboard-graph skill. Rerun to update the kit.
+.mcp.json, the SessionStart hooks, an AGENTS.md block, the cboard-graph skill and a .gitattributes
+block. Rerun to update the kit. --codex also prints the Codex MCP config snippet.
 `;
 
 const SYNC_HELP = `Usage: cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH]
