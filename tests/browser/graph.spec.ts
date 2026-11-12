@@ -524,8 +524,14 @@ test("graph on a phone: filters behind a toggle and details in a bottom sheet", 
 // (the board side is in boards.spec.ts).
 test("graph navigation follows the shared canvas standard", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  // Slow the graph API so the empty first render is observable (issue #102): the canvas label
+  // reads "0 nodes · 0 relationships" before data arrives and must not count as ready.
+  await page.route("**/v1/graph/projects/*/query*", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await route.continue();
+  });
   await page.goto("/");
-  await expect(page.locator(".graph-canvas-label")).toContainText("relationships");
+  await expect(page.locator(".graph-canvas-label")).toContainText(/[1-9]\d* nodes/);
   const view = () =>
     page.evaluate(() => {
       const cy = (
