@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { sync } from "./cli.js";
+import { issuesSync } from "./issues.js";
 
 const HELP = `cboard — client for cboard project graphs
 
@@ -10,6 +11,7 @@ Usage: cboard <command> [flags]
 Commands:
   connect   Connect this repository to a cboard project (writes .cboard.json, .cboard/, .mcp.json, hooks)
   sync      Sync this repository's code layer to the cboard graph
+  issues    Mirror this repository's GitHub issues into the graph ("cboard issues sync")
   check     Check that this repository can reach its cboard graph
 
 Run "cboard <command> --help" for a command's flags.
@@ -29,6 +31,13 @@ block. Rerun to update the kit. --codex also prints the Codex MCP config snippet
 const SYNC_HELP = `Usage: cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH]
 
 Project, server and token come from .cboard.json and the repo token file when the flags are omitted.
+`;
+
+const ISSUES_HELP = `Usage: cboard issues sync [--state all|open] [--limit N] [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
+
+Mirrors the origin repository's GitHub issues (not pull requests) as open_issue nodes linked to the
+repository node; run "cboard sync" first. Reads through "gh api", or GITHUB_TOKEN when gh is
+unavailable. --state open or --limit mirrors a partial list and keeps issues it did not see.
 `;
 
 const CHECK_HELP = `Usage: cboard check
@@ -93,6 +102,18 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       } catch (error) {
         console.error(error instanceof Error ? error.message : "Context sync failed");
+        return 1;
+      }
+    case "issues":
+      if (wantsHelp || rest[0] !== "sync") {
+        console.log(ISSUES_HELP);
+        return wantsHelp ? 0 : 2;
+      }
+      try {
+        await issuesSync(rest.slice(1));
+        return 0;
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : "Issues sync failed");
         return 1;
       }
     default:

@@ -271,6 +271,8 @@ export async function reconcile(
   snapshot: Snapshot,
   namespace: string,
   supersede = true,
+  /** Nodes outside the snapshot (other namespaces) that edges may point to, by client key. */
+  anchors = new Map<string, string>(),
 ) {
   const existing = await api.all({ namespace, include_inactive: "true" });
   const byKey = new Map(existing.nodes.map((n) => [n.clientKey, n]));
@@ -290,7 +292,7 @@ export async function reconcile(
       }
     for (const [key, n] of found) byKey.set(key, n);
   }
-  const ids = new Map([...byKey].map(([key, n]) => [key, n.id]));
+  const ids = new Map([...anchors, ...[...byKey].map(([key, n]) => [key, n.id] as const)]);
   const desired = new Set(snapshot.nodes.map((n) => n.clientKey));
   const revisions: Contribution["revisions"] = [];
   const fresh = snapshot.nodes.filter((n) => !byKey.has(n.clientKey));
