@@ -1,6 +1,6 @@
 /* global process, console, setTimeout, fetch, AbortSignal */
 // Connects agents to the cboard graph. By default that is the hosted graph (#33 cutover): this
-// script only checks the hosted PAT (.local/cboard-hosted.pat or $CBOARD_PAT) and never starts
+// script only checks the hosted PAT (.local/cboard-hosted.pat first, then $CBOARD_PAT) and never starts
 // anything. With CBOARD_GRAPH_URL=http://127.0.0.1:5394 it ensures the local graph
 // (PostgreSQL -> API -> /mcp) is running and the dev PAT works. Idempotent and safe to run
 // concurrently.
@@ -55,8 +55,8 @@ async function healthy() {
 }
 
 function readPat() {
-  if (process.env.CBOARD_PAT) return process.env.CBOARD_PAT.trim();
-  return existsSync(patFile) ? readFileSync(patFile, "utf8").trim() : "";
+  const fromFile = existsSync(patFile) ? readFileSync(patFile, "utf8").trim() : "";
+  return fromFile || process.env.CBOARD_PAT?.trim() || "";
 }
 
 // Returns "ok" | "unauthorized" | "error"; never reports content. The hosted service may need
@@ -173,7 +173,9 @@ async function ensureServer() {
 
 // Dev-only: reissue a PAT through dev:seed when the stored one is missing/expired/revoked.
 function reseed() {
-  if (process.env.CBOARD_PAT) throw new Error("CBOARD_PAT is set but rejected; replace it");
+  const fromFile = existsSync(patFile) ? readFileSync(patFile, "utf8").trim() : "";
+  if (!fromFile && process.env.CBOARD_PAT)
+    throw new Error("CBOARD_PAT is set but rejected; replace it");
   log("stored PAT rejected; issuing a new dev PAT via dev:seed");
   const output = node(["scripts/dev-seed.js"]);
   const token = output.match(/cbp_[A-Za-z0-9_-]{43}/)?.[0];
