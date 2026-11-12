@@ -58,6 +58,11 @@ BEGIN
   RETURN jsonb_build_object('state', 'invalid');
  END IF;
  IF g.expires_at <= now() THEN
+  -- Approved but never collected: the user was told it expired, so revoke the token it minted.
+  IF g.status = 'approved' THEN
+   UPDATE access_tokens SET revoked_at = now() WHERE id = g.token_id AND revoked_at IS NULL;
+   UPDATE device_grants SET status = 'consumed', encrypted_token = NULL WHERE id = g.id;
+  END IF;
   RETURN jsonb_build_object('state', 'expired');
  END IF;
  IF g.status = 'denied' THEN

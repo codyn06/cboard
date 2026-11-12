@@ -136,7 +136,14 @@ export async function deviceLogin({
       : grant.verification_uri;
   print(`Open ${url}`);
   print(`and confirm the code ${grant.user_code} to connect this repository.`);
-  if (open) open(url);
+  // Only open a page on the server we are talking to; a mismatched origin is printed, never launched.
+  let sameOrigin = false;
+  try {
+    sameOrigin = new URL(url).origin === new URL(server).origin;
+  } catch {
+    // an unparsable URL is not opened
+  }
+  if (open && sameOrigin) open(url);
   print("Waiting for approval in the browser...");
 
   for (;;) {
@@ -157,8 +164,11 @@ export async function deviceLogin({
     }
     const body = polled.json;
     if (polled.ok && isObject(body) && typeof body.encrypted_token === "string") {
+      const token = decryptToken(privateKey, body.encrypted_token);
+      if (!/^cbp_[A-Za-z0-9_-]+$/.test(token))
+        throw new DeviceError("the server returned a token in an unexpected format");
       return {
-        token: decryptToken(privateKey, body.encrypted_token),
+        token,
         projectId: String(body.project_id),
         scopes: Array.isArray(body.scopes) ? body.scopes : [],
         expiresAt: String(body.expires_at ?? ""),

@@ -4,6 +4,16 @@ import { HttpError } from "./http.js";
 // shared store when the API runs on more than one instance.
 const SWEEP_AT = 10_000;
 
+/** Drops expired entries, then the oldest ones, so a flood of keys cannot grow the map without bound. */
+function trim<V>(map: Map<string, V>, expired: (v: V) => boolean): void {
+  if (map.size <= SWEEP_AT) return;
+  for (const [k, v] of map) if (expired(v)) map.delete(k);
+  for (const k of map.keys()) {
+    if (map.size <= SWEEP_AT) break;
+    map.delete(k);
+  }
+}
+
 /** Fixed-window counter per key. */
 export class RateLimiter {
   private readonly windows = new Map<string, { count: number; resetAt: number }>();
@@ -12,9 +22,7 @@ export class RateLimiter {
   /** Counts one hit. Returns 0 when allowed, else the seconds to wait. */
   take(key: string, max: number, windowMs: number): number {
     const t = this.now().getTime();
-    if (this.windows.size > SWEEP_AT) {
-      for (const [k, w] of this.windows) if (w.resetAt <= t) this.windows.delete(k);
-    }
+    trim(this.windows, (w) => w.resetAt <= t);
     let w = this.windows.get(key);
     if (!w || w.resetAt <= t) {
       w = { count: 0, resetAt: t + windowMs };
@@ -46,8 +54,10 @@ export class FailureLockout {
 
   fail(key: string): void {
     const t = this.now().getTime();
+    trim(this.state, (v) => v.windowEnd <= t && v.lockedUntil <= t);
     let s = this.state.get(key);
-    if (!s || (s.windowEnd <= t && s.lockedUntil <= t)) {
+    // A lapsed lockout starts a fresh window: one more failure must not relock at once.
+    if (!s || (s.lockedUntil <= t && (s.lockedUntil > 0 || s.windowEnd <= t))) {
       s = { fails: 0, windowEnd: t + this.windowMs, lockedUntil: 0 };
       this.state.set(key, s);
     }

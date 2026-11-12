@@ -507,3 +507,25 @@ describe("device flow: abuse limits", () => {
     }
   });
 });
+
+describe("device flow: approved but never collected", () => {
+  it("revokes the minted token when the grant expires before the CLI polls", async () => {
+    const f = await member({ owner: "owner", editor: "editor" });
+    const editor = f.users["editor"] ?? "";
+    const grant = await start();
+    expect(
+      (await approve(editor, { user_code: grant.user_code, project_id: f.projectId })).status,
+    ).toBe(200);
+    const hash = hashOf(grant.device_code);
+    await w.owner.query(
+      "UPDATE device_grants SET expires_at = now() - interval '1 second' WHERE device_code_hash=$1",
+      [hash],
+    );
+    expect((await poll(grant.device_code)).json).toEqual({ error: "expired_token" });
+    const row = await w.owner.query(
+      "SELECT t.revoked_at IS NOT NULL AS revoked, g.encrypted_token IS NULL AS cleared FROM device_grants g JOIN access_tokens t ON t.id = g.token_id WHERE g.device_code_hash=$1",
+      [hash],
+    );
+    expect(row.rows[0]).toEqual({ revoked: true, cleared: true });
+  });
+});

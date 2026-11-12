@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  rmSync,
   renameSync,
   mkdirSync,
   readFileSync,
@@ -663,7 +664,14 @@ export async function connectWithLogin(options = {}) {
   const tokenFile = join(repo, tokenRel);
   mkdirSync(dirname(tokenFile), { recursive: true });
   writeFileSync(tokenFile, `${granted.token}\n`, { mode: 0o600 });
-  const result = connect({ ...rest, project: granted.projectId });
+  let result;
+  try {
+    result = connect({ ...rest, project: granted.projectId });
+  } catch (error) {
+    // connect() adds the token path to .gitignore; if it fails first, do not leave a live token unignored.
+    rmSync(tokenFile, { force: true });
+    throw error;
+  }
   if (options.project && options.project !== granted.projectId) {
     result.warnings.push(
       `you approved project ${granted.projectId} in the browser, not the --project ${options.project} you passed`,
