@@ -57,7 +57,7 @@ function snapshot(dir: string, sub = ""): Record<string, string> {
   return out;
 }
 function cliRun(dir: string, args: string[], env: Record<string, string> = {}) {
-  return spawnSync(process.execPath, [cli, "--repo", dir, ...args], {
+  return spawnSync(process.execPath, [cli, "--repo", dir, "--no-login", ...args], {
     encoding: "utf8",
     env: { ...process.env, CBOARD_PAT: "", ...env },
   });
@@ -101,7 +101,9 @@ describe("cboard-connect", () => {
     expect(agents).toContain(BLOCK_START);
     expect(agents).toContain("query_graph");
     expect(agents).toContain("submit_contribution");
-    expect(read(dir, ".gitignore")).toBe(".cboard/token\n");
+    expect(read(dir, ".gitignore")).toBe(
+      ".cboard/token\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
+    );
     expect(result.changed).toContain(".cboard/brief.js");
   });
 
@@ -241,7 +243,7 @@ describe("cboard-connect", () => {
       "graph_health",
       "/mcp__cboard__orient",
       "/mcp__cboard__record",
-      "npx @codyn06/cboard sync",
+      `npx @codyn06/cboard@${kitVersion()} sync`,
     ]) {
       expect(agents).toContain(text);
     }
@@ -319,7 +321,9 @@ describe("cboard-connect", () => {
     writeFileSync(join(dir, ".gitignore"), "node_modules/");
     run(dir);
     run(dir);
-    expect(read(dir, ".gitignore")).toBe("node_modules/\n.cboard/token\n");
+    expect(read(dir, ".gitignore")).toBe(
+      "node_modules/\n.cboard/token\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
+    );
   });
 
   it("does not touch .gitignore when the token file is already ignored", () => {
@@ -363,7 +367,10 @@ describe("cboard-connect", () => {
     // With a token present there is no "paste it here" prompt; without one there is.
     expect(result.lines.join("\n")).not.toContain("No token yet");
     rmSync(join(dir, ".cboard", "token"));
-    expect(run(dir).lines.join("\n")).toContain("Agent tokens");
+    const noToken = run(dir).lines.join("\n");
+    expect(noToken).toContain("Agent tokens");
+    expect(noToken).toContain("members choose graph:read, graph:contribute, graph:context");
+    expect(noToken).toContain("viewers are read-only (graph:read only)");
   });
 
   it("respects --no-hooks and --no-agents", () => {
@@ -420,8 +427,10 @@ describe("cboard-connect", () => {
     run(dir);
     const first = snapshot(dir);
     expect(first["AGENTS.md"]).not.toMatch(/[^\r]\n/);
-    expect(first["AGENTS.md"]).toContain("npx @codyn06/cboard sync");
-    expect(first[".gitignore"]).toBe("node_modules/\r\n.cboard/token\r\n");
+    expect(first["AGENTS.md"]).toContain(`npx @codyn06/cboard@${kitVersion()} sync`);
+    expect(first[".gitignore"]).toBe(
+      "node_modules/\r\n.cboard/token\r\n.cboard/latest-version.json\r\n.cboard/brief-cache.json\r\n",
+    );
     expect(run(dir).changed).toEqual([]);
     run(dir, { project: OTHER_PROJECT });
     expect(read(dir, "AGENTS.md")).not.toMatch(/[^\r]\n/);
@@ -438,13 +447,15 @@ describe("cboard-connect", () => {
   it("works outside a Git repository", () => {
     const dir = repo({ git: false });
     expect(run(dir).code).toBe(0);
-    expect(read(dir, ".gitignore")).toBe(".cboard/token\n");
+    expect(read(dir, ".gitignore")).toBe(
+      ".cboard/token\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
+    );
   });
 
   describe("npx setup polish (#120)", () => {
     it("prints the plain npx sync command: no checkout path, build step, token prefix or --repo", () => {
       const out = run(repo()).lines.join("\n");
-      expect(out).toContain("npx @codyn06/cboard sync");
+      expect(out).toContain(`npx @codyn06/cboard@${kitVersion()} sync`);
       for (const old of [
         "<cboard-checkout>",
         "tsc -b",

@@ -118,6 +118,22 @@ describe("graph brief", () => {
     expect(brief).toMatch(/query_graph/);
   });
 
+  it("gives empty-project steps, naming the goal node when there is one", () => {
+    const withGoal = buildBrief({
+      project,
+      revision: 5,
+      status: null,
+      activity: [],
+      goalNodeId: "0190aaaa-0000-7000-8000-000000000001",
+    });
+    expect(withGoal).toContain("Goal node 0190aaaa-0000-7000-8000-000000000001");
+    expect(withGoal).toContain("`answers`");
+    expect(withGoal).toContain("first `status_update`");
+    const noGoal = buildBrief({ project, revision: 5, status: null, activity: [] });
+    expect(noGoal).toContain("ask the owner for a one-line goal");
+    expect(noGoal).toContain('npx @codyn06/cboard connect --goal "<text>"');
+  });
+
   it("picks the newest status_update node", () => {
     const nodes = [
       { ...status, id: "a", graphRevision: 10 },

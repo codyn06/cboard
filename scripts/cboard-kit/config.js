@@ -5,7 +5,8 @@
 // .cboard.json (tracked, never holds a token):
 //   { "server": "https://…", "projectId": "<uuid>", "tokenFile": ".cboard/token",
 //     "tokenEnv": "CBOARD_PAT" }
-// Optional keys: "releaseBranch" (shows how far that branch lags main), "statusNodeFile" (a file
+// Optional keys: "references" ([{ "name", "projectId", "tokenFile" }]: other projects read through their
+// own graph:read token, see `connect --reference`), "goalNodeId" (the project goal requirement node, written by `connect --goal`), "releaseBranch" (shows how far that branch lags main), "statusNodeFile" (a file
 // holding the status node id to show) and "syncCommand" (how to run the cboard command).
 // Environment overrides: CBOARD_GRAPH_URL (a 127.0.0.1/localhost URL selects the local dev graph),
 // CBOARD_PROJECT_ID, and the token variable named by "tokenEnv" (default CBOARD_PAT).
@@ -20,10 +21,21 @@ export const DEFAULT_TOKEN_FILE = ".cboard/token";
 export const DEFAULT_TOKEN_ENV = "CBOARD_PAT";
 export const LOCAL_TOKEN_FILE = ".local/cboard.pat";
 export const DEFAULT_SYNC_COMMAND = "npx @codyn06/cboard";
+export const REFERENCE_NAME = /^[a-z0-9][a-z0-9-]{0,30}$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** MCP server name and token file a reference name maps to. */
+export const referenceServer = (name) => `cboard-ref-${name}`;
+export const referenceTokenFile = (name) => `.cboard/ref-${name}.token`;
 
 /** Old connect versions wrote a checkout path or `cboard-context` here; those no longer work. */
 export const isStaleSyncCommand = (command) =>
   typeof command === "string" && /<cboard-checkout>|cboard-context/.test(command);
+
+/** The default command pinned to a kit version, so the printed sync matches the installed kit. */
+export const pinSyncCommand = (command, version) =>
+  command === DEFAULT_SYNC_COMMAND && /^\d+\.\d+\.\d+/.test(String(version))
+    ? `${DEFAULT_SYNC_COMMAND}@${String(version)}`
+    : command;
 
 export class ConfigError extends Error {
   constructor(message) {
@@ -163,6 +175,22 @@ export function resolveConfig(env, root, options = {}) {
   const syncCommand = str(file?.syncCommand);
   if (statusNodeFile) validateRepoPath(root, statusNodeFile, "statusNodeFile");
   const abs = (path) => join(root, path);
+  // Reference projects: read-only access to other projects, each with its own token file (never the
+  // main token, never $CBOARD_PAT).
+  const rawRefs = file?.references ?? [];
+  if (!Array.isArray(rawRefs)) throw new ConfigError(`${CONFIG_FILE}: references must be an array`);
+  const references = rawRefs.map((raw) => {
+    const name = str(raw?.name);
+    const refProject = str(raw?.projectId);
+    if (!name || !REFERENCE_NAME.test(name) || !refProject || !UUID_PATTERN.test(refProject)) {
+      throw new ConfigError(
+        `${CONFIG_FILE}: each reference needs a name (lowercase letters, digits, hyphens) and a project UUID`,
+      );
+    }
+    const tokenFileRel = str(raw.tokenFile) ?? referenceTokenFile(name);
+    validateRepoPath(root, tokenFileRel, `references.${name}.tokenFile`);
+    return { name, projectId: refProject, tokenFile: abs(tokenFileRel), tokenFileRel };
+  });
   return {
     root,
     configured: file !== null,
@@ -173,6 +201,8 @@ export function resolveConfig(env, root, options = {}) {
     tokenFile: abs(tokenFile),
     tokenFileRel: tokenFile,
     releaseBranch: str(file?.releaseBranch),
+    goalNodeId: str(file?.goalNodeId),
+    references,
     statusNodeFile: statusNodeFile ? abs(statusNodeFile) : undefined,
     syncCommand:
       syncCommand && !isStaleSyncCommand(syncCommand) ? syncCommand : DEFAULT_SYNC_COMMAND,
@@ -195,6 +225,11 @@ export function readToken(config, env) {
   return fromFile || env.CBOARD_PAT?.trim() || "";
 }
 
+/** A reference's token: its own file only, so a reference can never borrow the main (writable) token. */
+export function readReferenceToken(reference) {
+  return existsSync(reference.tokenFile) ? readFileSync(reference.tokenFile, "utf8").trim() : "";
+}
+
 /** The repo root for a kit script: from the working directory, else from the kit's own location. */
 export function locateRoot(cwd, importMetaUrl) {
   return findRoot(cwd) ?? findRoot(dirname(fileURLToPath(importMetaUrl))) ?? resolve(cwd);
@@ -208,8 +243,8 @@ export function isMain(importMetaUrl) {
 /** How to get a token, for messages. */
 export function tokenFix(config) {
   return (
-    "create one in cboard (Agent tokens button in the project header, scopes graph:read, " +
-    `graph:contribute, graph:context) and save it to ${config.tokenFileRel} (it takes precedence over $${DEFAULT_TOKEN_ENV}` +
+    "create one in cboard (Agent tokens button in the project header; members choose graph:read, " +
+    `graph:contribute, graph:context; viewers are read-only (graph:read only)) and save it to ${config.tokenFileRel} (it takes precedence over $${DEFAULT_TOKEN_ENV}` +
     (config.tokenEnv === DEFAULT_TOKEN_ENV ? ")" : `; $${config.tokenEnv} overrides the file)`)
   );
 }

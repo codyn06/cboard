@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { sync } from "./cli.js";
+import { docsSync } from "./docs.js";
+import { issuesSync } from "./issues.js";
 
 const HELP = `cboard — client for cboard project graphs
 
@@ -10,6 +12,8 @@ Usage: cboard <command> [flags]
 Commands:
   connect   Connect this repository to a cboard project (writes .cboard.json, .cboard/, .mcp.json, hooks)
   sync      Sync this repository's code layer to the cboard graph
+  issues    Mirror this repository's GitHub issues into the graph ("cboard issues sync")
+  docs sync Import this repository's Markdown docs into the cboard graph
   check     Check that this repository can reach its cboard graph
 
 Run "cboard <command> --help" for a command's flags.
@@ -18,12 +22,24 @@ Options:
   --version, -v   Show the version
 `;
 
-const CONNECT_HELP = `Usage: cboard connect --project <uuid> [--server <https url>] [--repo <path>]
-                      [--no-hooks] [--no-agents] [--no-skill] [--strict] [--codex]
+const CONNECT_HELP = `Usage: cboard connect [--project <uuid>] [--server <https url>] [--repo <path>]
+                      [--no-hooks] [--no-agents] [--no-skill] [--no-login] [--strict] [--codex]
+                      [--goal "<one line>"] [--reference <projectId> --name <name>]...
+                      [--remove-reference <name>]...
+
+Without a usable token (none saved, or the server rejects it) connect logs in through your browser: it
+prints a URL and a code, you approve and pick the project there, and the token is saved to the repository's
+token file (kept out of Git; never printed). --no-login skips that and needs --project and an existing token.
 
 Writes .cboard.json, the committed kit in .cboard/ (hooks and the MCP header helper run it, never npx),
 .mcp.json, the SessionStart hooks, an AGENTS.md block, the cboard-graph skill and a .gitattributes
 block. Rerun to update the kit. --codex also prints the Codex MCP config snippet.
+--goal creates (or, with a different text, revises) the project's one goal requirement node and remembers
+its id in .cboard.json; it needs a token (graph:read, graph:contribute). Rerunning without --goal leaves it alone.
+--reference <projectId> --name <name> (repeatable, in pairs) lets this repository read another project without
+writing to it: it records the reference in .cboard.json, adds an MCP server "cboard-ref-<name>" and expects a
+graph:read token for that project in .cboard/ref-<name>.token (kept out of Git). The project owner must have
+added you as a member. --remove-reference <name> removes it (the token file is left in place).
 `;
 
 const SYNC_HELP = `Usage: cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH]
@@ -31,9 +47,23 @@ const SYNC_HELP = `Usage: cboard sync [--repo PATH] [--project UUID] [--server U
 Project, server and token come from .cboard.json and the repo token file when the flags are omitted.
 `;
 
+const ISSUES_HELP = `Usage: cboard issues sync [--state all|open] [--limit N] [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
+
+Mirrors the origin repository's GitHub issues (not pull requests) as open_issue nodes linked to the
+repository node; run "cboard sync" first. Reads through "gh api", or GITHUB_TOKEN when gh is
+unavailable. --state open or --limit mirrors a partial list and keeps issues it did not see.
+`;
+
+const DOCS_HELP = `Usage: cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
+
+Imports README.md, docs/**/*.md and ADR folders (docs/adr, adr, docs/decisions) as source,
+excerpt, decision and plan nodes. Configure paths with .cboard.json "docs": {"include": [...], "exclude": [...]}.
+`;
+
 const CHECK_HELP = `Usage: cboard check
 
-Reports whether the token in this repository is accepted and its configured project is visible.
+Reports whether the token in this repository is accepted and its configured project is visible, and tests each
+reference project (token present, project visible, token read-only).
 Exits 1 when it is not connected.
 `;
 
@@ -93,6 +123,30 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       } catch (error) {
         console.error(error instanceof Error ? error.message : "Context sync failed");
+        return 1;
+      }
+    case "issues":
+      if (wantsHelp || rest[0] !== "sync") {
+        console.log(ISSUES_HELP);
+        return wantsHelp ? 0 : 2;
+      }
+      try {
+        await issuesSync(rest.slice(1));
+        return 0;
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : "Issues sync failed");
+        return 1;
+      }
+    case "docs":
+      if (wantsHelp || rest[0] !== "sync") {
+        console.log(DOCS_HELP);
+        return wantsHelp ? 0 : 2;
+      }
+      try {
+        await docsSync(rest.slice(1));
+        return 0;
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : "Docs sync failed");
         return 1;
       }
     default:

@@ -1,3 +1,6 @@
+import type { retryWake } from "./wait.js";
+import type { Whoami } from "./mcp.js";
+type WakeOptions = Parameters<typeof retryWake>[1];
 interface BriefProject {
   id: string;
   title: string;
@@ -63,6 +66,13 @@ export function buildBrief(options: {
   health?: BriefHealth | null;
   /** Kit version shown in the header. */
   kit?: string;
+  /** The project goal requirement node id from .cboard.json, if any. */
+  goalNodeId?: string;
+  latest?: string;
+  /** The token's `whoami` result; omitted for older servers. */
+  whoami?: Whoami;
+  /** Checked reference projects (see references.js). */
+  references?: Awaited<ReturnType<typeof import("./references.js").checkReference>>[];
   maxBytes?: number;
 }): string;
 export function hookOutput(context: string): string;
@@ -79,6 +89,13 @@ export function runBrief(options: {
   fixHint?: string;
   timeoutMs?: number;
   kit?: string;
+  /** Cold-start wait (see wait.js); `budgetMs` 0 means no retry. */
+  wake?: WakeOptions;
+  /** Where the last good brief is kept for use as a stale fallback. */
+  cacheFile?: string;
+  goalNodeId?: string;
+  /** Reference projects to list (name, project title, read-only). */
+  references?: import("./config.js").CboardReference[];
 }): Promise<string>;
 /** The brief for the repository at `root`, from its .cboard.json; never throws. */
 export function briefForRoot(options: {
@@ -87,4 +104,6 @@ export function briefForRoot(options: {
   fetchImpl?: typeof fetch;
   kitDir?: string;
   fixHint?: string;
+  wake?: Partial<WakeOptions>;
 }): Promise<string>;
+export const CACHE_FILE: string;

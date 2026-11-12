@@ -7,11 +7,21 @@
 // `status_update` node unless .cboard.json names a "statusNodeFile" holding a node id; the release
 // lag line appears only when .cboard.json sets "releaseBranch".
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mcpCall } from "./mcp.js";
-import { DEFAULT_SYNC_COMMAND, isMain, locateRoot, readToken, resolveConfig } from "./config.js";
+import { describeWhoami, fetchWhoami, mcpCall } from "./mcp.js";
+import { retryWake } from "./wait.js";
+import {
+  DEFAULT_SYNC_COMMAND,
+  isMain,
+  locateRoot,
+  pinSyncCommand,
+  readToken,
+  resolveConfig,
+} from "./config.js";
+import { driftLine, latestVersion } from "./drift.js";
+import { checkReference } from "./references.js";
 
 const DEFAULT_MAX_BYTES = 3000;
 const BODY_BYTES = 1000;
@@ -53,11 +63,14 @@ const LOCAL_SYNC = {
 };
 
 // Hook budget (.claude/settings.json: 60 s). releaseLag worst case: fetch 5 s + 4 local git calls
-// at 1.5 s each = 11 s, run before the hosted wait; the hosted wait is capped at 40 s per call, so
-// the first (wake-up) call finishes by ~51 s, leaving ~9 s slack.
+// at 1.5 s each = 11 s, run before the hosted wait. The wake-up wait (retry with backoff) is
+// capped at 35 s, so the first call finishes by ~46 s; later calls are 5 s each once the service
+// is awake. Past the wake budget the brief falls back to the cached one. The long (90 s) wait is
+// for CLI commands, not hooks.
 const FETCH_TIMEOUT_MS = 5000;
 const GIT_TIMEOUT_MS = 1500;
-const HOSTED_TIMEOUT_MS = 40_000;
+const HOSTED_WAKE_MS = 35_000;
+export const CACHE_FILE = ".cboard/brief-cache.json";
 // The health line is optional: by then the service is awake, so never wait long for it.
 const HEALTH_TIMEOUT_MS = 5000;
 
@@ -146,12 +159,12 @@ export function formatHealthLine(health) {
 }
 
 // Sync reads .cboard.json and the repo token file itself; only a local graph needs its address.
-function syncLine(sync) {
-  const command = `${sync.command ?? DEFAULT_SYNC_COMMAND} sync`;
+function syncLine(sync, kit) {
+  const command = `${pinSyncCommand(sync.command ?? DEFAULT_SYNC_COMMAND, kit)} sync`;
   return sync.local ? `${command} --server ${sync.server}` : command;
 }
 
-function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = null) {
+function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = null, kit) {
   const out = [];
   if (typeof release?.count === "number" && release.count > 0) {
     out.push("- Hosted lacks unreleased fixes; do not assume merged PRs are live.");
@@ -164,10 +177,45 @@ function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = n
   if (freshness.codeCommit && (freshness.codeCommitsBehind ?? 0) > 0) {
     out.push(
       `- Code nodes are at ${freshness.codeCommit.slice(0, 7)}, ${String(freshness.codeCommitsBehind)} commit(s) behind HEAD: ` +
-        `before code work run \`${syncLine(sync)}\`.`,
+        `before code work run \`${syncLine(sync, kit)}\`.`,
     );
   }
   return out.length ? `Recommended graph updates:\n${out.join("\n")}` : "";
+}
+
+/** Short start steps for a project with no status node (#107). */
+function emptyProjectSteps(goalNodeId, sync = LOCAL_SYNC) {
+  const goal = goalNodeId
+    ? `Goal node ${goalNodeId}: link the first decisions to it with an \`answers\` edge.`
+    : `No goal node yet: ask the owner for a one-line goal, then run \`${sync.command ?? DEFAULT_SYNC_COMMAND} connect --goal "<text>"\`.`;
+  return [
+    "No status node found (no `status_update` nodes): this project is new.",
+    `1. ${goal}`,
+    "2. Create the first `status_update` node (status open) with `submit_contribution`, linked to the goal or first decision.",
+  ].join("\n");
+}
+
+function tokenLines(me) {
+  const info = describeWhoami(me);
+  const facts = `Token: ${info.scopes}${info.expires ? `; expires ${info.expires}` : ""}.`;
+  const mode = info.readOnly
+    ? "This token is read-only: query the graph and report findings to the user; do not call submit_contribution."
+    : UPDATE_RULE;
+  return [facts, info.warning && `Warning: ${info.warning}.`, mode].filter(Boolean).join(" ");
+}
+
+/** Reference projects: read-only; one line each (name, project title, read-only or the problem). */
+function referenceLines(references) {
+  if (!references?.length) return "";
+  const rows = references.map((r) =>
+    r.ok
+      ? `- ${r.name}: "${r.title}", ${r.readOnly === false ? "WRITE-CAPABLE token (use a graph:read token)" : "read-only"}`
+      : `- ${r.name}: ${r.message.replace(`reference ${r.name}: `, "")}`,
+  );
+  return [
+    "Reference projects (read-only): query them with the `cboard-ref-<name>` MCP tools; never call submit_contribution there.",
+    ...rows,
+  ].join("\n");
 }
 
 export function buildBrief({
@@ -181,15 +229,21 @@ export function buildBrief({
   release,
   health,
   kit,
+  goalNodeId,
+  latest,
+  whoami,
+  references,
   maxBytes = DEFAULT_MAX_BYTES,
 }) {
   const head = [
     `cboard graph brief${kit ? ` (kit ${kit})` : ""}: project "${project.title}" (${project.id}), revision ${String(revision)}.`,
     ...(release === undefined ? [] : [formatReleaseLag(release, releaseBranch)]),
     RULE,
-    UPDATE_RULE,
-    recommendations(project, freshness, sync, release),
+    whoami ? tokenLines(whoami) : UPDATE_RULE,
+    recommendations(project, freshness, sync, release, kit),
+    driftLine(kit, latest),
     formatHealthLine(health),
+    referenceLines(references),
   ]
     .filter(Boolean)
     .join("\n");
@@ -198,7 +252,7 @@ export function buildBrief({
         `Status node ${status.id} [${status.status ?? "?"}]: ${status.title}`,
         clip(String(status.body ?? ""), BODY_BYTES),
       ].join("\n")
-    : "No status node found (no `status_update` nodes).";
+    : emptyProjectSteps(goalNodeId, sync);
   const lines = (activity ?? [])
     .slice(0, ACTIVITY_ITEMS)
     .map((item) => `- r${String(item.revision)} ${item.contributionId} (${item.status})`);
@@ -240,6 +294,38 @@ export function gitRepo(cwd) {
   };
 }
 
+function saveCachedBrief(file, brief) {
+  if (!file) return;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ savedAt: new Date().toISOString(), brief }));
+  } catch {
+    // A cache that cannot be written only costs the offline fallback.
+  }
+}
+
+function formatAge(ms) {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${String(hours)} h` : `${String(Math.round(hours / 24))} days`;
+}
+
+/** The last good brief, marked stale with its age; null when there is none. */
+function readCachedBrief(file) {
+  if (!file) return null;
+  try {
+    const { savedAt, brief } = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof brief !== "string" || Number.isNaN(Date.parse(savedAt))) return null;
+    return (
+      `cboard graph brief is stale (saved ${formatAge(Date.now() - Date.parse(savedAt))} ago; ` +
+      `the hosted graph did not answer, so this may be out of date):\n${brief}`
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function runBrief({
   api,
   token,
@@ -253,6 +339,11 @@ export async function runBrief({
   fixHint = "run `npm run graph:up`",
   timeoutMs,
   kit,
+  wake,
+  cacheFile,
+  goalNodeId,
+  latest,
+  references,
 }) {
   const call = (name, args, limitMs = timeoutMs) =>
     mcpCall({
@@ -264,7 +355,13 @@ export async function runBrief({
       ...(limitMs ? { timeoutMs: limitMs } : {}),
     });
   try {
-    const projects = (await call("list_projects", {})).data ?? [];
+    const projects =
+      (
+        await retryWake(
+          (attemptMs) => call("list_projects", {}, wake?.budgetMs ? attemptMs : timeoutMs),
+          { budgetMs: 0, ...wake },
+        )
+      ).data ?? [];
     // A configured project is never replaced by another one the token can see.
     const project = projectId ? projects.find((p) => p.id === projectId) : projects[0];
     if (!project) {
@@ -308,9 +405,22 @@ export async function runBrief({
     const health = (
       await call("graph_health", { project_id: project.id }, HEALTH_TIMEOUT_MS).catch(() => null)
     )?.data;
-    return buildBrief({
+    const whoami = await fetchWhoami(() => call("whoami", {}, HEALTH_TIMEOUT_MS));
+    const checked = references?.length
+      ? await Promise.all(
+          references.map((ref) =>
+            checkReference({ api }, ref, {
+              ...(fetchImpl ? { fetchImpl } : {}),
+              timeoutMs: HEALTH_TIMEOUT_MS,
+            }),
+          ),
+        )
+      : [];
+    const brief = buildBrief({
       project,
+      references: checked,
       health,
+      ...(whoami ? { whoami } : {}),
       revision: activity?.revision ?? status?.graphRevision ?? 0,
       status,
       activity: activity?.items ?? [],
@@ -318,15 +428,21 @@ export async function runBrief({
       sync,
       release,
       ...(kit ? { kit } : {}),
+      ...(goalNodeId ? { goalNodeId } : {}),
+      ...(latest ? { latest } : {}),
       ...(releaseBranch ? { releaseBranch } : {}),
     });
+    saveCachedBrief(cacheFile, brief);
+    return brief;
   } catch {
+    const stale = readCachedBrief(cacheFile);
+    if (stale) return stale;
     return `cboard graph brief unavailable; ${fixHint}, then query the graph (\`query_graph\`) before planning.`;
   }
 }
 
 /** The brief for the repository at `root`, from its .cboard.json; never throws. */
-export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir, fixHint }) {
+export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir, fixHint, wake }) {
   let config;
   try {
     config = resolveConfig(env, root, { required: true });
@@ -350,6 +466,12 @@ export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir,
     // No generated package.json (cboard's own checkout): no kit version.
   }
   if (typeof kit !== "string") kit = undefined;
+  const latest = kit
+    ? await latestVersion({
+        dir: kitDir ?? join(root, ".cboard"),
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    : undefined;
   const nodeFile = config.statusNodeFile;
   const statusNodeId =
     nodeFile && existsSync(nodeFile)
@@ -373,9 +495,13 @@ export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir,
       local: !config.hosted,
     },
     ...(kit ? { kit } : {}),
+    ...(config.goalNodeId ? { goalNodeId: config.goalNodeId } : {}),
+    ...(config.references.length ? { references: config.references } : {}),
+    ...(latest ? { latest } : {}),
     fixHint: fixHint ?? `run \`node ${kitRel}/connect-check.js\``,
-    // The hosted service may need up to a minute to wake from idle.
-    ...(config.hosted ? { timeoutMs: HOSTED_TIMEOUT_MS } : {}),
+    // The hosted service may need up to a minute to wake from idle: wait within the hook budget.
+    wake: { budgetMs: config.hosted ? HOSTED_WAKE_MS : 0, ...wake },
+    cacheFile: join(root, CACHE_FILE),
   });
 }
 

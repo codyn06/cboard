@@ -42,6 +42,17 @@ export interface Members {
   }[];
 }
 
+export interface DeviceProject {
+  id: string;
+  title: string;
+  role: MemberRole;
+}
+export interface DeviceLookup {
+  user_code: string;
+  status: "pending" | "approved" | "denied" | "consumed" | "expired";
+  expires_at: string;
+}
+
 export const CSRF_HEADER = "x-cboard-csrf";
 
 export type ProjectVisibility = "private" | "public";
@@ -218,6 +229,34 @@ export class ApiClient {
     visibility: ProjectVisibility;
   }): Promise<{ id: string; title: string; visibility: ProjectVisibility }> {
     return this.postOk("/v1/projects", input);
+  }
+
+  /** Projects a device login may be approved for (#132): the viewer's memberships with roles. */
+  async deviceProjects(): Promise<DeviceProject[]> {
+    return (await this.getOk<{ projects: DeviceProject[] }>("/v1/device/projects")).projects;
+  }
+
+  createDeviceProject(input: {
+    title: string;
+    visibility?: ProjectVisibility;
+  }): Promise<{ id: string; title: string; visibility: ProjectVisibility }> {
+    return this.postOk("/v1/device/projects", input);
+  }
+
+  deviceLookup(userCode: string): Promise<DeviceLookup> {
+    return this.postOk("/v1/device/lookup", { user_code: userCode });
+  }
+
+  deviceApprove(input: {
+    user_code: string;
+    project_id: string;
+    days: number;
+  }): Promise<{ project_id: string; scopes: TokenScope[]; expires_at: string }> {
+    return this.postOk("/v1/device/approve", input);
+  }
+
+  async deviceDeny(userCode: string): Promise<void> {
+    await this.postOk("/v1/device/deny", { user_code: userCode });
   }
 
   members(project: string): Promise<Members> {

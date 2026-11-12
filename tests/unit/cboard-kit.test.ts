@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { briefForRoot, formatReleaseLag } from "../../scripts/cboard-kit/brief.js";
+import { briefForRoot, buildBrief, formatReleaseLag } from "../../scripts/cboard-kit/brief.js";
 import {
   ConfigError,
   DEFAULT_SERVER,
@@ -194,6 +194,12 @@ describe("kit config", () => {
     const custom = tokenFix(resolveConfig({}, repo({ ...base, tokenEnv: "CBOARD_X_PAT" })));
     expect(custom).toContain("$CBOARD_X_PAT overrides the file");
   });
+
+  it("explains scopes for members and viewers in the fix hint", () => {
+    const hint = tokenFix(resolveConfig({}, repo(base)));
+    expect(hint).toContain("members choose graph:read, graph:contribute, graph:context");
+    expect(hint).toContain("viewers are read-only (graph:read only)");
+  });
 });
 
 describe("kit headers helper", () => {
@@ -293,6 +299,7 @@ describe("kit brief", () => {
       root: dir,
       env: { CBOARD_PAT: "t" },
       fetchImpl: () => Promise.reject(new Error("down")),
+      wake: { budgetMs: 0 },
       kitDir: join(dir, ".cboard"),
     });
     expect(brief).toContain("run `node .cboard/connect-check.js`");
@@ -316,5 +323,82 @@ describe("kit brief", () => {
     const dir = repo();
     const brief = await briefForRoot({ root: dir, env: {} });
     expect(brief).toContain("no .cboard.json");
+  });
+});
+
+describe("kit whoami (#130)", () => {
+  const listed = { list_projects: { data: [{ id: PROJECT, title: "p" }] } };
+  const me = (over: Record<string, unknown>) => ({
+    project: { id: PROJECT, title: "p" },
+    role: "owner",
+    scopes: ["graph:read", "graph:contribute"],
+    expiresAt: "2027-01-01T00:00:00.000Z",
+    daysRemaining: 50,
+    readOnly: false,
+    ...over,
+  });
+  const check = (tools: Record<string, unknown>) =>
+    connectCheck({ CBOARD_PAT: "t" }, repo(base), { fetchImpl: fakeMcp(tools).fetchImpl });
+  const brief = (tools: Record<string, unknown>) =>
+    briefForRoot({
+      root: repo(base),
+      env: { CBOARD_PAT: "t" },
+      fetchImpl: fakeMcp({
+        ...listed,
+        query_graph: { data: { nodes: [], revision: 1 } },
+        graph_activity: { data: { revision: 1, items: [] } },
+        ...tools,
+      }).fetchImpl,
+    });
+
+  it("write token: plain CONNECTED, brief states scopes and expiry", async () => {
+    const result = await check({ ...listed, whoami: me({}) });
+    expect(result).toEqual({ code: 0, message: `CONNECTED (${DEFAULT_SERVER}/mcp)` });
+    const text = await brief({ whoami: me({}) });
+    expect(text).toContain(
+      "Token: graph:read, graph:contribute; expires 2027-01-01, 50 days left.",
+    );
+    expect(text).toContain("submit_contribution");
+    expect(text).not.toContain("read-only");
+  });
+
+  it("read-only token: says so and tells the agent to report instead of contributing", async () => {
+    const tools = { ...listed, whoami: me({ scopes: ["graph:read"], readOnly: true }) };
+    expect((await check(tools)).message).toContain(
+      "CONNECTED (read-only): you can query, not contribute",
+    );
+    const text = await brief(tools);
+    expect(text).toContain("read-only: query the graph and report findings");
+    expect(text).toContain("do not call submit_contribution");
+  });
+
+  it("near expiry: warns with the renew command", async () => {
+    const tools = { ...listed, whoami: me({ daysRemaining: 14 }) };
+    expect((await check(tools)).message).toContain("renew: npx @codyn06/cboard@latest connect");
+    expect(await brief(tools)).toContain("token expires in 14 day(s); renew:");
+    expect((await check({ ...listed, whoami: me({ daysRemaining: 15 }) })).message).not.toContain(
+      "renew",
+    );
+  });
+
+  it("old server without whoami falls back to the plain output", async () => {
+    expect(await check(listed)).toEqual({ code: 0, message: `CONNECTED (${DEFAULT_SERVER}/mcp)` });
+    const text = await brief({});
+    expect(text).toContain('project "p"');
+    expect(text).toContain("Keep the graph current");
+    expect(text).not.toContain("Token:");
+  });
+
+  it("keeps the brief inside its byte budget", () => {
+    const text = buildBrief({
+      project: { id: PROJECT, title: "p" },
+      revision: 1,
+      status: { id: "s", title: "t", body: "x".repeat(20_000) },
+      activity: [],
+      whoami: me({ daysRemaining: 3 }),
+      maxBytes: 1500,
+    });
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(1500);
+    expect(text).toContain("Token:");
   });
 });

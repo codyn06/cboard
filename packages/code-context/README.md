@@ -10,6 +10,9 @@ Requires Node 20 or newer. No native modules and no install scripts.
 npx @codyn06/cboard connect --project <project-uuid>   # once per repository; rerun to update the kit
 npx @codyn06/cboard sync                               # sync the committed code to the graph
 npx @codyn06/cboard check                              # is the token accepted, is the project visible?
+npx @codyn06/cboard connect --goal "<one line>"        # record the project goal as a requirement node
+npx @codyn06/cboard issues sync                        # mirror GitHub issues into the graph
+npx @codyn06/cboard docs sync                          # import README, docs/ and ADRs into the graph
 ```
 
 Or install it once and use the `cboard` command directly:
@@ -36,8 +39,8 @@ changed. `cboard connect` also keeps the generated files on LF with a marked `# 
 
 ## The token
 
-Create a token in the cboard web app (the "Agent tokens" button in the project header; scopes
-`graph:read`, `graph:contribute`, `graph:context`) and save it to `.cboard/token` in the repository
+Create a token in the cboard web app (the "Agent tokens" button in the project header; members pick
+`graph:read`, `graph:contribute` and `graph:context`, viewers are read-only) and save it to `.cboard/token` in the repository
 (`connect` adds it to `.gitignore`), or export it as `CBOARD_PAT`. The repository's token file takes
 precedence over `CBOARD_PAT`. The token is only ever sent to the default cboard server or to a server you
 list in `CBOARD_TRUSTED_SERVERS`.

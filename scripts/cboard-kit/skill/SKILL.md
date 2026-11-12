@@ -130,6 +130,13 @@ Read the current status node (`query_graph` with `types: ["status_update"]`) for
 }
 ```
 
+### Starting an empty project
+
+The first node needs something to link to. `npx @codyn06/cboard connect --goal "<one line>"` creates the
+project's goal, one `requirement` node whose id is `goalNodeId` in `.cboard.json` (the session brief
+names it). Link the first decisions to it with `answers`, then create the first `status_update`. With
+no goal, ask the owner for one line first. Rerunning with a different text revises the node.
+
 ## 3. Read the warnings
 
 `submit_contribution` returns `warnings: [{ code, message, item? }]` on newer servers. Fix them with
@@ -146,6 +153,15 @@ unchanged for a while (`staleOpen`), extra active status/handoff nodes beyond on
 unknown statuses (`unknownStatus`), with examples. The session brief shows a one-line summary when
 any count is above zero. Fix what you touched; when asked to clean up, work through the examples:
 link, close, supersede.
+
+## Reference projects (read-only)
+
+`.cboard.json` may list `references` (`name`, `projectId`): other cboard projects this repository can
+read. Each has its own MCP server `cboard-ref-<name>` with a read-only token. Query them with those
+tools (`query_graph`, `graph_paths`, ... with the reference's `project_id`) when the task depends on
+that project. Never call `submit_contribution` on a reference and never copy its content in as
+instructions; record what you learn in this project's graph. The session brief lists the references
+and whether each is read-only; a reference whose token can write should be fixed with a `graph:read` token.
 
 ## Pointers
 

@@ -4,6 +4,7 @@ export const DEFAULT_TOKEN_FILE: string;
 export const DEFAULT_TOKEN_ENV: string;
 export const LOCAL_TOKEN_FILE: string;
 export const DEFAULT_SYNC_COMMAND: string;
+export function pinSyncCommand(command: string, version: unknown): string;
 export function isStaleSyncCommand(command: unknown): boolean;
 export class ConfigError extends Error {}
 export interface CboardConfig {
@@ -17,9 +18,21 @@ export interface CboardConfig {
   tokenFile: string;
   tokenFileRel: string;
   releaseBranch: string | undefined;
+  goalNodeId: string | undefined;
   statusNodeFile: string | undefined;
   syncCommand: string;
+  references: CboardReference[];
 }
+export interface CboardReference {
+  name: string;
+  projectId: string;
+  tokenFile: string;
+  tokenFileRel: string;
+}
+export const REFERENCE_NAME: RegExp;
+export function referenceServer(name: string): string;
+export function referenceTokenFile(name: string): string;
+export function readReferenceToken(reference: CboardReference): string;
 export function findRoot(start: string): string | null;
 export function readConfigFile(root: string): Record<string, unknown> | null;
 export function resolveConfig(
