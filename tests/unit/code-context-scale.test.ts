@@ -164,3 +164,98 @@ describe("sync scale", () => {
     expect(counts.reads).toBe(Math.ceil(1000 / PAGE) + 1);
   });
 });
+
+describe("commit-only provenance churn (#145)", () => {
+  const [base] = provenance as [(typeof provenance)[number]];
+  const at = (commit: string, startLine = 1) => [{ ...base, commit, startLine }];
+  const make = (key: string, type: string, commit: string, extra: Partial<NodeInput> = {}) => ({
+    ...node(key),
+    type,
+    provenance: at(commit),
+    ...extra,
+  });
+  const snap = (commit: string, extra: Partial<NodeInput> = {}): Snapshot => ({
+    nodes: [make("repo", "repository", commit), make("sym", "symbol", commit, extra)],
+    edges: [
+      {
+        type: "references",
+        from: "repo",
+        to: "sym",
+        provenance: at(commit),
+        derivation: "extracted",
+        properties: {},
+      },
+    ],
+  });
+  async function resync(stored: Snapshot, next: Snapshot) {
+    const submitted: Contribution[] = [];
+    const ids = new Map(stored.nodes.map((n) => [n.clientKey, `id-${n.clientKey}`]));
+    const api = {
+      all: async () => ({
+        nodes: stored.nodes.map((n) => ({
+          ...n,
+          id: ids.get(n.clientKey),
+          revision: 1,
+          lifecycle: "active",
+        })),
+        edges: [],
+        revision: 1,
+        truncated: false,
+      }),
+      allEdges: async () =>
+        stored.edges.map((e, i) => ({
+          ...e,
+          from: ids.get(e.from),
+          to: ids.get(e.to),
+          id: `e${String(i)}`,
+          revision: 1,
+          lifecycle: "active",
+          properties: { ...e.properties, contextNamespace: "ns" },
+        })),
+      submit: async (body: Contribution) => (
+        submitted.push(body),
+        { status: "applied", nodeIds: [], edgeIds: [], graphRevision: 2, conflicts: [] }
+      ),
+    } as unknown as ContextApi;
+    await reconcile(api, next, "ns");
+    return {
+      revised: submitted.flatMap((b) => b.revisions),
+      edgeRevisions: submitted.flatMap((b) => b.edgeRevisions),
+    };
+  }
+  it("a new commit with identical content revises only the repository node", async () => {
+    const { revised, edgeRevisions } = await resync(snap("c1"), snap("c2"));
+    expect(revised.map((r) => r.nodeId)).toEqual(["id-repo"]);
+    expect(revised[0]?.provenance[0]?.commit).toBe("c2");
+    expect(edgeRevisions).toEqual([]);
+  });
+  it("a changed body or line range still revises, with the new commit", async () => {
+    const body = await resync(snap("c1"), snap("c2", { body: "x" }));
+    expect(body.revised.map((r) => r.nodeId).sort()).toEqual(["id-repo", "id-sym"]);
+    const next = snap("c2");
+    next.nodes = [
+      make("repo", "repository", "c2"),
+      make("sym", "symbol", "c2", { provenance: at("c2", 5) }),
+    ];
+    const lines = await resync(snap("c1"), next);
+    const sym = lines.revised.find((r) => r.nodeId === "id-sym");
+    expect(sym?.provenance[0]).toMatchObject({ commit: "c2", startLine: 5 });
+  });
+  it("an edge whose provenance differs only by commit is not updated", async () => {
+    expect((await resync(snap("c1"), snap("c2"))).edgeRevisions).toEqual([]);
+  });
+  it("an edge with changed lines is updated", async () => {
+    const next = snap("c2");
+    next.edges = next.edges.map((e) => ({ ...e, provenance: at("c2", 9) }));
+    const { edgeRevisions } = await resync(snap("c1"), next);
+    expect(edgeRevisions).toHaveLength(1);
+    expect(edgeRevisions[0]?.provenance[0]).toMatchObject({ commit: "c2", startLine: 9 });
+  });
+  it("url provenance changes are detected and do not crash", async () => {
+    const url = (ref: string) => [{ kind: "url", ref }] as unknown as NodeInput["provenance"];
+    const a: Snapshot = { nodes: [make("i", "issue", "c", { provenance: url("u1") })], edges: [] };
+    expect((await resync(a, a)).revised).toEqual([]);
+    const b: Snapshot = { nodes: [make("i", "issue", "c", { provenance: url("u2") })], edges: [] };
+    expect((await resync(a, b)).revised).toHaveLength(1);
+  });
+});
