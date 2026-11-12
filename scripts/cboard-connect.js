@@ -426,8 +426,8 @@ export function connect(options = {}) {
   );
   if (!env[config.tokenEnv] && !existsSync(tokenFile)) {
     lines.push(
-      `No token yet. In the cboard web app press "Agent tokens" in the project header (scopes graph:read, ` +
-        `graph:contribute, graph:context), then save it to ${tokenRel} or export ${config.tokenEnv}.`,
+      `No token yet. In the cboard web app press "Agent tokens" in the project header; members choose graph:read, ` +
+        `graph:contribute, graph:context; viewers are read-only (graph:read only)), then save it to ${tokenRel} or export ${config.tokenEnv}.`,
     );
   }
   if (server !== DEFAULT_SERVER && !isLocalHost(new URL(server))) {

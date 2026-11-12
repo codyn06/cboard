@@ -208,8 +208,8 @@ export function isMain(importMetaUrl) {
 /** How to get a token, for messages. */
 export function tokenFix(config) {
   return (
-    "create one in cboard (Agent tokens button in the project header, scopes graph:read, " +
-    `graph:contribute, graph:context) and save it to ${config.tokenFileRel} (it takes precedence over $${DEFAULT_TOKEN_ENV}` +
+    "create one in cboard (Agent tokens button in the project header; members choose graph:read, " +
+    `graph:contribute, graph:context; viewers are read-only (graph:read only)) and save it to ${config.tokenFileRel} (it takes precedence over $${DEFAULT_TOKEN_ENV}` +
     (config.tokenEnv === DEFAULT_TOKEN_ENV ? ")" : `; $${config.tokenEnv} overrides the file)`)
   );
 }

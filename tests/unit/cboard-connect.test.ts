@@ -363,7 +363,10 @@ describe("cboard-connect", () => {
     // With a token present there is no "paste it here" prompt; without one there is.
     expect(result.lines.join("\n")).not.toContain("No token yet");
     rmSync(join(dir, ".cboard", "token"));
-    expect(run(dir).lines.join("\n")).toContain("Agent tokens");
+    const noToken = run(dir).lines.join("\n");
+    expect(noToken).toContain("Agent tokens");
+    expect(noToken).toContain("members choose graph:read, graph:contribute, graph:context");
+    expect(noToken).toContain("viewers are read-only (graph:read only)");
   });
 
   it("respects --no-hooks and --no-agents", () => {

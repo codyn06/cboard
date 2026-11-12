@@ -194,6 +194,12 @@ describe("kit config", () => {
     const custom = tokenFix(resolveConfig({}, repo({ ...base, tokenEnv: "CBOARD_X_PAT" })));
     expect(custom).toContain("$CBOARD_X_PAT overrides the file");
   });
+
+  it("explains scopes for members and viewers in the fix hint", () => {
+    const hint = tokenFix(resolveConfig({}, repo(base)));
+    expect(hint).toContain("members choose graph:read, graph:contribute, graph:context");
+    expect(hint).toContain("viewers are read-only (graph:read only)");
+  });
 });
 
 describe("kit headers helper", () => {
