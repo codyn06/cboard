@@ -3,6 +3,7 @@ import { compileQuery, loadGrammar } from "./grammar.js";
 import { csharpAdapter } from "./csharp.js";
 import { goAdapter } from "./go.js";
 import { javaAdapter } from "./java.js";
+import { extraAdapters } from "./extra-languages.js";
 import { pythonAdapter } from "./python.js";
 import { luaAdapters } from "./lua-family.js";
 import { rustAdapter } from "./rust.js";
@@ -20,6 +21,7 @@ const adapters: Record<string, LanguageAdapter> = {
   rust: rustAdapter,
   java: javaAdapter,
   csharp: csharpAdapter,
+  ...extraAdapters,
 };
 
 export const adapterFor = (language: string): LanguageAdapter | undefined => adapters[language];
