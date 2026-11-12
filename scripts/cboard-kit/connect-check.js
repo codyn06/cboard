@@ -4,6 +4,7 @@
 // Prints `cboard graph: CONNECTED …` or a fix hint on stderr; exits 1 when not connected.
 import { McpError, describeWhoami, fetchWhoami, mcpCall } from "./mcp.js";
 import { retryWake } from "./wait.js";
+import { checkReference } from "./references.js";
 import { ConfigError, isMain, locateRoot, readToken, resolveConfig, tokenFix } from "./config.js";
 
 // The hosted service may need up to a minute to wake from idle; retry with backoff within this
@@ -19,6 +20,20 @@ export async function connectCheck(env, root, { fetchImpl, timeoutMs, wake } = {
     if (error instanceof ConfigError) return { code: 1, message: error.message };
     throw error;
   }
+  const main = await checkMain(config, env, { fetchImpl, timeoutMs, wake });
+  if (!config.references.length) return main;
+  const refs = await Promise.all(
+    config.references.map((ref) =>
+      checkReference(config, ref, { ...(fetchImpl ? { fetchImpl } : {}), timeoutMs }),
+    ),
+  );
+  return {
+    code: main.code || (refs.some((r) => !r.ok) ? 1 : 0),
+    message: [main.message, ...refs.map((r) => r.message)].join("\n"),
+  };
+}
+
+async function checkMain(config, env, { fetchImpl, timeoutMs, wake }) {
   const token = readToken(config, env);
   if (!token) return { code: 1, message: `token missing; ${tokenFix(config)}` };
   let projects;

@@ -71,6 +71,8 @@ export function buildBrief(options: {
   latest?: string;
   /** The token's `whoami` result; omitted for older servers. */
   whoami?: Whoami;
+  /** Checked reference projects (see references.js). */
+  references?: Awaited<ReturnType<typeof import("./references.js").checkReference>>[];
   maxBytes?: number;
 }): string;
 export function hookOutput(context: string): string;
@@ -92,6 +94,8 @@ export function runBrief(options: {
   /** Where the last good brief is kept for use as a stale fallback. */
   cacheFile?: string;
   goalNodeId?: string;
+  /** Reference projects to list (name, project title, read-only). */
+  references?: import("./config.js").CboardReference[];
 }): Promise<string>;
 /** The brief for the repository at `root`, from its .cboard.json; never throws. */
 export function briefForRoot(options: {

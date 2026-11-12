@@ -21,7 +21,18 @@ export interface CboardConfig {
   goalNodeId: string | undefined;
   statusNodeFile: string | undefined;
   syncCommand: string;
+  references: CboardReference[];
 }
+export interface CboardReference {
+  name: string;
+  projectId: string;
+  tokenFile: string;
+  tokenFileRel: string;
+}
+export const REFERENCE_NAME: RegExp;
+export function referenceServer(name: string): string;
+export function referenceTokenFile(name: string): string;
+export function readReferenceToken(reference: CboardReference): string;
 export function findRoot(start: string): string | null;
 export function readConfigFile(root: string): Record<string, unknown> | null;
 export function resolveConfig(

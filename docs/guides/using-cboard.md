@@ -70,6 +70,31 @@ When a token expires or is revoked, the server rejects it and `cboard check` fai
   is the one you saved to.
 - Rerun `connect` after upgrading the package to refresh the generated kit.
 
+## Reading other projects
+
+A repository can read other cboard projects (a shared platform, a docs project) without being able
+to write to them. Ask the owner of the other project to add you as a member (the server lets an
+agent read a project only when the token's owner is a member), create a `graph:read` token there
+with **Agent tokens**, then connect it as a reference:
+
+```sh
+npx @codyn06/cboard connect --reference <other-project-uuid> --name platform
+# repeat the pair for more: --reference <uuid> --name docs
+# save the read-only token to .cboard/ref-platform.token
+```
+
+This records `references: [{ "name", "projectId", "tokenFile" }]` in `.cboard.json` (default token
+file `.cboard/ref-<name>.token`, added to `.gitignore`), adds an MCP server `cboard-ref-<name>`
+whose header helper sends that reference's own token (never the main token or `$CBOARD_PAT`), and
+adds read-only rules to the `AGENTS.md` block and the `cboard-graph` skill. Agents query the
+reference with the `cboard-ref-<name>` tools and never contribute there. Rerunning is idempotent;
+`--remove-reference <name>` removes the config and the MCP entry and leaves the token file.
+
+`cboard check` and the session check test each reference: a missing token, "not visible to this token:
+the project owner must add you as a member", and a token that can write (it warns to use a
+`graph:read` token). The session brief lists each reference with its project title and read-only
+state.
+
 ## Connect another repository
 
 Any repository can use a cboard project the way this one does (MCP registration, session

@@ -24,7 +24,8 @@ Options:
 
 const CONNECT_HELP = `Usage: cboard connect [--project <uuid>] [--server <https url>] [--repo <path>]
                       [--no-hooks] [--no-agents] [--no-skill] [--no-login] [--strict] [--codex]
-                      [--goal "<one line>"]
+                      [--goal "<one line>"] [--reference <projectId> --name <name>]...
+                      [--remove-reference <name>]...
 
 Without a usable token (none saved, or the server rejects it) connect logs in through your browser: it
 prints a URL and a code, you approve and pick the project there, and the token is saved to the repository's
@@ -35,6 +36,10 @@ Writes .cboard.json, the committed kit in .cboard/ (hooks and the MCP header hel
 block. Rerun to update the kit. --codex also prints the Codex MCP config snippet.
 --goal creates (or, with a different text, revises) the project's one goal requirement node and remembers
 its id in .cboard.json; it needs a token (graph:read, graph:contribute). Rerunning without --goal leaves it alone.
+--reference <projectId> --name <name> (repeatable, in pairs) lets this repository read another project without
+writing to it: it records the reference in .cboard.json, adds an MCP server "cboard-ref-<name>" and expects a
+graph:read token for that project in .cboard/ref-<name>.token (kept out of Git). The project owner must have
+added you as a member. --remove-reference <name> removes it (the token file is left in place).
 `;
 
 const SYNC_HELP = `Usage: cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH]
@@ -57,7 +62,8 @@ excerpt, decision and plan nodes. Configure paths with .cboard.json "docs": {"in
 
 const CHECK_HELP = `Usage: cboard check
 
-Reports whether the token in this repository is accepted and its configured project is visible.
+Reports whether the token in this repository is accepted and its configured project is visible, and tests each
+reference project (token present, project visible, token read-only).
 Exits 1 when it is not connected.
 `;
 

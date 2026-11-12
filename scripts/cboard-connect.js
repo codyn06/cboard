@@ -3,6 +3,7 @@
 // cboard checkout (development) run this file directly, inside the target repo (or pass --repo):
 //   node <cboard>/scripts/cboard-connect.js --project <uuid> [--server <https url>]
 //     [--repo <path>] [--no-hooks] [--no-agents] [--no-skill] [--no-login] [--strict] [--codex] [--goal "<one line>"]
+//     [--reference <projectId> --name <name>]... [--remove-reference <name>]...
 // It writes `.cboard.json`, copies the dependency-free kit (scripts/cboard-kit) into `.cboard/`,
 // registers the `cboard` MCP server in `.mcp.json`, adds the SessionStart hooks to
 // `.claude/settings.json`, adds a marked block to AGENTS.md, installs the `cboard-graph` Claude Code
@@ -45,8 +46,11 @@ import {
   isLocalHost,
   isLocalOrHttps,
   isTrustedServer,
+  REFERENCE_NAME,
   readConfigFile,
   readToken,
+  referenceServer,
+  referenceTokenFile,
   resolveConfig,
   tokenFix,
   validateRepoPath,
@@ -84,6 +88,7 @@ export const KIT_FILES = [
   "connect-check.js",
   "brief.js",
   "drift.js",
+  "references.js",
 ];
 export const KIT_DIR = ".cboard";
 export const SKILL_PATH = ".claude/skills/cboard-graph/SKILL.md";
@@ -106,7 +111,8 @@ const ATTR_LINES = [
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Generated forms of the cboard MCP entry; anything else is treated as user-edited.
 const GENERATED_URL = /^\$\{CBOARD_GRAPH_URL:-[^}]*\}\/mcp$/;
-const GENERATED_HELPER = /^node (\.cboard\/headers\.js|scripts\/graph-up\.js --headers)$/;
+const GENERATED_HELPER =
+  /^node (\.cboard\/headers\.js|scripts\/graph-up\.js --headers|scripts\/cboard-kit\/headers\.js)( [a-z0-9-]+)?$/;
 
 export class ConnectError extends Error {
   constructor(message) {
@@ -169,6 +175,7 @@ function serverOrigin(input) {
 
 /**
  * @param {{ repo?: string, project?: string, server?: string, hooks?: boolean, agents?: boolean, skill?: boolean,
+ *   references?: { name: string, projectId: string, tokenFile?: string }[], removeReferences?: string[],
  *   strict?: boolean, codex?: boolean, env?: Record<string, string | undefined> }} options
  * @returns {{ code: number, changed: string[], warnings: string[], lines: string[] }}
  */
@@ -245,6 +252,42 @@ export function connect(options = {}) {
   } catch (error) {
     throw new ConnectError(error instanceof Error ? error.message : String(error));
   }
+  // Reference projects (read-only): --reference/--name add or update one, --remove-reference drops one.
+  let references = Array.isArray(existing?.references) ? [...existing.references] : [];
+  const removedReferences = [];
+  for (const name of options.removeReferences ?? []) {
+    if (references.some((r) => r?.name === name)) removedReferences.push(name);
+    else warnings.push(`no reference named ${name} to remove`);
+    references = references.filter((r) => r?.name !== name);
+  }
+  for (const want of options.references ?? []) {
+    const old = references.find((r) => r?.name === want.name);
+    const next = {
+      name: want.name,
+      projectId: want.projectId,
+      tokenFile: want.tokenFile ?? old?.tokenFile ?? referenceTokenFile(want.name),
+    };
+    references = old ? references.map((r) => (r === old ? next : r)) : [...references, next];
+  }
+  for (const ref of references) {
+    if (
+      !isObject(ref) ||
+      !REFERENCE_NAME.test(String(ref.name)) ||
+      !UUID.test(String(ref.projectId)) ||
+      typeof ref.tokenFile !== "string"
+    ) {
+      throw new ConnectError(
+        `a reference needs a name (lowercase letters, digits, hyphens), a project UUID and a token file (got ${JSON.stringify(ref)})`,
+      );
+    }
+    try {
+      validateRepoPath(repo, ref.tokenFile, `references.${ref.name}.tokenFile`);
+    } catch (error) {
+      throw new ConnectError(error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (references.length) config.references = references;
+  else delete config.references;
   // Parse the files we merge before writing anything, so a broken file aborts with no changes.
   const mcpFile = join(repo, ".mcp.json");
   const mcp = readJson(mcpFile) ?? {};
@@ -273,32 +316,43 @@ export function connect(options = {}) {
   // 3. .mcp.json
   const before = JSON.stringify(mcp);
   if (!isObject(mcp.mcpServers)) mcp.mcpServers = {};
-  const entry = isObject(mcp.mcpServers.cboard) ? mcp.mcpServers.cboard : {};
   const desiredUrl = `\${CBOARD_GRAPH_URL:-${server}}/mcp`;
-  if (!("type" in entry)) entry.type = "http";
-  const setGenerated = (key, value, mayOverwrite) => {
-    if (!(key in entry) || entry[key] === value) {
-      entry[key] = value;
-    } else if (mayOverwrite(entry[key])) {
-      entry[key] = value;
-    } else {
-      warnings.push(
-        `kept your edited mcpServers.cboard.${key} in .mcp.json (${String(entry[key])})`,
-      );
-    }
+  const mergeEntry = (serverName, helperCommand) => {
+    const entry = isObject(mcp.mcpServers[serverName]) ? mcp.mcpServers[serverName] : {};
+    if (!("type" in entry)) entry.type = "http";
+    const setGenerated = (key, value, mayOverwrite) => {
+      if (!(key in entry) || entry[key] === value) {
+        entry[key] = value;
+      } else if (mayOverwrite(entry[key])) {
+        entry[key] = value;
+      } else {
+        warnings.push(
+          `kept your edited mcpServers.${serverName}.${key} in .mcp.json (${String(entry[key])})`,
+        );
+      }
+    };
+    setGenerated(
+      "url",
+      desiredUrl,
+      (current) =>
+        options.server !== undefined ||
+        (typeof current === "string" && GENERATED_URL.test(current)),
+    );
+    setGenerated(
+      "headersHelper",
+      helperCommand,
+      (current) => typeof current === "string" && GENERATED_HELPER.test(current),
+    );
+    mcp.mcpServers[serverName] = entry;
   };
-  setGenerated(
-    "url",
-    desiredUrl,
-    (current) =>
-      options.server !== undefined || (typeof current === "string" && GENERATED_URL.test(current)),
-  );
-  setGenerated(
-    "headersHelper",
-    headersCommand,
-    (current) => typeof current === "string" && GENERATED_HELPER.test(current),
-  );
-  mcp.mcpServers.cboard = entry;
+  mergeEntry("cboard", headersCommand);
+  // One read-only MCP server per reference project; its helper sends that reference's own token.
+  for (const ref of references) {
+    const helper = self ? "node scripts/cboard-kit/headers.js" : `node ${KIT_DIR}/headers.js`;
+    mergeEntry(referenceServer(ref.name), `${helper} ${ref.name}`);
+  }
+  for (const name of removedReferences)
+    Reflect.deleteProperty(mcp.mcpServers, referenceServer(name));
   if (JSON.stringify(mcp) !== before) put(mcpFile, json(mcp));
 
   // 4. .claude/settings.json
@@ -307,8 +361,12 @@ export function connect(options = {}) {
     const enabled = Array.isArray(settings.enabledMcpjsonServers)
       ? settings.enabledMcpjsonServers
       : [];
-    if (!enabled.includes("cboard")) enabled.push("cboard");
-    settings.enabledMcpjsonServers = enabled;
+    for (const name of ["cboard", ...references.map((r) => referenceServer(r.name))]) {
+      if (!enabled.includes(name)) enabled.push(name);
+    }
+    settings.enabledMcpjsonServers = enabled.filter(
+      (name) => !removedReferences.some((r) => name === referenceServer(r)),
+    );
     if (!isObject(settings.hooks)) settings.hooks = {};
     const groups = Array.isArray(settings.hooks.SessionStart) ? settings.hooks.SessionStart : [];
     settings.hooks.SessionStart = groups;
@@ -361,6 +419,14 @@ export function connect(options = {}) {
       "decisions to it with `answers`, then create the first `status_update`. No goal yet: ask the owner for one line and",
       `run \`${syncCommand} connect --goal "<text>"\`.`,
       "",
+      ...(references.length
+        ? [
+            `Reference projects (${references.map((r) => `\`${r.name}\``).join(", ")}) are READ-ONLY. Query them with the`,
+            `\`cboard-ref-<name>\` MCP tools (\`project_id\` from \`references\` in \`${CONFIG_FILE}\`) and never call`,
+            "`submit_contribution` there; record what you learn in this project's graph instead.",
+            "",
+          ]
+        : []),
       "Keep code nodes current: run the sync below when the session brief says they lag HEAD.",
       "",
       "```sh",
@@ -437,7 +503,12 @@ export function connect(options = {}) {
       }
     }
     // The brief's npm-latest cache and last-good-brief cache live in the kit directory; keep both out of Git too.
-    for (const cacheRel of [`${KIT_DIR}/${CACHE_FILE}`, `${KIT_DIR}/brief-cache.json`]) {
+    // Reference token files stay out of Git too.
+    for (const cacheRel of [
+      `${KIT_DIR}/${CACHE_FILE}`,
+      `${KIT_DIR}/brief-cache.json`,
+      ...references.map((r) => r.tokenFile.replaceAll("\\", "/")),
+    ]) {
       if (git(repo, ["check-ignore", "-q", "--", cacheRel]) !== null) continue;
       const gitignore = join(repo, ".gitignore");
       const text = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
@@ -467,6 +538,19 @@ export function connect(options = {}) {
     lines.push(
       `No token yet. In the cboard web app press "Agent tokens" in the project header; members choose graph:read, ` +
         `graph:contribute, graph:context; viewers are read-only (graph:read only)), then save it to ${tokenRel} or export ${config.tokenEnv}.`,
+    );
+  }
+  for (const ref of references) {
+    if (!existsSync(join(repo, ref.tokenFile))) {
+      lines.push(
+        `Reference ${ref.name}: no token yet. Ask the owner of project ${ref.projectId} to add you as a member, create a ` +
+          `graph:read token there and save it to ${ref.tokenFile} (read-only; never use a token that can write).`,
+      );
+    }
+  }
+  for (const name of removedReferences) {
+    lines.push(
+      `Reference ${name} removed. Its token file is left in place; delete it if you no longer need it.`,
     );
   }
   if (server !== DEFAULT_SERVER && !isLocalHost(new URL(server))) {
@@ -714,14 +798,28 @@ async function main() {
         strict: { type: "boolean", default: false },
         codex: { type: "boolean", default: false },
         goal: { type: "string" },
+        reference: { type: "string", multiple: true },
+        name: { type: "string", multiple: true },
+        "remove-reference": { type: "string", multiple: true },
       },
     }));
   } catch (error) {
     console.error(`cboard-connect: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(2);
   }
+  const referenceIds = values.reference ?? [];
+  const referenceNames = values.name ?? [];
+  if (referenceIds.length !== referenceNames.length) {
+    console.error("cboard-connect: each --reference <projectId> needs a matching --name <name>");
+    process.exit(2);
+  }
   try {
     const result = await connectWithLogin({
+      references: referenceIds.map((projectId, i) => ({
+        projectId,
+        name: referenceNames[i],
+      })),
+      removeReferences: values["remove-reference"] ?? [],
       ...(values.repo ? { repo: values.repo } : {}),
       ...(values.project ? { project: values.project } : {}),
       ...(values.server ? { server: values.server } : {}),

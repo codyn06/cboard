@@ -21,6 +21,7 @@ import {
   resolveConfig,
 } from "./config.js";
 import { driftLine, latestVersion } from "./drift.js";
+import { checkReference } from "./references.js";
 
 const DEFAULT_MAX_BYTES = 3000;
 const BODY_BYTES = 1000;
@@ -203,6 +204,20 @@ function tokenLines(me) {
   return [facts, info.warning && `Warning: ${info.warning}.`, mode].filter(Boolean).join(" ");
 }
 
+/** Reference projects: read-only; one line each (name, project title, read-only or the problem). */
+function referenceLines(references) {
+  if (!references?.length) return "";
+  const rows = references.map((r) =>
+    r.ok
+      ? `- ${r.name}: "${r.title}", ${r.readOnly === false ? "WRITE-CAPABLE token (use a graph:read token)" : "read-only"}`
+      : `- ${r.name}: ${r.message.replace(`reference ${r.name}: `, "")}`,
+  );
+  return [
+    "Reference projects (read-only): query them with the `cboard-ref-<name>` MCP tools; never call submit_contribution there.",
+    ...rows,
+  ].join("\n");
+}
+
 export function buildBrief({
   releaseBranch,
   project,
@@ -217,6 +232,7 @@ export function buildBrief({
   goalNodeId,
   latest,
   whoami,
+  references,
   maxBytes = DEFAULT_MAX_BYTES,
 }) {
   const head = [
@@ -227,6 +243,7 @@ export function buildBrief({
     recommendations(project, freshness, sync, release, kit),
     driftLine(kit, latest),
     formatHealthLine(health),
+    referenceLines(references),
   ]
     .filter(Boolean)
     .join("\n");
@@ -326,6 +343,7 @@ export async function runBrief({
   cacheFile,
   goalNodeId,
   latest,
+  references,
 }) {
   const call = (name, args, limitMs = timeoutMs) =>
     mcpCall({
@@ -388,8 +406,19 @@ export async function runBrief({
       await call("graph_health", { project_id: project.id }, HEALTH_TIMEOUT_MS).catch(() => null)
     )?.data;
     const whoami = await fetchWhoami(() => call("whoami", {}, HEALTH_TIMEOUT_MS));
+    const checked = references?.length
+      ? await Promise.all(
+          references.map((ref) =>
+            checkReference({ api }, ref, {
+              ...(fetchImpl ? { fetchImpl } : {}),
+              timeoutMs: HEALTH_TIMEOUT_MS,
+            }),
+          ),
+        )
+      : [];
     const brief = buildBrief({
       project,
+      references: checked,
       health,
       ...(whoami ? { whoami } : {}),
       revision: activity?.revision ?? status?.graphRevision ?? 0,
@@ -467,6 +496,7 @@ export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir,
     },
     ...(kit ? { kit } : {}),
     ...(config.goalNodeId ? { goalNodeId: config.goalNodeId } : {}),
+    ...(config.references.length ? { references: config.references } : {}),
     ...(latest ? { latest } : {}),
     fixHint: fixHint ?? `run \`node ${kitRel}/connect-check.js\``,
     // The hosted service may need up to a minute to wake from idle: wait within the hook budget.

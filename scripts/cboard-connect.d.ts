@@ -15,6 +15,10 @@ export function connect(options?: {
   hooks?: boolean;
   agents?: boolean;
   skill?: boolean;
+  /** Reference projects to add or update (read-only access through their own token). */
+  references?: { name: string; projectId: string; tokenFile?: string }[];
+  /** Names of references to remove (their token files are left in place). */
+  removeReferences?: string[];
   strict?: boolean;
   /** Print the Codex MCP snippet. */
   codex?: boolean;
