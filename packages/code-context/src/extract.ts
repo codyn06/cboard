@@ -426,6 +426,7 @@ export async function extract(
           const custom = adapter.declaration?.(node);
           const name =
             custom?.name ??
+            adapter.symbolName?.(node) ??
             node.childForFieldName("name")?.text ??
             (node.parent?.type === "export_statement" ? "default" : undefined);
           if (name) {
@@ -455,7 +456,8 @@ export async function extract(
               symbol,
               {
                 kind: declarations.get(node.id) ?? custom?.kind ?? node.type,
-                exported: custom?.exported ?? isExport,
+                exported:
+                  custom?.exported ?? (isExport || (adapter.isExported?.(node, name) ?? false)),
                 sha256: createHash("sha256").update(node.text).digest("hex"),
               },
             );
@@ -510,6 +512,7 @@ export async function extract(
       item.source,
       item.path,
       fileSet,
+      (path) => loaded.get(path)?.text,
     );
     if (target) edge("imports", item.from, key(target), item.path, item.line);
   }

@@ -107,7 +107,7 @@ describe("whole-repository file nodes", () => {
       // tools/run.py is parsed by the Python adapter, so count only the src/ symbols here.
       expect(
         result.nodes.filter((n) => n.type === "symbol" && n.title.includes("src/")).length,
-      ).toBe(1);
+      ).toBe(2);
     } finally {
       cleanup(root);
     }

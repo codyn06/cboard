@@ -1,13 +1,18 @@
 import { Parser, type Node } from "web-tree-sitter";
 import { compileQuery, loadGrammar } from "./grammar.js";
 import { pythonAdapter } from "./python.js";
+import { luaAdapters } from "./lua-family.js";
 import { typescriptAdapters } from "./typescript.js";
 import type { LanguageAdapter } from "./types.js";
 
 export type { GrammarSource, LanguageAdapter, Use, WalkContext } from "./types.js";
 
 /** Adapters by language name (the values of the table in languages.ts). One entry per parsed language. */
-const adapters: Record<string, LanguageAdapter> = { ...typescriptAdapters, python: pythonAdapter };
+const adapters: Record<string, LanguageAdapter> = {
+  ...typescriptAdapters,
+  python: pythonAdapter,
+  ...luaAdapters,
+};
 
 export const adapterFor = (language: string): LanguageAdapter | undefined => adapters[language];
 export const parsedLanguages = (): string[] => Object.keys(adapters);
@@ -35,7 +40,7 @@ export async function openAdapter(adapter: LanguageAdapter) {
       for (const match of symbols.matches(root))
         for (const { name, node } of match.captures)
           if (name === "symbol") found.set(node.id, undefined);
-          else if (name === "function") found.set(node.id, "function");
+          else if (name === "function" || name === "type") found.set(node.id, name);
       return found;
     },
     /** Import statements by node id. */

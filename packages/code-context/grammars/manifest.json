@@ -1,3 +1,18 @@
 {
-  "grammars": {}
+  "grammars": {
+    "luau": {
+      "file": "tree-sitter-luau.wasm",
+      "source": "npm:tree-sitter-luau",
+      "version": "1.2.0",
+      "sha256": "f1647052518f2bdfae8e8c0b033ffdeca1193d69d11c78ba20f84c8374fd0fe3",
+      "licence": "MIT (LICENSES/luau.LICENSE)"
+    },
+    "lua": {
+      "file": "tree-sitter-lua.wasm",
+      "source": "npm:@tree-sitter-grammars/tree-sitter-lua",
+      "version": "0.4.1",
+      "sha256": "6d95607fc7d78964cfdf065ccb1ba76be5ed217c5ec0d0a3cace13c59fa1ae43",
+      "licence": "MIT (LICENSES/lua.LICENSE)"
+    }
+  }
 }
