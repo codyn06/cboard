@@ -144,6 +144,43 @@ describe("ranked text search", () => {
     expect(await pageAll("OAuth sign-in clients", 1)).toEqual(all);
   });
 
+  it("ends the listing when the cursor is no longer in the result set", async () => {
+    // An unknown cursor (e.g. a node that dropped out between pages) must not restart at page 1.
+    const r = await reader.queryGraph(principal, project, {
+      text: "common token",
+      limit: 5,
+      cursor: randomUUID(),
+    });
+    expect(r.nodes).toHaveLength(0);
+    expect(r.truncated).toBe(false);
+    // A cursor from another query's result set behaves the same way.
+    const other = await reader.queryGraph(principal, project, {
+      text: "OAuth sign-in clients",
+      limit: 5,
+      cursor: idOf("bulk0"),
+    });
+    expect(other.nodes).toHaveLength(0);
+  });
+
+  it("respects -negated words in the any-word fallback", async () => {
+    const got = (
+      await reader.queryGraph(principal, project, { text: "OAuth sign-in clients -word" })
+    ).nodes.map((n) => n.id);
+    expect(got).toContain(idOf("exact"));
+    expect(got).not.toContain(idOf("partial"));
+  });
+
+  it("handles punctuation-only, stop-word-only and 'or' text without error", async () => {
+    await expect(reader.queryGraph(principal, project, { text: "?!" })).resolves.toBeDefined();
+    await expect(
+      reader.queryGraph(principal, project, { text: "the and of" }),
+    ).resolves.toBeDefined();
+    const got = (
+      await reader.queryGraph(principal, project, { text: "budget or policy" })
+    ).nodes.map((n) => n.id);
+    expect(got).toEqual(expect.arrayContaining([idOf("partial"), idOf("body")]));
+  });
+
   it("keeps id order for non-text queries", async () => {
     const r = await reader.queryGraph(principal, project, { types: ["requirement"] });
     const got = r.nodes.map((n) => n.id);

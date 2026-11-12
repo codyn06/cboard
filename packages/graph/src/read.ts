@@ -19,6 +19,26 @@ function id(value: string): string {
   if (!uuid.test(value)) throw new GraphError(400, "invalid_id", "Expected UUID");
   return value;
 }
+/**
+ * The any-word fallback for a text search: `any` ORs the words of the positive terms, `not`
+ * holds the words of `-negated` terms (excluded from fallback matches). Quotes and operators are
+ * dropped, and the bare words `or`/`and` are ignored so they cannot act as operators. Either
+ * part is null when empty. The result is passed as a bound parameter to websearch_to_tsquery.
+ */
+export function looseQuery(text: string): { any: string | null; not: string | null } {
+  const words = (term: string) =>
+    term.split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["or", "and"].includes(w.toLowerCase()));
+  const pos: string[] = [];
+  const neg: string[] = [];
+  for (const term of text.match(/-?"[^"]*"?|\S+/g) ?? []) {
+    if (term.startsWith("-") && term.length > 1) neg.push(...words(term.slice(1)));
+    else pos.push(...words(term));
+  }
+  return {
+    any: pos.length ? pos.join(" or ") : null,
+    not: neg.length ? neg.join(" or ") : null,
+  };
+}
 function bound(value: number, min: number, max: number): number {
   if (!Number.isInteger(value) || value < min || value > max)
     throw new GraphError(400, "invalid_bound", `Expected integer ${String(min)}..${String(max)}`);
@@ -157,20 +177,28 @@ export class GraphReader {
       AND ($7::text[] IS NULL OR status=ANY($7)) AND ($8::text[] IS NULL OR derivation=ANY($8))
       AND ($9::text IS NULL OR client_key=$9) AND ($10::text IS NULL OR namespace=$10) AND ($11::uuid IS NULL OR id=$11)`;
     // Ranked text search: all-word/title/substring matches first (tier 0), any-word matches
-    // (tier 1) only when fewer than 5 strict matches exist. Order is (tier, score desc, id); the
-    // cursor stays a node id and its position is looked up in the same snapshot (keyset).
+    // (tier 1) only when fewer than 5 strict matches exist. Only matching rows are scored. Order
+    // is (tier, score desc, id); the cursor stays a node id and its position is looked up in the
+    // same snapshot (keyset). A cursor that is no longer in the result set ends the listing
+    // (empty page) rather than restarting it, so clients that follow nextCursor cannot loop.
+    const loose = looseQuery(q.text ?? "");
     const rankedSql =
       visible +
-      `, scored AS (SELECT n.*, ${strictMatch} AS strict,
-        ts_rank(search, websearch_to_tsquery('english',regexp_replace(btrim($4),'[^[:alnum:]]+',' or ','g')))
-          + similarity(lower(title),lower($4)) AS score
-        FROM n WHERE ${filters}),
-      pool AS (SELECT *, CASE WHEN strict THEN 0 ELSE 1 END AS tier FROM scored
-        WHERE strict OR ((SELECT count(*) FROM scored WHERE strict)<5
-          AND search @@ websearch_to_tsquery('english',regexp_replace(btrim($4),'[^[:alnum:]]+',' or ','g')))),
+      `, q AS (SELECT websearch_to_tsquery('english',$4) AS wq,
+          CASE WHEN $14::text IS NULL THEN NULL ELSE websearch_to_tsquery('english',$14) END AS aq,
+          CASE WHEN $15::text IS NULL THEN NULL ELSE websearch_to_tsquery('english',$15) END AS nq),
+      strict AS (SELECT n.* FROM n, q WHERE ${filters} AND ${strictMatch.replaceAll("websearch_to_tsquery('english',$4)", "q.wq")}),
+      loose AS (SELECT n.* FROM n, q WHERE q.aq IS NOT NULL
+        AND (SELECT count(*) FROM (SELECT 1 FROM strict LIMIT 5) s)<5
+        AND ${filters} AND search @@ q.aq AND NOT (q.nq IS NOT NULL AND search @@ q.nq)
+        AND NOT EXISTS (SELECT 1 FROM strict WHERE strict.id=n.id)),
+      pool AS (SELECT s.*, 0 AS tier, ts_rank(s.search,q.wq)+similarity(lower(s.title),lower($4)) AS score
+          FROM strict s, q
+        UNION ALL SELECT l.*, 1 AS tier, ts_rank(l.search,q.aq)+similarity(lower(l.title),lower($4)) AS score
+          FROM loose l, q),
       cur AS (SELECT tier AS ct, score AS cs, id AS cid FROM pool WHERE id=$12::uuid)
       SELECT pool.*, false AS seeds_truncated FROM pool WHERE
-        ($12::uuid IS NULL OR NOT EXISTS (SELECT 1 FROM cur) OR EXISTS (SELECT 1 FROM cur WHERE
+        ($12::uuid IS NULL OR EXISTS (SELECT 1 FROM cur WHERE
           pool.tier>ct OR (pool.tier=ct AND (pool.score<cs OR (pool.score=cs AND pool.id>cid)))))
       ORDER BY tier, score DESC, id LIMIT $13`;
     const r = await s.c.query<Row>(
@@ -195,6 +223,7 @@ export class GraphReader {
         q.cursor ?? null,
         limit + 1,
         ...(neighbourhood ? [depth, q.direction ?? "both", q.relations ?? null] : []),
+        ...(ranked ? [loose.any, loose.not] : []),
       ],
     );
     const truncated = r.rows.length > limit;

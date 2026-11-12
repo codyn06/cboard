@@ -162,6 +162,8 @@ export interface Conflict {
 export interface ContributionWarning {
   code: string;
   message: string;
+  /** Which input array the warning is about; `item` is the index in that array. */
+  field?: "nodes" | "revisions" | "edges" | "edgeRevisions";
   item?: number;
 }
 export interface ContributionReceipt {

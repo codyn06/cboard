@@ -94,7 +94,31 @@ describe("contribution warnings", () => {
       ],
     });
     expect(revised.status).toBe("applied");
-    expect(revised.warnings).toMatchObject([{ code: "STATUS_UNKNOWN", item: 0 }]);
+    expect(revised.warnings).toMatchObject([
+      { code: "STATUS_UNKNOWN", field: "revisions", item: 0 },
+    ]);
+    expect(mixed.warnings.find((x) => x.code === "WEAK_RELATION")).toMatchObject({
+      field: "edges",
+      item: 0,
+    });
+    // An edge revision that turns a knowledge link into "mentions" is flagged too.
+    const supports = mixed.edgeIds[1] ?? "";
+    const weakened = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      edgeRevisions: [
+        {
+          edgeId: supports,
+          expectedRevision: 1,
+          type: "mentions",
+          from: mixed.nodeIds[1],
+          to: mixed.nodeIds[0],
+          provenance: source,
+        },
+      ],
+    });
+    expect(weakened.warnings).toMatchObject([
+      { code: "WEAK_RELATION", field: "edgeRevisions", item: 0 },
+    ]);
     const ok = await f.service.submitContribution(f.principal, f.project, {
       contributionId: newId(),
       nodes: [n("task", "Linked fine", { ref: "t", status: "todo" })],
@@ -115,6 +139,7 @@ describe("graph_health", () => {
         n("claim", "Loose claim one"),
         n("claim", "Another stray observation"),
         n("status_update", "Status now", { status: "open" }),
+        n("handoff_note", "Handoff now", { status: "open" }),
         n("open_issue", "Weird status issue", { status: "moot after owner decision" }),
       ],
       edges: [{ type: "implements", from: "a", to: "b", provenance: source }],
@@ -122,9 +147,10 @@ describe("graph_health", () => {
     expect(r.status).toBe("applied");
     const h = await f.health.health(f.principal, f.project);
     expect(h.revision).toBe(r.graphRevision);
-    expect(h.orphans.count).toBe(4);
-    expect(h.orphans.examples).toHaveLength(4);
-    expect(h.activeHandoffs.count).toBe(1);
+    expect(h.orphans.count).toBe(5);
+    expect(h.orphans.examples).toHaveLength(5);
+    // One active status_update and one active handoff_note is the normal state: nothing extra.
+    expect(h.activeHandoffs.count).toBe(0);
     expect(h.unknownStatus).toMatchObject({
       count: 1,
       examples: [{ type: "open_issue", status: "moot after owner decision" }],

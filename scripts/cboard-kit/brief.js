@@ -126,21 +126,20 @@ export function releaseLag(cwd, branch = "production") {
   }
 }
 
-// [key, label, count above which it needs attention]. One active status node is the normal state,
-// so active status/handoff nodes only need attention when there is more than one.
+// graph_health counts only the extra active status/handoff nodes (one per type is normal).
 const HEALTH_PARTS = [
-  ["orphans", (n) => `${String(n)} unlinked knowledge nodes`, 0],
-  ["staleOpen", (n) => `${String(n)} open items unchanged 7+ days`, 0],
-  ["activeHandoffs", (n) => `${String(n)} active status/handoff nodes (supersede the older)`, 1],
-  ["unknownStatus", (n) => `${String(n)} unknown statuses`, 0],
+  ["orphans", (n) => `${String(n)} unlinked knowledge nodes`],
+  ["staleOpen", (n) => `${String(n)} open items unchanged 7+ days`],
+  ["activeHandoffs", (n) => `${String(n)} extra active status/handoff nodes (supersede the older)`],
+  ["unknownStatus", (n) => `${String(n)} unknown statuses`],
 ];
 
 /** One compact line from a `graph_health` result; empty when nothing needs attention. */
 export function formatHealthLine(health) {
   const parts = [];
-  for (const [key, label, normal] of HEALTH_PARTS) {
+  for (const [key, label] of HEALTH_PARTS) {
     const count = health?.[key]?.count;
-    if (Number.isInteger(count) && count > normal) parts.push(label(count));
+    if (Number.isInteger(count) && count > 0) parts.push(label(count));
   }
   return parts.length ? `graph health: ${parts.join(", ")}; run graph_health for examples` : "";
 }

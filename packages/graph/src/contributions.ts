@@ -702,12 +702,14 @@ export class ContributionService {
         out.push({
           code: "ORPHAN_NODE",
           message: `New ${node.type} "${node.title}" has no edge in this contribution. Link it to an existing node with a specific relation (answers, implements, tests, part_of, supports, supersedes...).`,
+          field: "nodes",
           item: i,
         });
       if (!statusInVocabulary(node.type, node.status))
         out.push({
           code: "STATUS_UNKNOWN",
           message: `Status "${String(node.status)}" is not in the ${node.type} vocabulary: ${(STATUS_VOCABULARY[node.type] ?? []).join(", ")}.`,
+          field: "nodes",
           item: i,
         });
     }
@@ -718,20 +720,33 @@ export class ContributionService {
           out.push({
             code: "STATUS_UNKNOWN",
             message: `Status "${revision.status}" is not in the ${after.type} vocabulary: ${(STATUS_VOCABULARY[after.type] ?? []).join(", ")}.`,
+            field: "revisions",
             item: i,
           });
     }
-    for (const [i, edge] of input.edges.entries()) {
-      if (edge.type !== "mentions") continue;
-      const from = projected.get(resolve(edge.from));
-      const to = projected.get(resolve(edge.to));
+    const weak = (
+      field: "edges" | "edgeRevisions",
+      i: number,
+      type: string | undefined,
+      fromId: string | undefined,
+      toId: string | undefined,
+    ) => {
+      if (type !== "mentions" || !fromId || !toId) return;
+      const from = projected.get(resolve(fromId));
+      const to = projected.get(resolve(toId));
       if (from && to && isKnowledgeType(from.type) && isKnowledgeType(to.type))
         out.push({
           code: "WEAK_RELATION",
           message: `"mentions" between ${from.type} and ${to.type} is weak. Prefer a specific relation: answers, implements, tests, part_of, supports, contradicts, depends_on, derived_from or supersedes.`,
+          field,
           item: i,
         });
-    }
+    };
+    for (const [i, edge] of input.edges.entries()) weak("edges", i, edge.type, edge.from, edge.to);
+    // An edge revision is checked when it names its endpoints (from/to); otherwise they are
+    // unchanged and were already checked when the edge was created.
+    for (const [i, edge] of input.edgeRevisions.entries())
+      weak("edgeRevisions", i, edge.type, edge.from, edge.to);
     return out;
   }
 

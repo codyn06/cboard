@@ -211,18 +211,18 @@ describe("graph health line", () => {
 
   it("formats only the non-zero counts", () => {
     expect(formatHealthLine(health)).toBe(
-      "graph health: 12 unlinked knowledge nodes, 3 open items unchanged 7+ days, 2 active status/handoff nodes (supersede the older), 4 unknown statuses; run graph_health for examples",
+      "graph health: 12 unlinked knowledge nodes, 3 open items unchanged 7+ days, 2 extra active status/handoff nodes (supersede the older), 4 unknown statuses; run graph_health for examples",
     );
     expect(formatHealthLine({ ...health, orphans: { count: 0 }, staleOpen: { count: 0 } })).toBe(
-      "graph health: 2 active status/handoff nodes (supersede the older), 4 unknown statuses; run graph_health for examples",
+      "graph health: 2 extra active status/handoff nodes (supersede the older), 4 unknown statuses; run graph_health for examples",
     );
   });
 
-  it("treats one active status/handoff node as normal", () => {
+  it("reports extra active status/handoff nodes (the server counts only extras)", () => {
     const quiet = { orphans: { count: 0 }, staleOpen: { count: 0 }, unknownStatus: { count: 0 } };
-    expect(formatHealthLine({ ...quiet, activeHandoffs: { count: 1 } })).toBe("");
+    expect(formatHealthLine({ ...quiet, activeHandoffs: { count: 0 } })).toBe("");
     expect(formatHealthLine({ ...quiet, activeHandoffs: { count: 2 } })).toBe(
-      "graph health: 2 active status/handoff nodes (supersede the older); run graph_health for examples",
+      "graph health: 2 extra active status/handoff nodes (supersede the older); run graph_health for examples",
     );
   });
 

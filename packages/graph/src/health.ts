@@ -71,7 +71,10 @@ export class GraphHealthService {
           SELECT 'staleOpen', k.* FROM k WHERE k.type=ANY($4::text[]) AND k.status=ANY($5::text[])
             AND k.created_at < $9::timestamptz - ($6::int * interval '1 day')
           UNION ALL
+          -- One active node per type is normal; report the older extra ones (to supersede).
           SELECT 'activeHandoffs', k.* FROM k WHERE k.type IN ('status_update','handoff_note')
+            AND EXISTS (SELECT 1 FROM k newer WHERE newer.type=k.type
+              AND (newer.created_at,newer.id) > (k.created_at,k.id))
           UNION ALL
           SELECT 'unknownStatus', k.* FROM k WHERE k.status IS NOT NULL AND k.status<>''
             AND ($7::jsonb ? k.type) AND NOT (($7::jsonb -> k.type) ? k.status)

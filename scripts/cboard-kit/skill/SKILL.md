@@ -106,8 +106,8 @@ Read the current status node (`query_graph` with `types: ["status_update"]`) for
       "type": "status_update",
       "title": "Main at <short sha>: graph guidance merged",
       "body": "Done: ... Next: ... Blocked: ...",
-      "status": "in_progress",
-      "provenance": [{ "kind": "url", "ref": "https://github.com/codyn06/cboard/pull/99" }]
+      "status": "open",
+      "provenance": [{ "kind": "url", "ref": "https://github.com/<owner>/<repo>/pull/123" }]
     }
   ],
   "edges": [
@@ -115,7 +115,7 @@ Read the current status node (`query_graph` with `types: ["status_update"]`) for
       "type": "supersedes",
       "from": "s1",
       "to": "<previous status uuid>",
-      "provenance": [{ "kind": "url", "ref": "https://github.com/codyn06/cboard/pull/99" }]
+      "provenance": [{ "kind": "url", "ref": "https://github.com/<owner>/<repo>/pull/123" }]
     }
   ],
   "revisions": [
@@ -142,7 +142,7 @@ a follow-up contribution; do not ignore them.
 ## 4. Check health
 
 `graph_health` (input `{ project_id }`) lists unlinked knowledge nodes (`orphans`), open items
-unchanged for a while (`staleOpen`), several active status/handoff nodes (`activeHandoffs`) and
+unchanged for a while (`staleOpen`), extra active status/handoff nodes beyond one per type (`activeHandoffs`) and
 unknown statuses (`unknownStatus`), with examples. The session brief shows a one-line summary when
 any count is above zero. Fix what you touched; when asked to clean up, work through the examples:
 link, close, supersede.
