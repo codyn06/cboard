@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { newId } from "@cboard/contracts";
 import { AccessService, issueAccessToken } from "@cboard/access";
 import { ContributionService, GraphReader } from "@cboard/graph";
-import { ContextApi, reconcile, type Snapshot } from "@cboard/code-context";
+import { ContextApi, reconcile, type Snapshot } from "@codyn06/cboard";
 import { createGraphHandler } from "@cboard/mcp";
 import { createServer } from "../../apps/server/dist/index.js";
 import { startApi } from "./api-helpers.js";

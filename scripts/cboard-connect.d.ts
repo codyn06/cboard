@@ -1,6 +1,7 @@
 export const CBOARD_ROOT: string;
 export const KIT_FILES: string[];
 export const KIT_DIR: string;
+export function kitVersion(): string;
 export const SKILL_PATH: string;
 export const BLOCK_START: string;
 export const BLOCK_END: string;
