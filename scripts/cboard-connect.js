@@ -430,18 +430,18 @@ export function connect(options = {}) {
         );
       }
     }
-    // The brief's daily npm-latest cache lives in the kit directory; keep it out of Git too.
-    const cacheRel = `${KIT_DIR}/${CACHE_FILE}`;
-    if (git(repo, ["check-ignore", "-q", "--", cacheRel]) === null) {
+    // The brief's npm-latest cache and last-good-brief cache live in the kit directory; keep both out of Git too.
+    for (const cacheRel of [`${KIT_DIR}/${CACHE_FILE}`, `${KIT_DIR}/brief-cache.json`]) {
+      if (git(repo, ["check-ignore", "-q", "--", cacheRel]) !== null) continue;
       const gitignore = join(repo, ".gitignore");
       const text = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
-      if (!text.split(/\r?\n/).some((l) => l.trim() === cacheRel || l.trim() === `/${cacheRel}`)) {
-        const eol = text.includes("\r\n") ? "\r\n" : "\n";
-        put(
-          gitignore,
-          `${text === "" || text.endsWith("\n") ? text : `${text}${eol}`}${cacheRel}${eol}`,
-        );
-      }
+      if (text.split(/\r?\n/).some((l) => l.trim() === cacheRel || l.trim() === `/${cacheRel}`))
+        continue;
+      const eol = text.includes("\r\n") ? "\r\n" : "\n";
+      put(
+        gitignore,
+        `${text === "" || text.endsWith("\n") ? text : `${text}${eol}`}${cacheRel}${eol}`,
+      );
     }
     const tracked = git(repo, ["ls-files", "--", tokenRel]);
     if (tracked && tracked.trim() !== "") {

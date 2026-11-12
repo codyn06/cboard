@@ -101,7 +101,9 @@ describe("cboard-connect", () => {
     expect(agents).toContain(BLOCK_START);
     expect(agents).toContain("query_graph");
     expect(agents).toContain("submit_contribution");
-    expect(read(dir, ".gitignore")).toBe(".cboard/token\n.cboard/latest-version.json\n");
+    expect(read(dir, ".gitignore")).toBe(
+      ".cboard/token\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
+    );
     expect(result.changed).toContain(".cboard/brief.js");
   });
 
@@ -320,7 +322,7 @@ describe("cboard-connect", () => {
     run(dir);
     run(dir);
     expect(read(dir, ".gitignore")).toBe(
-      "node_modules/\n.cboard/token\n.cboard/latest-version.json\n",
+      "node_modules/\n.cboard/token\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
     );
   });
 
@@ -427,7 +429,7 @@ describe("cboard-connect", () => {
     expect(first["AGENTS.md"]).not.toMatch(/[^\r]\n/);
     expect(first["AGENTS.md"]).toContain(`npx @codyn06/cboard@${kitVersion()} sync`);
     expect(first[".gitignore"]).toBe(
-      "node_modules/\r\n.cboard/token\r\n.cboard/latest-version.json\r\n",
+      "node_modules/\r\n.cboard/token\r\n.cboard/latest-version.json\r\n.cboard/brief-cache.json\r\n",
     );
     expect(run(dir).changed).toEqual([]);
     run(dir, { project: OTHER_PROJECT });
@@ -445,7 +447,9 @@ describe("cboard-connect", () => {
   it("works outside a Git repository", () => {
     const dir = repo({ git: false });
     expect(run(dir).code).toBe(0);
-    expect(read(dir, ".gitignore")).toBe(".cboard/token\n.cboard/latest-version.json\n");
+    expect(read(dir, ".gitignore")).toBe(
+      ".cboard/token\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
+    );
   });
 
   describe("npx setup polish (#120)", () => {
