@@ -1,3 +1,47 @@
+# @codyn06/cboard
+
+Command-line client for [cboard](https://github.com/codyn06/cboard) project graphs. Run it in any
+repository: it connects the repository to a cboard project, syncs the repository's code layer to the
+graph, and checks that the connection works.
+
+Requires Node 20 or newer. No native modules and no install scripts.
+
+```sh
+npx @codyn06/cboard connect --project <project-uuid>   # once per repository; rerun to update the kit
+npx @codyn06/cboard sync                               # sync the committed code to the graph
+npx @codyn06/cboard check                              # is the token accepted, is the project visible?
+```
+
+Or install it once and use the `cboard` command directly:
+
+```sh
+npm install --global @codyn06/cboard
+cboard connect --project <project-uuid>
+cboard sync
+cboard check
+```
+
+`cboard --help` lists the commands, `cboard <command> --help` the flags, `cboard --version` the version.
+
+## What `cboard connect` writes
+
+`.cboard.json` (server, project, token file), the committed kit in `.cboard/`, the `cboard` entry in
+`.mcp.json`, the SessionStart hooks in `.claude/settings.json`, a marked block in `AGENTS.md`, and the
+`cboard-graph` Claude Code skill. The hooks, the token-header helper and the MCP launcher run the kit in
+`.cboard/` with `node`, never `npx`, so sessions start fast, work offline and run a version-pinned copy.
+The kit comes from this package: `.cboard/package.json` records the package version that wrote it
+(`version`). Rerun `cboard connect` after upgrading the package to update the kit.
+
+## The token
+
+Create a token in the cboard web app (the "Agent tokens" button in the project header; scopes
+`graph:read`, `graph:contribute`, `graph:context`) and save it to `.cboard/token` in the repository
+(`connect` adds it to `.gitignore`), or export it as `CBOARD_PAT`. The repository's token file takes
+precedence over `CBOARD_PAT`. The token is only ever sent to the default cboard server or to a server you
+list in `CBOARD_TRUSTED_SERVERS`.
+
+---
+
 # Deterministic code context
 
 Build with `tsc -b packages/code-context`, then run `npx cboard-context sync` in a connected repository (project, server and token come from `.cboard.json` and the repo token file, as in the connect kit; the token order is a non-default `tokenEnv` variable, the repo token file, then `CBOARD_PAT`; the server defaults to the hosted one). Flags override: `--repo PATH` (default: current directory), `--project UUID`, `--server URL`, `--token-env NAME`, `--state PATH`.

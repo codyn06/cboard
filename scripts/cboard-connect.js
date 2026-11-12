@@ -41,8 +41,29 @@ import {
   validateTokenEnv,
 } from "./cboard-kit/config.js";
 
+// The kit sits beside this file in both layouts: scripts/cboard-kit in a cboard checkout and
+// kit/cboard-kit in the installed @codyn06/cboard package (copied by packages/code-context/scripts/build-kit.js).
 const KIT_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "cboard-kit");
 export const CBOARD_ROOT = resolve(KIT_SOURCE, "..", "..");
+// True only in a cboard checkout (it owns scripts/graph-up.js); the installed package never is.
+const IN_CHECKOUT = existsSync(join(CBOARD_ROOT, "scripts", "graph-up.js"));
+
+/** Version of the package this kit belongs to, recorded in `.cboard/package.json`. */
+export function kitVersion() {
+  for (const file of [
+    join(CBOARD_ROOT, "package.json"),
+    join(CBOARD_ROOT, "packages", "code-context", "package.json"),
+  ]) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      if (parsed?.name === "@codyn06/cboard" && typeof parsed.version === "string")
+        return parsed.version;
+    } catch {
+      // Not this layout; try the next candidate.
+    }
+  }
+  return "unknown";
+}
 export const KIT_FILES = ["config.js", "mcp.js", "headers.js", "connect-check.js", "brief.js"];
 export const KIT_DIR = ".cboard";
 export const SKILL_PATH = ".claude/skills/cboard-graph/SKILL.md";
@@ -106,7 +127,7 @@ export function connect(options = {}) {
   if (!existsSync(repo) || !statSync(repo).isDirectory()) {
     throw new ConnectError(`${repo} is not a directory`);
   }
-  const self = realpathSync(repo) === realpathSync(CBOARD_ROOT);
+  const self = IN_CHECKOUT && realpathSync(repo) === realpathSync(CBOARD_ROOT);
   const changed = [];
   const warnings = [];
   const lines = [];
@@ -177,8 +198,9 @@ export function connect(options = {}) {
     for (const name of KIT_FILES) {
       put(join(kit, name), KIT_HEADER + readFileSync(join(KIT_SOURCE, name), "utf8"));
     }
-    // The kit is ESM; this keeps a CommonJS package.json in the target from claiming it.
-    put(join(kit, "package.json"), json({ type: "module" }));
+    // The kit is ESM; this keeps a CommonJS package.json in the target from claiming it. `version`
+    // is the @codyn06/cboard version that wrote the kit, for the session brief to report.
+    put(join(kit, "package.json"), json({ type: "module", version: kitVersion() }));
   }
   const headersCommand = self ? "node scripts/graph-up.js --headers" : `node ${KIT_DIR}/headers.js`;
   const checkCommand = self

@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { extract } from "@cboard/code-context";
+import { extract } from "@codyn06/cboard";
 import {
   BATCH_ITEMS,
   chunks,

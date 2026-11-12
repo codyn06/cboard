@@ -10,6 +10,7 @@ export default tseslint.config(
       "graphify-out/",
       ".claude/worktrees/",
       ".local/",
+      "packages/code-context/kit/",
     ],
   },
   js.configs.recommended,
