@@ -184,8 +184,8 @@ nothing. No model calls occur in the application.
 
 Claude Code connects automatically through the committed, token-free `.mcp.json`. Its
 `headersHelper` runs `scripts/graph-up.js --headers`, which starts the repo-local
-PostgreSQL and the API when needed and reads the PAT from `$CBOARD_PAT` or the ignored
-`.local/cboard.pat`. The script reissues a dev PAT through `dev:seed` when the stored
+PostgreSQL and the API when needed and reads the PAT from the ignored
+`.local/cboard.pat`, then from `$CBOARD_PAT`. The script reissues a dev PAT through `dev:seed` when the stored
 one is rejected. `npm run graph:up`, `graph:status` and `graph:down` manage the same
 stack by hand. `npm start` stops it for you; stop it yourself (`npm run graph:down`) before
 `npm run dev`, which uses port 5394 too. The dev API serves the same `/mcp`, so agents stay
@@ -251,7 +251,8 @@ The server defaults to the hosted service; it is named in one place
 (`scripts/cboard-kit/config.js`). The command:
 
 - writes `.cboard.json` (`server`, `projectId`, `tokenFile`, `tokenEnv`; no secrets), keeping
-  other keys. `CBOARD_GRAPH_URL`, `CBOARD_PROJECT_ID` and `CBOARD_PAT` override it at run time;
+  other keys. `CBOARD_GRAPH_URL` and `CBOARD_PROJECT_ID` override it at run time. The token is the
+  `tokenEnv` variable when that is not `CBOARD_PAT`, else the repo `tokenFile`, else `$CBOARD_PAT`;
 - copies the dependency-free kit into `.cboard/` (generated files, do not edit; rerun to update);
 - sets only `mcpServers.cboard` in `.mcp.json` and adds `cboard` plus two SessionStart hooks
   (connection check and brief) to `.claude/settings.json`; other servers, hooks and keys are

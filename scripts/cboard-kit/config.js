@@ -173,11 +173,20 @@ export function resolveConfig(env, root, options = {}) {
   };
 }
 
-/** The token: the configured environment variable, then CBOARD_PAT, then the token file. */
+/**
+ * The token, in order: a non-default `tokenEnv` variable, the repo token file (when non-empty),
+ * then the global CBOARD_PAT. The repo file beats CBOARD_PAT so a user-wide PAT cannot shadow the
+ * token of a connected repo.
+ */
 export function readToken(config, env) {
-  const fromEnv = env[config.tokenEnv]?.trim() || env.CBOARD_PAT?.trim();
-  if (fromEnv) return fromEnv;
-  return existsSync(config.tokenFile) ? readFileSync(config.tokenFile, "utf8").trim() : "";
+  if (config.tokenEnv !== DEFAULT_TOKEN_ENV) {
+    const custom = env[config.tokenEnv]?.trim();
+    if (custom) return custom;
+  }
+  const fromFile = existsSync(config.tokenFile)
+    ? readFileSync(config.tokenFile, "utf8").trim()
+    : "";
+  return fromFile || env.CBOARD_PAT?.trim() || "";
 }
 
 /** The repo root for a kit script: from the working directory, else from the kit's own location. */
@@ -194,6 +203,7 @@ export function isMain(importMetaUrl) {
 export function tokenFix(config) {
   return (
     "create one in cboard (Agent tokens button in the project header, scopes graph:read, " +
-    `graph:contribute, graph:context) and save it to ${config.tokenFileRel} (or set $${config.tokenEnv})`
+    `graph:contribute, graph:context) and save it to ${config.tokenFileRel} (it takes precedence over $${DEFAULT_TOKEN_ENV}` +
+    (config.tokenEnv === DEFAULT_TOKEN_ENV ? ")" : `; $${config.tokenEnv} overrides the file)`)
   );
 }
