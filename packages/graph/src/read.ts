@@ -150,9 +150,34 @@ export class GraphReader {
       WHERE w.depth<$14 AND ($16::text[] IS NULL OR e.type=ANY($16))
     ) `
       : visible;
+    const ranked = !!q.text && !neighbourhood;
+    const strictMatch =
+      "(search @@ websearch_to_tsquery('english',$4) OR lower(title) % lower($4) OR strpos(lower(title||' '||body),lower($4))>0)";
+    const filters = `($5::text[] IS NULL OR type=ANY($5)) AND ($6::text[] IS NULL OR layer=ANY($6))
+      AND ($7::text[] IS NULL OR status=ANY($7)) AND ($8::text[] IS NULL OR derivation=ANY($8))
+      AND ($9::text IS NULL OR client_key=$9) AND ($10::text IS NULL OR namespace=$10) AND ($11::uuid IS NULL OR id=$11)`;
+    // Ranked text search: all-word/title/substring matches first (tier 0), any-word matches
+    // (tier 1) only when fewer than 5 strict matches exist. Order is (tier, score desc, id); the
+    // cursor stays a node id and its position is looked up in the same snapshot (keyset).
+    const rankedSql =
+      visible +
+      `, scored AS (SELECT n.*, ${strictMatch} AS strict,
+        ts_rank(search, websearch_to_tsquery('english',regexp_replace(btrim($4),'[^[:alnum:]]+',' or ','g')))
+          + similarity(lower(title),lower($4)) AS score
+        FROM n WHERE ${filters}),
+      pool AS (SELECT *, CASE WHEN strict THEN 0 ELSE 1 END AS tier FROM scored
+        WHERE strict OR ((SELECT count(*) FROM scored WHERE strict)<5
+          AND search @@ websearch_to_tsquery('english',regexp_replace(btrim($4),'[^[:alnum:]]+',' or ','g')))),
+      cur AS (SELECT tier AS ct, score AS cs, id AS cid FROM pool WHERE id=$12::uuid)
+      SELECT pool.*, false AS seeds_truncated FROM pool WHERE
+        ($12::uuid IS NULL OR NOT EXISTS (SELECT 1 FROM cur) OR EXISTS (SELECT 1 FROM cur WHERE
+          pool.tier>ct OR (pool.tier=ct AND (pool.score<cs OR (pool.score=cs AND pool.id>cid)))))
+      ORDER BY tier, score DESC, id LIMIT $13`;
     const r = await s.c.query<Row>(
-      traversal +
-        `SELECT n.*,${neighbourhood ? "(SELECT count(*) FROM seed_candidates)>100" : "false"} AS seeds_truncated FROM n WHERE ${neighbourhood ? "true" : "($4::text IS NULL OR search @@ websearch_to_tsquery('english',$4) OR lower(title) % lower($4) OR strpos(lower(title||' '||body),lower($4))>0)"}
+      ranked
+        ? rankedSql
+        : traversal +
+            `SELECT n.*,${neighbourhood ? "(SELECT count(*) FROM seed_candidates)>100" : "false"} AS seeds_truncated FROM n WHERE ${neighbourhood ? "true" : "($4::text IS NULL OR search @@ websearch_to_tsquery('english',$4) OR lower(title) % lower($4) OR strpos(lower(title||' '||body),lower($4))>0)"}
       AND ($5::text[] IS NULL OR type=ANY($5)) AND ($6::text[] IS NULL OR layer=ANY($6))
       AND ($7::text[] IS NULL OR status=ANY($7)) AND ($8::text[] IS NULL OR derivation=ANY($8))
       AND ${neighbourhood ? "true" : "($9::text IS NULL OR client_key=$9)"} AND ($10::text IS NULL OR namespace=$10) AND ${neighbourhood ? "id IN(SELECT id FROM walk)" : "($11::uuid IS NULL OR id=$11)"}

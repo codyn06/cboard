@@ -11,6 +11,7 @@ import {
   registry,
   contributionSchema,
   type GraphQuery,
+  type GraphResult,
 } from "@cboard/graph";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import {
@@ -70,6 +71,25 @@ function graphQuery(q: Record<string, unknown>): GraphQuery {
         )[key] ?? key
       ] = value;
   return out;
+}
+const KNOWLEDGE_LAYERS = ["research", "planning", "handoff", "whiteboard"];
+const SEARCH_BODY_LIMIT = 600;
+/** MCP text search defaults: knowledge layers only unless the caller scopes it; trimmed bodies. */
+async function searchGraph(
+  run: (query: GraphQuery) => Promise<GraphResult>,
+  q: Record<string, unknown>,
+): Promise<GraphResult> {
+  const query = graphQuery(q);
+  if (!query.text) return run(query);
+  if (!query.layers && !query.types && !query.nodeId && !query.clientKey)
+    query.layers = KNOWLEDGE_LAYERS;
+  const result = await run(query);
+  result.nodes = result.nodes.map((n) =>
+    n.body.length > SEARCH_BODY_LIMIT
+      ? { ...n, body: n.body.slice(0, SEARCH_BODY_LIMIT), bodyTruncated: true }
+      : n,
+  );
+  return result;
 }
 /** Exactly one of the plain or base64 form; the decoded JSON is validated by the contribution service. */
 function submittedContribution(plain: unknown, encoded: string | undefined): unknown {
@@ -320,11 +340,12 @@ export function createGraphHandler(options: GraphHandlerOptions) {
       "query_graph",
       {
         description:
-          "Bounded graph search; status/type/layer filters and directed neighbourhood traversal. Continue with nextCursor.",
+          "Bounded graph search; status/type/layer filters and directed neighbourhood traversal. Text results are ranked by relevance (any-word matches follow when few match all words). Text search covers the knowledge layers (research, planning, handoff, whiteboard) only; the code layer (project_context) is excluded unless layers or types ask for it. Text-search bodies are trimmed to 600 characters (bodyTruncated: true); use get_graph_node for the full text. Continue with nextCursor.",
         inputSchema: z.object({ ...project, ...queryFields }),
         annotations: READ,
       },
-      (q) => guarded(() => reader.queryGraph(principal, q.project_id, graphQuery(q))),
+      (q) =>
+        guarded(() => searchGraph((query) => reader.queryGraph(principal, q.project_id, query), q)),
     );
     server.registerTool(
       "get_graph_node",
