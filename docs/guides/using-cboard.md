@@ -1,0 +1,138 @@
+# Using cboard
+
+How to use a cboard project from your own repository and from Claude Code or another agent.
+Contributors to cboard itself: see [development.md](../development.md). Operators: see
+[the hosting runbook](../runbooks/hosting.md). The command-line package is described in
+[packages/code-context/README.md](../../packages/code-context/README.md).
+
+## Quick start
+
+1. In the cboard web app, create a project and open **Agent tokens** in the project header to
+   create a token (see [The token](#the-token)). Note the project ID.
+2. In your repository, run `npx @codyn06/cboard connect --project <id>`.
+3. Save the token to `.cboard/token` in the repository (`connect` adds it to `.gitignore`), or
+   export it as `CBOARD_PAT`.
+4. Run `npx @codyn06/cboard sync` to send the committed code to the graph, then open Claude Code
+   in the repository. Run `npx @codyn06/cboard check` at any time to test the token and project.
+
+## The token
+
+Create a token with the **Agent tokens** button in the project header. A project member picks the
+scopes: `graph:read`, `graph:contribute` and `graph:context` (code sync needs `graph:read` and
+`graph:context`). Viewers are read-only: they can read the graph but cannot contribute. A token lasts
+at most 90 days; the owner creates a new one when it expires or is revoked. Save it to the token
+file named in `.cboard.json` (default `.cboard/token`) or export `CBOARD_PAT`. The repository's token
+file takes precedence over `CBOARD_PAT`. Never commit a token. It is sent only to the default cboard
+server or to a server you list in `CBOARD_TRUSTED_SERVERS`.
+
+## Claude Code first run
+
+The first time Claude Code opens a connected repository it asks you to approve the project's
+`cboard` MCP server and its `headersHelper` (the script that reads your token). Approve both, then
+restart Claude Code so the server loads. Run `/mcp` to confirm that `cboard` is connected. The
+hosted service sleeps when idle, so the first call can take up to a minute.
+
+## Inviting teammates
+
+Open **Share project** in the web app and invite a teammate by email. No email is sent: share the
+project URL with them yourself. They sign in with GitHub or Google using the invited address.
+Viewers can read boards, the graph and generated documents but cannot change anything; members
+can also create tokens for agents. Public projects are readable without signing in. Removing a
+member takes effect on their next request.
+
+## Renewing tokens
+
+When a token expires or is revoked, the server rejects it and `cboard check` fails. Create a new token with **Agent tokens**, overwrite `.cboard/token` (or update
+`CBOARD_PAT`) and run `npx @codyn06/cboard check`. Nothing else needs to change.
+
+## Troubleshooting
+
+- Run `npx @codyn06/cboard check`: it tells you whether the token is accepted and the project is visible.
+- Tools missing in Claude Code: run `/mcp`, approve the server if asked and reconnect or restart.
+- Slow first response: the hosted service may be waking up; wait up to a minute and retry.
+- Token rejected: see Renewing tokens above, and check that the token file path in `.cboard.json`
+  is the one you saved to.
+- Rerun `connect` after upgrading the package to refresh the generated kit.
+
+## Connect another repository
+
+Any repository can use a cboard project the way this one does (MCP registration, session
+hooks that show the graph brief, graph-first agent guidance, code sync). Create the
+project in the web app, then run this in the target repository (no cboard checkout needed):
+
+```sh
+npx @codyn06/cboard connect --project <project-uuid> [--server <https url>]
+# options: --repo <path> --no-hooks --no-agents --no-skill --strict --codex
+```
+
+Or install the command once (`npm i -g @codyn06/cboard`) and use `cboard connect --project <project-uuid>`,
+`cboard sync` and `cboard check` directly. From a cboard checkout (development) the old form still
+works: `node <cboard-checkout>/scripts/cboard-connect.js --project <project-uuid>`.
+
+The server defaults to the hosted service; it is named in one place
+(`scripts/cboard-kit/config.js`). The command:
+
+- writes `.cboard.json` (`server`, `projectId`, `tokenFile`, `tokenEnv`; no secrets), keeping
+  other keys. `CBOARD_GRAPH_URL` and `CBOARD_PROJECT_ID` override it at run time. The token is the
+  `tokenEnv` variable when that is not `CBOARD_PAT`, else the repo `tokenFile`, else `$CBOARD_PAT`;
+- copies the dependency-free kit into `.cboard/` (generated files, do not edit; rerun to update);
+- sets only `mcpServers.cboard` in `.mcp.json` and adds `cboard` plus two SessionStart hooks
+  (connection check and brief) to `.claude/settings.json`; other servers, hooks and keys are
+  untouched. If you edited the cboard entry yourself, `url` and `headersHelper` are kept (and
+  reported) unless they look generated or you pass `--server` (for `url`);
+- inserts a `<!-- cboard:start -->` block in `AGENTS.md`: short rules for any agent (orient with
+  ranked `query_graph`; link every new node with a specific relation such as `answers`,
+  `implements`, `tests`, `supports`; supersede the previous status node; real commit SHAs; read the
+  `warnings` of `submit_contribution`; `graph_guide`, `graph_health` and the `/mcp__cboard__orient` and
+  `/mcp__cboard__record` prompts) plus how to sync. Text outside the markers is never touched. Other
+  agents (Codex, Cursor) rely on this block;
+- installs the Claude Code skill `cboard-graph` at `.claude/skills/cboard-graph/SKILL.md`: the
+  orient, contribute, check-warnings, health-check workflow with a relation cheat-sheet and worked
+  `submit_contribution` examples. It carries a generated-file note with a content hash. Reruns
+  refresh a copy that is still unmodified; a copy you edited is kept and reported. `--no-skill`
+  skips it;
+- writes a marked `# cboard:start` ... `# cboard:end` block to `.gitattributes` that keeps the
+  generated files (`.cboard/**`, `.cboard.json`, `.mcp.json`, the skill) on LF, so Windows
+  `core.autocrlf` does not warn on `git add`. Lines outside the markers are never touched;
+- adds the token file to `.gitignore` and warns (exit 1 with `--strict`) if Git tracks it. It
+  never reads or prints the token.
+
+`.cboard.json` is tracked, so it cannot send your token just anywhere: `tokenFile` must be a
+relative path inside the repository, `tokenEnv` must look like `CBOARD_*`, and a server other
+than the default hosted one is refused unless you trust it outside the repository by exporting
+`CBOARD_TRUSTED_SERVERS=<origin>[,<origin>]` (or `CBOARD_GRAPH_URL`). Non-local servers must use
+https. Note that `CBOARD_GRAPH_URL` is global: exporting it for local cboard development
+repoints the `.mcp.json` URL of every connected repository.
+
+The SessionStart brief ends its header with a one-line graph health summary when the server's
+`graph_health` tool reports gaps, for example `graph health: 12 unlinked knowledge nodes, 3 open
+items unchanged 7+ days; run graph_health for examples`. It is silent when nothing needs attention,
+when the server is too old to have the tool, and on any failure (short timeout; the hook never fails).
+
+Rerunning updates the kit (the new package version is recorded in `.cboard/package.json`) and
+changes nothing else when nothing changed. If a `CLAUDE.md` exists without an `@AGENTS.md` import,
+connect prints a one-line suggestion; it never edits `CLAUDE.md`. Create a token with the **Agent
+tokens** button (see [The token](#the-token)) and save it to `.cboard/token`.
+Code nodes sync with the same package, which reads `.cboard.json` and the repo token file itself:
+
+```sh
+npx @codyn06/cboard sync
+```
+
+Against a local development graph add the address: `npx @codyn06/cboard sync --server
+http://127.0.0.1:5394` (the token comes from `.local/cboard.pat`). This repository's `.cboard.json`
+names `.local/cboard-hosted.pat`, so the plain command syncs to the hosted graph here too.
+
+Codex has no hooks here; `cboard connect --codex` prints this snippet for `~/.codex/config.toml`
+(export the token as `CBOARD_PAT`; key names follow the Codex streamable-HTTP MCP format; check the
+current Codex docs if it does not connect):
+
+```toml
+[mcp_servers.cboard]
+url = "https://cboard-fij7.onrender.com/mcp"
+bearer_token_env_var = "CBOARD_PAT"
+```
+
+This repository is connected the same way (`.cboard.json` also sets `releaseBranch` and
+`statusNodeFile`, which enable the release-lag line and a pinned status node in the brief).
+
