@@ -36,15 +36,17 @@ export interface LanguageAdapter {
   queries: string;
   /**
    * Maps an import specifier to a file in the snapshot, or undefined when it is not a file of this
-   * repository (package, alias) or is ambiguous. Without it, imports produce no edges.
+   * repository (package, alias) or is ambiguous; an array gives one edge per file (a Go package,
+   * a C# namespace). `read` returns the text of a snapshot file or of a manifest such as `go.mod`.
+   * Without it, imports produce no edges.
    */
   resolveImport?: (
     source: string,
     fromPath: string,
     files: ReadonlySet<string>,
-    /** Text of another loaded file of the snapshot (project files, the importing file itself). */
+    /** Text of another loaded file of the snapshot (project files, manifests such as go.mod). */
     read: (path: string) => string | undefined,
-  ) => string | undefined;
+  ) => string | string[] | undefined;
   /**
    * Names a captured declaration when the node has no `name` field (a decorated definition) and/or
    * overrides its kind and exported flag (default: node type, and "inside an export statement").

@@ -1,7 +1,11 @@
 import { Parser, type Node } from "web-tree-sitter";
 import { compileQuery, loadGrammar } from "./grammar.js";
+import { csharpAdapter } from "./csharp.js";
+import { goAdapter } from "./go.js";
+import { javaAdapter } from "./java.js";
 import { pythonAdapter } from "./python.js";
 import { luaAdapters } from "./lua-family.js";
+import { rustAdapter } from "./rust.js";
 import { typescriptAdapters } from "./typescript.js";
 import type { LanguageAdapter } from "./types.js";
 
@@ -12,6 +16,10 @@ const adapters: Record<string, LanguageAdapter> = {
   ...typescriptAdapters,
   python: pythonAdapter,
   ...luaAdapters,
+  go: goAdapter,
+  rust: rustAdapter,
+  java: javaAdapter,
+  csharp: csharpAdapter,
 };
 
 export const adapterFor = (language: string): LanguageAdapter | undefined => adapters[language];

@@ -302,6 +302,7 @@ export async function extract(
     root,
     candidates.map((c) => c.sha),
   );
+  const manifests = new Map<string, string>(); // go.mod: no language, but import resolution reads it
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const loaded = new Map<
     string,
@@ -317,6 +318,7 @@ export async function extract(
       skip("binary");
       return;
     }
+    if (posix.basename(path) === "go.mod") manifests.set(path, text);
     const language = languageOf(path, text.slice(0, 200));
     if (!language) {
       skip("unknown-language");
@@ -512,9 +514,10 @@ export async function extract(
       item.source,
       item.path,
       fileSet,
-      (path) => loaded.get(path)?.text,
+      (path) => loaded.get(path)?.text ?? manifests.get(path),
     );
-    if (target) edge("imports", item.from, key(target), item.path, item.line);
+    for (const to of [target ?? []].flat())
+      edge("imports", item.from, key(to), item.path, item.line);
   }
   summary.symbols = nodes.filter((n) => n.type === "symbol").length;
   summary.edges = edges.length;
