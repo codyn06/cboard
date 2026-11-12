@@ -1,6 +1,6 @@
 # Deterministic code context
 
-Build with `tsc -b packages/code-context`, then run `npx cboard-context sync --project UUID --repo PATH --server http://127.0.0.1:5394 --token-env CBOARD_PAT`.
+Build with `tsc -b packages/code-context`, then run `npx cboard-context sync` in a connected repository (project, server and token come from `.cboard.json` and the repo token file, as in the connect kit; the token order is a non-default `tokenEnv` variable, the repo token file, then `CBOARD_PAT`; the server defaults to the hosted one). Flags override: `--repo PATH` (default: current directory), `--project UUID`, `--server URL`, `--token-env NAME`, `--state PATH`.
 
 The PAT needs `graph:read` and `graph:context`. Credentials are read from the environment. Scan roots must be clean. The default roots are root package.json, packages/, apps/ and prototypes/mvp/. Only tracked commit blobs are parsed; ignored local files, generated declarations and dependency/output/data directories are excluded. Syntax errors abort before submission.
 
