@@ -22,6 +22,7 @@ const byExtension: Record<string, string> = {
   ".cc": "cpp",
   ".cxx": "cpp",
   ".hpp": "cpp",
+  ".hh": "cpp",
   ".rb": "ruby",
   ".php": "php",
   ".sh": "shell",

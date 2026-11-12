@@ -16,6 +16,14 @@ web-tree-sitter 0.27.2
   Its bundled WebAssembly grammars (including the TypeScript, TSX and JavaScript grammars this package
   loads) are built from tree-sitter grammar repositories published under the MIT licence.
 
-Vendored grammars
-  None yet. Grammars added to this package are listed here with their source repository, version and
-  licence.
+Vendored grammars (wasm files in grammars/, licence texts in grammars/LICENSES/, hashes in grammars/manifest.json)
+  tree-sitter-luau 1.2.0 (npm:tree-sitter-luau)
+    Licence: MIT, Copyright (c) 2023 Amaan Qureshi
+  tree-sitter-lua 0.4.1 (npm:@tree-sitter-grammars/tree-sitter-lua)
+    Licence: MIT, Copyright (c) 2021 Munif Tanjim
+  tree-sitter-c 0.24.1 (npm:tree-sitter-c)
+    Licence: MIT, Copyright (c) 2014 Max Brunsfeld
+  tree-sitter-kotlin 1.1.0 (npm:@tree-sitter-grammars/tree-sitter-kotlin)
+    Licence: MIT, Copyright (c) 2024 Amaan Qureshi
+  tree-sitter-swift 0.7.3 (https://github.com/alex-pinkus/tree-sitter-swift, release asset)
+    Licence: MIT, Copyright (c) 2021 alex-pinkus

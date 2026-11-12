@@ -1,5 +1,6 @@
 import { Parser, type Node } from "web-tree-sitter";
 import { compileQuery, loadGrammar } from "./grammar.js";
+import { extraAdapters } from "./extra-languages.js";
 import { pythonAdapter } from "./python.js";
 import { luaAdapters } from "./lua-family.js";
 import { typescriptAdapters } from "./typescript.js";
@@ -12,6 +13,7 @@ const adapters: Record<string, LanguageAdapter> = {
   ...typescriptAdapters,
   python: pythonAdapter,
   ...luaAdapters,
+  ...extraAdapters,
 };
 
 export const adapterFor = (language: string): LanguageAdapter | undefined => adapters[language];
