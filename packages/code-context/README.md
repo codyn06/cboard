@@ -30,7 +30,9 @@ cboard check
 `cboard-graph` Claude Code skill. The hooks, the token-header helper and the MCP launcher run the kit in
 `.cboard/` with `node`, never `npx`, so sessions start fast, work offline and run a version-pinned copy.
 The kit comes from this package: `.cboard/package.json` records the package version that wrote it
-(`version`). Rerun `cboard connect` after upgrading the package to update the kit.
+(`version`). Rerun `cboard connect` after upgrading the package to update the kit; it changes nothing else when nothing
+changed. `cboard connect` also keeps the generated files on LF with a marked `# cboard:start` ...
+`# cboard:end` block in `.gitattributes`, and prints the Codex MCP snippet only with `--codex`.
 
 ## The token
 
@@ -44,7 +46,7 @@ list in `CBOARD_TRUSTED_SERVERS`.
 
 # Deterministic code context
 
-Build with `tsc -b packages/code-context`, then run `npx cboard-context sync` in a connected repository (project, server and token come from `.cboard.json` and the repo token file, as in the connect kit; the token order is a non-default `tokenEnv` variable, the repo token file, then `CBOARD_PAT`; the server defaults to the hosted one). Flags override: `--repo PATH` (default: current directory), `--project UUID`, `--server URL`, `--token-env NAME`, `--state PATH`.
+Run `npx @codyn06/cboard sync` in a connected repository (`cboard-context` remains as an alias of the same command) (project, server and token come from `.cboard.json` and the repo token file, as in the connect kit; the token order is a non-default `tokenEnv` variable, the repo token file, then `CBOARD_PAT`; the server defaults to the hosted one). Flags override: `--repo PATH` (default: current directory), `--project UUID`, `--server URL`, `--token-env NAME`, `--state PATH`.
 
 The PAT needs `graph:read` and `graph:context`. Credentials are read from the environment. Scan roots must be clean. The default roots are root package.json, packages/, apps/ and prototypes/mvp/. Only tracked commit blobs are parsed; ignored local files, generated declarations and dependency/output/data directories are excluded. Syntax errors abort before submission.
 

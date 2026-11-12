@@ -6,7 +6,7 @@
 //   { "server": "https://…", "projectId": "<uuid>", "tokenFile": ".cboard/token",
 //     "tokenEnv": "CBOARD_PAT" }
 // Optional keys: "releaseBranch" (shows how far that branch lags main), "statusNodeFile" (a file
-// holding the status node id to show) and "syncCommand" (how to run cboard-context).
+// holding the status node id to show) and "syncCommand" (how to run the cboard command).
 // Environment overrides: CBOARD_GRAPH_URL (a 127.0.0.1/localhost URL selects the local dev graph),
 // CBOARD_PROJECT_ID, and the token variable named by "tokenEnv" (default CBOARD_PAT).
 import { existsSync, readFileSync } from "node:fs";
@@ -19,7 +19,11 @@ export const DEFAULT_SERVER = "https://cboard-fij7.onrender.com";
 export const DEFAULT_TOKEN_FILE = ".cboard/token";
 export const DEFAULT_TOKEN_ENV = "CBOARD_PAT";
 export const LOCAL_TOKEN_FILE = ".local/cboard.pat";
-export const DEFAULT_SYNC_COMMAND = "npx cboard-context";
+export const DEFAULT_SYNC_COMMAND = "npx @codyn06/cboard";
+
+/** Old connect versions wrote a checkout path or `cboard-context` here; those no longer work. */
+export const isStaleSyncCommand = (command) =>
+  typeof command === "string" && /<cboard-checkout>|cboard-context/.test(command);
 
 export class ConfigError extends Error {
   constructor(message) {
@@ -156,6 +160,7 @@ export function resolveConfig(env, root, options = {}) {
   validateRepoPath(root, configuredTokenFile, "tokenFile");
   const tokenFile = local ? LOCAL_TOKEN_FILE : configuredTokenFile;
   const statusNodeFile = str(file?.statusNodeFile);
+  const syncCommand = str(file?.syncCommand);
   if (statusNodeFile) validateRepoPath(root, statusNodeFile, "statusNodeFile");
   const abs = (path) => join(root, path);
   return {
@@ -169,7 +174,8 @@ export function resolveConfig(env, root, options = {}) {
     tokenFileRel: tokenFile,
     releaseBranch: str(file?.releaseBranch),
     statusNodeFile: statusNodeFile ? abs(statusNodeFile) : undefined,
-    syncCommand: str(file?.syncCommand) ?? DEFAULT_SYNC_COMMAND,
+    syncCommand:
+      syncCommand && !isStaleSyncCommand(syncCommand) ? syncCommand : DEFAULT_SYNC_COMMAND,
   };
 }
 
