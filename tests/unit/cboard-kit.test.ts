@@ -8,6 +8,7 @@ import {
   DEFAULT_SERVER,
   findRoot,
   readToken,
+  tokenFix,
   resolveConfig,
 } from "../../scripts/cboard-kit/config.js";
 import { connectCheck } from "../../scripts/cboard-kit/connect-check.js";
@@ -152,13 +153,35 @@ describe("kit config", () => {
     ).toBe(0);
   });
 
-  it("prefers the environment token over the file", () => {
+  it("prefers the repo token file over a global CBOARD_PAT (#91)", () => {
     const dir = repo({ ...base, tokenFile: "tok" });
     writeFileSync(join(dir, "tok"), "from-file\n");
     const config = resolveConfig({}, dir);
     expect(readToken(config, {})).toBe("from-file");
-    expect(readToken(config, { CBOARD_PAT: " from-env " })).toBe("from-env");
+    expect(readToken(config, { CBOARD_PAT: " from-env " })).toBe("from-file");
     expect(readToken(resolveConfig({}, repo(base)), {})).toBe("");
+  });
+
+  it("falls back to CBOARD_PAT when the file is missing or blank", () => {
+    expect(readToken(resolveConfig({}, repo(base)), { CBOARD_PAT: " from-env " })).toBe("from-env");
+    const dir = repo({ ...base, tokenFile: "tok" });
+    writeFileSync(join(dir, "tok"), "  \n");
+    expect(readToken(resolveConfig({}, dir), { CBOARD_PAT: "from-env" })).toBe("from-env");
+  });
+
+  it("lets a custom tokenEnv override the file, and ignores it when unset", () => {
+    const dir = repo({ ...base, tokenFile: "tok", tokenEnv: "CBOARD_X_PAT" });
+    writeFileSync(join(dir, "tok"), "from-file\n");
+    const config = resolveConfig({}, dir);
+    expect(readToken(config, { CBOARD_X_PAT: " custom ", CBOARD_PAT: "global" })).toBe("custom");
+    expect(readToken(config, { CBOARD_PAT: "global" })).toBe("from-file");
+  });
+
+  it("states the token precedence in the fix hint", () => {
+    const plain = tokenFix(resolveConfig({}, repo(base)));
+    expect(plain).toContain("takes precedence over $CBOARD_PAT");
+    const custom = tokenFix(resolveConfig({}, repo({ ...base, tokenEnv: "CBOARD_X_PAT" })));
+    expect(custom).toContain("$CBOARD_X_PAT overrides the file");
   });
 });
 
