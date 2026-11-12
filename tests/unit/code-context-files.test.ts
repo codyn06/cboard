@@ -104,7 +104,10 @@ describe("whole-repository file nodes", () => {
       expect(result.nodes.some((n) => n.title.includes("src/bad.ts#"))).toBe(false);
       const good = result.nodes.find((n) => n.title.includes("src/ok.ts#good"));
       expect(good?.properties).toMatchObject({ kind: "function_declaration", exported: true });
-      expect(result.summary.symbols).toBe(1);
+      // tools/run.py is parsed by the Python adapter, so count only the src/ symbols here.
+      expect(
+        result.nodes.filter((n) => n.type === "symbol" && n.title.includes("src/")).length,
+      ).toBe(1);
     } finally {
       cleanup(root);
     }

@@ -43,6 +43,11 @@ export interface LanguageAdapter {
     fromPath: string,
     files: ReadonlySet<string>,
   ) => string | undefined;
+  /**
+   * Names a captured declaration when the node has no `name` field (a decorated definition) and/or
+   * overrides its kind and exported flag (default: node type, and "inside an export statement").
+   */
+  declaration?: (node: Node) => { name: string; kind?: string; exported?: boolean } | undefined;
   /** Extra per-node heuristics (calls, references, implements, ...); the result becomes inferred edges. */
   uses?: (node: Node, context: WalkContext) => Use[];
 }

@@ -423,7 +423,9 @@ export async function extract(
       const visit = (node: Node, scope: string[], parent: string, exported = false) => {
         const isExport = exported || node.type === "export_statement";
         if (declarations.has(node.id)) {
+          const custom = adapter.declaration?.(node);
           const name =
+            custom?.name ??
             node.childForFieldName("name")?.text ??
             (node.parent?.type === "export_statement" ? "default" : undefined);
           if (name) {
@@ -452,8 +454,8 @@ export async function extract(
               node.endPosition.row + 1,
               symbol,
               {
-                kind: declarations.get(node.id) ?? node.type,
-                exported: isExport,
+                kind: declarations.get(node.id) ?? custom?.kind ?? node.type,
+                exported: custom?.exported ?? isExport,
                 sha256: createHash("sha256").update(node.text).digest("hex"),
               },
             );
