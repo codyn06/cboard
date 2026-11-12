@@ -120,14 +120,22 @@ it("syncs through real HTTP idempotently, revises per-commit edge provenance, an
     other.edges = [];
     await reconcile(api, other, "code:unrelated");
     expect((await api.all({ namespace })).nodes).toHaveLength(2);
-    const next = await reconcile(api, snapshot("b"), namespace);
-    expect(next.contributions).toBe(2);
-    const edge = (
-      await w.owner.query<{ revision: number; locator: { commit: string } }>(
-        `SELECT h.revision,p.locator FROM graph_edge_heads h JOIN graph_edge_provenance p USING(project_id,id,revision) WHERE h.project_id=$1`,
+    // #145: a new commit alone does not revise unchanged nodes or edges.
+    expect((await reconcile(api, snapshot("b"), namespace)).contributions).toBe(0);
+    const heads = () =>
+      w.owner.query<{ revision: number; locator: { commit: string } }>(
+        `SELECT h.revision,p.locator FROM graph_edge_heads h JOIN graph_edge_provenance p USING(project_id,id,revision) WHERE h.project_id=$1 ORDER BY p.locator->>'startLine'`,
         [project],
-      )
-    ).rows[0];
+      );
+    expect((await heads()).rows[0]).toMatchObject({
+      revision: 1,
+      locator: { commit: "a".repeat(40) },
+    });
+    // A real change (moved line range) revises the edge and records the new commit.
+    const moved = snapshot("b");
+    for (const e of moved.edges) for (const p of e.provenance) p.endLine += 1;
+    expect((await reconcile(api, moved, namespace)).contributions).toBe(1);
+    const edge = (await heads()).rows[0];
     expect(edge?.revision).toBe(2);
     expect(edge?.locator.commit).toBe("b".repeat(40));
     const removed = snapshot("c");

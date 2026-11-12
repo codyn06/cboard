@@ -264,6 +264,9 @@ function stable(value: unknown): string {
         : v;
   return JSON.stringify(sort(value));
 }
+/** A commit-only change is not a content change (#145); the repository node keeps it for the lag brief. */
+const withoutCommit = (locators: readonly object[]) =>
+  locators.map((p) => ({ ...p, commit: undefined }));
 const comparable = (n: Snapshot["nodes"][number]) =>
   stable([
     n.title,
@@ -271,7 +274,7 @@ const comparable = (n: Snapshot["nodes"][number]) =>
     n.status ?? null,
     n.properties,
     n.derivation,
-    n.provenance.map((p) => [p.repo, p.commit, p.path, p.startLine, p.endLine]),
+    n.type === "repository" ? n.provenance : withoutCommit(n.provenance),
   ]);
 const edgeKey = (e: Pick<EdgeInput, "type" | "from" | "to" | "properties">) =>
   stable([
@@ -438,8 +441,8 @@ export async function reconcile(
     const old = activeByKey.get(edgeKey(edge));
     if (
       old &&
-      stable([old.provenance, old.derivation, old.properties]) !==
-        stable([edge.provenance, edge.derivation, edge.properties])
+      stable([withoutCommit(old.provenance), old.derivation, old.properties]) !==
+        stable([withoutCommit(edge.provenance), edge.derivation, edge.properties])
     )
       updated.push({
         edgeId: old.id,
