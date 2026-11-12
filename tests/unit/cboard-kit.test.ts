@@ -299,6 +299,7 @@ describe("kit brief", () => {
       root: dir,
       env: { CBOARD_PAT: "t" },
       fetchImpl: () => Promise.reject(new Error("down")),
+      wake: { budgetMs: 0 },
       kitDir: join(dir, ".cboard"),
     });
     expect(brief).toContain("run `node .cboard/connect-check.js`");

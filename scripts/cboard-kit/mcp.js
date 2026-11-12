@@ -3,11 +3,16 @@
 // Never logs the token or response content.
 
 export class McpError extends Error {
-  /** @param {"unauthorized" | "error"} kind */
-  constructor(kind, message) {
+  /**
+   * @param {"unauthorized" | "error"} kind
+   * @param {string} message
+   * @param {boolean} [transient] network failure, timeout or 5xx: worth retrying (cold start)
+   */
+  constructor(kind, message, transient = false) {
     super(message);
     this.name = "McpError";
     this.kind = kind;
+    this.transient = transient;
   }
 }
 
@@ -39,10 +44,11 @@ export async function mcpCall({
       }),
     });
   } catch {
-    throw new McpError("error", `${name}: request failed`);
+    throw new McpError("error", `${name}: request failed`, true);
   }
   if (res.status === 401 || res.status === 403)
     throw new McpError("unauthorized", `${name}: ${res.status}`);
+  if (res.status >= 500) throw new McpError("error", `${name}: ${res.status}`, true);
   let body;
   try {
     body = await res.json();

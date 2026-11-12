@@ -7,10 +7,11 @@
 // `status_update` node unless .cboard.json names a "statusNodeFile" holding a node id; the release
 // lag line appears only when .cboard.json sets "releaseBranch".
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mcpCall } from "./mcp.js";
+import { retryWake } from "./wait.js";
 import { DEFAULT_SYNC_COMMAND, isMain, locateRoot, readToken, resolveConfig } from "./config.js";
 
 const DEFAULT_MAX_BYTES = 3000;
@@ -53,11 +54,14 @@ const LOCAL_SYNC = {
 };
 
 // Hook budget (.claude/settings.json: 60 s). releaseLag worst case: fetch 5 s + 4 local git calls
-// at 1.5 s each = 11 s, run before the hosted wait; the hosted wait is capped at 40 s per call, so
-// the first (wake-up) call finishes by ~51 s, leaving ~9 s slack.
+// at 1.5 s each = 11 s, run before the hosted wait. The wake-up wait (retry with backoff) is
+// capped at 35 s, so the first call finishes by ~46 s; later calls are 5 s each once the service
+// is awake. Past the wake budget the brief falls back to the cached one. The long (90 s) wait is
+// for CLI commands, not hooks.
 const FETCH_TIMEOUT_MS = 5000;
 const GIT_TIMEOUT_MS = 1500;
-const HOSTED_TIMEOUT_MS = 40_000;
+const HOSTED_WAKE_MS = 35_000;
+export const CACHE_FILE = ".cboard/brief-cache.json";
 // The health line is optional: by then the service is awake, so never wait long for it.
 const HEALTH_TIMEOUT_MS = 5000;
 
@@ -240,6 +244,38 @@ export function gitRepo(cwd) {
   };
 }
 
+function saveCachedBrief(file, brief) {
+  if (!file) return;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ savedAt: new Date().toISOString(), brief }));
+  } catch {
+    // A cache that cannot be written only costs the offline fallback.
+  }
+}
+
+function formatAge(ms) {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${String(hours)} h` : `${String(Math.round(hours / 24))} days`;
+}
+
+/** The last good brief, marked stale with its age; null when there is none. */
+function readCachedBrief(file) {
+  if (!file) return null;
+  try {
+    const { savedAt, brief } = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof brief !== "string" || Number.isNaN(Date.parse(savedAt))) return null;
+    return (
+      `cboard graph brief is stale (saved ${formatAge(Date.now() - Date.parse(savedAt))} ago; ` +
+      `the hosted graph did not answer, so this may be out of date):\n${brief}`
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function runBrief({
   api,
   token,
@@ -253,6 +289,8 @@ export async function runBrief({
   fixHint = "run `npm run graph:up`",
   timeoutMs,
   kit,
+  wake,
+  cacheFile,
 }) {
   const call = (name, args, limitMs = timeoutMs) =>
     mcpCall({
@@ -264,7 +302,13 @@ export async function runBrief({
       ...(limitMs ? { timeoutMs: limitMs } : {}),
     });
   try {
-    const projects = (await call("list_projects", {})).data ?? [];
+    const projects =
+      (
+        await retryWake(
+          (attemptMs) => call("list_projects", {}, wake?.budgetMs ? attemptMs : timeoutMs),
+          { budgetMs: 0, ...wake },
+        )
+      ).data ?? [];
     // A configured project is never replaced by another one the token can see.
     const project = projectId ? projects.find((p) => p.id === projectId) : projects[0];
     if (!project) {
@@ -308,7 +352,7 @@ export async function runBrief({
     const health = (
       await call("graph_health", { project_id: project.id }, HEALTH_TIMEOUT_MS).catch(() => null)
     )?.data;
-    return buildBrief({
+    const brief = buildBrief({
       project,
       health,
       revision: activity?.revision ?? status?.graphRevision ?? 0,
@@ -320,13 +364,17 @@ export async function runBrief({
       ...(kit ? { kit } : {}),
       ...(releaseBranch ? { releaseBranch } : {}),
     });
+    saveCachedBrief(cacheFile, brief);
+    return brief;
   } catch {
+    const stale = readCachedBrief(cacheFile);
+    if (stale) return stale;
     return `cboard graph brief unavailable; ${fixHint}, then query the graph (\`query_graph\`) before planning.`;
   }
 }
 
 /** The brief for the repository at `root`, from its .cboard.json; never throws. */
-export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir, fixHint }) {
+export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir, fixHint, wake }) {
   let config;
   try {
     config = resolveConfig(env, root, { required: true });
@@ -374,8 +422,9 @@ export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir,
     },
     ...(kit ? { kit } : {}),
     fixHint: fixHint ?? `run \`node ${kitRel}/connect-check.js\``,
-    // The hosted service may need up to a minute to wake from idle.
-    ...(config.hosted ? { timeoutMs: HOSTED_TIMEOUT_MS } : {}),
+    // The hosted service may need up to a minute to wake from idle: wait within the hook budget.
+    wake: { budgetMs: config.hosted ? HOSTED_WAKE_MS : 0, ...wake },
+    cacheFile: join(root, CACHE_FILE),
   });
 }
 

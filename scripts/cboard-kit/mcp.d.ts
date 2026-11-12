@@ -1,6 +1,8 @@
 export class McpError extends Error {
   readonly kind: "unauthorized" | "error";
-  constructor(kind: "unauthorized" | "error", message: string);
+  /** True for a network failure, timeout or 5xx: worth retrying while the service wakes. */
+  readonly transient: boolean;
+  constructor(kind: "unauthorized" | "error", message: string, transient?: boolean);
 }
 export function mcpCall(options: {
   api: string;

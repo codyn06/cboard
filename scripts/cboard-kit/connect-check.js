@@ -3,13 +3,15 @@
 // accepted, configured project visible). Never starts anything and never prints the token.
 // Prints `cboard graph: CONNECTED …` or a fix hint on stderr; exits 1 when not connected.
 import { McpError, mcpCall } from "./mcp.js";
+import { retryWake } from "./wait.js";
 import { ConfigError, isMain, locateRoot, readToken, resolveConfig, tokenFix } from "./config.js";
 
-// The hosted service may need up to a minute to wake from idle.
-const HOSTED_TIMEOUT_MS = 75_000;
+// The hosted service may need up to a minute to wake from idle; retry with backoff within this
+// budget (the hook timeout is 120 s).
+const HOSTED_WAKE_MS = 90_000;
 
 /** @returns {Promise<{ code: number, message: string }>} */
-export async function connectCheck(env, root, { fetchImpl, timeoutMs } = {}) {
+export async function connectCheck(env, root, { fetchImpl, timeoutMs, wake } = {}) {
   let config;
   try {
     config = resolveConfig(env, root, { required: true });
@@ -20,20 +22,31 @@ export async function connectCheck(env, root, { fetchImpl, timeoutMs } = {}) {
   const token = readToken(config, env);
   if (!token) return { code: 1, message: `token missing; ${tokenFix(config)}` };
   let projects;
+  const budgetMs = wake?.budgetMs ?? (config.hosted ? HOSTED_WAKE_MS : 0);
   try {
-    const listed = await mcpCall({
-      api: config.api,
-      token,
-      name: "list_projects",
-      timeoutMs: timeoutMs ?? (config.hosted ? HOSTED_TIMEOUT_MS : 5000),
-      ...(fetchImpl ? { fetchImpl } : {}),
-    });
+    const listed = await retryWake(
+      (attemptMs) =>
+        mcpCall({
+          api: config.api,
+          token,
+          name: "list_projects",
+          timeoutMs: timeoutMs ?? (budgetMs ? attemptMs : 5000),
+          ...(fetchImpl ? { fetchImpl } : {}),
+        }),
+      { ...wake, budgetMs },
+    );
     projects = Array.isArray(listed?.data) ? listed.data : [];
   } catch (error) {
     if (error instanceof McpError && error.kind === "unauthorized") {
       return { code: 1, message: `token rejected; ${tokenFix(config)}` };
     }
-    return { code: 1, message: `graph unreachable (${config.api}); retry, or check the service` };
+    return {
+      code: 1,
+      message:
+        budgetMs > 0
+          ? `hosted service did not wake within ${String(Math.round(budgetMs / 1000))} s (${config.api}); retry in a minute, or check the service`
+          : `graph unreachable (${config.api}); retry, or check the service`,
+    };
   }
   if (config.projectId && !projects.some((p) => p.id === config.projectId)) {
     return {
