@@ -1,0 +1,2231 @@
+{
+  "nodes": [
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:.",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "repository",
+      "title": "Repository https://example.invalid/fixture.git [34ebfbbc7abf90d8]",
+      "body": "",
+      "properties": {},
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": ".",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "module",
+      "title": "Module src [6b54be7f1573e46b]",
+      "body": "",
+      "properties": {},
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "module",
+      "title": "Module src/lib [6ad1ce4554003ba5]",
+      "body": "",
+      "properties": {},
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/index.ts",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File src/lib/index.ts [3e8d41a401affda7]",
+      "body": "",
+      "properties": {
+        "language": "typescript",
+        "sha256": "7f325021860026def4711445ef94db5771c7ec6f563b1f4972868481f2710242",
+        "bytes": 126,
+        "lines": 4
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/index.ts",
+          "startLine": 1,
+          "endLine": 5
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File src/lib/shapes.ts [1704f3546cfad272]",
+      "body": "",
+      "properties": {
+        "language": "typescript",
+        "sha256": "0f9b3d7f15cdf082c528b123e181870ba994c3bef4afa28a422179aa2eb93f62",
+        "bytes": 940,
+        "lines": 43
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 1,
+          "endLine": 44
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Base",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#Base [3054cca2a329a9de]",
+      "body": "abstract class Base implements Shape {\n  name = \"base\";\n  abstract area(): number;\n  describe(): string {\n    return helper(this.name);\n  }\n}",
+      "properties": {
+        "kind": "abstract_class_declaration",
+        "exported": true,
+        "sha256": "ab3bbcf5f5f3c61fe5d6a0bc6fed4b49df1567cc86da02ba1dcc94f6da21ad77",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 10,
+          "endLine": 16
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Base.describe",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#Base.describe [99514ab2c1baf49b]",
+      "body": "describe(): string {\n    return helper(this.name);\n  }",
+      "properties": {
+        "kind": "method_definition",
+        "exported": false,
+        "sha256": "923d5d43a95489162f9c1ef5e136cf989b5387cd638e583d43e6d00cdb8a7a92",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 13,
+          "endLine": 15
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#Circle [e4ae6d231974337f]",
+      "body": "class Circle extends Base implements Shape {\n  constructor(private r: number) {\n    super();\n  }\n  area(): number {\n    return Math.PI * this.r * this.r;\n  }\n  scale(f: number): Circle {\n    return new Circle(this.r * f);\n  }\n}",
+      "properties": {
+        "kind": "class_declaration",
+        "exported": true,
+        "sha256": "5982709a14cad9004b122bad7b99d530fee92b65f316fa17b7c050fa6ee9648c",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 17,
+          "endLine": 27
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle.area",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#Circle.area [fc97b6d561f5b960]",
+      "body": "area(): number {\n    return Math.PI * this.r * this.r;\n  }",
+      "properties": {
+        "kind": "method_definition",
+        "exported": false,
+        "sha256": "7573c50e2dad5be54af1a176a59f83b465d5e2626920dc2b3cb97f0a14e06c98",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 21,
+          "endLine": 23
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle.constructor",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#Circle.constructor [78b66ac4c030270b]",
+      "body": "constructor(private r: number) {\n    super();\n  }",
+      "properties": {
+        "kind": "method_definition",
+        "exported": false,
+        "sha256": "71261a8151ed9c036e4c7f91ee295aea97d271de96533006d67896c167458569",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 18,
+          "endLine": 20
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle.scale",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#Circle.scale [257f0100c51b924e]",
+      "body": "scale(f: number): Circle {\n    return new Circle(this.r * f);\n  }",
+      "properties": {
+        "kind": "method_definition",
+        "exported": false,
+        "sha256": "1836a000648780149368a70a20e54f3c023529b6eaec6e510f674bedec5ed7ab",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 24,
+          "endLine": 26
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Color",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#Color [1518d6b841e3bba3]",
+      "body": "enum Color {\n  Red,\n  Green,\n}",
+      "properties": {
+        "kind": "enum_declaration",
+        "exported": true,
+        "sha256": "2c161586af85a800e5220940dfb94cbdedd93efc216ff005c11ac94e59b7c4a0",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 6,
+          "endLine": 9
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Id",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#Id [d9edfd04ca3861f4]",
+      "body": "type Id = string | number;",
+      "properties": {
+        "kind": "type_alias_declaration",
+        "exported": true,
+        "sha256": "605d9efd9709a998f68408b5a6e1b1c977b35a5248e9cb0b6958f64daae90862",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 5,
+          "endLine": 5
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Shape",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#Shape [ffe751956a86bbce]",
+      "body": "interface Shape {\n  area(): number;\n  name: string;\n}",
+      "properties": {
+        "kind": "interface_declaration",
+        "exported": true,
+        "sha256": "a9b8e670d38e5814dae9a32237937ec53a3d40b840b752447e18ec576533f012",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 1,
+          "endLine": 4
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Shape.area",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#Shape.area [ba712205077142d6]",
+      "body": "area(): number",
+      "properties": {
+        "kind": "method_signature",
+        "exported": false,
+        "sha256": "239b261d009d6c08b7186cc1790a06b752e209561abf776ddb05978dd24fc94d",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 2,
+          "endLine": 2
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#double",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#double [bab24155efd11dba]",
+      "body": "double = (n: number): number => n * 2",
+      "properties": {
+        "kind": "function",
+        "exported": true,
+        "sha256": "fba93e6a449f42d4481baae4e3855caf11be1bbed47dde4da2940b7b1c3fea5a",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 36,
+          "endLine": 36
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#helper",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#helper [289e1cfdf8376e40]",
+      "body": "function helper(text: string): string {\n  return text.toUpperCase();\n}",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": false,
+        "sha256": "c081dcc45a3b88f0228134e1ca72f7066a089d445e8b2cf4ae69d7af144156e2",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 28,
+          "endLine": 30
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#hidden",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#hidden [a1a0365e0f95b9da]",
+      "body": "hidden = function (n: number) {\n  return double(n);\n}",
+      "properties": {
+        "kind": "function",
+        "exported": false,
+        "sha256": "3eb4b7bfbee8bc4a7fbbacaf484e8581ae2bcbe19fdc0bbc43f6498eceeba1b5",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 37,
+          "endLine": 39
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#pick",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/lib/shapes.ts#pick [2bd4ed4a3248e800]",
+      "body": "function pick(value: Id): Id {\n  return helper(String(value));\n}",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": true,
+        "sha256": "0b4159f2be9aedf1927fcce5f09757ff8096d1854269a22d8b1baf83fa618ec3",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 33,
+          "endLine": 35
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "module",
+      "title": "Module src/util [32bba2163afeca89]",
+      "body": "",
+      "properties": {},
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/big.ts",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File src/util/big.ts [1c0091c58897cac0]",
+      "body": "",
+      "properties": {
+        "language": "typescript",
+        "sha256": "f26037071d7cf835eb1adbc3852b4ac27707dbda9e27397a1c32f80169728708",
+        "bytes": 23919,
+        "lines": 359
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/big.ts",
+          "startLine": 1,
+          "endLine": 360
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/big.ts#big",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/big.ts#big [476d370848737910]",
+      "body": "function big() {\n  const parts = [];\n  parts.push(\"line number 0 of a long body ......\");\n  parts.push(\"line number 1 of a long body ......\");\n  parts.push(\"line number 2 of a long body ......\");\n  parts.push(\"line number 3 of a long body ......\");\n  parts.push(\"line number 4 of a long body ......\");\n  parts.push(\"line number 5 of a long body ......\");\n  parts.push(\"line number 6 of a long body ......\");\n  parts.push(\"line number 7 of a long body ......\");\n  parts.push(\"line number 8 of a long body ......\");\n  parts.push(\"line number 9 of a long body ......\");\n  parts.push(\"line number 10 of a long body ......\");\n  parts.push(\"line number 11 of a long body ......\");\n  parts.push(\"line number 12 of a long body ......\");\n  parts.push(\"line number 13 of a long body ......\");\n  parts.push(\"line number 14 of a long body ......\");\n  parts.push(\"line number 15 of a long body ......\");\n  parts.push(\"line number 16 of a long body ......\");\n  parts.push(\"line number 17 of a long body ......\");\n  parts.push(\"line number 18 of a long body ......\");\n  parts.push(\"line number 19 of a long body ......\");\n  parts.push(\"line number 20 of a long body ......\");\n  parts.push(\"line number 21 of a long body ......\");\n  parts.push(\"line number 22 of a long body ......\");\n  parts.push(\"line number 23 of a long body ......\");\n  parts.push(\"line number 24 of a long body ......\");\n  parts.push(\"line number 25 of a long body ......\");\n  parts.push(\"line number 26 of a long body ......\");\n  parts.push(\"line number 27 of a long body ......\");\n  parts.push(\"line number 28 of a long body ......\");\n  parts.push(\"line number 29 of a long body ......\");\n  parts.push(\"line number 30 of a long body ......\");\n  parts.push(\"line number 31 of a long body ......\");\n  parts.push(\"line number 32 of a long body ......\");\n  parts.push(\"line number 33 of a long body ......\");\n  parts.push(\"line number 34 of a long body ......\");\n  parts.push(\"line number 35 of a long body ......\");\n  parts.push(\"line number 36 of a long body ......\");\n  parts.push(\"line number 37 of a long body ......\");\n  parts.push(\"line number 38 of a long body ......\");\n  parts.push(\"line number 39 of a long body ......\");\n  parts.push(\"line number 40 of a long body ......\");\n  parts.push(\"line number 41 of a long body ......\");\n  parts.push(\"line number 42 of a long body ......\");\n  parts.push(\"line number 43 of a long body ......\");\n  parts.push(\"line number 44 of a long body ......\");\n  parts.push(\"line number 45 of a long body ......\");\n  parts.push(\"line number 46 of a long body ......\");\n  parts.push(\"line number 47 of a long body ......\");\n  parts.push(\"line number 48 of a long body ......\");\n  parts.push(\"line number 49 of a long body ......\");\n  parts.push(\"line number 50 of a long body ......\");\n  parts.push(\"line number 51 of a long body ......\");\n  parts.push(\"line number 52 of a long body ......\");\n  parts.push(\"line number 53 of a long body ......\");\n  parts.push(\"line number 54 of a long body ......\");\n  parts.push(\"line number 55 of a long body ......\");\n  parts.push(\"line number 56 of a long body ......\");\n  parts.push(\"line number 57 of a long body ......\");\n  parts.push(\"line number 58 of a long body ......\");\n  parts.push(\"line number 59 of a long body ......\");\n  parts.push(\"line number 60 of a long body ......\");\n  parts.push(\"line number 61 of a long body ......\");\n  parts.push(\"line number 62 of a long body ......\");\n  parts.push(\"line number 63 of a long body ......\");\n  parts.push(\"line number 64 of a long body ......\");\n  parts.push(\"line number 65 of a long body ......\");\n  parts.push(\"line number 66 of a long body ......\");\n  parts.push(\"line number 67 of a long body ......\");\n  parts.push(\"line number 68 of a long body ......\");\n  parts.push(\"line number 69 of a long body ......\");\n  parts.push(\"line number 70 of a long body ......\");\n  parts.push(\"line number 71 of a long body ......\");\n  parts.push(\"line number 72 of a long body ......\");\n  parts.push(\"line number 73 of a long body ......\");\n  parts.push(\"line number 74 of a long body ......\");\n  parts.push(\"line number 75 of a long body ......\");\n  parts.push(\"line number 76 of a long body ......\");\n  parts.push(\"line number 77 of a long body ......\");\n  parts.push(\"line number 78 of a long body ......\");\n  parts.push(\"line number 79 of a long body ......\");\n  parts.push(\"line number 80 of a long body ......\");\n  parts.push(\"line number 81 of a long body ......\");\n  parts.push(\"line number 82 of a long body ......\");\n  parts.push(\"line number 83 of a long body ......\");\n  parts.push(\"line number 84 of a long body ......\");\n  parts.push(\"line number 85 of a long body ......\");\n  parts.push(\"line number 86 of a long body ......\");\n  parts.push(\"line number 87 of a long body ......\");\n  parts.push(\"line number 88 of a long body ......\");\n  parts.push(\"line number 89 of a long body ......\");\n  parts.push(\"line number 90 of a long body ......\");\n  parts.push(\"line number 91 of a long body ......\");\n  parts.push(\"line number 92 of a long body ......\");\n  parts.push(\"line number 93 of a long body ......\");\n  parts.push(\"line number 94 of a long body ......\");\n  parts.push(\"line number 95 of a long body ......\");\n  parts.push(\"line number 96 of a long body ......\");\n  parts.push(\"line number 97 of a long body ......\");\n  parts.push(\"line number 98 of a long body ......\");\n  parts.push(\"line number 99 of a long body ......\");\n  parts.push(\"line number 100 of a long body ......\");\n  parts.push(\"line number 101 of a long body ......\");\n  parts.push(\"line number 102 of a long body ......\");\n  parts.push(\"line number 103 of a long body ......\");\n  parts.push(\"line number 104 of a long body ......\");\n  parts.push(\"line number 105 of a long body ......\");\n  parts.push(\"line number 106 of a long body ......\");\n  parts.push(\"line number 107 of a long body ......\");\n  parts.push(\"line number 108 of a long body ......\");\n  parts.push(\"line number 109 of a long body ......\");\n  parts.push(\"line number 110 of a long body ......\");\n  parts.push(\"line number 111 of a long body ......\");\n  parts.push(\"line number 112 of a long body ......\");\n  parts.push(\"line number 113 of a long body ......\");\n  parts.push(\"line number 114 of a long body ......\");\n  parts.push(\"line number 115 of a long body ......\");\n  parts.push(\"line number 116 of a long body ......\");\n  parts.push(\"line number 117 of a long body ......\");\n  parts.push(\"line number 118 of a long body ......\");\n  parts.push(\"line number 119 of a long body ......\");\n  parts.push(\"line number 120 of a long body ......\");\n  parts.push(\"line number 121 of a long body ......\");\n  parts.push(\"line number 122 of a long body ......\");\n  parts.push(\"line number 123 of a long body ......\");\n  parts.push(\"line number 124 of a long body ......\");\n  parts.push(\"line number 125 of a long body ......\");\n  parts.push(\"line number 126 of a long body ......\");\n  parts.push(\"line number 127 of a long body ......\");\n  parts.push(\"line number 128 of a long body ......\");\n  parts.push(\"line number 129 of a long body ......\");\n  parts.push(\"line number 130 of a long body ......\");\n  parts.push(\"line number 131 of a long body ......\");\n  parts.push(\"line number 132 of a long body ......\");\n  parts.push(\"line number 133 of a long body ......\");\n  parts.push(\"line number 134 of a long body ......\");\n  parts.push(\"line number 135 of a long body ......\");\n  parts.push(\"line number 136 of a long body ......\");\n  parts.push(\"line number 137 of a long body ......\");\n  parts.push(\"line number 138 of a long body ......\");\n  parts.push(\"line number 139 of a long body ......\");\n  parts.push(\"line number 140 of a long body ......\");\n  parts.push(\"line number 141 of a long body ......\");\n  parts.push(\"line number 142 of a long body ......\");\n  parts.",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": true,
+        "sha256": "24c9aa2fe1c2c6a10b925501421d41ae074a3bc2228764a775828f48306376ce",
+        "bodyTruncated": true
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/big.ts",
+          "startLine": 1,
+          "endLine": 264
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/big.ts#big2",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/big.ts#big2 [ddbd7a7c45b7b39f]",
+      "body": "function big2(a: any) {\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  // xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": true,
+        "sha256": "629ae9d36b0d93658083d6f630e89de19b0239a411f9149ff1312ea772f01ecd",
+        "bodyTruncated": true
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/big.ts",
+          "startLine": 267,
+          "endLine": 359
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/broken.ts",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File src/util/broken.ts [89ad6dee77951d0f]",
+      "body": "",
+      "properties": {
+        "language": "typescript",
+        "sha256": "a3fb1bf706e21f00ff73d9143b409bc650fc8c59d1f35d5e1a9e349f7c2d721c",
+        "bytes": 26,
+        "lines": 1,
+        "parseError": true
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/broken.ts",
+          "startLine": 1,
+          "endLine": 2
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/cjs.cjs",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File src/util/cjs.cjs [2b205b01c99c8ba3]",
+      "body": "",
+      "properties": {
+        "language": "javascript",
+        "sha256": "8c5c9c20c825f0fc4a9f894a51cf3e1e3a50bb47f2ddb5e7e5accc7d45eb83b1",
+        "bytes": 59,
+        "lines": 4
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/cjs.cjs",
+          "startLine": 1,
+          "endLine": 5
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/cjs.cjs#main",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/cjs.cjs#main [b7a68c383a6b456a]",
+      "body": "function main() {\n  return 1;\n}",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": false,
+        "sha256": "b90f60cb6c2985b8c29832f0b61c462b5bdc65475e1152125287b0fc6aebcd97",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/cjs.cjs",
+          "startLine": 1,
+          "endLine": 3
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File src/util/format.tsx [49fcf0572781987b]",
+      "body": "",
+      "properties": {
+        "language": "tsx",
+        "sha256": "3e5fbf067174120e7c8ddc0a302d98d76326c52d28a6cc2405ae2128bc213179",
+        "bytes": 317,
+        "lines": 13
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 1,
+          "endLine": 14
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx#Label",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/format.tsx#Label [90ca22b6d3993556]",
+      "body": "function Label(props: { c: Circle }) {\n  const v = pick(\"x\");\n  return <span>{v}</span>;\n}",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": true,
+        "sha256": "401baa54d6c81453d6f5f772589896f06473d0e1798d5d27f5c6f1c0126de834",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 5,
+          "endLine": 8
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx#Panel",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/format.tsx#Panel [72c3ddbfcc5fda74]",
+      "body": "class Panel {\n  render() {\n    return Label({ c: new Circle(1) });\n  }\n}",
+      "properties": {
+        "kind": "class_declaration",
+        "exported": true,
+        "sha256": "ee4a62b0c9d7b95cf0009aad5a3d4df0616dd8e056f4c8cb5474efab53967b7b",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 9,
+          "endLine": 13
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx#Panel.render",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/format.tsx#Panel.render [a829e2dfb892d1ca]",
+      "body": "render() {\n    return Label({ c: new Circle(1) });\n  }",
+      "properties": {
+        "kind": "method_definition",
+        "exported": false,
+        "sha256": "18038be1338f8a1006c5142df5b94343eb36dbedd42297bcf79920f9c2821da0",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 10,
+          "endLine": 12
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File src/util/legacy.js [6aab2906fa16a7b5]",
+      "body": "",
+      "properties": {
+        "language": "javascript",
+        "sha256": "d394be4d6b090003c200bbc474078f5c626d17e1d73e9ea539f9ac439add0f4e",
+        "bytes": 219,
+        "lines": 14
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 1,
+          "endLine": 15
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#Thing",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/legacy.js#Thing [9328673953e7267c]",
+      "body": "class Thing {\n  go() {\n    return outer();\n  }\n}",
+      "properties": {
+        "kind": "class_declaration",
+        "exported": false,
+        "sha256": "43ecf16276a9ee1b39d58254d5e756546017850222b8daca89458d87038dd1ce",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 8,
+          "endLine": 12
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#Thing.go",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/legacy.js#Thing.go [36b14ad34a63b26e]",
+      "body": "go() {\n    return outer();\n  }",
+      "properties": {
+        "kind": "method_definition",
+        "exported": false,
+        "sha256": "219e113dcbe0b14fef7f34c0de63cf55992cc7a9bc953864e1b3e74266adf925",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 9,
+          "endLine": 11
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#outer",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/legacy.js#outer [c9b86582990bf22a]",
+      "body": "function outer() {\n  function inner() {\n    return helper();\n  }\n  return inner();\n}",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": false,
+        "sha256": "276f770b1857330f612c3febf05e1f11b6702109256016d0c0bc4b919147f8ca",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 2,
+          "endLine": 7
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#outer.inner",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/legacy.js#outer.inner [b8633147ceb677b8]",
+      "body": "function inner() {\n    return helper();\n  }",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": false,
+        "sha256": "fa56aed89079ebf17710af8e8ab96c6484100f15501f2e4d753e5afadcba57c9",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 3,
+          "endLine": 5
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy2.js",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File src/util/legacy2.js [c1f6db5053af6be5]",
+      "body": "",
+      "properties": {
+        "language": "javascript",
+        "sha256": "840d4bcc25722ca40660a5b56ff946b2f4e49db772cdc47bbcac439a2322a89b",
+        "bytes": 41,
+        "lines": 3
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy2.js",
+          "startLine": 1,
+          "endLine": 4
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy2.js#helper",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/legacy2.js#helper [e961edc88a3aed0d]",
+      "body": "function helper() {\n  return 1;\n}",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": true,
+        "sha256": "b604efea8a390c499721ce27623351b838413bef16d8ad2b31c46976d3e5d76a",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy2.js",
+          "startLine": 1,
+          "endLine": 3
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/mod.mts",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File src/util/mod.mts [a01006fd9f28a8cb]",
+      "body": "",
+      "properties": {
+        "language": "typescript",
+        "sha256": "af76c4936250aea5d4bea9656aee5a3f9e872c49ecc541cddcdbdaa6c0a6ce2a",
+        "bytes": 92,
+        "lines": 4
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/mod.mts",
+          "startLine": 1,
+          "endLine": 5
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/mod.mts#run",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/mod.mts#run [68a6d735504d5101]",
+      "body": "function run(): number {\n  return helper();\n}",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": true,
+        "sha256": "8bf8ca08cc12aa44a4f4c052c9e32f48b1305cb3c20bd8f3384b4fbf0454c8c2",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/mod.mts",
+          "startLine": 2,
+          "endLine": 4
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File src/util/view.jsx [a8007f4df0762fa3]",
+      "body": "",
+      "properties": {
+        "language": "jsx",
+        "sha256": "6f63637d3042dbefec1527a8aae30a347f8e05063a1b4a582795df07b8a22d33",
+        "bytes": 129,
+        "lines": 5
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/view.jsx",
+          "startLine": 1,
+          "endLine": 6
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx#View",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/view.jsx#View [eadd72a84ba7b6c4]",
+      "body": "View = () => <div>{helper()}</div>",
+      "properties": {
+        "kind": "function",
+        "exported": true,
+        "sha256": "2265c12e665a1255723991ddb8835ddbfc2ea545e9bf36c0674a27a718e7aaab",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/view.jsx",
+          "startLine": 2,
+          "endLine": 2
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx#make",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "src/util/view.jsx#make [49eb5b6de7fc7be9]",
+      "body": "function make() {\n  return View();\n}",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": true,
+        "sha256": "70e1b6474064ea568a5cc90235dfc499bb6d1c8d62ae54187f25e6088b3d175a",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/view.jsx",
+          "startLine": 3,
+          "endLine": 5
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:web",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "module",
+      "title": "Module web [4aa540f6b20c93b3]",
+      "body": "",
+      "properties": {},
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "web",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:web/entry.mjs",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "file",
+      "title": "File web/entry.mjs [843d6441b2959e59]",
+      "body": "",
+      "properties": {
+        "language": "javascript",
+        "sha256": "48aea535547774c5b2e44f8baa90ac1ca5f4ff3560d7548bb1b6a4baa736f6a8",
+        "bytes": 90,
+        "lines": 4
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "web/entry.mjs",
+          "startLine": 1,
+          "endLine": 5
+        }
+      ],
+      "derivation": "extracted"
+    },
+    {
+      "clientKey": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:web/entry.mjs#start",
+      "namespace": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26",
+      "type": "symbol",
+      "title": "web/entry.mjs#start [151fd2501525e489]",
+      "body": "function start() {\n  return make();\n}",
+      "properties": {
+        "kind": "function_declaration",
+        "exported": true,
+        "sha256": "f99a18c61bf2a4d2bdc20639923e7687a756321d370fc2da10ef17c9b75474a4",
+        "bodyTruncated": false
+      },
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "web/entry.mjs",
+          "startLine": 2,
+          "endLine": 4
+        }
+      ],
+      "derivation": "extracted"
+    }
+  ],
+  "edges": [
+    {
+      "type": "calls",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Base.describe",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#helper",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 14,
+          "endLine": 14
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "calls",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#hidden",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#double",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 38,
+          "endLine": 38
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "calls",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#pick",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#helper",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 34,
+          "endLine": 34
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "calls",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx#Panel.render",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx#Label",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 11,
+          "endLine": 11
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "calls",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#Thing.go",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#outer",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 10,
+          "endLine": 10
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "calls",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#outer",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#outer.inner",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 6,
+          "endLine": 6
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "calls",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx#make",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx#View",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/view.jsx",
+          "startLine": 4,
+          "endLine": 4
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:.",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:.",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:web",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "web",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/index.ts",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/index.ts",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Base",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 10,
+          "endLine": 10
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 17,
+          "endLine": 17
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Color",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 6,
+          "endLine": 6
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Id",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 5,
+          "endLine": 5
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Shape",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#double",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 36,
+          "endLine": 36
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#helper",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 28,
+          "endLine": 28
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#hidden",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 37,
+          "endLine": 37
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#pick",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 33,
+          "endLine": 33
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Base",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Base.describe",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 13,
+          "endLine": 13
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle.area",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 21,
+          "endLine": 21
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle.constructor",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 18,
+          "endLine": 18
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle.scale",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 24,
+          "endLine": 24
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Shape",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Shape.area",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 2,
+          "endLine": 2
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/big.ts",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/big.ts",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/broken.ts",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/broken.ts",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/cjs.cjs",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/cjs.cjs",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy2.js",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy2.js",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/mod.mts",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/mod.mts",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/view.jsx",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/big.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/big.ts#big",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/big.ts",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/big.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/big.ts#big2",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/big.ts",
+          "startLine": 267,
+          "endLine": 267
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/cjs.cjs",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/cjs.cjs#main",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/cjs.cjs",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx#Label",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 5,
+          "endLine": 5
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx#Panel",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 9,
+          "endLine": 9
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx#Panel",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx#Panel.render",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 10,
+          "endLine": 10
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#Thing",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 8,
+          "endLine": 8
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#outer",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 2,
+          "endLine": 2
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#Thing",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#Thing.go",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 9,
+          "endLine": 9
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#outer",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js#outer.inner",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 3,
+          "endLine": 3
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy2.js",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy2.js#helper",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy2.js",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/mod.mts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/mod.mts#run",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/mod.mts",
+          "startLine": 2,
+          "endLine": 2
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx#View",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/view.jsx",
+          "startLine": 2,
+          "endLine": 2
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx#make",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/view.jsx",
+          "startLine": 3,
+          "endLine": 3
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:web",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:web/entry.mjs",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "web/entry.mjs",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "contains",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:web/entry.mjs",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:web/entry.mjs#start",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "web/entry.mjs",
+          "startLine": 2,
+          "endLine": 2
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "implements",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Base",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Shape",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 10,
+          "endLine": 10
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "implements",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Shape",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 17,
+          "endLine": 17
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "imports",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/index.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/index.ts",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "imports",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/index.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/index.ts",
+          "startLine": 2,
+          "endLine": 2
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "imports",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/index.ts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/index.ts",
+          "startLine": 3,
+          "endLine": 3
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "imports",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/index.ts",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "imports",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/format.tsx",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/format.tsx",
+          "startLine": 2,
+          "endLine": 2
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "imports",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy.js",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy2.js",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/legacy.js",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "imports",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/mod.mts",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy2.js",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/mod.mts",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "imports",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/legacy2.js",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/util/view.jsx",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "imports",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:web/entry.mjs",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/util/view.jsx",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "web/entry.mjs",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ],
+      "derivation": "extracted",
+      "properties": {}
+    },
+    {
+      "type": "references",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Base",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Shape",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 10,
+          "endLine": 10
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "references",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Shape",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 17,
+          "endLine": 17
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "references",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle.scale",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Circle",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 24,
+          "endLine": 24
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    },
+    {
+      "type": "references",
+      "from": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#pick",
+      "to": "code:5e0ebe32f5a3bfd1ce44b281ea6f0a26:src/lib/shapes.ts#Id",
+      "provenance": [
+        {
+          "kind": "repo",
+          "repo": "https://example.invalid/fixture.git",
+          "commit": "<commit>",
+          "path": "src/lib/shapes.ts",
+          "startLine": 33,
+          "endLine": 33
+        }
+      ],
+      "derivation": "inferred",
+      "properties": {
+        "resolution": "same-file lexical name heuristic"
+      }
+    }
+  ],
+  "summary": {
+    "files": {
+      "typescript": 5,
+      "javascript": 4,
+      "tsx": 1,
+      "jsx": 1
+    },
+    "symbols": 29,
+    "edges": 66,
+    "skipped": {
+      "unknown-language": 0,
+      "binary": 0,
+      "minified": 0,
+      "generated": 0,
+      "vendored": 0,
+      "too-large": 0,
+      "excluded-dir": 0,
+      "excluded-glob": 0
+    },
+    "parseErrors": ["src/util/broken.ts"]
+  }
+}

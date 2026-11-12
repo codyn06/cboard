@@ -1,3 +1,6 @@
+import type { retryWake } from "./wait.js";
+import type { Whoami } from "./mcp.js";
+type WakeOptions = Parameters<typeof retryWake>[1];
 interface BriefProject {
   id: string;
   title: string;
@@ -20,12 +23,14 @@ interface BriefFreshness {
   codeCommit?: string;
   codeCommitsBehind?: number;
 }
-/** Where the recommended `cboard-context sync` sends code nodes. */
+/** The recommended `cboard sync`: plain for a connected repository, `--server` for a local graph. */
 interface BriefSync {
   server: string;
   patFile: string;
-  /** How to run cboard-context; defaults to `npx cboard-context`. */
+  /** How to run cboard; defaults to `npx @codyn06/cboard`. */
   command?: string;
+  /** True for a local development graph, which needs `--server`. */
+  local?: boolean;
 }
 interface BriefRepo {
   commitsAfter(iso: string): number | null;
@@ -59,6 +64,15 @@ export function buildBrief(options: {
   sync?: BriefSync;
   release?: BriefRelease | null;
   health?: BriefHealth | null;
+  /** Kit version shown in the header. */
+  kit?: string;
+  /** The project goal requirement node id from .cboard.json, if any. */
+  goalNodeId?: string;
+  latest?: string;
+  /** The token's `whoami` result; omitted for older servers. */
+  whoami?: Whoami;
+  /** Checked reference projects (see references.js). */
+  references?: Awaited<ReturnType<typeof import("./references.js").checkReference>>[];
   maxBytes?: number;
 }): string;
 export function hookOutput(context: string): string;
@@ -74,6 +88,14 @@ export function runBrief(options: {
   releaseBranch?: string;
   fixHint?: string;
   timeoutMs?: number;
+  kit?: string;
+  /** Cold-start wait (see wait.js); `budgetMs` 0 means no retry. */
+  wake?: WakeOptions;
+  /** Where the last good brief is kept for use as a stale fallback. */
+  cacheFile?: string;
+  goalNodeId?: string;
+  /** Reference projects to list (name, project title, read-only). */
+  references?: import("./config.js").CboardReference[];
 }): Promise<string>;
 /** The brief for the repository at `root`, from its .cboard.json; never throws. */
 export function briefForRoot(options: {
@@ -82,4 +104,6 @@ export function briefForRoot(options: {
   fetchImpl?: typeof fetch;
   kitDir?: string;
   fixHint?: string;
+  wake?: Partial<WakeOptions>;
 }): Promise<string>;
+export const CACHE_FILE: string;

@@ -262,6 +262,16 @@ export function createGraphHandler(options: GraphHandlerOptions) {
       guarded(() => access.listProjects(principal)),
     );
     server.registerTool(
+      "whoami",
+      {
+        description:
+          "Describe the calling token: project, role, scopes, expiresAt, daysRemaining and readOnly. Needs a valid token, no scope.",
+        inputSchema: z.object({}),
+        annotations: READ,
+      },
+      () => guarded(() => access.whoami(principal)),
+    );
+    server.registerTool(
       "list_boards",
       {
         description:
@@ -578,6 +588,10 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
         }
       }
       const parts = url.pathname.split("/").filter(Boolean);
+      if (parts.length === 3 && parts[2] === "whoami" && req.method === "GET") {
+        send(res, 200, await access.whoami(principal));
+        return true;
+      }
       if (parts.length === 3 && parts[2] === "projects" && req.method === "GET") {
         send(res, 200, { projects: await access.listProjects(principal) });
         return true;

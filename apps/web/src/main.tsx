@@ -15,6 +15,11 @@ const AuthCallback = lazy(async () => ({
   default: (await import("./shell/AuthCallback.js")).AuthCallback,
 }));
 
+// `/device` approves a terminal login (#132).
+const DevicePage = lazy(async () => ({
+  default: (await import("./device/DevicePage.js")).DevicePage,
+}));
+
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
 const path = window.location.pathname;
@@ -26,6 +31,10 @@ createRoot(root).render(
   ) : path === "/auth/callback" ? (
     <Suspense fallback={null}>
       <AuthCallback />
+    </Suspense>
+  ) : path === "/device" ? (
+    <Suspense fallback={null}>
+      <DevicePage />
     </Suspense>
   ) : (
     <AppShell />

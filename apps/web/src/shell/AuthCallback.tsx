@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClient } from "../lib/http.js";
 import { completeRedirect, forgetSupabaseSession } from "../lib/supabase.js";
+import { afterSignInPath, forgetCode } from "../device/code.js";
 import { signInProblem } from "./SignIn.js";
 import "./tokens.css";
 import "./shell.css";
@@ -29,7 +30,10 @@ export function AuthCallback() {
       } finally {
         await forgetSupabaseSession(config);
       }
-      window.location.replace("/");
+      // A device login waiting for sign-in (#132) resumes where it left off.
+      const next = afterSignInPath();
+      forgetCode();
+      window.location.replace(next);
     })().catch((e: unknown) => {
       setProblem(signInProblem(e));
     });

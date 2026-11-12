@@ -69,6 +69,7 @@ export default defineConfig({
     { name: "graph", testMatch: "graph.spec.ts" },
     // #29 sign-in and sharing with a stubbed Supabase issuer (needs the database, like web).
     { name: "auth", testMatch: "auth.spec.ts" },
+    { name: "device", testMatch: "device.spec.ts" },
     // T5 boards against the in-process fake board server (board-fake-server.ts); no database.
     { name: "boards", testMatch: "boards.spec.ts" },
     // #35 production bundle under the hosted Content-Security-Policy; builds apps/web, no database.

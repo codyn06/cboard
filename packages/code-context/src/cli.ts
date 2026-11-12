@@ -5,7 +5,7 @@ import { mkdir, writeFile, rename } from "node:fs/promises";
 import { dirname, isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ContextApi, reconcile } from "./api.js";
-import { extract } from "./extract.js";
+import { codeConfig, extract } from "./extract.js";
 export function options(argv: string[]) {
   const result: Record<string, string> = {};
   for (let i = 0; i < argv.length; i += 2) {
@@ -18,11 +18,10 @@ export function options(argv: string[]) {
       value.startsWith("--")
     )
       throw new Error(
-        "Invalid arguments; use --repo PATH [--project UUID --server URL --token-env ENV_NAME --state PATH] (project, server and token come from .cboard.json when omitted)",
+        "Invalid arguments; use [--repo PATH (default: current directory)] [--project UUID --server URL --token-env ENV_NAME --state PATH] (project, server and token come from .cboard.json when omitted)",
       );
     result[name] = value;
   }
-  if (!result.repo) throw new Error("--repo is required");
   return result;
 }
 
@@ -56,8 +55,10 @@ export function repoConfig(root: string): RepoConfig {
   return config;
 }
 
-// The hosted service; keep equal to DEFAULT_SERVER in scripts/cboard-kit/config.js.
-const DEFAULT_SERVER = "https://cboard-fij7.onrender.com";
+// Keep equal to the kit's constants; tests/unit/code-context-kit-parity.test.ts checks it until
+// both share one module (#119).
+export const DEFAULT_SERVER = "https://cboard-fij7.onrender.com";
+export const DEFAULT_TOKEN_ENV = "CBOARD_PAT";
 const TOKEN_ENV = /^CBOARD_[A-Z0-9_]+$/;
 
 const isLocalHost = (url: URL) => url.hostname === "127.0.0.1" || url.hostname === "localhost";
@@ -93,13 +94,11 @@ function insideRepo(root: string, path: string, key: string) {
  */
 export function resolveSync(args: Record<string, string>, root: string) {
   const config = repoConfig(root);
-  const hasConfig = existsSync(resolve(root, ".cboard.json"));
   const project = args.project ?? process.env.CBOARD_PROJECT_ID ?? config.projectId;
   if (!project)
     throw new Error("--project is required (or run cboard-connect so .cboard.json names it)");
   const trusted = args.server ?? process.env.CBOARD_GRAPH_URL?.trim();
-  const configured =
-    trusted ?? config.server ?? (hasConfig ? DEFAULT_SERVER : "http://127.0.0.1:5394");
+  const configured = trusted ?? config.server ?? DEFAULT_SERVER;
   let url: URL;
   try {
     url = new URL(configured);
@@ -125,15 +124,19 @@ export function resolveSync(args: Record<string, string>, root: string) {
         `.cboard.json names the server ${url.origin}, which is not the default cboard server; no token is sent there. If you trust it, set CBOARD_TRUSTED_SERVERS=${url.origin}`,
       );
   }
-  const tokenEnv = args["token-env"] ?? config.tokenEnv ?? "CBOARD_PAT";
+  const tokenEnv = args["token-env"] ?? config.tokenEnv ?? DEFAULT_TOKEN_ENV;
   if (!args["token-env"] && !TOKEN_ENV.test(tokenEnv))
     throw new Error(`.cboard.json: tokenEnv must match ${String(TOKEN_ENV)}`);
   const fileName = local ? ".local/cboard.pat" : (config.tokenFile ?? ".cboard/token");
-  let token =
-    process.env[tokenEnv]?.trim() || (args["token-env"] ? "" : process.env.CBOARD_PAT?.trim());
-  if (!token && !args["token-env"]) {
+  // Same order as readToken in the kit (#91): a non-default tokenEnv variable, the repo token
+  // file, then CBOARD_PAT. --token-env reads only its variable.
+  let token = "";
+  if (args["token-env"]) token = process.env[tokenEnv]?.trim() ?? "";
+  else {
+    if (tokenEnv !== DEFAULT_TOKEN_ENV) token = process.env[tokenEnv]?.trim() ?? "";
     const file = insideRepo(root, fileName, "tokenFile");
-    if (existsSync(file)) token = readFileSync(file, "utf8").trim();
+    if (!token && existsSync(file)) token = readFileSync(file, "utf8").trim();
+    token ||= process.env[DEFAULT_TOKEN_ENV]?.trim() ?? "";
   }
   if (!token)
     throw new Error(
@@ -143,10 +146,10 @@ export function resolveSync(args: Record<string, string>, root: string) {
 }
 export async function sync(argv: string[]) {
   const args = options(argv);
-  const root = resolve(args.repo ?? "");
+  const root = resolve(args.repo ?? process.cwd());
   const { project, token, server } = resolveSync(args, root);
   const api = new ContextApi(server, project, token);
-  const snapshot = await extract(root);
+  const snapshot = await extract(root, [], codeConfig(root));
   const result = await reconcile(api, snapshot, snapshot.namespace);
   const state = args.state
     ? resolve(args.state)
@@ -173,7 +176,18 @@ export async function sync(argv: string[]) {
       nodes: snapshot.nodes.length,
       edges: snapshot.edges.length,
       contributions: result.contributions,
+      summary: snapshot.summary,
     }),
+  );
+  const { summary } = snapshot;
+  const count = (counts: Record<string, number>) =>
+    Object.entries(counts)
+      .filter(([, n]) => n > 0)
+      .map(([name, n]) => `${name} ${String(n)}`)
+      .join(", ") || "none";
+  if (summary.dirty) console.error("uncommitted changes were not synced (HEAD was read)");
+  console.error(
+    `files by language: ${count(summary.files)}; symbols ${String(summary.symbols)}; edges ${String(summary.edges)}; skipped: ${count(summary.skipped)}; parse errors: ${summary.parseErrors.length ? summary.parseErrors.join(", ") : "none"}`,
   );
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

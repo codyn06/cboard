@@ -21,6 +21,15 @@ export type ProjectAccess = {
   owner_id: string;
   readContext: boolean;
 };
+export type Whoami = {
+  project: { id: string; title: string };
+  role: string;
+  scopes: string[];
+  expiresAt: string;
+  daysRemaining: number;
+  readOnly: boolean;
+};
+const WRITE_SCOPES = ["graph:contribute", "graph:context", "board:write"];
 export class AccessError extends Error {
   constructor(
     public status: number,
@@ -53,7 +62,7 @@ export async function issueAccessToken(
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Agent = Extract<GraphPrincipal, { kind: "agent" }>;
-const activeToken = `SELECT c.id, g.user_id AS "userId", t.id AS "tokenId", g.id AS "grantId", g.scopes, g.project_id
+const activeToken = `SELECT c.id, g.user_id AS "userId", t.id AS "tokenId", g.id AS "grantId", g.scopes, g.project_id, t.expires_at AS "expiresAt", m.role
  FROM access_tokens t JOIN agent_grants g ON g.id=t.grant_id
  JOIN agent_clients c ON c.id=g.client_id AND c.user_id=g.user_id
  JOIN project_members m ON m.project_id=g.project_id AND m.user_id=g.user_id
@@ -148,6 +157,34 @@ export class AccessService {
         member &&
         (principal.kind === "human" ||
           (principal.kind === "agent" && scopes.includes("graph:read"))),
+    };
+  }
+  /** What the calling token is: its project, role, scopes and lifetime. Needs a valid token only. */
+  async whoami(principal: GraphPrincipal): Promise<Whoami> {
+    if (principal.kind !== "agent" || !uuid.test(principal.tokenId))
+      throw new AccessError(401, "invalid_token");
+    const row = (
+      await this.pool.query<{
+        scopes: string[];
+        project_id: string;
+        expiresAt: Date;
+        role: string;
+        title: string;
+      }>(
+        `SELECT a.scopes, a.project_id, a."expiresAt", a.role, p.title FROM (${activeToken} AND t.id=$1) a
+         JOIN projects p ON p.id=a.project_id`,
+        [principal.tokenId],
+      )
+    ).rows[0];
+    if (!row) throw new AccessError(401, "invalid_token");
+    const msLeft = row.expiresAt.getTime() - Date.now();
+    return {
+      project: { id: row.project_id, title: row.title },
+      role: row.role,
+      scopes: row.scopes,
+      expiresAt: row.expiresAt.toISOString(),
+      daysRemaining: Math.max(0, Math.floor(msLeft / 86_400_000)),
+      readOnly: !row.scopes.some((s) => WRITE_SCOPES.includes(s)),
     };
   }
   async listProjects(principal: GraphPrincipal): Promise<ProjectAccess[]> {

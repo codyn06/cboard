@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { WAKE_BUDGET_MS, retryWake, type WakeOptions } from "./wake.js";
 import type { Contribution, EdgeInput, Receipt, Result, Snapshot } from "./model.js";
 
 export class GraphHttpError extends Error {
@@ -6,6 +7,7 @@ export class GraphHttpError extends Error {
     super(`Graph HTTP ${String(status)}`);
   }
 }
+const LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
 export class GraphToolError extends Error {
   constructor(
     readonly tool: string,
@@ -18,10 +20,12 @@ export class GraphToolError extends Error {
 export class ContextApi {
   private readonly base: string;
   private readonly mcp: string;
+  private readonly wake: WakeOptions;
   constructor(
     server: string,
     private readonly project: string,
     private readonly token: string,
+    wake: WakeOptions = {},
   ) {
     const url = new URL(server);
     if (
@@ -39,36 +43,49 @@ export class ContextApi {
     const root = server.replace(/\/$/, "");
     this.base = `${root}/v1/graph/projects/${project}`;
     this.mcp = `${root}/mcp`;
+    // A sleeping hosted service needs a minute or so to wake; a local graph is up or it is not.
+    this.wake = { budgetMs: LOCAL_HOSTS.includes(url.hostname) ? 0 : WAKE_BUDGET_MS, ...wake };
+  }
+  /** Retries a request while the hosted service wakes; announces that once per client. */
+  private waking<T>(attempt: (timeoutMs: number) => Promise<T>): Promise<T> {
+    return retryWake(attempt, this.wake);
   }
   private async request<T>(path: string): Promise<T> {
-    const response = await fetch(this.base + path, {
-      redirect: "error",
-      headers: { authorization: `Bearer ${this.token}` },
+    return this.waking(async (timeoutMs) => {
+      const response = await fetch(this.base + path, {
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { authorization: `Bearer ${this.token}` },
+      });
+      if (!response.ok) throw new GraphHttpError(response.status);
+      return (await response.json()) as T;
     });
-    if (!response.ok) throw new Error(`Graph HTTP ${String(response.status)}`);
-    return (await response.json()) as T;
   }
   /**
    * Writes go through the MCP submit_contribution tool: the CDN firewall in front of the hosted
    * service blocks code-sync payloads on the REST contribution route (Cloudflare 403 "Blocked").
    */
   private async callTool<T>(name: string, args: Record<string, unknown>): Promise<T> {
-    const response = await fetch(this.mcp, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        authorization: `Bearer ${this.token}`,
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name, arguments: args },
-      }),
+    const response = await this.waking(async (timeoutMs) => {
+      const res = await fetch(this.mcp, {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      });
+      if (!res.ok) throw new GraphHttpError(res.status);
+      return res;
     });
-    if (!response.ok) throw new GraphHttpError(response.status);
     const reply = (await response.json()) as {
       error?: { message?: string };
       result?: { isError?: boolean; content?: { text?: string }[] };
@@ -168,6 +185,9 @@ export class ContextApi {
 }
 
 /**
+ * Batch sizing: the server accepts 200 items and 200,000 bytes per contribution. The item cap
+ * stays at 50 (below) because server cost per contribution is roughly quadratic in items; raising
+ * it risks the statement timeout for little gain. Write requests scale as nodes/50, reads as pages.
  * The server allows 200,000 bytes, measured after the MCP tool schema fills defaults (aliases,
  * namespace, properties…). Batches leave 20,000 bytes for those.
  */
@@ -268,18 +288,28 @@ export async function reconcile(
   snapshot: Snapshot,
   namespace: string,
   supersede = true,
+  /** Nodes outside the snapshot (other namespaces) that edges may point to, by client key. */
+  anchors = new Map<string, string>(),
 ) {
   const existing = await api.all({ namespace, include_inactive: "true" });
   const byKey = new Map(existing.nodes.map((n) => [n.clientKey, n]));
-  // Exact lookups also resolve entities imported before namespace adoption.
-  for (const node of snapshot.nodes)
-    if (!byKey.has(node.clientKey)) {
-      const matches = await api.all({ client_key: node.clientKey, include_inactive: "true" });
-      const exact = matches.nodes.filter((n) => n.clientKey === node.clientKey);
-      if (exact.length > 1) throw new Error(`Ambiguous client key ${node.clientKey}`);
-      if (exact[0]) byKey.set(node.clientKey, exact[0]);
-    }
-  const ids = new Map([...byKey].map(([key, n]) => [key, n.id]));
+  // Entities imported before namespace adoption carry the same client key outside the namespace.
+  // One project-wide scan of the snapshot's node types (pages of 300) replaces one exact
+  // client_key request per absent node, so a first sync of N nodes costs pages, not N requests.
+  const absent = new Set(
+    snapshot.nodes.filter((n) => !byKey.has(n.clientKey)).map((n) => n.clientKey),
+  );
+  if (absent.size) {
+    const types = [...new Set(snapshot.nodes.map((n) => n.type))].join(",");
+    const found = new Map<string, (typeof existing.nodes)[number]>();
+    for (const n of (await api.all({ types, include_inactive: "true" })).nodes)
+      if (absent.has(n.clientKey)) {
+        if (found.has(n.clientKey)) throw new Error(`Ambiguous client key ${n.clientKey}`);
+        found.set(n.clientKey, n);
+      }
+    for (const [key, n] of found) byKey.set(key, n);
+  }
+  const ids = new Map([...anchors, ...[...byKey].map(([key, n]) => [key, n.id] as const)]);
   const desired = new Set(snapshot.nodes.map((n) => n.clientKey));
   const revisions: Contribution["revisions"] = [];
   const fresh = snapshot.nodes.filter((n) => !byKey.has(n.clientKey));

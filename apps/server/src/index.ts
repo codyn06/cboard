@@ -9,7 +9,7 @@ import { CedarAuthorizationEvaluator } from "@cboard/authorization";
 import { createBoardSync, type BoardSync, type BoardSyncOptions } from "@cboard/board-sync";
 import { OperationService } from "@cboard/operation-service";
 import { HOSTED_HEADERS } from "./headers.js";
-import { createRequestLimiter, type RateLimitConfig, type TrustProxy } from "./limits.js";
+import { clientIp, createRequestLimiter, type RateLimitConfig, type TrustProxy } from "./limits.js";
 import { createStaticHandler } from "./static.js";
 
 export * from "./config.js";
@@ -48,7 +48,12 @@ export function createServer(options: ServerOptions) {
       db: options.db,
       evaluator: new CedarAuthorizationEvaluator(),
     });
-  const legacy = createApiServer({ ...options, service });
+  // Device-flow limits key on the real client address, not the shared proxy hop.
+  const legacy = createApiServer({
+    clientIp: (req) => clientIp(req, options.trustProxy ?? "none"),
+    ...options,
+    service,
+  });
   const listener = legacy.listeners("request")[0] as RequestListener;
   const boards =
     options.boards ??
