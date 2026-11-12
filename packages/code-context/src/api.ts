@@ -172,7 +172,7 @@ export class ContextApi {
         truncated: boolean;
         nextCursor?: string;
       }>(
-        `/edges?${new URLSearchParams({ namespace, limit: "300", include_inactive: "true", ...(cursor ? { cursor } : {}) })}`,
+        `/edges?${new URLSearchParams({ namespace, limit: "300", ...(cursor ? { cursor } : {}) })}`,
       );
       edges.push(...page.edges);
       cursor = page.nextCursor;
@@ -282,6 +282,9 @@ const edgeKey = (e: Pick<EdgeInput, "type" | "from" | "to" | "properties">) =>
     e.type === "amends" ? (e.properties.scope ?? null) : null,
   ]);
 
+/** Up to this many absent keys are looked up one by one; more use the project-wide types scan. */
+const KEY_LOOKUP_MAX = 50;
+
 /** Server state is authoritative; local state is never used to skip reconciliation. */
 export async function reconcile(
   api: ContextApi,
@@ -291,23 +294,35 @@ export async function reconcile(
   /** Nodes outside the snapshot (other namespaces) that edges may point to, by client key. */
   anchors = new Map<string, string>(),
 ) {
-  const existing = await api.all({ namespace, include_inactive: "true" });
+  // Active heads only: history is not re-downloaded on every sync (#145).
+  const existing = await api.all({ namespace });
   const byKey = new Map(existing.nodes.map((n) => [n.clientKey, n]));
-  // Entities imported before namespace adoption carry the same client key outside the namespace.
-  // One project-wide scan of the snapshot's node types (pages of 300) replaces one exact
-  // client_key request per absent node, so a first sync of N nodes costs pages, not N requests.
+  // Absent keys are new, superseded/withdrawn in this namespace (revived below), or legacy nodes
+  // outside the namespace with the same client key. A few are looked up by key; many use one
+  // project-wide scan of the snapshot's node types, so a first sync costs pages, not N requests.
   const absent = new Set(
     snapshot.nodes.filter((n) => !byKey.has(n.clientKey)).map((n) => n.clientKey),
   );
   if (absent.size) {
-    const types = [...new Set(snapshot.nodes.map((n) => n.type))].join(",");
-    const found = new Map<string, (typeof existing.nodes)[number]>();
-    for (const n of (await api.all({ types, include_inactive: "true" })).nodes)
-      if (absent.has(n.clientKey)) {
-        if (found.has(n.clientKey)) throw new Error(`Ambiguous client key ${n.clientKey}`);
-        found.set(n.clientKey, n);
-      }
-    for (const [key, n] of found) byKey.set(key, n);
+    const candidates = new Map<string, (typeof existing.nodes)[number][]>();
+    const offer = (n: (typeof existing.nodes)[number]) => {
+      if (absent.has(n.clientKey))
+        candidates.set(n.clientKey, [...(candidates.get(n.clientKey) ?? []), n]);
+    };
+    if (absent.size <= KEY_LOOKUP_MAX)
+      for (const client_key of absent)
+        (await api.all({ client_key, include_inactive: "true" })).nodes.forEach(offer);
+    else {
+      const types = [...new Set(snapshot.nodes.map((n) => n.type))].join(",");
+      (await api.all({ types, include_inactive: "true" })).nodes.forEach(offer);
+    }
+    for (const [key, list] of candidates) {
+      const inside = list.filter((n) => n.namespace === namespace);
+      const pool = inside.length ? inside : list;
+      const [only] = pool;
+      if (pool.length > 1 || !only) throw new Error(`Ambiguous client key ${key}`);
+      byKey.set(key, only);
+    }
   }
   const ids = new Map([...anchors, ...[...byKey].map(([key, n]) => [key, n.id] as const)]);
   const desired = new Set(snapshot.nodes.map((n) => n.clientKey));
