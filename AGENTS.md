@@ -35,6 +35,13 @@
 - Submit decisions, progress/status and handoff notes through `submit_contribution`
   with provenance. Never write graph tables or local prototype state directly.
   Structural application does not mean factual verification.
+- Link every new node to an existing node with a specific relation: a decision `answers` the
+  issue or question; a task `implements` a requirement or decision; an acceptance criterion
+  `tests` a requirement; evidence `supports`/`contradicts`. `mentions` is for loose references
+  only. Revise the status node rather than adding a second one. Update a node's status when
+  its work merges or its GitHub issue closes. Provenance SHAs come from `git rev-parse`, never
+  from memory. Act on the `warnings` that `submit_contribution` returns; `graph_guide` has the
+  full rules and status vocabulary, and `graph_health` lists unlinked and stale nodes.
 - Use `graph_paths`, `graph_changed_since` and `graph_activity` for dependency and
   recency questions. Follow explicit continuation/truncation metadata.
 - A second SessionStart hook (`scripts/graph-brief.js`) puts the status node, recent activity

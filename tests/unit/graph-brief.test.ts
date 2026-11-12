@@ -218,6 +218,14 @@ describe("graph health line", () => {
     );
   });
 
+  it("treats one active status/handoff node as normal", () => {
+    const quiet = { orphans: { count: 0 }, staleOpen: { count: 0 }, unknownStatus: { count: 0 } };
+    expect(formatHealthLine({ ...quiet, activeHandoffs: { count: 1 } })).toBe("");
+    expect(formatHealthLine({ ...quiet, activeHandoffs: { count: 2 } })).toBe(
+      "graph health: 2 active status/handoff nodes (supersede the older); run graph_health for examples",
+    );
+  });
+
   it("is empty when everything is zero, missing or malformed", () => {
     expect(formatHealthLine(undefined)).toBe("");
     expect(formatHealthLine(null)).toBe("");
