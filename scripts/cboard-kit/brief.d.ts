@@ -20,12 +20,14 @@ interface BriefFreshness {
   codeCommit?: string;
   codeCommitsBehind?: number;
 }
-/** Where the recommended `cboard-context sync` sends code nodes. */
+/** The recommended `cboard sync`: plain for a connected repository, `--server` for a local graph. */
 interface BriefSync {
   server: string;
   patFile: string;
-  /** How to run cboard-context; defaults to `npx cboard-context`. */
+  /** How to run cboard; defaults to `npx @codyn06/cboard`. */
   command?: string;
+  /** True for a local development graph, which needs `--server`. */
+  local?: boolean;
 }
 interface BriefRepo {
   commitsAfter(iso: string): number | null;
@@ -59,6 +61,8 @@ export function buildBrief(options: {
   sync?: BriefSync;
   release?: BriefRelease | null;
   health?: BriefHealth | null;
+  /** Kit version shown in the header. */
+  kit?: string;
   maxBytes?: number;
 }): string;
 export function hookOutput(context: string): string;
@@ -74,6 +78,7 @@ export function runBrief(options: {
   releaseBranch?: string;
   fixHint?: string;
   timeoutMs?: number;
+  kit?: string;
 }): Promise<string>;
 /** The brief for the repository at `root`, from its .cboard.json; never throws. */
 export function briefForRoot(options: {

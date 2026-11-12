@@ -5,6 +5,8 @@ export function kitVersion(): string;
 export const SKILL_PATH: string;
 export const BLOCK_START: string;
 export const BLOCK_END: string;
+export const ATTR_START: string;
+export const ATTR_END: string;
 export class ConnectError extends Error {}
 export function connect(options?: {
   repo?: string;
@@ -14,5 +16,7 @@ export function connect(options?: {
   agents?: boolean;
   skill?: boolean;
   strict?: boolean;
+  /** Print the Codex MCP snippet. */
+  codex?: boolean;
   env?: Record<string, string | undefined>;
 }): { code: number; changed: string[]; warnings: string[]; lines: string[] };

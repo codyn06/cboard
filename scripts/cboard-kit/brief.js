@@ -8,10 +8,10 @@
 // lag line appears only when .cboard.json sets "releaseBranch".
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mcpCall } from "./mcp.js";
-import { isMain, locateRoot, readToken, resolveConfig } from "./config.js";
+import { DEFAULT_SYNC_COMMAND, isMain, locateRoot, readToken, resolveConfig } from "./config.js";
 
 const DEFAULT_MAX_BYTES = 3000;
 const BODY_BYTES = 1000;
@@ -48,7 +48,8 @@ const UPDATE_RULE =
 const LOCAL_SYNC = {
   server: "http://127.0.0.1:5394",
   patFile: ".local/cboard.pat",
-  command: "npx cboard-context",
+  command: DEFAULT_SYNC_COMMAND,
+  local: true,
 };
 
 // Hook budget (.claude/settings.json: 60 s). releaseLag worst case: fetch 5 s + 4 local git calls
@@ -144,6 +145,12 @@ export function formatHealthLine(health) {
   return parts.length ? `graph health: ${parts.join(", ")}; run graph_health for examples` : "";
 }
 
+// Sync reads .cboard.json and the repo token file itself; only a local graph needs its address.
+function syncLine(sync) {
+  const command = `${sync.command ?? DEFAULT_SYNC_COMMAND} sync`;
+  return sync.local ? `${command} --server ${sync.server}` : command;
+}
+
 function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = null) {
   const out = [];
   if (typeof release?.count === "number" && release.count > 0) {
@@ -157,7 +164,7 @@ function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = n
   if (freshness.codeCommit && (freshness.codeCommitsBehind ?? 0) > 0) {
     out.push(
       `- Code nodes are at ${freshness.codeCommit.slice(0, 7)}, ${String(freshness.codeCommitsBehind)} commit(s) behind HEAD: ` +
-        `before code work run \`CBOARD_PAT=$(cat ${sync.patFile}) ${sync.command ?? LOCAL_SYNC.command} sync --project ${project.id} --repo . --server ${sync.server} --token-env CBOARD_PAT\`.`,
+        `before code work run \`${syncLine(sync)}\`.`,
     );
   }
   return out.length ? `Recommended graph updates:\n${out.join("\n")}` : "";
@@ -173,10 +180,11 @@ export function buildBrief({
   sync,
   release,
   health,
+  kit,
   maxBytes = DEFAULT_MAX_BYTES,
 }) {
   const head = [
-    `cboard graph brief: project "${project.title}" (${project.id}), revision ${String(revision)}.`,
+    `cboard graph brief${kit ? ` (kit ${kit})` : ""}: project "${project.title}" (${project.id}), revision ${String(revision)}.`,
     ...(release === undefined ? [] : [formatReleaseLag(release, releaseBranch)]),
     RULE,
     UPDATE_RULE,
@@ -244,6 +252,7 @@ export async function runBrief({
   releaseBranch,
   fixHint = "run `npm run graph:up`",
   timeoutMs,
+  kit,
 }) {
   const call = (name, args, limitMs = timeoutMs) =>
     mcpCall({
@@ -308,6 +317,7 @@ export async function runBrief({
       freshness,
       sync,
       release,
+      ...(kit ? { kit } : {}),
       ...(releaseBranch ? { releaseBranch } : {}),
     });
   } catch {
@@ -333,6 +343,13 @@ export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir,
     if (ok) break;
     await new Promise((r) => setTimeout(r, 250));
   }
+  let kit;
+  try {
+    if (kitDir) kit = JSON.parse(readFileSync(join(kitDir, "package.json"), "utf8")).version;
+  } catch {
+    // No generated package.json (cboard's own checkout): no kit version.
+  }
+  if (typeof kit !== "string") kit = undefined;
   const nodeFile = config.statusNodeFile;
   const statusNodeId =
     nodeFile && existsSync(nodeFile)
@@ -349,7 +366,13 @@ export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir,
     ...(config.releaseBranch
       ? { release: releaseLag(root, config.releaseBranch), releaseBranch: config.releaseBranch }
       : {}),
-    sync: { server: config.api, patFile: config.tokenFileRel, command: config.syncCommand },
+    sync: {
+      server: config.api,
+      patFile: config.tokenFileRel,
+      command: config.syncCommand,
+      local: !config.hosted,
+    },
+    ...(kit ? { kit } : {}),
     fixHint: fixHint ?? `run \`node ${kitRel}/connect-check.js\``,
     // The hosted service may need up to a minute to wake from idle.
     ...(config.hosted ? { timeoutMs: HOSTED_TIMEOUT_MS } : {}),

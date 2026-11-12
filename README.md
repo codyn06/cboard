@@ -220,7 +220,7 @@ documentation and code (the checkout roots must be clean for code sync):
 
 ```sh
 node scripts/dist/migrate-cboard.js --project 019a4000-0000-7000-8000-000000000011 --repo . --server http://127.0.0.1:5394 --token-env CBOARD_PAT
-npx cboard-context sync --project 019a4000-0000-7000-8000-000000000011 --repo . --server http://127.0.0.1:5394 --token-env CBOARD_PAT
+npx @codyn06/cboard sync --project 019a4000-0000-7000-8000-000000000011 --repo . --server http://127.0.0.1:5394 --token-env CBOARD_PAT
 ```
 
 The extractor reads tracked commit blobs with tree-sitter, submits through the
@@ -240,12 +240,16 @@ The separate Claude Code client/model-service test is deferred by the owner.
 
 Any repository can use a cboard project the way this one does (MCP registration, session
 hooks that show the graph brief, graph-first agent guidance, code sync). Create the
-project in the web app, then run this from the target repository with a cboard checkout:
+project in the web app, then run this in the target repository (no cboard checkout needed):
 
 ```sh
-node <cboard-checkout>/scripts/cboard-connect.js --project <project-uuid> [--server <https url>]
-# options: --repo <path> --no-hooks --no-agents --no-skill --strict
+npx @codyn06/cboard connect --project <project-uuid> [--server <https url>]
+# options: --repo <path> --no-hooks --no-agents --no-skill --strict --codex
 ```
+
+Or install the command once (`npm i -g @codyn06/cboard`) and use `cboard connect --project <project-uuid>`,
+`cboard sync` and `cboard check` directly. From a cboard checkout (development) the old form still
+works: `node <cboard-checkout>/scripts/cboard-connect.js --project <project-uuid>`.
 
 The server defaults to the hosted service; it is named in one place
 (`scripts/cboard-kit/config.js`). The command:
@@ -269,6 +273,9 @@ The server defaults to the hosted service; it is named in one place
   `submit_contribution` examples. It carries a generated-file note with a content hash. Reruns
   refresh a copy that is still unmodified; a copy you edited is kept and reported. `--no-skill`
   skips it;
+- writes a marked `# cboard:start` ... `# cboard:end` block to `.gitattributes` that keeps the
+  generated files (`.cboard/**`, `.cboard.json`, `.mcp.json`, the skill) on LF, so Windows
+  `core.autocrlf` does not warn on `git add`. Lines outside the markers are never touched;
 - adds the token file to `.gitignore` and warns (exit 1 with `--strict`) if Git tracks it. It
   never reads or prints the token.
 
@@ -284,18 +291,23 @@ The SessionStart brief ends its header with a one-line graph health summary when
 items unchanged 7+ days; run graph_health for examples`. It is silent when nothing needs attention,
 when the server is too old to have the tool, and on any failure (short timeout; the hook never fails).
 
-Rerunning with the same arguments changes nothing. Create a token with the **Agent tokens**
-button (scopes graph:read, graph:contribute, graph:context) and save it to `.cboard/token`.
-Code nodes sync with `cboard-context`, which reads the same `.cboard.json` (build it once with
-`npx tsc -b packages/code-context` in the cboard checkout):
+Rerunning updates the kit (the new package version is recorded in `.cboard/package.json`) and
+changes nothing else when nothing changed. If a `CLAUDE.md` exists without an `@AGENTS.md` import,
+connect prints a one-line suggestion; it never edits `CLAUDE.md`. Create a token with the **Agent
+tokens** button (scopes graph:read, graph:contribute, graph:context) and save it to `.cboard/token`.
+Code nodes sync with the same package, which reads `.cboard.json` and the repo token file itself:
 
 ```sh
-CBOARD_PAT=$(cat .cboard/token) node <cboard-checkout>/packages/code-context/bin/cboard-context.js sync --repo .
+npx @codyn06/cboard sync
 ```
 
-Codex has no hooks here; add this to `~/.codex/config.toml` and export the token as
-`CBOARD_PAT` (key names follow the Codex streamable-HTTP MCP format; check the current Codex
-docs if it does not connect):
+Against a local development graph add the address: `npx @codyn06/cboard sync --server
+http://127.0.0.1:5394` (the token comes from `.local/cboard.pat`). This repository's `.cboard.json`
+names `.local/cboard-hosted.pat`, so the plain command syncs to the hosted graph here too.
+
+Codex has no hooks here; `cboard connect --codex` prints this snippet for `~/.codex/config.toml`
+(export the token as `CBOARD_PAT`; key names follow the Codex streamable-HTTP MCP format; check the
+current Codex docs if it does not connect):
 
 ```toml
 [mcp_servers.cboard]

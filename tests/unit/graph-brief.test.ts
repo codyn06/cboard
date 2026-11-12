@@ -84,8 +84,8 @@ describe("graph brief", () => {
       freshness: { codeCommit: "d1b865fe281257598af3172b82a9e00b6c67f31d", codeCommitsBehind: 12 },
     });
     expect(brief).toMatch(/Code nodes are at d1b865f, 12 commit\(s\) behind HEAD/);
-    expect(brief).toContain(`npx cboard-context sync --project ${project.id}`);
-    expect(brief).toContain("--server http://127.0.0.1:5394");
+    expect(brief).toContain("`npx @codyn06/cboard sync --server http://127.0.0.1:5394`");
+    expect(brief).not.toMatch(/CBOARD_PAT=|--repo|--project|<cboard-checkout>/);
   });
 
   it("points the code-context sync at the graph in use (#33 cutover)", () => {
@@ -97,8 +97,8 @@ describe("graph brief", () => {
       freshness: { codeCommit: "d1b865fe281257598af3172b82a9e00b6c67f31d", codeCommitsBehind: 1 },
       sync: { server: "https://cboard.example.org", patFile: ".local/cboard-hosted.pat" },
     });
-    expect(brief).toContain("CBOARD_PAT=$(cat .local/cboard-hosted.pat)");
-    expect(brief).toContain("--server https://cboard.example.org --token-env");
+    expect(brief).toContain("run `npx @codyn06/cboard sync`.");
+    expect(brief).not.toMatch(/CBOARD_PAT=|--repo|--server|<cboard-checkout>/);
   });
 
   it("makes no freshness recommendation when the graph is current", () => {
@@ -359,5 +359,13 @@ describe("release lag", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("shows the kit version in the header only when known (#120)", () => {
+    const withKit = buildBrief({ project, revision: 1, status, activity, kit: "0.1.0" });
+    expect(withKit).toContain("cboard graph brief (kit 0.1.0): project");
+    expect(buildBrief({ project, revision: 1, status, activity })).toContain(
+      "cboard graph brief: project",
+    );
   });
 });
