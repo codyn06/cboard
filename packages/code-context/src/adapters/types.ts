@@ -26,7 +26,7 @@ export interface WalkContext {
 
 /**
  * Everything the extractor needs for one language. Queries live in `queries/<dir>/`:
- * - symbols: captures `@symbol` (kind = node type) or `@function` (kind "function") on declarations.
+ * - symbols: captures `@symbol` (kind = node type), `@function` (kind "function") or `@type` (kind "type") on declarations.
  * - imports: each pattern captures `@import` (the statement) and `@source` (the module specifier
  *   text) or `@source.string` (a quoted string literal; the quotes are stripped).
  */
@@ -42,7 +42,13 @@ export interface LanguageAdapter {
     source: string,
     fromPath: string,
     files: ReadonlySet<string>,
+    /** Text of another loaded file of the snapshot (project files, the importing file itself). */
+    read: (path: string) => string | undefined,
   ) => string | undefined;
+  /** Symbol name when the declaration has no `name` field (e.g. `f = function() end`). */
+  symbolName?: (node: Node) => string | undefined;
+  /** True when the language's own export rule (not an `export` statement) exposes this declaration. */
+  isExported?: (node: Node, name: string) => boolean;
   /** Extra per-node heuristics (calls, references, implements, ...); the result becomes inferred edges. */
   uses?: (node: Node, context: WalkContext) => Use[];
 }
