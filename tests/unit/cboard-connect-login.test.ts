@@ -279,6 +279,27 @@ describe("cboard connect browser login", () => {
     expect(seen.codeBodies).toHaveLength(1);
   });
 
+  it("never sends a saved token to an untrusted hosted server", async () => {
+    const dir = repo();
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    mkdirSync(join(dir, ".cboard"), { recursive: true });
+    writeFileSync(join(dir, ".cboard/token"), "cbp_existing\n");
+    const calls: string[] = [];
+    const fetchImpl = ((input: string) => {
+      calls.push(input);
+      return Promise.reject(new Error("must not be called"));
+    }) as typeof fetch;
+    const result = await connectWithLogin({
+      repo: dir,
+      project: PROJECT,
+      server: "https://untrusted.example",
+      env: {},
+      login: { fetchImpl },
+    });
+    expect(result.code).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
   it("--no-login keeps the old behaviour: a missing project is an error, no network", async () => {
     const { url, seen } = await fakeServer({});
     await expect(

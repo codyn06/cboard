@@ -44,6 +44,7 @@ import {
   pinSyncCommand,
   isLocalHost,
   isLocalOrHttps,
+  isTrustedServer,
   readConfigFile,
   readToken,
   resolveConfig,
@@ -501,15 +502,21 @@ export function connect(options = {}) {
 }
 
 /** False when this repository has no token or the server rejects it; a network failure is not a rejection. */
-async function tokenUsable({ repo, env, fetchImpl }) {
+async function tokenUsable({ repo, env, server, tokenRel, fetchImpl }) {
   let config;
   try {
-    config = resolveConfig(env, repo);
+    // CBOARD_GRAPH_URL stands in for the target server; the trust check below replaces resolveConfig's.
+    config = resolveConfig({ ...env, CBOARD_GRAPH_URL: server }, repo);
   } catch {
     return true; // connect() reports the configuration problem as it always did.
   }
-  const token = readToken(config, env);
+  const token =
+    readToken(config, env) || readToken({ ...config, tokenFile: join(repo, tokenRel) }, env);
   if (!token) return false;
+  // Never send a token to a server the user has not trusted; assume it works.
+  if (config.hosted && !isTrustedServer(server, { ...env, CBOARD_GRAPH_URL: undefined })) {
+    return true;
+  }
   try {
     await retryWake(
       (attemptMs) =>
@@ -541,10 +548,7 @@ export async function connectWithLogin(options = {}) {
   const env = options.env ?? process.env;
   const repo = resolve(options.repo ?? process.cwd());
   const { login = {}, noLogin = false, ...rest } = options;
-  if (noLogin) return connect(rest);
-  if (existsSync(repo) && statSync(repo).isDirectory()) {
-    if (await tokenUsable({ repo, env, fetchImpl: login.fetchImpl })) return connect(rest);
-  }
+  if (noLogin || !existsSync(repo) || !statSync(repo).isDirectory()) return connect(rest);
   let existing;
   try {
     existing = readConfigFile(repo) ?? undefined;
@@ -558,6 +562,9 @@ export async function connectWithLogin(options = {}) {
     validateRepoPath(repo, tokenRel, "tokenFile");
   } catch (error) {
     throw new ConnectError(error instanceof Error ? error.message : String(error));
+  }
+  if (await tokenUsable({ repo, env, server, tokenRel, fetchImpl: login.fetchImpl })) {
+    return connect(rest);
   }
   const interactive = login.interactive ?? (Boolean(process.stdout.isTTY) && !env.CI);
   const granted = await deviceLogin({
