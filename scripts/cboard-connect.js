@@ -633,7 +633,14 @@ export async function connectWithLogin(options = {}) {
   const env = options.env ?? process.env;
   const repo = resolve(options.repo ?? process.cwd());
   const { login = {}, noLogin = false, ...rest } = options;
-  if (noLogin || !existsSync(repo) || !statSync(repo).isDirectory()) return connect(rest);
+  // Removing a reference needs no token, so it never starts a login.
+  if (
+    noLogin ||
+    options.removeReferences?.length ||
+    !existsSync(repo) ||
+    !statSync(repo).isDirectory()
+  )
+    return connect(rest);
   let existing;
   try {
     existing = readConfigFile(repo) ?? undefined;
