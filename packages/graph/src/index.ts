@@ -4,3 +4,5 @@ export * from "./contributions.js";
 export { GraphReader } from "./read.js";
 export * from "./rows.js";
 export * from "./views.js";
+export * from "./guide.js";
+export * from "./health.js";
