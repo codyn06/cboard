@@ -16,6 +16,14 @@ import type { Db } from "@cboard/postgres";
 import { Accounts, parseInvite, uuidSegment, type AuthOptions } from "./accounts.js";
 import { Projects, parseProjectRequest } from "./projects.js";
 import { AccessTokens, parseTokenRequest } from "./tokens.js";
+import {
+  Devices,
+  formatUserCode,
+  normalizeUserCode,
+  parseDeviceApprove,
+  parseDeviceStart,
+} from "./devices.js";
+import { FailureLockout, RateLimiter, tooMany } from "./rate-limit.js";
 import { checkCrossSite, isEncrypted } from "./guard.js";
 import { SupabaseTokenError } from "./supabase-auth.js";
 import {
@@ -70,7 +78,34 @@ export interface ApiOptions {
   auth?: AuthOptions;
   ingest?: IngestHandlers;
   now?: () => Date;
+  /** Origin shown in the device-flow verification URL. Default: the first allowed origin, else the request's. */
+  publicOrigin?: string;
+  /** Client address for device-flow rate limits. Default: the socket address (no proxy headers are trusted). */
+  clientIp?: (req: IncomingMessage) => string;
+  /** Device-flow limits (defaults in DEVICE_LIMITS). */
+  deviceLimits?: Partial<DeviceLimits>;
 }
+
+export interface DeviceLimits {
+  /** Requests per minute per IP on the unauthenticated start and poll calls. */
+  startPerMinute: number;
+  pollPerMinute: number;
+  /** Requests per minute per IP, and per user code, on the session calls. */
+  sessionPerMinute: number;
+  perCodePerMinute: number;
+  /** Wrong user codes per signed-in user before a lockout, and its length in seconds. */
+  wrongGuesses: number;
+  lockoutSeconds: number;
+}
+
+const DEVICE_LIMITS: DeviceLimits = {
+  startPerMinute: 20,
+  pollPerMinute: 120,
+  sessionPerMinute: 60,
+  perCodePerMinute: 20,
+  wrongGuesses: 5,
+  lockoutSeconds: 900,
+};
 
 const INGEST_LIMITS: Record<IngestRoute, number> = {
   url: INGEST_URL_BODY_MAX_BYTES,
@@ -164,6 +199,157 @@ export function createApiServer(options: ApiOptions): Server {
   const accounts = new Accounts(options.db);
   const tokens = new AccessTokens(options.db);
   const projects = new Projects(options.db);
+  const devices = new Devices(options.db);
+  const limits = { ...DEVICE_LIMITS, ...options.deviceLimits };
+  const limiter = new RateLimiter(now);
+  const lockout = new FailureLockout(
+    now,
+    limits.wrongGuesses,
+    900_000,
+    limits.lockoutSeconds * 1000,
+  );
+
+  const clientIp =
+    options.clientIp ?? ((req: IncomingMessage) => req.socket.remoteAddress ?? "unknown");
+
+  function limit(key: string, max: number): void {
+    const wait = limiter.take(key, max, 60_000);
+    if (wait > 0) throw tooMany(wait);
+  }
+
+  function verificationUrl(req: IncomingMessage): string {
+    const host = req.headers.host ?? "localhost";
+    const origin =
+      options.publicOrigin ??
+      allowedOrigins[0] ??
+      `${isEncrypted(req) ? "https" : "http"}://${host}`;
+    return `${origin.replace(/\/$/, "")}/device`;
+  }
+
+  /** Unauthenticated: the CLI starts a device grant. */
+  async function deviceStart(req: IncomingMessage, res: ServerResponse) {
+    limit(`device-start:${clientIp(req)}`, limits.startPerMinute);
+    if (!isJsonContentType(req)) throw unsupportedType();
+    const publicKey = parseDeviceStart(parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)));
+    const grant = await devices.start(publicKey);
+    const url = verificationUrl(req);
+    const userCode = formatUserCode(grant.userCode);
+    sendJson(res, 200, {
+      device_code: grant.deviceCode,
+      user_code: userCode,
+      verification_uri: url,
+      verification_uri_complete: `${url}?code=${userCode}`,
+      expires_in: grant.expiresIn,
+      interval: grant.interval,
+    });
+  }
+
+  /** Unauthenticated: the CLI polls with its device code (RFC 8628 errors, flat body). */
+  async function deviceToken(req: IncomingMessage, res: ServerResponse) {
+    limit(`device-poll:${clientIp(req)}`, limits.pollPerMinute);
+    if (!isJsonContentType(req)) throw unsupportedType();
+    const body = parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES));
+    const code =
+      typeof body === "object" && body !== null
+        ? (body as Record<string, unknown>)["device_code"]
+        : undefined;
+    const result = await devices.poll(code);
+    switch (result.state) {
+      case "approved":
+        sendJson(res, 200, {
+          encrypted_token: result.encrypted_token,
+          project_id: result.project_id,
+          scopes: result.scopes,
+          token_id: result.token_id,
+          expires_at: result.expires_at,
+        });
+        return;
+      case "pending":
+        sendJson(res, 400, { error: "authorization_pending", interval: result.interval });
+        return;
+      case "slow_down":
+        sendJson(res, 400, { error: "slow_down", interval: result.interval });
+        return;
+      case "expired":
+        sendJson(res, 400, { error: "expired_token" });
+        return;
+      case "denied":
+        sendJson(res, 400, { error: "access_denied" });
+        return;
+      case "invalid":
+        sendJson(res, 400, { error: "invalid_grant" });
+        return;
+    }
+  }
+
+  /** Session calls that name a user code: per-IP and per-code limits, wrong-guess lockout. */
+  function guessGuard(req: IncomingMessage, claims: SessionClaims, raw: unknown): string {
+    const wait = lockout.locked(claims.principal_id);
+    if (wait > 0) throw tooMany(wait);
+    limit(`device-session:${clientIp(req)}`, limits.sessionPerMinute);
+    const code = normalizeUserCode(raw);
+    if (code === null) {
+      lockout.fail(claims.principal_id);
+      throw new HttpError(404, "NOT_FOUND", "no such request");
+    }
+    limit(`device-code:${code}`, limits.perCodePerMinute);
+    return code;
+  }
+
+  /** `s` is the path after /v1/device; the caller has a session (and CSRF when mutating). */
+  async function deviceSession(
+    s: string[],
+    req: IncomingMessage,
+    res: ServerResponse,
+    claims: SessionClaims,
+    mutating: boolean,
+  ) {
+    const actor = claims.principal_id;
+    const name = s[0];
+    if (s.length !== 1) throw notFound();
+    if (name === "projects" && !mutating) {
+      sendJson(res, 200, { projects: await devices.projects(actor) });
+      return;
+    }
+    if (name === "projects" && mutating) {
+      if (!isJsonContentType(req)) throw unsupportedType();
+      const input = parseProjectRequest(parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)));
+      sendJson(res, 201, await projects.create(actor, input));
+      return;
+    }
+    if (!mutating || (name !== "lookup" && name !== "approve" && name !== "deny")) throw notFound();
+    if (!isJsonContentType(req)) throw unsupportedType();
+    const raw = parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES));
+    const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+    const code = guessGuard(req, claims, body["user_code"]);
+    const countMiss = (error: unknown): never => {
+      if (error instanceof HttpError && error.status === 404) lockout.fail(actor);
+      throw error;
+    };
+    if (name === "lookup") {
+      const found = await devices.lookup(code);
+      if (!found) countMiss(new HttpError(404, "NOT_FOUND", "no such request"));
+      sendJson(res, 200, found);
+      return;
+    }
+    if (name === "deny") {
+      await devices.deny(actor, code).catch(countMiss);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    const input = parseDeviceApprove(body);
+    const project = typeof input.project === "string" ? input.project : "";
+    if (!isUuidV7(project)) throw new HttpError(400, "BAD_REQUEST", "project_id must be a UUID");
+    const approved = await devices
+      .approve(actor, code, {
+        project,
+        days: input.days,
+        label: input.label,
+        ...(input.scopes === undefined ? {} : { scopes: input.scopes }),
+      })
+      .catch(countMiss);
+    sendJson(res, 200, approved);
+  }
 
   const secureFor = (req: IncomingMessage): boolean =>
     options.secureCookies === true || isEncrypted(req);
@@ -546,12 +732,19 @@ export function createApiServer(options: ApiOptions): Server {
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     }
     const mutating = method === "POST";
-    if (checkCrossSite(req, mutating, allowedOrigins) !== "ok") {
-      throw new HttpError(403, "CROSS_SITE_REJECTED", "cross-site request refused");
-    }
     const url = new URL(req.url ?? "/", "http://localhost");
     const s = url.pathname.split("/").filter((part) => part !== "");
+    // The two device calls come from a CLI (no Origin) and carry no cookie, so cross-site
+    // protection does not apply; every other route, including the device session calls, keeps it.
+    const deviceCall =
+      mutating && s[0] === "v1" && s[1] === "device" && s.length === 3 ? s[2] : undefined;
+    const openDeviceCall = deviceCall === "code" || deviceCall === "token";
+    if (!openDeviceCall && checkCrossSite(req, mutating, allowedOrigins) !== "ok") {
+      throw new HttpError(403, "CROSS_SITE_REJECTED", "cross-site request refused");
+    }
     if (s[0] !== "v1") throw notFound();
+    if (deviceCall === "code") return deviceStart(req, res);
+    if (deviceCall === "token") return deviceToken(req, res);
 
     if (mutating && s[1] === "dev" && s[2] === "session" && s.length === 3) {
       return postDevSession(req, res);
@@ -593,6 +786,7 @@ export function createApiServer(options: ApiOptions): Server {
       });
       return;
     }
+    if (s[1] === "device") return deviceSession(s.slice(2), req, res, claims, mutating);
     if (s[1] === "projects" && s[3] === "tokens") {
       return projectTokens(uuidSegment(s[2], "project id"), s.slice(4), req, res, claims, mutating);
     }
