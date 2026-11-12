@@ -9,6 +9,18 @@ import type { Location, Snapshot } from "./model.js";
 
 const git = (root: string, args: string[]) =>
   execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+let warnedLocal = false;
+/** Stable identity that `connect` stores in `.cboard.json` (the root commit hash). */
+function configuredRepoId(root: string): string {
+  try {
+    const id = (
+      JSON.parse(readFileSync(resolve(root, ".cboard.json"), "utf8")) as { repoId?: unknown }
+    ).repoId;
+    return typeof id === "string" ? id : "";
+  } catch {
+    return "";
+  }
+}
 export function repository(root: string) {
   root = resolve(root);
   const commit = git(root, ["rev-parse", "HEAD"]);
@@ -28,7 +40,19 @@ export function repository(root: string) {
     url.hash = "";
     repo = url.toString();
   }
-  repo ||= `local:${git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).replace(/\\/g, "/")}`;
+  if (!repo) {
+    const repoId = configuredRepoId(root);
+    if (repoId) repo = `local:${repoId}`;
+    else {
+      repo = `local:${git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).replace(/\\/g, "/")}`;
+      if (!warnedLocal) {
+        warnedLocal = true;
+        console.error(
+          "cboard: no origin remote and no repoId in .cboard.json; this clone gets its own namespace. Run `cboard connect` to store a stable repoId.",
+        );
+      }
+    }
+  }
   const namespace = `code:${createHash("sha256").update(repo).digest("hex").slice(0, 32)}`;
   return { repo, commit, namespace };
 }

@@ -198,6 +198,22 @@ export function connect(options = {}) {
     tokenFile: existing?.tokenFile ?? DEFAULT_TOKEN_FILE,
     tokenEnv: existing?.tokenEnv ?? DEFAULT_TOKEN_ENV,
   };
+  // A stable identity for clones without an origin remote: the (sorted-first) root commit.
+  if (typeof existing?.repoId !== "string") {
+    try {
+      const roots = execFileSync("git", ["rev-list", "--max-parents=0", "HEAD"], {
+        cwd: repo,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+        .split("\n")
+        .filter(Boolean)
+        .sort();
+      if (roots[0]) config.repoId = roots[0];
+    } catch {
+      // Not a git repository, or no commits yet: a later connect adds it.
+    }
+  }
   for (const [key, value] of Object.entries(existing ?? {}))
     if (!(key in config) && !(key === "syncCommand" && isStaleSyncCommand(value)))
       config[key] = value;
