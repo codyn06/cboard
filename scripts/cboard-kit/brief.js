@@ -57,6 +57,8 @@ const LOCAL_SYNC = {
 const FETCH_TIMEOUT_MS = 5000;
 const GIT_TIMEOUT_MS = 1500;
 const HOSTED_TIMEOUT_MS = 40_000;
+// The health line is optional: by then the service is awake, so never wait long for it.
+const HEALTH_TIMEOUT_MS = 5000;
 
 /** One line on how far the release branch lags `main`; Git refs do not verify the live deployment. */
 export function formatReleaseLag(release, branch = "production") {
@@ -124,6 +126,23 @@ export function releaseLag(cwd, branch = "production") {
   }
 }
 
+const HEALTH_PARTS = [
+  ["orphans", (n) => `${String(n)} unlinked knowledge nodes`],
+  ["staleOpen", (n) => `${String(n)} open items unchanged 7+ days`],
+  ["activeHandoffs", (n) => `${String(n)} active status/handoff nodes (supersede the older)`],
+  ["unknownStatus", (n) => `${String(n)} unknown statuses`],
+];
+
+/** One compact line from a `graph_health` result; empty when nothing needs attention. */
+export function formatHealthLine(health) {
+  const parts = [];
+  for (const [key, label] of HEALTH_PARTS) {
+    const count = health?.[key]?.count;
+    if (Number.isInteger(count) && count > 0) parts.push(label(count));
+  }
+  return parts.length ? `graph health: ${parts.join(", ")}; run graph_health for examples` : "";
+}
+
 function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = null) {
   const out = [];
   if (typeof release?.count === "number" && release.count > 0) {
@@ -152,6 +171,7 @@ export function buildBrief({
   freshness,
   sync,
   release,
+  health,
   maxBytes = DEFAULT_MAX_BYTES,
 }) {
   const head = [
@@ -160,6 +180,7 @@ export function buildBrief({
     RULE,
     UPDATE_RULE,
     recommendations(project, freshness, sync, release),
+    formatHealthLine(health),
   ]
     .filter(Boolean)
     .join("\n");
@@ -223,14 +244,14 @@ export async function runBrief({
   fixHint = "run `npm run graph:up`",
   timeoutMs,
 }) {
-  const call = (name, args) =>
+  const call = (name, args, limitMs = timeoutMs) =>
     mcpCall({
       api,
       token,
       name,
       args,
       ...(fetchImpl ? { fetchImpl } : {}),
-      ...(timeoutMs ? { timeoutMs } : {}),
+      ...(limitMs ? { timeoutMs: limitMs } : {}),
     });
   try {
     const projects = (await call("list_projects", {})).data ?? [];
@@ -273,8 +294,13 @@ export async function runBrief({
         freshness.codeCommitsBehind = repo.commitsSince(commit) ?? 0;
       }
     }
+    // Older servers lack graph_health; any failure just means no health line.
+    const health = (
+      await call("graph_health", { project_id: project.id }, HEALTH_TIMEOUT_MS).catch(() => null)
+    )?.data;
     return buildBrief({
       project,
+      health,
       revision: activity?.revision ?? status?.graphRevision ?? 0,
       status,
       activity: activity?.items ?? [],

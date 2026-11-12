@@ -40,6 +40,11 @@ export interface BriefRelease {
   /** Commits on origin/production not on origin/main. */
   ahead?: number;
 }
+/** Counts from the optional `graph_health` tool; each entry has a `count`. */
+export type BriefHealth = Partial<
+  Record<"orphans" | "staleOpen" | "activeHandoffs" | "unknownStatus", { count?: number }>
+>;
+export function formatHealthLine(health: BriefHealth | null | undefined): string;
 export function gitRepo(cwd: string): BriefRepo;
 export function formatReleaseLag(release: BriefRelease | null | undefined, branch?: string): string;
 export function releaseLag(cwd: string, branch?: string): BriefRelease;
@@ -53,6 +58,7 @@ export function buildBrief(options: {
   freshness?: BriefFreshness;
   sync?: BriefSync;
   release?: BriefRelease | null;
+  health?: BriefHealth | null;
   maxBytes?: number;
 }): string;
 export function hookOutput(context: string): string;

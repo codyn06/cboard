@@ -244,7 +244,7 @@ project in the web app, then run this from the target repository with a cboard c
 
 ```sh
 node <cboard-checkout>/scripts/cboard-connect.js --project <project-uuid> [--server <https url>]
-# options: --repo <path> --no-hooks --no-agents --strict
+# options: --repo <path> --no-hooks --no-agents --no-skill --strict
 ```
 
 The server defaults to the hosted service; it is named in one place
@@ -257,8 +257,17 @@ The server defaults to the hosted service; it is named in one place
   (connection check and brief) to `.claude/settings.json`; other servers, hooks and keys are
   untouched. If you edited the cboard entry yourself, `url` and `headersHelper` are kept (and
   reported) unless they look generated or you pass `--server` (for `url`);
-- inserts a `<!-- cboard:start -->` block in `AGENTS.md` (orient with `query_graph`, contribute
-  with `submit_contribution`, how to sync); text outside the markers is never touched;
+- inserts a `<!-- cboard:start -->` block in `AGENTS.md`: short rules for any agent (orient with
+  ranked `query_graph`; link every new node with a specific relation such as `answers`,
+  `implements`, `tests`, `supports`; supersede the previous status node; real commit SHAs; read the
+  `warnings` of `submit_contribution`; `graph_guide`, `graph_health` and the `/mcp__cboard__orient` and
+  `/mcp__cboard__record` prompts) plus how to sync. Text outside the markers is never touched. Other
+  agents (Codex, Cursor) rely on this block;
+- installs the Claude Code skill `cboard-graph` at `.claude/skills/cboard-graph/SKILL.md`: the
+  orient, contribute, check-warnings, health-check workflow with a relation cheat-sheet and worked
+  `submit_contribution` examples. It carries a generated-file note with a content hash. Reruns
+  refresh a copy that is still unmodified; a copy you edited is kept and reported. `--no-skill`
+  skips it;
 - adds the token file to `.gitignore` and warns (exit 1 with `--strict`) if Git tracks it. It
   never reads or prints the token.
 
@@ -268,6 +277,11 @@ than the default hosted one is refused unless you trust it outside the repositor
 `CBOARD_TRUSTED_SERVERS=<origin>[,<origin>]` (or `CBOARD_GRAPH_URL`). Non-local servers must use
 https. Note that `CBOARD_GRAPH_URL` is global: exporting it for local cboard development
 repoints the `.mcp.json` URL of every connected repository.
+
+The SessionStart brief ends its header with a one-line graph health summary when the server's
+`graph_health` tool reports gaps, for example `graph health: 12 unlinked knowledge nodes, 3 open
+items unchanged 7+ days; run graph_health for examples`. It is silent when nothing needs attention,
+when the server is too old to have the tool, and on any failure (short timeout; the hook never fails).
 
 Rerunning with the same arguments changes nothing. Create a token with the **Agent tokens**
 button (scopes graph:read, graph:contribute, graph:context) and save it to `.cboard/token`.
