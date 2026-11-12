@@ -12,7 +12,15 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mcpCall } from "./mcp.js";
 import { retryWake } from "./wait.js";
-import { DEFAULT_SYNC_COMMAND, isMain, locateRoot, readToken, resolveConfig } from "./config.js";
+import {
+  DEFAULT_SYNC_COMMAND,
+  isMain,
+  locateRoot,
+  pinSyncCommand,
+  readToken,
+  resolveConfig,
+} from "./config.js";
+import { driftLine, latestVersion } from "./drift.js";
 
 const DEFAULT_MAX_BYTES = 3000;
 const BODY_BYTES = 1000;
@@ -150,12 +158,12 @@ export function formatHealthLine(health) {
 }
 
 // Sync reads .cboard.json and the repo token file itself; only a local graph needs its address.
-function syncLine(sync) {
-  const command = `${sync.command ?? DEFAULT_SYNC_COMMAND} sync`;
+function syncLine(sync, kit) {
+  const command = `${pinSyncCommand(sync.command ?? DEFAULT_SYNC_COMMAND, kit)} sync`;
   return sync.local ? `${command} --server ${sync.server}` : command;
 }
 
-function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = null) {
+function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = null, kit) {
   const out = [];
   if (typeof release?.count === "number" && release.count > 0) {
     out.push("- Hosted lacks unreleased fixes; do not assume merged PRs are live.");
@@ -168,7 +176,7 @@ function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = n
   if (freshness.codeCommit && (freshness.codeCommitsBehind ?? 0) > 0) {
     out.push(
       `- Code nodes are at ${freshness.codeCommit.slice(0, 7)}, ${String(freshness.codeCommitsBehind)} commit(s) behind HEAD: ` +
-        `before code work run \`${syncLine(sync)}\`.`,
+        `before code work run \`${syncLine(sync, kit)}\`.`,
     );
   }
   return out.length ? `Recommended graph updates:\n${out.join("\n")}` : "";
@@ -198,6 +206,7 @@ export function buildBrief({
   health,
   kit,
   goalNodeId,
+  latest,
   maxBytes = DEFAULT_MAX_BYTES,
 }) {
   const head = [
@@ -205,7 +214,8 @@ export function buildBrief({
     ...(release === undefined ? [] : [formatReleaseLag(release, releaseBranch)]),
     RULE,
     UPDATE_RULE,
-    recommendations(project, freshness, sync, release),
+    recommendations(project, freshness, sync, release, kit),
+    driftLine(kit, latest),
     formatHealthLine(health),
   ]
     .filter(Boolean)
@@ -305,6 +315,7 @@ export async function runBrief({
   wake,
   cacheFile,
   goalNodeId,
+  latest,
 }) {
   const call = (name, args, limitMs = timeoutMs) =>
     mcpCall({
@@ -377,6 +388,7 @@ export async function runBrief({
       release,
       ...(kit ? { kit } : {}),
       ...(goalNodeId ? { goalNodeId } : {}),
+      ...(latest ? { latest } : {}),
       ...(releaseBranch ? { releaseBranch } : {}),
     });
     saveCachedBrief(cacheFile, brief);
@@ -413,6 +425,12 @@ export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir,
     // No generated package.json (cboard's own checkout): no kit version.
   }
   if (typeof kit !== "string") kit = undefined;
+  const latest = kit
+    ? await latestVersion({
+        dir: kitDir ?? join(root, ".cboard"),
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    : undefined;
   const nodeFile = config.statusNodeFile;
   const statusNodeId =
     nodeFile && existsSync(nodeFile)
@@ -437,6 +455,7 @@ export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir,
     },
     ...(kit ? { kit } : {}),
     ...(config.goalNodeId ? { goalNodeId: config.goalNodeId } : {}),
+    ...(latest ? { latest } : {}),
     fixHint: fixHint ?? `run \`node ${kitRel}/connect-check.js\``,
     // The hosted service may need up to a minute to wake from idle: wait within the hook budget.
     wake: { budgetMs: config.hosted ? HOSTED_WAKE_MS : 0, ...wake },

@@ -67,6 +67,7 @@ export function buildBrief(options: {
   kit?: string;
   /** The project goal requirement node id from .cboard.json, if any. */
   goalNodeId?: string;
+  latest?: string;
   maxBytes?: number;
 }): string;
 export function hookOutput(context: string): string;

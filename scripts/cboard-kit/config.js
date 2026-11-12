@@ -25,6 +25,12 @@ export const DEFAULT_SYNC_COMMAND = "npx @codyn06/cboard";
 export const isStaleSyncCommand = (command) =>
   typeof command === "string" && /<cboard-checkout>|cboard-context/.test(command);
 
+/** The default command pinned to a kit version, so the printed sync matches the installed kit. */
+export const pinSyncCommand = (command, version) =>
+  command === DEFAULT_SYNC_COMMAND && /^\d+\.\d+\.\d+/.test(String(version))
+    ? `${DEFAULT_SYNC_COMMAND}@${String(version)}`
+    : command;
+
 export class ConfigError extends Error {
   constructor(message) {
     super(message);

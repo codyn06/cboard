@@ -4,6 +4,7 @@ export const DEFAULT_TOKEN_FILE: string;
 export const DEFAULT_TOKEN_ENV: string;
 export const LOCAL_TOKEN_FILE: string;
 export const DEFAULT_SYNC_COMMAND: string;
+export function pinSyncCommand(command: string, version: unknown): string;
 export function isStaleSyncCommand(command: unknown): boolean;
 export class ConfigError extends Error {}
 export interface CboardConfig {
