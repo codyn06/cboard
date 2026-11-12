@@ -24,10 +24,13 @@ Options:
 
 const CONNECT_HELP = `Usage: cboard connect --project <uuid> [--server <https url>] [--repo <path>]
                       [--no-hooks] [--no-agents] [--no-skill] [--strict] [--codex]
+                      [--goal "<one line>"]
 
 Writes .cboard.json, the committed kit in .cboard/ (hooks and the MCP header helper run it, never npx),
 .mcp.json, the SessionStart hooks, an AGENTS.md block, the cboard-graph skill and a .gitattributes
 block. Rerun to update the kit. --codex also prints the Codex MCP config snippet.
+--goal creates (or, with a different text, revises) the project's one goal requirement node and remembers
+its id in .cboard.json; it needs a token (graph:read, graph:contribute). Rerunning without --goal leaves it alone.
 `;
 
 const SYNC_HELP = `Usage: cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH]

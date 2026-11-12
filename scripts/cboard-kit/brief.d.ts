@@ -65,6 +65,8 @@ export function buildBrief(options: {
   health?: BriefHealth | null;
   /** Kit version shown in the header. */
   kit?: string;
+  /** The project goal requirement node id from .cboard.json, if any. */
+  goalNodeId?: string;
   maxBytes?: number;
 }): string;
 export function hookOutput(context: string): string;
@@ -85,6 +87,7 @@ export function runBrief(options: {
   wake?: WakeOptions;
   /** Where the last good brief is kept for use as a stale fallback. */
   cacheFile?: string;
+  goalNodeId?: string;
 }): Promise<string>;
 /** The brief for the repository at `root`, from its .cboard.json; never throws. */
 export function briefForRoot(options: {

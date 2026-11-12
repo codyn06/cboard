@@ -20,3 +20,9 @@ export function connect(options?: {
   codex?: boolean;
   env?: Record<string, string | undefined>;
 }): { code: number; changed: string[]; warnings: string[]; lines: string[] };
+export function setGoal(options: {
+  repo: string;
+  goal: string;
+  env?: Record<string, string | undefined>;
+  fetchImpl?: typeof fetch;
+}): Promise<{ action: "created" | "revised" | "unchanged"; nodeId: string }>;

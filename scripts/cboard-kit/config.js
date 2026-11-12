@@ -5,7 +5,7 @@
 // .cboard.json (tracked, never holds a token):
 //   { "server": "https://…", "projectId": "<uuid>", "tokenFile": ".cboard/token",
 //     "tokenEnv": "CBOARD_PAT" }
-// Optional keys: "releaseBranch" (shows how far that branch lags main), "statusNodeFile" (a file
+// Optional keys: "goalNodeId" (the project goal requirement node, written by `connect --goal`), "releaseBranch" (shows how far that branch lags main), "statusNodeFile" (a file
 // holding the status node id to show) and "syncCommand" (how to run the cboard command).
 // Environment overrides: CBOARD_GRAPH_URL (a 127.0.0.1/localhost URL selects the local dev graph),
 // CBOARD_PROJECT_ID, and the token variable named by "tokenEnv" (default CBOARD_PAT).
@@ -173,6 +173,7 @@ export function resolveConfig(env, root, options = {}) {
     tokenFile: abs(tokenFile),
     tokenFileRel: tokenFile,
     releaseBranch: str(file?.releaseBranch),
+    goalNodeId: str(file?.goalNodeId),
     statusNodeFile: statusNodeFile ? abs(statusNodeFile) : undefined,
     syncCommand:
       syncCommand && !isStaleSyncCommand(syncCommand) ? syncCommand : DEFAULT_SYNC_COMMAND,

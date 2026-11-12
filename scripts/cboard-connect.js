@@ -2,7 +2,7 @@
 // Connects a repository to a cboard project. Normally run as `npx @codyn06/cboard connect`; from a
 // cboard checkout (development) run this file directly, inside the target repo (or pass --repo):
 //   node <cboard>/scripts/cboard-connect.js --project <uuid> [--server <https url>]
-//     [--repo <path>] [--no-hooks] [--no-agents] [--no-skill] [--strict] [--codex]
+//     [--repo <path>] [--no-hooks] [--no-agents] [--no-skill] [--strict] [--codex] [--goal "<one line>"]
 // It writes `.cboard.json`, copies the dependency-free kit (scripts/cboard-kit) into `.cboard/`,
 // registers the `cboard` MCP server in `.mcp.json`, adds the SessionStart hooks to
 // `.claude/settings.json`, adds a marked block to AGENTS.md, installs the `cboard-graph` Claude Code
@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { mcpCall } from "./cboard-kit/mcp.js";
 import { parseArgs } from "node:util";
 import {
   CONFIG_FILE,
@@ -40,6 +41,9 @@ import {
   isLocalHost,
   isLocalOrHttps,
   readConfigFile,
+  readToken,
+  resolveConfig,
+  tokenFix,
   validateRepoPath,
   validateTokenEnv,
 } from "./cboard-kit/config.js";
@@ -335,6 +339,10 @@ export function connect(options = {}) {
       "   items, duplicate active handoffs). Claude Code prompts: `/mcp__cboard__orient`,",
       "   `/mcp__cboard__record`. Older servers may lack these; the rules above still apply.",
       "",
+      "Empty project? `.cboard.json` may name a `goalNodeId`: the project goal (a `requirement` node). Link the first",
+      "decisions to it with `answers`, then create the first `status_update`. No goal yet: ask the owner for one line and",
+      `run \`${syncCommand} connect --goal "<text>"\`.`,
+      "",
       "Keep code nodes current: run the sync below when the session brief says they lag HEAD.",
       "",
       "```sh",
@@ -462,7 +470,112 @@ export function connect(options = {}) {
   };
 }
 
-function main() {
+export const GOAL_KEY = "cboard:project-goal";
+
+/**
+ * Creates or revises the project's goal: one `requirement` node (client key `cboard:project-goal`,
+ * property `cboardGoal`), remembered as `goalNodeId` in .cboard.json. The same text changes nothing;
+ * a different text revises the node. Needs a token with graph:read and graph:contribute.
+ * @returns {Promise<{ action: "created" | "revised" | "unchanged", nodeId: string }>}
+ */
+export async function setGoal({ repo, goal, env = process.env, fetchImpl }) {
+  const title = String(goal).replace(/\s+/g, " ").trim();
+  if (!title || title.length > 300) {
+    throw new ConnectError("--goal must be a one-line text of 1 to 300 characters");
+  }
+  let config;
+  try {
+    config = resolveConfig(env, repo, { required: true });
+  } catch (error) {
+    throw new ConnectError(error instanceof Error ? error.message : String(error));
+  }
+  const token = readToken(config, env);
+  if (!token || !config.projectId) {
+    throw new ConnectError(
+      `--goal needs a token (${tokenFix(config)}) and a project in ${CONFIG_FILE}`,
+    );
+  }
+  const call = (name, args) =>
+    mcpCall({
+      api: config.api,
+      token,
+      name,
+      args,
+      timeoutMs: 60_000,
+      ...(fetchImpl ? { fetchImpl } : {}),
+    });
+  const project_id = config.projectId;
+  try {
+    let node = null;
+    if (config.goalNodeId) {
+      node =
+        (await call("get_graph_node", { project_id, node_id: config.goalNodeId })).data?.node ??
+        null;
+    }
+    if (!node) {
+      const found = await call("query_graph", { project_id, types: ["requirement"], limit: 50 });
+      node = (found.data?.nodes ?? []).find((n) => n.properties?.cboardGoal === true) ?? null;
+    }
+    const stamp = createHash("sha256").update(title).digest("hex").slice(0, 12);
+    const contributionId = `cboard-goal-${stamp}-${Date.now().toString(36)}`;
+    const provenance = [{ kind: "contribution", ref: contributionId }];
+    let action = "unchanged";
+    let nodeId = node?.id;
+    if (!node) {
+      const receipt = (
+        await call("submit_contribution", {
+          project_id,
+          contribution: {
+            contributionId,
+            summary: "Set the project goal",
+            nodes: [
+              {
+                ref: "goal",
+                clientKey: GOAL_KEY,
+                type: "requirement",
+                title,
+                body: "Project goal, set with `cboard connect --goal`.",
+                status: "req",
+                properties: { cboardGoal: true },
+                provenance,
+              },
+            ],
+          },
+        })
+      ).data;
+      if (receipt?.status !== "applied" || !receipt.nodeIds?.[0]) {
+        throw new Error("the server returned the goal contribution");
+      }
+      action = "created";
+      nodeId = receipt.nodeIds[0];
+    } else if (node.title !== title) {
+      const receipt = (
+        await call("submit_contribution", {
+          project_id,
+          contribution: {
+            contributionId,
+            summary: "Revise the project goal",
+            revisions: [{ nodeId: node.id, expectedRevision: node.revision, title, provenance }],
+          },
+        })
+      ).data;
+      if (receipt?.status !== "applied") throw new Error("the server returned the goal revision");
+      action = "revised";
+    }
+    if (config.goalNodeId !== nodeId) {
+      const file = readConfigFile(repo) ?? {};
+      writeFileSync(join(repo, CONFIG_FILE), json({ ...file, goalNodeId: nodeId }));
+    }
+    return { action, nodeId };
+  } catch (error) {
+    if (error instanceof ConnectError) throw error;
+    throw new ConnectError(
+      `could not set the goal (${error instanceof Error ? error.message : String(error)}); the token needs graph:read and graph:contribute`,
+    );
+  }
+}
+
+async function main() {
   let values;
   try {
     ({ values } = parseArgs({
@@ -475,6 +588,7 @@ function main() {
         "no-skill": { type: "boolean", default: false },
         strict: { type: "boolean", default: false },
         codex: { type: "boolean", default: false },
+        goal: { type: "string" },
       },
     }));
   } catch (error) {
@@ -493,6 +607,13 @@ function main() {
       codex: values.codex,
     });
     for (const line of result.lines) console.log(line);
+    if (values.goal !== undefined) {
+      const goal = await setGoal({
+        repo: resolve(values.repo ?? process.cwd()),
+        goal: values.goal,
+      });
+      console.log(`Goal ${goal.action}: requirement node ${goal.nodeId}`);
+    }
     for (const warning of result.warnings) console.error(`cboard-connect: warning: ${warning}`);
     process.exitCode = result.code;
   } catch (error) {
@@ -503,4 +624,4 @@ function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

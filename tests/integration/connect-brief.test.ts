@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,8 @@ import { newId, type Uuid } from "@cboard/contracts";
 import { createGraphHandler } from "@cboard/mcp";
 import { createServer } from "../../apps/server/dist/index.js";
 import { briefForRoot } from "../../scripts/cboard-kit/brief.js";
+import { connect, setGoal } from "../../scripts/cboard-connect.js";
+import { mcpCall } from "../../scripts/cboard-kit/mcp.js";
 import { connectCheck } from "../../scripts/cboard-kit/connect-check.js";
 import { startApi, type RunningApi } from "./api-helpers.js";
 import { World } from "./harness.js";
@@ -115,4 +117,70 @@ it("briefs the project named in .cboard.json, not another project", async () => 
   expect(
     await connectCheck({ ...local, CBOARD_PAT: tokenB }, connectedRepo(projectA)),
   ).toMatchObject({ code: 1 });
+});
+
+it("connect --goal creates one goal node, revises it, and the empty-project brief names it", async () => {
+  const user = newId();
+  await w.owner.query("INSERT INTO users(id,email) VALUES($1,$2)", [user, `${user}@example.org`]);
+  const project = await createProject(user, "Goal test");
+  const env = {
+    CBOARD_GRAPH_URL: `http://127.0.0.1:${port}`,
+    CBOARD_API_PORT: port,
+    CBOARD_PAT: await tokenFor(user, project),
+  };
+  const root = connectedRepo(project);
+  const goalNodes = async () => {
+    const res = (await mcpCall({
+      api: `http://127.0.0.1:${port}`,
+      token: env.CBOARD_PAT,
+      name: "query_graph",
+      args: { project_id: project, types: ["requirement"], limit: 50 },
+    })) as { data: { nodes: { id: string; title: string }[] } };
+    return res.data.nodes.map(({ id, title }) => ({ id, title }));
+  };
+  const stored = () =>
+    (JSON.parse(readFileSync(join(root, ".cboard.json"), "utf8")) as { goalNodeId?: string })
+      .goalNodeId;
+
+  // No goal yet: the brief asks for one.
+  const empty = await briefForRoot({ root, env });
+  expect(empty).toContain("ask the owner for a one-line goal");
+  expect(empty).toContain('connect --goal "<text>"');
+
+  const created = await setGoal({ repo: root, goal: "Ship the pilot", env });
+  expect(created.action).toBe("created");
+  expect(stored()).toBe(created.nodeId);
+  expect(await goalNodes()).toEqual([{ id: created.nodeId, title: "Ship the pilot" }]);
+
+  // Same text: nothing changes. Different text: the same node is revised.
+  expect(await setGoal({ repo: root, goal: "Ship the pilot", env })).toEqual({
+    action: "unchanged",
+    nodeId: created.nodeId,
+  });
+  expect(await setGoal({ repo: root, goal: "Ship the pilot in March", env })).toEqual({
+    action: "revised",
+    nodeId: created.nodeId,
+  });
+  expect(await goalNodes()).toEqual([{ id: created.nodeId, title: "Ship the pilot in March" }]);
+
+  // A fresh clone without goalNodeId finds the node instead of creating a second one.
+  writeFileSync(
+    join(root, ".cboard.json"),
+    JSON.stringify({ server: "https://cboard.example.org", projectId: project }),
+  );
+  expect(await setGoal({ repo: root, goal: "Ship the pilot in March", env })).toEqual({
+    action: "unchanged",
+    nodeId: created.nodeId,
+  });
+  expect(stored()).toBe(created.nodeId);
+
+  // Rerunning connect without --goal leaves the goal alone.
+  connect({ repo: root, project, env: {} });
+  expect(stored()).toBe(created.nodeId);
+  expect(await goalNodes()).toHaveLength(1);
+
+  const brief = await briefForRoot({ root, env });
+  expect(brief).toContain(`Goal node ${created.nodeId}`);
+  expect(brief).toContain("`answers`");
+  expect(brief).toContain("first `status_update`");
 });

@@ -17,6 +17,7 @@ export interface CboardConfig {
   tokenFile: string;
   tokenFileRel: string;
   releaseBranch: string | undefined;
+  goalNodeId: string | undefined;
   statusNodeFile: string | undefined;
   syncCommand: string;
 }

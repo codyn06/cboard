@@ -174,6 +174,18 @@ function recommendations(project, freshness = {}, sync = LOCAL_SYNC, release = n
   return out.length ? `Recommended graph updates:\n${out.join("\n")}` : "";
 }
 
+/** Short start steps for a project with no status node (#107). */
+function emptyProjectSteps(goalNodeId, sync = LOCAL_SYNC) {
+  const goal = goalNodeId
+    ? `Goal node ${goalNodeId}: link the first decisions to it with an \`answers\` edge.`
+    : `No goal node yet: ask the owner for a one-line goal, then run \`${sync.command ?? DEFAULT_SYNC_COMMAND} connect --goal "<text>"\`.`;
+  return [
+    "No status node found (no `status_update` nodes): this project is new.",
+    `1. ${goal}`,
+    "2. Create the first `status_update` node (status open) with `submit_contribution`, linked to the goal or first decision.",
+  ].join("\n");
+}
+
 export function buildBrief({
   releaseBranch,
   project,
@@ -185,6 +197,7 @@ export function buildBrief({
   release,
   health,
   kit,
+  goalNodeId,
   maxBytes = DEFAULT_MAX_BYTES,
 }) {
   const head = [
@@ -202,7 +215,7 @@ export function buildBrief({
         `Status node ${status.id} [${status.status ?? "?"}]: ${status.title}`,
         clip(String(status.body ?? ""), BODY_BYTES),
       ].join("\n")
-    : "No status node found (no `status_update` nodes).";
+    : emptyProjectSteps(goalNodeId, sync);
   const lines = (activity ?? [])
     .slice(0, ACTIVITY_ITEMS)
     .map((item) => `- r${String(item.revision)} ${item.contributionId} (${item.status})`);
@@ -291,6 +304,7 @@ export async function runBrief({
   kit,
   wake,
   cacheFile,
+  goalNodeId,
 }) {
   const call = (name, args, limitMs = timeoutMs) =>
     mcpCall({
@@ -362,6 +376,7 @@ export async function runBrief({
       sync,
       release,
       ...(kit ? { kit } : {}),
+      ...(goalNodeId ? { goalNodeId } : {}),
       ...(releaseBranch ? { releaseBranch } : {}),
     });
     saveCachedBrief(cacheFile, brief);
@@ -421,6 +436,7 @@ export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir,
       local: !config.hosted,
     },
     ...(kit ? { kit } : {}),
+    ...(config.goalNodeId ? { goalNodeId: config.goalNodeId } : {}),
     fixHint: fixHint ?? `run \`node ${kitRel}/connect-check.js\``,
     // The hosted service may need up to a minute to wake from idle: wait within the hook budget.
     wake: { budgetMs: config.hosted ? HOSTED_WAKE_MS : 0, ...wake },
