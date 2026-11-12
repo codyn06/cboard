@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { sync } from "./cli.js";
+import { docsSync } from "./docs.js";
 import { issuesSync } from "./issues.js";
 
 const HELP = `cboard — client for cboard project graphs
@@ -12,6 +13,7 @@ Commands:
   connect   Connect this repository to a cboard project (writes .cboard.json, .cboard/, .mcp.json, hooks)
   sync      Sync this repository's code layer to the cboard graph
   issues    Mirror this repository's GitHub issues into the graph ("cboard issues sync")
+  docs sync Import this repository's Markdown docs into the cboard graph
   check     Check that this repository can reach its cboard graph
 
 Run "cboard <command> --help" for a command's flags.
@@ -38,6 +40,12 @@ const ISSUES_HELP = `Usage: cboard issues sync [--state all|open] [--limit N] [-
 Mirrors the origin repository's GitHub issues (not pull requests) as open_issue nodes linked to the
 repository node; run "cboard sync" first. Reads through "gh api", or GITHUB_TOKEN when gh is
 unavailable. --state open or --limit mirrors a partial list and keeps issues it did not see.
+`;
+
+const DOCS_HELP = `Usage: cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
+
+Imports README.md, docs/**/*.md and ADR folders (docs/adr, adr, docs/decisions) as source,
+excerpt, decision and plan nodes. Configure paths with .cboard.json "docs": {"include": [...], "exclude": [...]}.
 `;
 
 const CHECK_HELP = `Usage: cboard check
@@ -114,6 +122,18 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       } catch (error) {
         console.error(error instanceof Error ? error.message : "Issues sync failed");
+        return 1;
+      }
+    case "docs":
+      if (wantsHelp || rest[0] !== "sync") {
+        console.log(DOCS_HELP);
+        return wantsHelp ? 0 : 2;
+      }
+      try {
+        await docsSync(rest.slice(1));
+        return 0;
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : "Docs sync failed");
         return 1;
       }
     default:
