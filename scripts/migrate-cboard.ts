@@ -3,11 +3,11 @@ import { execFileSync } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ContextApi, reconcile } from "@cboard/code-context";
-import { repository } from "@cboard/code-context";
-import { options } from "@cboard/code-context";
-import { parseDocs, type DocFile } from "@cboard/code-context";
-import type { Location, Snapshot } from "@cboard/code-context";
+import { ContextApi, reconcile } from "@codyn06/cboard";
+import { repository } from "@codyn06/cboard";
+import { options } from "@codyn06/cboard";
+import { parseDocs, type DocFile } from "@codyn06/cboard";
+import type { Location, Snapshot } from "@codyn06/cboard";
 
 export function migration(files: DocFile[], identity: ReturnType<typeof repository>): Snapshot {
   const parsed = parseDocs(files);

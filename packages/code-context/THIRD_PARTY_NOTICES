@@ -1,0 +1,29 @@
+Third-party notices for @codyn06/cboard
+
+@codyn06/cboard is licensed under the MIT licence (see LICENSE). It depends on the packages below,
+which npm installs next to it; each keeps its own licence file in node_modules. Grammars that are
+copied into this package are listed in the last section.
+
+web-tree-sitter 0.27.2
+  Licence: MIT
+  Copyright (c) 2018 Max Brunsfeld
+  https://github.com/tree-sitter/tree-sitter
+
+@vscode/tree-sitter-wasm 0.3.1
+  Licence: MIT
+  Copyright (c) Microsoft Corporation
+  https://github.com/microsoft/vscode-tree-sitter-wasm
+  Its bundled WebAssembly grammars (including the TypeScript, TSX and JavaScript grammars this package
+  loads) are built from tree-sitter grammar repositories published under the MIT licence.
+
+Vendored grammars (wasm files in grammars/, licence texts in grammars/LICENSES/, hashes in grammars/manifest.json)
+  tree-sitter-luau 1.2.0 (npm:tree-sitter-luau)
+    Licence: MIT, Copyright (c) 2023 Amaan Qureshi
+  tree-sitter-lua 0.4.1 (npm:@tree-sitter-grammars/tree-sitter-lua)
+    Licence: MIT, Copyright (c) 2021 Munif Tanjim
+  tree-sitter-c 0.24.1 (npm:tree-sitter-c)
+    Licence: MIT, Copyright (c) 2014 Max Brunsfeld
+  tree-sitter-kotlin 1.1.0 (npm:@tree-sitter-grammars/tree-sitter-kotlin)
+    Licence: MIT, Copyright (c) 2024 Amaan Qureshi
+  tree-sitter-swift 0.7.3 (https://github.com/alex-pinkus/tree-sitter-swift, release asset)
+    Licence: MIT, Copyright (c) 2021 alex-pinkus

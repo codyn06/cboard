@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { parseDocs, type DocFile } from "@cboard/code-context";
+import { parseDocs, type DocFile } from "@codyn06/cboard";
 
 const INV = "docs/invariants.md";
 const fixture = `# Architecture invariant definitions

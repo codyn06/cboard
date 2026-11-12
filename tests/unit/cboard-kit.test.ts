@@ -42,6 +42,17 @@ describe("kit config", () => {
     });
   });
 
+  it("defaults the sync command to npx @codyn06/cboard and ignores a stale checkout command (#120)", () => {
+    expect(resolveConfig({}, repo(base)).syncCommand).toBe("npx @codyn06/cboard");
+    expect(
+      resolveConfig(
+        {},
+        repo({ ...base, syncCommand: "node <cboard-checkout>/x/cboard-context.js" }),
+      ).syncCommand,
+    ).toBe("npx @codyn06/cboard");
+    expect(resolveConfig({}, repo({ ...base, syncCommand: "cboard" })).syncCommand).toBe("cboard");
+  });
+
   it("applies optional cboard-only keys", () => {
     const dir = repo({ ...base, releaseBranch: "production", statusNodeFile: ".local/node" });
     const config = resolveConfig({}, dir);

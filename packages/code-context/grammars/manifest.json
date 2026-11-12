@@ -1,0 +1,39 @@
+{
+  "grammars": {
+    "luau": {
+      "file": "tree-sitter-luau.wasm",
+      "source": "npm:tree-sitter-luau",
+      "version": "1.2.0",
+      "sha256": "f1647052518f2bdfae8e8c0b033ffdeca1193d69d11c78ba20f84c8374fd0fe3",
+      "licence": "MIT (LICENSES/luau.LICENSE)"
+    },
+    "lua": {
+      "file": "tree-sitter-lua.wasm",
+      "source": "npm:@tree-sitter-grammars/tree-sitter-lua",
+      "version": "0.4.1",
+      "sha256": "6d95607fc7d78964cfdf065ccb1ba76be5ed217c5ec0d0a3cace13c59fa1ae43",
+      "licence": "MIT (LICENSES/lua.LICENSE)"
+    },
+    "c": {
+      "file": "tree-sitter-c.wasm",
+      "source": "npm:tree-sitter-c",
+      "version": "0.24.1",
+      "sha256": "c852c2a85ebf2beb636aa3b0ef7f7e70458684d74f6741b20dcb296885bed9f9",
+      "licence": "MIT (LICENSES/c.LICENSE)"
+    },
+    "kotlin": {
+      "file": "tree-sitter-kotlin.wasm",
+      "source": "npm:@tree-sitter-grammars/tree-sitter-kotlin",
+      "version": "1.1.0",
+      "sha256": "7009d69453bc8735e438b2818a633efb21c88f99782769abba60dffedfab73f7",
+      "licence": "MIT (LICENSES/kotlin.LICENSE)"
+    },
+    "swift": {
+      "file": "tree-sitter-swift.wasm",
+      "source": "github:alex-pinkus/tree-sitter-swift (release asset)",
+      "version": "0.7.3",
+      "sha256": "0258a7ef17303a8079ffe0748b3583d59656b5c3e8653fca7b6451b3e6689eb2",
+      "licence": "MIT (LICENSES/swift.LICENSE)"
+    }
+  }
+}

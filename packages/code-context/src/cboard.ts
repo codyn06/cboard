@@ -1,0 +1,103 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { sync } from "./cli.js";
+
+const HELP = `cboard — client for cboard project graphs
+
+Usage: cboard <command> [flags]
+
+Commands:
+  connect   Connect this repository to a cboard project (writes .cboard.json, .cboard/, .mcp.json, hooks)
+  sync      Sync this repository's code layer to the cboard graph
+  check     Check that this repository can reach its cboard graph
+
+Run "cboard <command> --help" for a command's flags.
+Options:
+  --help, -h      Show this help
+  --version, -v   Show the version
+`;
+
+const CONNECT_HELP = `Usage: cboard connect --project <uuid> [--server <https url>] [--repo <path>]
+                      [--no-hooks] [--no-agents] [--no-skill] [--strict] [--codex]
+
+Writes .cboard.json, the committed kit in .cboard/ (hooks and the MCP header helper run it, never npx),
+.mcp.json, the SessionStart hooks, an AGENTS.md block, the cboard-graph skill and a .gitattributes
+block. Rerun to update the kit. --codex also prints the Codex MCP config snippet.
+`;
+
+const SYNC_HELP = `Usage: cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH]
+
+Project, server and token come from .cboard.json and the repo token file when the flags are omitted.
+`;
+
+const CHECK_HELP = `Usage: cboard check
+
+Reports whether the token in this repository is accepted and its configured project is visible.
+Exits 1 when it is not connected.
+`;
+
+const packageFile = new URL("../package.json", import.meta.url);
+
+function version(): string {
+  return (JSON.parse(readFileSync(packageFile, "utf8")) as { version: string }).version;
+}
+
+/** The kit lives at ../kit in the installed package (copied by scripts/build-kit.js) and under scripts/ in a checkout. */
+function kitFile(name: string): string {
+  for (const base of ["../kit/", "../../../scripts/"]) {
+    const file = fileURLToPath(new URL(base + name, import.meta.url));
+    if (existsSync(file)) return file;
+  }
+  throw new Error(`the connect kit is missing (${name}); reinstall @codyn06/cboard`);
+}
+
+function run(script: string, args: string[]): number {
+  const result = spawnSync(process.execPath, [script, ...args], { stdio: "inherit" });
+  return result.status ?? 1;
+}
+
+/** @returns the process exit code */
+export async function main(argv: string[]): Promise<number> {
+  const [command, ...rest] = argv;
+  const wantsHelp = rest.includes("--help") || rest.includes("-h");
+  switch (command) {
+    case "--version":
+    case "-v":
+      console.log(version());
+      return 0;
+    case "--help":
+    case "-h":
+    case "help":
+      console.log(HELP);
+      return 0;
+    case "connect":
+      if (wantsHelp) {
+        console.log(CONNECT_HELP);
+        return 0;
+      }
+      return run(kitFile("cboard-connect.js"), rest);
+    case "check":
+      if (wantsHelp) {
+        console.log(CHECK_HELP);
+        return 0;
+      }
+      return run(kitFile("cboard-kit/connect-check.js"), rest);
+    case "sync":
+      if (wantsHelp) {
+        console.log(SYNC_HELP);
+        return 0;
+      }
+      try {
+        await sync(rest);
+        return 0;
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : "Context sync failed");
+        return 1;
+      }
+    default:
+      if (command) console.error(`cboard: unknown command "${command}"\n`);
+      console.error(HELP);
+      return 2;
+  }
+}

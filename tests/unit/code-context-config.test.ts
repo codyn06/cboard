@@ -2,7 +2,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { options, repoConfig, resolveSync } from "../../packages/code-context/src/cli.js";
+import {
+  DEFAULT_SERVER,
+  options,
+  repoConfig,
+  resolveSync,
+} from "../../packages/code-context/src/cli.js";
 
 // cboard-context sync reads project, server and token from the repository's .cboard.json
 // (written by cboard-connect) when the flags are omitted.
@@ -77,15 +82,46 @@ describe("cboard-context sync configuration", () => {
     expect(resolveSync({ repo: dir, project: "flag" }, dir).project).toBe("flag");
   });
 
-  it("keeps the old explicit-flag behavior without a .cboard.json", () => {
+  it("defaults to the hosted server without a .cboard.json, as the connect kit does", () => {
     clean();
     const dir = repoWith(undefined);
     process.env.CBOARD_PAT = "cbp_env";
     expect(resolveSync({ repo: dir, project: id }, dir)).toEqual({
       project: id,
       token: "cbp_env",
-      server: "http://127.0.0.1:5394",
+      server: DEFAULT_SERVER,
     });
+    process.env.CBOARD_GRAPH_URL = "http://127.0.0.1:5394";
+    expect(resolveSync({ repo: dir, project: id }, dir).server).toBe("http://127.0.0.1:5394");
+  });
+
+  it("does not require --repo; sync falls back to the current directory", () => {
+    expect(options([])).toEqual({});
+  });
+
+  it("prefers the repo token file over a global CBOARD_PAT (#91)", () => {
+    clean();
+    const dir = repoWith({ projectId: id });
+    mkdirSync(join(dir, ".cboard"));
+    writeFileSync(join(dir, ".cboard", "token"), "cbp_file\n");
+    process.env.CBOARD_PAT = "cbp_global";
+    expect(resolveSync({}, dir).token).toBe("cbp_file");
+    // an empty or whitespace-only file falls through to CBOARD_PAT
+    writeFileSync(join(dir, ".cboard", "token"), "  \n");
+    expect(resolveSync({}, dir).token).toBe("cbp_global");
+  });
+
+  it("reads a non-default tokenEnv before the file, and --token-env only that variable", () => {
+    clean();
+    const dir = repoWith({ projectId: id, tokenEnv: "CBOARD_MY_PAT" });
+    mkdirSync(join(dir, ".cboard"));
+    writeFileSync(join(dir, ".cboard", "token"), "cbp_file");
+    process.env.CBOARD_PAT = "cbp_global";
+    expect(resolveSync({}, dir).token).toBe("cbp_file");
+    process.env.CBOARD_MY_PAT = "cbp_custom";
+    expect(resolveSync({}, dir).token).toBe("cbp_custom");
+    Reflect.deleteProperty(process.env, "CBOARD_MY_PAT");
+    expect(() => resolveSync({ "token-env": "CBOARD_MY_PAT" }, dir)).toThrow("PAT is empty");
   });
 
   it("explains what is missing and rejects a broken file", () => {

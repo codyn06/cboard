@@ -168,6 +168,9 @@ export class ContextApi {
 }
 
 /**
+ * Batch sizing: the server accepts 200 items and 200,000 bytes per contribution. The item cap
+ * stays at 50 (below) because server cost per contribution is roughly quadratic in items; raising
+ * it risks the statement timeout for little gain. Write requests scale as nodes/50, reads as pages.
  * The server allows 200,000 bytes, measured after the MCP tool schema fills defaults (aliases,
  * namespace, properties…). Batches leave 20,000 bytes for those.
  */
@@ -271,14 +274,22 @@ export async function reconcile(
 ) {
   const existing = await api.all({ namespace, include_inactive: "true" });
   const byKey = new Map(existing.nodes.map((n) => [n.clientKey, n]));
-  // Exact lookups also resolve entities imported before namespace adoption.
-  for (const node of snapshot.nodes)
-    if (!byKey.has(node.clientKey)) {
-      const matches = await api.all({ client_key: node.clientKey, include_inactive: "true" });
-      const exact = matches.nodes.filter((n) => n.clientKey === node.clientKey);
-      if (exact.length > 1) throw new Error(`Ambiguous client key ${node.clientKey}`);
-      if (exact[0]) byKey.set(node.clientKey, exact[0]);
-    }
+  // Entities imported before namespace adoption carry the same client key outside the namespace.
+  // One project-wide scan of the snapshot's node types (pages of 300) replaces one exact
+  // client_key request per absent node, so a first sync of N nodes costs pages, not N requests.
+  const absent = new Set(
+    snapshot.nodes.filter((n) => !byKey.has(n.clientKey)).map((n) => n.clientKey),
+  );
+  if (absent.size) {
+    const types = [...new Set(snapshot.nodes.map((n) => n.type))].join(",");
+    const found = new Map<string, (typeof existing.nodes)[number]>();
+    for (const n of (await api.all({ types, include_inactive: "true" })).nodes)
+      if (absent.has(n.clientKey)) {
+        if (found.has(n.clientKey)) throw new Error(`Ambiguous client key ${n.clientKey}`);
+        found.set(n.clientKey, n);
+      }
+    for (const [key, n] of found) byKey.set(key, n);
+  }
   const ids = new Map([...byKey].map(([key, n]) => [key, n.id]));
   const desired = new Set(snapshot.nodes.map((n) => n.clientKey));
   const revisions: Contribution["revisions"] = [];
