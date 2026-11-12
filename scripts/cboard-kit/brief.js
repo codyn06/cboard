@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mcpCall } from "./mcp.js";
+import { describeWhoami, fetchWhoami, mcpCall } from "./mcp.js";
 import { retryWake } from "./wait.js";
 import {
   DEFAULT_SYNC_COMMAND,
@@ -194,6 +194,15 @@ function emptyProjectSteps(goalNodeId, sync = LOCAL_SYNC) {
   ].join("\n");
 }
 
+function tokenLines(me) {
+  const info = describeWhoami(me);
+  const facts = `Token: ${info.scopes}${info.expires ? `; expires ${info.expires}` : ""}.`;
+  const mode = info.readOnly
+    ? "This token is read-only: query the graph and report findings to the user; do not call submit_contribution."
+    : UPDATE_RULE;
+  return [facts, info.warning && `Warning: ${info.warning}.`, mode].filter(Boolean).join(" ");
+}
+
 export function buildBrief({
   releaseBranch,
   project,
@@ -207,13 +216,14 @@ export function buildBrief({
   kit,
   goalNodeId,
   latest,
+  whoami,
   maxBytes = DEFAULT_MAX_BYTES,
 }) {
   const head = [
     `cboard graph brief${kit ? ` (kit ${kit})` : ""}: project "${project.title}" (${project.id}), revision ${String(revision)}.`,
     ...(release === undefined ? [] : [formatReleaseLag(release, releaseBranch)]),
     RULE,
-    UPDATE_RULE,
+    whoami ? tokenLines(whoami) : UPDATE_RULE,
     recommendations(project, freshness, sync, release, kit),
     driftLine(kit, latest),
     formatHealthLine(health),
@@ -377,9 +387,11 @@ export async function runBrief({
     const health = (
       await call("graph_health", { project_id: project.id }, HEALTH_TIMEOUT_MS).catch(() => null)
     )?.data;
+    const whoami = await fetchWhoami(() => call("whoami", {}, HEALTH_TIMEOUT_MS));
     const brief = buildBrief({
       project,
       health,
+      ...(whoami ? { whoami } : {}),
       revision: activity?.revision ?? status?.graphRevision ?? 0,
       status,
       activity: activity?.items ?? [],

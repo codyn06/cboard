@@ -66,3 +66,32 @@ export async function mcpCall({
     throw new McpError("error", `${name}: tool output is not JSON`);
   }
 }
+
+export const RENEW_COMMAND = "npx @codyn06/cboard@latest connect";
+const NEAR_EXPIRY_DAYS = 14;
+
+/** The token's own view of itself (`whoami`); null on an older server, a network error or junk. */
+export async function fetchWhoami(call) {
+  try {
+    const raw = await call();
+    const me = raw?.data ?? raw;
+    return Array.isArray(me?.scopes) && typeof me.readOnly === "boolean" ? me : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Short facts about a whoami result: scopes, expiry date, read-only flag, expiry warning. */
+export function describeWhoami(me) {
+  const days = Number.isFinite(me.daysRemaining) ? me.daysRemaining : null;
+  const date = typeof me.expiresAt === "string" ? me.expiresAt.slice(0, 10) : "";
+  return {
+    readOnly: me.readOnly,
+    scopes: me.scopes.join(", "),
+    expires: date ? `${date}${days === null ? "" : `, ${String(days)} days left`}` : "",
+    warning:
+      days !== null && days <= NEAR_EXPIRY_DAYS
+        ? `token expires in ${String(days)} day(s); renew: ${RENEW_COMMAND}`
+        : "",
+  };
+}

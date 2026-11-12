@@ -12,3 +12,18 @@ export function mcpCall(options: {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }): Promise<unknown>;
+export const RENEW_COMMAND: string;
+export interface Whoami {
+  scopes: string[];
+  readOnly: boolean;
+  expiresAt?: string;
+  daysRemaining?: number;
+  role?: string;
+}
+export function fetchWhoami(call: () => Promise<unknown>): Promise<Whoami | null>;
+export function describeWhoami(me: Whoami): {
+  readOnly: boolean;
+  scopes: string;
+  expires: string;
+  warning: string;
+};

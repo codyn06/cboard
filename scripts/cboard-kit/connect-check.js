@@ -2,7 +2,7 @@
 // SessionStart hook: checks that this repository can reach its cboard graph (token present and
 // accepted, configured project visible). Never starts anything and never prints the token.
 // Prints `cboard graph: CONNECTED …` or a fix hint on stderr; exits 1 when not connected.
-import { McpError, mcpCall } from "./mcp.js";
+import { McpError, describeWhoami, fetchWhoami, mcpCall } from "./mcp.js";
 import { retryWake } from "./wait.js";
 import { ConfigError, isMain, locateRoot, readToken, resolveConfig, tokenFix } from "./config.js";
 
@@ -54,7 +54,22 @@ export async function connectCheck(env, root, { fetchImpl, timeoutMs, wake } = {
       message: `connected to ${config.api}, but project ${config.projectId} is not visible to this token; ${tokenFix(config)}`,
     };
   }
-  return { code: 0, message: `CONNECTED (${config.api}/mcp)` };
+  // Optional: an older server lacks whoami; any failure keeps the plain message. One short try only.
+  const me = await fetchWhoami(() =>
+    mcpCall({
+      api: config.api,
+      token,
+      name: "whoami",
+      timeoutMs: timeoutMs ?? 5000,
+      ...(fetchImpl ? { fetchImpl } : {}),
+    }),
+  );
+  const info = me ? describeWhoami(me) : null;
+  const head = info?.readOnly
+    ? "CONNECTED (read-only): you can query, not contribute"
+    : "CONNECTED";
+  const tail = info?.warning ? `; ${info.warning}` : "";
+  return { code: 0, message: `${head} (${config.api}/mcp)${tail}` };
 }
 
 if (isMain(import.meta.url)) {

@@ -1,4 +1,5 @@
 import type { retryWake } from "./wait.js";
+import type { Whoami } from "./mcp.js";
 type WakeOptions = Parameters<typeof retryWake>[1];
 interface BriefProject {
   id: string;
@@ -68,6 +69,8 @@ export function buildBrief(options: {
   /** The project goal requirement node id from .cboard.json, if any. */
   goalNodeId?: string;
   latest?: string;
+  /** The token's `whoami` result; omitted for older servers. */
+  whoami?: Whoami;
   maxBytes?: number;
 }): string;
 export function hookOutput(context: string): string;

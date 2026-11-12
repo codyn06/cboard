@@ -119,7 +119,8 @@ describe("slow fake server", () => {
       wake: { budgetMs: 60_000, onWake: (m: string) => woke.push(m), ...instant },
     });
     expect(result.code).toBe(0);
-    expect(state.mcp).toBe(4);
+    // 3 cold-start failures, list_projects, then the optional whoami probe.
+    expect(state.mcp).toBe(5);
     expect(woke).toEqual([WAKE_MESSAGE]);
   });
 
