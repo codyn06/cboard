@@ -57,7 +57,7 @@ function snapshot(dir: string, sub = ""): Record<string, string> {
   return out;
 }
 function cliRun(dir: string, args: string[], env: Record<string, string> = {}) {
-  return spawnSync(process.execPath, [cli, "--repo", dir, ...args], {
+  return spawnSync(process.execPath, [cli, "--repo", dir, "--no-login", ...args], {
     encoding: "utf8",
     env: { ...process.env, CBOARD_PAT: "", ...env },
   });

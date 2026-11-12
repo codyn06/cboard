@@ -22,9 +22,13 @@ Options:
   --version, -v   Show the version
 `;
 
-const CONNECT_HELP = `Usage: cboard connect --project <uuid> [--server <https url>] [--repo <path>]
-                      [--no-hooks] [--no-agents] [--no-skill] [--strict] [--codex]
+const CONNECT_HELP = `Usage: cboard connect [--project <uuid>] [--server <https url>] [--repo <path>]
+                      [--no-hooks] [--no-agents] [--no-skill] [--no-login] [--strict] [--codex]
                       [--goal "<one line>"]
+
+Without a usable token (none saved, or the server rejects it) connect logs in through your browser: it
+prints a URL and a code, you approve and pick the project there, and the token is saved to the repository's
+token file (kept out of Git; never printed). --no-login skips that and needs --project and an existing token.
 
 Writes .cboard.json, the committed kit in .cboard/ (hooks and the MCP header helper run it, never npx),
 .mcp.json, the SessionStart hooks, an AGENTS.md block, the cboard-graph skill and a .gitattributes

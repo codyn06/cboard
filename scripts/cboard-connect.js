@@ -2,13 +2,14 @@
 // Connects a repository to a cboard project. Normally run as `npx @codyn06/cboard connect`; from a
 // cboard checkout (development) run this file directly, inside the target repo (or pass --repo):
 //   node <cboard>/scripts/cboard-connect.js --project <uuid> [--server <https url>]
-//     [--repo <path>] [--no-hooks] [--no-agents] [--no-skill] [--strict] [--codex] [--goal "<one line>"]
+//     [--repo <path>] [--no-hooks] [--no-agents] [--no-skill] [--no-login] [--strict] [--codex] [--goal "<one line>"]
 // It writes `.cboard.json`, copies the dependency-free kit (scripts/cboard-kit) into `.cboard/`,
 // registers the `cboard` MCP server in `.mcp.json`, adds the SessionStart hooks to
 // `.claude/settings.json`, adds a marked block to AGENTS.md, installs the `cboard-graph` Claude Code
 // skill (`.claude/skills/cboard-graph/SKILL.md`), keeps the token file out of Git, and keeps the
 // generated files on LF line endings with a marked block in `.gitattributes`.
-// It never reads or prints a token. Rerunning with the same arguments changes nothing.
+// Without a usable token it first runs the browser login (device flow; --project is then optional,
+// the project is chosen in the browser) and saves the token it receives. It never prints a token. Rerunning with the same arguments changes nothing.
 //
 // Merge policy for an existing `mcpServers.cboard` entry in `.mcp.json`: other servers, other keys
 // and key order are untouched. Extra keys a user added to the cboard entry are kept. `type` is set
@@ -28,7 +29,9 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mcpCall } from "./cboard-kit/mcp.js";
+import { McpError, mcpCall } from "./cboard-kit/mcp.js";
+import { DeviceError, deviceLogin, openBrowser } from "./cboard-kit/device.js";
+import { retryWake } from "./cboard-kit/wait.js";
 import { parseArgs } from "node:util";
 import {
   CONFIG_FILE,
@@ -153,6 +156,16 @@ function git(repo, args) {
   }
 }
 
+function serverOrigin(input) {
+  try {
+    const url = new URL(String(input));
+    if (!isLocalOrHttps(url)) throw new Error("scheme");
+    return url.origin;
+  } catch {
+    throw new ConnectError(`--server must be an https URL (got "${String(input)}")`);
+  }
+}
+
 /**
  * @param {{ repo?: string, project?: string, server?: string, hooks?: boolean, agents?: boolean, skill?: boolean,
  *   strict?: boolean, codex?: boolean, env?: Record<string, string | undefined> }} options
@@ -196,15 +209,7 @@ export function connect(options = {}) {
         : `--project <uuid> is required: ${CONFIG_FILE} does not name a project yet`,
     );
   }
-  const serverInput = options.server ?? existing?.server ?? DEFAULT_SERVER;
-  let server;
-  try {
-    const url = new URL(String(serverInput));
-    if (!isLocalOrHttps(url)) throw new Error("scheme");
-    server = url.origin;
-  } catch {
-    throw new ConnectError(`--server must be an https URL (got "${String(serverInput)}")`);
-  }
+  const server = serverOrigin(options.server ?? existing?.server ?? DEFAULT_SERVER);
   const config = {
     server,
     projectId,
@@ -495,6 +500,93 @@ export function connect(options = {}) {
   };
 }
 
+/** False when this repository has no token or the server rejects it; a network failure is not a rejection. */
+async function tokenUsable({ repo, env, fetchImpl }) {
+  let config;
+  try {
+    config = resolveConfig(env, repo);
+  } catch {
+    return true; // connect() reports the configuration problem as it always did.
+  }
+  const token = readToken(config, env);
+  if (!token) return false;
+  try {
+    await retryWake(
+      (attemptMs) =>
+        mcpCall({
+          api: config.api,
+          token,
+          name: "list_projects",
+          timeoutMs: config.hosted ? attemptMs : 5000,
+          ...(fetchImpl ? { fetchImpl } : {}),
+        }),
+      { budgetMs: config.hosted ? 60_000 : 0 },
+    );
+  } catch (error) {
+    return !(error instanceof McpError && error.kind === "unauthorized");
+  }
+  return true;
+}
+
+/**
+ * `connect`, preceded by the browser (device) login when the repository has no usable token.
+ * The token is written to the repository's token file before `connect` runs, so `connect` keeps it
+ * out of Git. `login` injects the network, browser and clock for tests.
+ * `noLogin` skips the token check and the login (the pre-login behaviour).
+ * @param {Parameters<typeof connect>[0] & { noLogin?: boolean, login?: { fetchImpl?: typeof fetch,
+ *   open?: ((url: string) => void) | null, sleep?: (ms: number) => Promise<void>,
+ *   now?: () => number, print?: (line: string) => void, interactive?: boolean } }} options
+ */
+export async function connectWithLogin(options = {}) {
+  const env = options.env ?? process.env;
+  const repo = resolve(options.repo ?? process.cwd());
+  const { login = {}, noLogin = false, ...rest } = options;
+  if (noLogin) return connect(rest);
+  if (existsSync(repo) && statSync(repo).isDirectory()) {
+    if (await tokenUsable({ repo, env, fetchImpl: login.fetchImpl })) return connect(rest);
+  }
+  let existing;
+  try {
+    existing = readConfigFile(repo) ?? undefined;
+  } catch (error) {
+    throw new ConnectError(error instanceof ConfigError ? error.message : String(error));
+  }
+  const server = serverOrigin(options.server ?? existing?.server ?? DEFAULT_SERVER);
+  const tokenRel =
+    typeof existing?.tokenFile === "string" ? existing.tokenFile : DEFAULT_TOKEN_FILE;
+  try {
+    validateRepoPath(repo, tokenRel, "tokenFile");
+  } catch (error) {
+    throw new ConnectError(error instanceof Error ? error.message : String(error));
+  }
+  const interactive = login.interactive ?? (Boolean(process.stdout.isTTY) && !env.CI);
+  const granted = await deviceLogin({
+    server,
+    ...(login.fetchImpl ? { fetchImpl: login.fetchImpl } : {}),
+    ...(login.sleep ? { sleep: login.sleep } : {}),
+    ...(login.now ? { now: login.now } : {}),
+    ...(login.print ? { print: login.print } : {}),
+    open: login.open === undefined ? (interactive ? openBrowser : null) : login.open,
+    wakeBudgetMs: isLocalHost(new URL(server)) ? 0 : 60_000,
+  });
+  const tokenFile = join(repo, tokenRel);
+  mkdirSync(dirname(tokenFile), { recursive: true });
+  writeFileSync(tokenFile, `${granted.token}\n`, { mode: 0o600 });
+  const result = connect({ ...rest, project: granted.projectId });
+  if (options.project && options.project !== granted.projectId) {
+    result.warnings.push(
+      `you approved project ${granted.projectId} in the browser, not the --project ${options.project} you passed`,
+    );
+  }
+  return {
+    ...result,
+    lines: [
+      `Logged in: token saved to ${tokenRel.replaceAll("\\", "/")} (not shown), project ${granted.projectId}.`,
+      ...result.lines,
+    ],
+  };
+}
+
 export const GOAL_KEY = "cboard:project-goal";
 
 /**
@@ -611,6 +703,7 @@ async function main() {
         "no-hooks": { type: "boolean", default: false },
         "no-agents": { type: "boolean", default: false },
         "no-skill": { type: "boolean", default: false },
+        "no-login": { type: "boolean", default: false },
         strict: { type: "boolean", default: false },
         codex: { type: "boolean", default: false },
         goal: { type: "string" },
@@ -621,13 +714,14 @@ async function main() {
     process.exit(2);
   }
   try {
-    const result = connect({
+    const result = await connectWithLogin({
       ...(values.repo ? { repo: values.repo } : {}),
       ...(values.project ? { project: values.project } : {}),
       ...(values.server ? { server: values.server } : {}),
       hooks: !values["no-hooks"],
       agents: !values["no-agents"],
       skill: !values["no-skill"],
+      noLogin: values["no-login"],
       strict: values.strict,
       codex: values.codex,
     });
@@ -645,6 +739,9 @@ async function main() {
     if (error instanceof ConnectError) {
       console.error(`cboard-connect: ${error.message}`);
       process.exitCode = 2;
+    } else if (error instanceof DeviceError) {
+      console.error(`cboard-connect: ${error.message}`);
+      process.exitCode = 1;
     } else throw error;
   }
 }

@@ -20,6 +20,19 @@ export function connect(options?: {
   codex?: boolean;
   env?: Record<string, string | undefined>;
 }): { code: number; changed: string[]; warnings: string[]; lines: string[] };
+export function connectWithLogin(
+  options?: Parameters<typeof connect>[0] & {
+    noLogin?: boolean;
+    login?: {
+      fetchImpl?: typeof fetch;
+      open?: ((url: string) => void) | null;
+      sleep?: (ms: number) => Promise<void>;
+      now?: () => number;
+      print?: (line: string) => void;
+      interactive?: boolean;
+    };
+  },
+): Promise<{ code: number; changed: string[]; warnings: string[]; lines: string[] }>;
 export function setGoal(options: {
   repo: string;
   goal: string;
