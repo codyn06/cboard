@@ -5,7 +5,7 @@ import { mkdir, writeFile, rename } from "node:fs/promises";
 import { dirname, isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ContextApi, reconcile } from "./api.js";
-import { extract } from "./extract.js";
+import { codeConfig, extract } from "./extract.js";
 export function options(argv: string[]) {
   const result: Record<string, string> = {};
   for (let i = 0; i < argv.length; i += 2) {
@@ -149,7 +149,7 @@ export async function sync(argv: string[]) {
   const root = resolve(args.repo ?? process.cwd());
   const { project, token, server } = resolveSync(args, root);
   const api = new ContextApi(server, project, token);
-  const snapshot = await extract(root);
+  const snapshot = await extract(root, [], codeConfig(root));
   const result = await reconcile(api, snapshot, snapshot.namespace);
   const state = args.state
     ? resolve(args.state)
@@ -176,7 +176,18 @@ export async function sync(argv: string[]) {
       nodes: snapshot.nodes.length,
       edges: snapshot.edges.length,
       contributions: result.contributions,
+      summary: snapshot.summary,
     }),
+  );
+  const { summary } = snapshot;
+  const count = (counts: Record<string, number>) =>
+    Object.entries(counts)
+      .filter(([, n]) => n > 0)
+      .map(([name, n]) => `${name} ${String(n)}`)
+      .join(", ") || "none";
+  if (summary.dirty) console.error("uncommitted changes were not synced (HEAD was read)");
+  console.error(
+    `files by language: ${count(summary.files)}; symbols ${String(summary.symbols)}; edges ${String(summary.edges)}; skipped: ${count(summary.skipped)}; parse errors: ${summary.parseErrors.length ? summary.parseErrors.join(", ") : "none"}`,
   );
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
