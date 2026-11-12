@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { ContextApi, reconcile } from "./api.js";
+import { fileHeadStore } from "./cache.js";
 import { options, resolveSync } from "./cli.js";
 import { repository } from "./extract.js";
 import { globMatcher } from "./languages.js";
@@ -286,7 +287,7 @@ export async function docsSync(argv: string[]) {
   const { project, token, server } = resolveSync(args, root);
   const snapshot = extractDocs(root, docsConfig(root));
   const result = await reconcile(
-    new ContextApi(server, project, token),
+    new ContextApi(server, project, token, { heads: fileHeadStore() }),
     snapshot,
     snapshot.namespace,
   );

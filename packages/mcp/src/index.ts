@@ -51,6 +51,7 @@ const queryFields = {
   relations: z.array(z.string()).max(20).optional(),
   direction: z.enum(["in", "out", "both"]).optional(),
   include_inactive: z.boolean().optional(),
+  since: z.number().int().min(0).optional(),
   derivations: z.array(z.string()).max(3).optional(),
   client_key: z.string().max(1024).optional(),
   namespace: z.string().max(200).optional(),
@@ -405,12 +406,21 @@ export function createGraphHandler(options: GraphHandlerOptions) {
           cursor: z.uuid().optional(),
           limit: z.number().int().min(1).max(300).default(200),
           include_inactive: z.boolean().default(false),
+          since: z.number().int().min(0).optional(),
         }),
         annotations: READ,
       },
-      ({ project_id, namespace, cursor, limit, include_inactive }) =>
+      ({ project_id, namespace, cursor, limit, include_inactive, since }) =>
         guarded(() =>
-          reader.queryEdges(principal, project_id, namespace, cursor, limit, include_inactive),
+          reader.queryEdges(
+            principal,
+            project_id,
+            namespace,
+            cursor,
+            limit,
+            include_inactive,
+            since,
+          ),
         ),
     );
     server.registerTool(
@@ -634,7 +644,7 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
         for (const [k, v] of url.searchParams) {
           if (["types", "layers", "statuses", "relations", "derivations"].includes(k))
             raw[k] = v.split(",");
-          else if (["limit", "depth"].includes(k)) raw[k] = Number(v);
+          else if (["limit", "depth", "since"].includes(k)) raw[k] = Number(v);
           else if (k === "include_inactive" || k === "incident_edges") raw[k] = v === "true";
           else raw[k] = v;
         }
@@ -668,6 +678,7 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
             url.searchParams.get("cursor") ?? undefined,
             Number(url.searchParams.get("limit") ?? 200),
             url.searchParams.get("include_inactive") === "true",
+            url.searchParams.has("since") ? Number(url.searchParams.get("since")) : undefined,
           ),
         );
         return true;

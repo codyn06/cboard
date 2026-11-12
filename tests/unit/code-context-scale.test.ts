@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { reconcile, BATCH_ITEMS, ContextApi } from "../../packages/code-context/src/api.js";
 import type { Contribution, NodeInput, Snapshot } from "../../packages/code-context/src/model.js";
+import { withHeads } from "./heads-mock.js";
 
 const provenance = [
   { kind: "repo" as const, repo: "r", commit: "c", path: "a.ts", startLine: 1, endLine: 1 },
@@ -33,7 +34,7 @@ function countingApi(
     lifecycle: inactive.has(n.clientKey) ? "superseded" : "active",
   });
   const pages = (n: number) => Math.max(1, Math.ceil(n / PAGE));
-  const api = {
+  const api = withHeads({
     nodeEdges: async () => [],
     allEdges: async (namespace: string) => {
       edgeRequests.push(namespace);
@@ -63,7 +64,7 @@ function countingApi(
         conflicts: [],
       };
     },
-  } as unknown as ContextApi;
+  }) as unknown as ContextApi;
   return { api, counts, requests, edgeRequests };
 }
 const snapshot = (n: number): Snapshot => ({
@@ -78,7 +79,7 @@ describe("sync scale", () => {
     const urls: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
       urls.push(url);
-      return Response.json({ edges: [], truncated: false });
+      return Response.json({ edges: [], truncated: false, revision: 1 });
     });
     const api = new ContextApi("http://127.0.0.1:1", "11111111-1111-1111-1111-111111111111", "t");
     await api.allEdges("ns");
@@ -190,7 +191,7 @@ describe("commit-only provenance churn (#145)", () => {
   async function resync(stored: Snapshot, next: Snapshot) {
     const submitted: Contribution[] = [];
     const ids = new Map(stored.nodes.map((n) => [n.clientKey, `id-${n.clientKey}`]));
-    const api = {
+    const api = withHeads({
       all: async () => ({
         nodes: stored.nodes.map((n) => ({
           ...n,
@@ -216,7 +217,7 @@ describe("commit-only provenance churn (#145)", () => {
         submitted.push(body),
         { status: "applied", nodeIds: [], edgeIds: [], graphRevision: 2, conflicts: [] }
       ),
-    } as unknown as ContextApi;
+    }) as unknown as ContextApi;
     await reconcile(api, next, "ns");
     return {
       revised: submitted.flatMap((b) => b.revisions),

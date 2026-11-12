@@ -12,6 +12,7 @@ import type {
   RemoteEdge,
   RemoteNode,
 } from "../../packages/code-context/src/model.js";
+import { withHeads } from "./heads-mock.js";
 
 const REPO = "https://github.com/acme/widgets.git";
 const CODE_NS = "code:abc";
@@ -38,7 +39,7 @@ function fakeGraph() {
   const edges: RemoteEdge[] = [];
   let submits = 0;
   let seq = 0;
-  const api = {
+  const api = withHeads({
     all: async (filters: Record<string, string>) => {
       const types = filters.types?.split(",");
       const list = nodes.filter(
@@ -70,7 +71,7 @@ function fakeGraph() {
         edges.push({ ...e, id: `e${String(++seq)}`, revision: 1, lifecycle: "active" });
       return { status: "applied", nodeIds, edgeIds: [], graphRevision: 2, conflicts: [] };
     },
-  } as unknown as ContextApi;
+  }) as unknown as ContextApi;
   return { api, nodes, edges, submits: () => submits };
 }
 

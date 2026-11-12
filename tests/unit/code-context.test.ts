@@ -20,6 +20,7 @@ import type {
   RemoteNode,
   Snapshot,
 } from "../../packages/code-context/src/model.js";
+import { withHeads } from "./heads-mock.js";
 const provenance = [
   {
     kind: "repo" as const,
@@ -173,7 +174,7 @@ describe("code context batching and reconciliation", () => {
       recorded = false,
     ): { api: ContextApi; sizes: number[] } => {
       const sizes: number[] = [];
-      const api = {
+      const api = withHeads({
         nodeEdges: async () => [],
         allEdges: async () => [],
         all: async () => ({ nodes: [], edges: [], revision: 1, truncated: false }),
@@ -182,7 +183,7 @@ describe("code context batching and reconciliation", () => {
           sizes.push(body.nodes.length);
           return submit(body);
         },
-      } as unknown as ContextApi;
+      }) as unknown as ContextApi;
       return { api, sizes };
     };
     const ok = (body: Contribution) => ({
@@ -253,7 +254,7 @@ describe("code context batching and reconciliation", () => {
       lifecycle: "active",
     }));
     const submitted: Contribution[] = [];
-    const api = {
+    const api = withHeads({
       nodeEdges: async () => [],
       allEdges: async () => [],
       all: async (filters: Record<string, string>) => ({
@@ -272,7 +273,7 @@ describe("code context batching and reconciliation", () => {
           conflicts: [],
         };
       },
-    } as unknown as ContextApi;
+    }) as unknown as ContextApi;
     const snapshot: Snapshot = {
       nodes: [node("same"), { ...node("changed"), body: "updated" }, node("fresh")],
       edges: [
@@ -300,14 +301,14 @@ describe("code context batching and reconciliation", () => {
   it("submits nothing for an unchanged authoritative snapshot", async () => {
     let calls = 0;
     const n = { ...node("same"), id: "id", revision: 1, lifecycle: "active" };
-    const api = {
+    const api = withHeads({
       nodeEdges: async () => [],
       allEdges: async () => [],
       all: async () => ({ nodes: [n], edges: [], revision: 1, truncated: false }),
       submit: async () => {
         calls++;
       },
-    } as unknown as ContextApi;
+    }) as unknown as ContextApi;
     expect(
       (await reconcile(api, { nodes: [node("same")], edges: [] }, "fixture")).contributions,
     ).toBe(0);
@@ -315,7 +316,7 @@ describe("code context batching and reconciliation", () => {
   });
   it("stops on a returned contribution before sending dependent edges", async () => {
     let calls = 0;
-    const api = {
+    const api = withHeads({
       nodeEdges: async () => [],
       allEdges: async () => [],
       all: async () => ({ nodes: [], edges: [], revision: 1, truncated: false }),
@@ -323,7 +324,7 @@ describe("code context batching and reconciliation", () => {
         calls++;
         throw new Error("Contribution returned; batch applied nothing: stale revision");
       },
-    } as unknown as ContextApi;
+    }) as unknown as ContextApi;
     await expect(reconcile(api, { nodes: [node("fresh")], edges: [] }, "fixture")).rejects.toThrow(
       "batch applied nothing",
     );

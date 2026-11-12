@@ -5,6 +5,7 @@ import { mkdir, writeFile, rename } from "node:fs/promises";
 import { dirname, isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ContextApi, reconcile } from "./api.js";
+import { fileHeadStore } from "./cache.js";
 import { codeConfig, extract } from "./extract.js";
 export function options(argv: string[]) {
   const result: Record<string, string> = {};
@@ -148,7 +149,7 @@ export async function sync(argv: string[]) {
   const args = options(argv);
   const root = resolve(args.repo ?? process.cwd());
   const { project, token, server } = resolveSync(args, root);
-  const api = new ContextApi(server, project, token);
+  const api = new ContextApi(server, project, token, { heads: fileHeadStore() });
   const snapshot = await extract(root, [], codeConfig(root));
   const result = await reconcile(api, snapshot, snapshot.namespace);
   const state = args.state
