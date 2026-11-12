@@ -25,6 +25,22 @@ file named in `.cboard.json` (default `.cboard/token`) or export `CBOARD_PAT`. T
 file takes precedence over `CBOARD_PAT`. Never commit a token. It is sent only to the default cboard
 server or to a server you list in `CBOARD_TRUSTED_SERVERS`.
 
+## Fill the graph
+
+After `connect` and `sync`, three optional commands make a new project useful straight away. Each can
+be rerun: an unchanged rerun sends nothing.
+
+- `npx @codyn06/cboard connect --goal "<one line>"` creates one `requirement` node for the project's
+  purpose (a different text revises it). Agents link their first decisions to it with `answers`.
+  Rerunning `connect` without `--goal` leaves the goal alone.
+- `npx @codyn06/cboard issues sync` mirrors the repository's GitHub issues (not pull requests) as
+  `open_issue` nodes. It reads through the `gh` login, or `GITHUB_TOKEN`. Run `sync` first, because the
+  issues link to the repository node. `--state open` or `--limit N` mirrors a partial list and does not
+  mark issues it did not see as closed; run a full `--state all` pass to catch up.
+- `npx @codyn06/cboard docs sync` imports `README.md`, `docs/**/*.md` and ADR folders (`docs/adr`,
+  `adr`, `docs/decisions`) as `source`, `excerpt`, `decision` and `plan` nodes, with no AI involved.
+  Set `"docs": {"include": [...], "exclude": [...]}` in `.cboard.json` to change the paths.
+
 ## Claude Code first run
 
 The first time Claude Code opens a connected repository it asks you to approve the project's
