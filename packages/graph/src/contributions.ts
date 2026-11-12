@@ -3,6 +3,7 @@ import { AccessService, type GraphPrincipal } from "@cboard/access";
 import { newId } from "@cboard/contracts";
 import { pgCode } from "@cboard/postgres";
 import type pg from "pg";
+import { isKnowledgeType, statusInVocabulary, STATUS_VOCABULARY } from "./guide.js";
 import { NODE_LAYERS } from "./registry.js";
 import {
   contributionSchema,
@@ -10,6 +11,7 @@ import {
   type Contribution,
   type ContributionReceipt,
   type Conflict,
+  type ContributionWarning,
 } from "./types.js";
 
 type NodeInput = Contribution["nodes"][number];
@@ -62,6 +64,11 @@ function digest(value: unknown): string {
     .update(JSON.stringify(sorted(value)))
     .digest("hex");
 }
+/** Receipts stored before warnings existed have no `warnings` key. */
+type StoredReceipt = Omit<ContributionReceipt, "warnings"> & { warnings?: ContributionWarning[] };
+function stored(receipt: StoredReceipt): ContributionReceipt {
+  return { ...receipt, warnings: receipt.warnings ?? [] };
+}
 function conflict(code: string, message: string, item?: number): Conflict {
   return { code, message, ...(item === undefined ? {} : { item }) };
 }
@@ -105,12 +112,12 @@ export class ContributionService {
     await this.access.authorize(principal, projectId, "graph.contribute");
     if (principal.kind !== "agent")
       throw new GraphError(403, "FORBIDDEN", "Agent contribution access required.");
-    const r = await this.pool.query<{ receipt: ContributionReceipt }>(
+    const r = await this.pool.query<{ receipt: StoredReceipt }>(
       "SELECT receipt FROM graph_contributions WHERE project_id=$1 AND id=$2 AND actor_id=$3",
       [projectId, contributionId, principal.id],
     );
     if (!r.rows[0]) throw new GraphError(404, "NOT_FOUND", "Contribution not found.");
-    return r.rows[0].receipt;
+    return stored(r.rows[0].receipt);
   }
 
   async submitContribution(
@@ -140,6 +147,7 @@ export class ContributionService {
             "Contribution does not match the registry/schema or provenance requirements.",
           ),
         ],
+        warnings: [],
         nodeIds: [],
         edgeIds: [],
         graphRevision: 0,
@@ -157,7 +165,7 @@ export class ContributionService {
       const old = await client.query<{
         actor_id: string;
         digest: string;
-        receipt: ContributionReceipt;
+        receipt: StoredReceipt;
       }>("SELECT actor_id,digest,receipt FROM graph_contributions WHERE project_id=$1 AND id=$2", [
         projectId,
         input.contributionId,
@@ -169,11 +177,12 @@ export class ContributionService {
       const head = Number(sequence.rows[0]?.revision ?? 0);
       if (old.rows[0]) {
         if (old.rows[0].actor_id === principal.id && old.rows[0].digest === requestDigest)
-          return old.rows[0].receipt;
+          return stored(old.rows[0].receipt);
         return {
           contributionId: input.contributionId,
           status: "returned",
           conflicts: [conflict("IDEMPOTENCY_KEY_REUSED", "Contribution id is already used.")],
+          warnings: [],
           nodeIds: [],
           edgeIds: [],
           graphRevision: head,
@@ -549,6 +558,7 @@ export class ContributionService {
         contributionId: input.contributionId,
         status: conflicts.length ? "returned" : "applied",
         conflicts,
+        warnings: this.warnings(input, newNodes, projected, resolve),
         nodeIds: [],
         edgeIds: [],
         graphRevision: conflicts.length ? head : head + 1,
@@ -675,6 +685,69 @@ export class ContributionService {
       );
       return receipt;
     });
+  }
+
+  /** Non-blocking authoring guidance; see guide.ts. Never affects whether a contribution applies. */
+  private warnings(
+    input: Contribution,
+    newNodes: { node: NodeInput; id: string }[],
+    projected: Map<string, CurrentNode>,
+    resolve: (id: string) => string,
+  ): ContributionWarning[] {
+    const out: ContributionWarning[] = [];
+    const touched = new Set(input.edges.flatMap((e) => [resolve(e.from), resolve(e.to)]));
+    for (const [i, { node, id }] of newNodes.entries()) {
+      if (!isKnowledgeType(node.type)) continue;
+      if (!touched.has(id))
+        out.push({
+          code: "ORPHAN_NODE",
+          message: `New ${node.type} "${node.title}" has no edge in this contribution. Link it to an existing node with a specific relation (answers, implements, tests, part_of, supports, supersedes...).`,
+          field: "nodes",
+          item: i,
+        });
+      if (!statusInVocabulary(node.type, node.status))
+        out.push({
+          code: "STATUS_UNKNOWN",
+          message: `Status "${String(node.status)}" is not in the ${node.type} vocabulary: ${(STATUS_VOCABULARY[node.type] ?? []).join(", ")}.`,
+          field: "nodes",
+          item: i,
+        });
+    }
+    for (const [i, revision] of input.revisions.entries()) {
+      const after = projected.get(revision.nodeId);
+      if (after && revision.status !== undefined && isKnowledgeType(after.type))
+        if (!statusInVocabulary(after.type, revision.status))
+          out.push({
+            code: "STATUS_UNKNOWN",
+            message: `Status "${revision.status}" is not in the ${after.type} vocabulary: ${(STATUS_VOCABULARY[after.type] ?? []).join(", ")}.`,
+            field: "revisions",
+            item: i,
+          });
+    }
+    const weak = (
+      field: "edges" | "edgeRevisions",
+      i: number,
+      type: string | undefined,
+      fromId: string | undefined,
+      toId: string | undefined,
+    ) => {
+      if (type !== "mentions" || !fromId || !toId) return;
+      const from = projected.get(resolve(fromId));
+      const to = projected.get(resolve(toId));
+      if (from && to && isKnowledgeType(from.type) && isKnowledgeType(to.type))
+        out.push({
+          code: "WEAK_RELATION",
+          message: `"mentions" between ${from.type} and ${to.type} is weak. Prefer a specific relation: answers, implements, tests, part_of, supports, contradicts, depends_on, derived_from or supersedes.`,
+          field,
+          item: i,
+        });
+    };
+    for (const [i, edge] of input.edges.entries()) weak("edges", i, edge.type, edge.from, edge.to);
+    // An edge revision is checked when it names its endpoints (from/to); otherwise they are
+    // unchanged and were already checked when the edge was created.
+    for (const [i, edge] of input.edgeRevisions.entries())
+      weak("edgeRevisions", i, edge.type, edge.from, edge.to);
+    return out;
   }
 
   private async writeNode(

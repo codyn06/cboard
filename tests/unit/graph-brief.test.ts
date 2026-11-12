@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildBrief,
+  formatHealthLine,
   formatReleaseLag,
   hookOutput,
   pickStatusNode,
@@ -177,6 +178,101 @@ describe("graph brief", () => {
     expect(brief).toContain(status.title);
     expect(brief).toContain("revision 190");
     expect(brief).toMatch(/predates 2 commit/);
+  });
+});
+
+describe("graph health line", () => {
+  const health = {
+    orphans: { count: 12, examples: [] },
+    staleOpen: { count: 3, examples: [] },
+    activeHandoffs: { count: 2, examples: [] },
+    unknownStatus: { count: 4, examples: [] },
+  };
+  const reply = (result: unknown) =>
+    Promise.resolve(
+      new Response(JSON.stringify({ result }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  const fakeFor = (payloads: Record<string, unknown>) =>
+    ((_url: string, init: { body: string }) => {
+      const name = (JSON.parse(init.body) as { params: { name: string } }).params.name;
+      if (!(name in payloads)) {
+        return reply({ isError: true, content: [{ type: "text", text: "unknown tool" }] });
+      }
+      return reply({ content: [{ type: "text", text: JSON.stringify(payloads[name]) }] });
+    }) as unknown as typeof fetch;
+  const base = {
+    list_projects: { data: [project] },
+    query_graph: { data: { nodes: [status], revision: 190 } },
+    graph_activity: { data: { revision: 190, items: activity } },
+  };
+
+  it("formats only the non-zero counts", () => {
+    expect(formatHealthLine(health)).toBe(
+      "graph health: 12 unlinked knowledge nodes, 3 open items unchanged 7+ days, 2 extra active status/handoff nodes (supersede the older), 4 unknown statuses; run graph_health for examples",
+    );
+    expect(formatHealthLine({ ...health, orphans: { count: 0 }, staleOpen: { count: 0 } })).toBe(
+      "graph health: 2 extra active status/handoff nodes (supersede the older), 4 unknown statuses; run graph_health for examples",
+    );
+  });
+
+  it("reports extra active status/handoff nodes (the server counts only extras)", () => {
+    const quiet = { orphans: { count: 0 }, staleOpen: { count: 0 }, unknownStatus: { count: 0 } };
+    expect(formatHealthLine({ ...quiet, activeHandoffs: { count: 0 } })).toBe("");
+    expect(formatHealthLine({ ...quiet, activeHandoffs: { count: 2 } })).toBe(
+      "graph health: 2 extra active status/handoff nodes (supersede the older); run graph_health for examples",
+    );
+  });
+
+  it("is empty when everything is zero, missing or malformed", () => {
+    expect(formatHealthLine(undefined)).toBe("");
+    expect(formatHealthLine(null)).toBe("");
+    expect(formatHealthLine({})).toBe("");
+    expect(formatHealthLine({ orphans: { count: 0 } })).toBe("");
+  });
+
+  it("appears in the brief before the status node, and only when given", () => {
+    const brief = buildBrief({ project, revision: 190, status, activity, health });
+    expect(brief).toContain("graph health: 12 unlinked");
+    expect(
+      buildBrief({ project, revision: 190, status, activity, health, maxBytes: 600 }),
+    ).toContain("graph health: 12 unlinked");
+    expect(brief.indexOf("graph health")).toBeLessThan(brief.indexOf("Status node"));
+    expect(buildBrief({ project, revision: 190, status, activity })).not.toContain("graph health");
+  });
+
+  it("runBrief adds the line when graph_health reports gaps", async () => {
+    const brief = await runBrief({
+      api: "http://local",
+      token: "cbp_x",
+      fetchImpl: fakeFor({ ...base, graph_health: { data: { revision: 190, ...health } } }),
+    });
+    expect(brief).toContain("graph health: 12 unlinked knowledge nodes");
+  });
+
+  it("runBrief prints nothing extra when counts are zero", async () => {
+    const zero = {
+      orphans: { count: 0 },
+      staleOpen: { count: 0 },
+      activeHandoffs: { count: 0 },
+      unknownStatus: { count: 0 },
+    };
+    const brief = await runBrief({
+      api: "http://local",
+      token: "cbp_x",
+      fetchImpl: fakeFor({ ...base, graph_health: { data: zero } }),
+    });
+    expect(brief).not.toContain("graph health");
+    expect(brief).toContain(status.title);
+  });
+
+  it("runBrief tolerates a server without graph_health", async () => {
+    const brief = await runBrief({ api: "http://local", token: "cbp_x", fetchImpl: fakeFor(base) });
+    expect(brief).not.toContain("graph health");
+    expect(brief).toContain(status.title);
+    expect(brief).not.toContain("unavailable");
   });
 });
 
