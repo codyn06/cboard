@@ -588,7 +588,7 @@ export function connect(options = {}) {
 }
 
 /** Distinguishes missing and rejected tokens; a network failure is not a rejection. */
-async function tokenUsable({ repo, env, server, tokenRel, fetchImpl }) {
+async function tokenUsable({ repo, env, server, tokenRel, project, fetchImpl }) {
   let config;
   try {
     // CBOARD_GRAPH_URL stands in for the target server; the trust check below replaces resolveConfig's.
@@ -604,7 +604,7 @@ async function tokenUsable({ repo, env, server, tokenRel, fetchImpl }) {
     return "usable";
   }
   try {
-    await retryWake(
+    const listed = await retryWake(
       (attemptMs) =>
         mcpCall({
           api: config.api,
@@ -615,6 +615,13 @@ async function tokenUsable({ repo, env, server, tokenRel, fetchImpl }) {
         }),
       { budgetMs: config.hosted ? 60_000 : 0 },
     );
+    if (
+      project &&
+      Array.isArray(listed?.data) &&
+      !listed.data.some((entry) => entry?.id === project)
+    ) {
+      return "wrong_project";
+    }
   } catch (error) {
     return error instanceof McpError && error.kind === "unauthorized" ? "rejected" : "usable";
   }
@@ -661,14 +668,20 @@ export async function connectWithLogin(options = {}) {
     env,
     server,
     tokenRel,
+    project: options.project,
     fetchImpl: login.fetchImpl,
   });
   if (tokenStatus === "usable") {
     return connect(rest);
   }
   if (options.project) {
+    const reason = {
+      missing: "is missing",
+      rejected: "was rejected by the server",
+      wrong_project: `does not have access to project ${options.project}`,
+    }[tokenStatus];
     throw new ConnectError(
-      `--project needs a usable token: token ${tokenStatus === "missing" ? "is missing" : "was rejected by the server"} (${tokenRel.replaceAll("\\", "/")} or $CBOARD_PAT); rerun without --project to log in in the browser, or pass --no-login to write the configuration only`,
+      `--project needs a usable token: token ${reason} (${tokenRel.replaceAll("\\", "/")} or $CBOARD_PAT); rerun without --project to log in in the browser, or pass --no-login to write the configuration only`,
     );
   }
   const interactive = login.interactive ?? (Boolean(process.stdout.isTTY) && !env.CI);
