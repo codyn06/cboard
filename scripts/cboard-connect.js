@@ -617,8 +617,9 @@ async function tokenUsable({ repo, env, server, tokenRel, project, fetchImpl }) 
     );
     if (
       project &&
+      UUID.test(project) &&
       Array.isArray(listed?.data) &&
-      !listed.data.some((entry) => entry?.id === project)
+      !listed.data.some((entry) => entry?.id === project.toLowerCase())
     ) {
       return "wrong_project";
     }

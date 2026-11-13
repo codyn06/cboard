@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CBOARD_ROOT, ConnectError, connectWithLogin } from "../../scripts/cboard-connect.js";
 import { DeviceError } from "../../scripts/cboard-kit/device.js";
 
-const PROJECT = "11111111-2222-7333-8444-555555555555";
+const PROJECT = "11111111-2222-7333-8444-55555555555a";
 const TOKEN = "cbp_DEVICEFLOWSECRETDEVICEFLOWSECRETDEVICEFLOW1";
 const cli = join(CBOARD_ROOT, "scripts", "cboard-connect.js");
 
@@ -249,11 +249,12 @@ describe("cboard connect browser login", () => {
   });
 
   it.each([
-    { visibleProject: PROJECT, allowed: true },
-    { visibleProject: "a-different-project", allowed: false },
+    { project: PROJECT, visibleProject: PROJECT, allowed: true },
+    { project: PROJECT.toUpperCase(), visibleProject: PROJECT, allowed: true },
+    { project: PROJECT, visibleProject: "a-different-project", allowed: false },
   ])(
     "checks that an accepted token can access the explicit project ($allowed)",
-    async ({ visibleProject, allowed }) => {
+    async ({ project, visibleProject, allowed }) => {
       const { url, seen } = await fakeServer({});
       const dir = repo();
       const fetchImpl = (() =>
@@ -274,7 +275,7 @@ describe("cboard connect browser login", () => {
       writeFileSync(join(dir, ".cboard/token"), "cbp_existing\n");
       const result = connectWithLogin({
         repo: dir,
-        project: PROJECT,
+        project,
         server: url,
         env: {},
         login: { fetchImpl },
