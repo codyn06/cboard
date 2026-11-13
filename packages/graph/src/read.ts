@@ -9,14 +9,15 @@ import { graphVisibility, NODE_COLUMNS, visible, visibleNoDocs } from "./visibil
 /** Reads leave the documents layer out unless the caller names it in `layers`. */
 const baseFor = (layers?: string[]) => (layers?.includes("documents") ? visible : visibleNoDocs);
 // n checks both endpoints independently. History reads also need endpoints of earlier revisions.
+// = ANY(ARRAY(...)) is an index condition; IN (subquery) forced a scan of every node revision.
 const edgeCandidates = (
   filter: string,
   nodes = "false",
   headsOnly = true,
-) => `(${nodes}) OR g.id IN (
+) => `(${nodes}) OR g.id = ANY(ARRAY(
   SELECT unnest(ARRAY[candidate.from_id,candidate.to_id]) FROM graph_edges candidate
   ${headsOnly ? "JOIN graph_edge_heads head USING(project_id,id,revision)" : ""}
-  WHERE candidate.project_id=$1 AND (${filter.replaceAll(/\bg\./g, "candidate.")}))`;
+  WHERE candidate.project_id=$1 AND (${filter.replaceAll(/\bg\./g, "candidate.")})))`;
 const edgeBase = (documents: boolean, filter: string, nodes = "false") =>
   graphVisibility(documents, filter, edgeCandidates(filter, nodes));
 import {
