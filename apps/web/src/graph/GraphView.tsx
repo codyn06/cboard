@@ -356,7 +356,9 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
       truncated: !!page?.nextCursor || nodes.size > NODE_LIMIT,
     };
     if (current === generation.current) {
-      loadedHead.current = page ? { revision: oldestRevision, readContext: page.readContext } : null;
+      loadedHead.current = page
+        ? { revision: oldestRevision, readContext: page.readContext }
+        : null;
       setGraph((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
       setSelected((old) => (old ? (next.nodes.find((n) => n.id === old.id) ?? old) : null));
       setError("");
