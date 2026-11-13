@@ -44,6 +44,7 @@ const servers: Server[] = [];
 async function fakeServer(options: {
   steps?: Step[];
   codeStatus?: number;
+  mcpStatus?: number;
   interval?: number;
   expiresIn?: number;
 }) {
@@ -60,6 +61,9 @@ async function fakeServer(options: {
         res.end(JSON.stringify(payload));
         return true;
       };
+      if (req.url === "/mcp" && options.mcpStatus) {
+        return send(options.mcpStatus, { error: "unauthorized" });
+      }
       if (req.url === "/v1/device/code") {
         seen.codeBodies.push(body);
         if (options.codeStatus) return send(options.codeStatus, { error: { code: "X" } });
@@ -225,11 +229,23 @@ describe("cboard connect browser login", () => {
     expect(c.sleeps).toEqual([5000, 10_000]);
   });
 
-  it("warns when the browser project differs from --project", async () => {
-    const { url } = await fakeServer({});
-    const other = "99999999-2222-7333-8444-555555555555";
-    const result = await login(url, repo(), { project: other }).done;
-    expect(result.warnings.join("\n")).toContain(PROJECT);
+  it("rejects --project with a missing token without starting browser login", async () => {
+    const { url, seen } = await fakeServer({});
+    const opened: string[] = [];
+    const c = clock();
+    const done = connectWithLogin({
+      repo: repo(),
+      server: url,
+      project: PROJECT,
+      env: {},
+      login: { sleep: c.sleep, now: c.now, print: () => undefined, open: (u) => opened.push(u) },
+    });
+    await expect(done).rejects.toThrow(ConnectError);
+    await expect(done).rejects.toThrow(/missing.*\.cboard\/token.*\$CBOARD_PAT/);
+    await expect(done).rejects.toThrow(/rerun without --project.*browser.*--no-login/);
+    expect(seen.codeBodies).toHaveLength(0);
+    expect(seen.tokenCalls).toBe(0);
+    expect(opened).toEqual([]);
   });
 
   it("does not log in when a token is saved and accepted", async () => {
@@ -256,6 +272,35 @@ describe("cboard connect browser login", () => {
     });
     expect(result.code).toBe(0);
     expect(seen.codeBodies).toHaveLength(0);
+  });
+
+  it("rejects --project with a rejected token without starting browser login", async () => {
+    const { url, seen } = await fakeServer({ mcpStatus: 401 });
+    const dir = repo();
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    mkdirSync(join(dir, ".cboard"), { recursive: true });
+    writeFileSync(join(dir, ".cboard/token"), "cbp_revoked\n");
+    const opened: string[] = [];
+    const c = clock();
+    const done = connectWithLogin({
+      repo: dir,
+      server: url,
+      project: PROJECT,
+      env: { CBOARD_API_PORT: new URL(url).port },
+      login: {
+        sleep: c.sleep,
+        now: c.now,
+        print: () => undefined,
+        open: (u) => opened.push(u),
+      },
+    });
+    await expect(done).rejects.toThrow(ConnectError);
+    await expect(done).rejects.toThrow(/rejected by the server.*\.cboard\/token.*\$CBOARD_PAT/);
+    await expect(done).rejects.toThrow(/rerun without --project.*browser.*--no-login/);
+    await expect(done).rejects.not.toThrow("cbp_revoked");
+    expect(seen.codeBodies).toHaveLength(0);
+    expect(seen.tokenCalls).toBe(0);
+    expect(opened).toEqual([]);
   });
 
   it("logs in again when the saved token is rejected", async () => {

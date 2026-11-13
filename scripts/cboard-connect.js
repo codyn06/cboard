@@ -9,8 +9,9 @@
 // `.claude/settings.json`, adds a marked block to AGENTS.md, installs the `cboard-graph` Claude Code
 // skill (`.claude/skills/cboard-graph/SKILL.md`), keeps the token file out of Git, and keeps the
 // generated files on LF line endings with a marked block in `.gitattributes`.
-// Without a usable token it first runs the browser login (device flow; --project is then optional,
-// the project is chosen in the browser) and saves the token it receives. It never prints a token. Rerunning with the same arguments changes nothing.
+// Without a usable token, omit --project to log in in the browser (device flow; the project is
+// chosen there), or pass --no-login to write configuration only. It never prints a token.
+// Rerunning with the same arguments changes nothing.
 //
 // Merge policy for an existing `mcpServers.cboard` entry in `.mcp.json`: other servers, other keys
 // and key order are untouched. Extra keys a user added to the cboard entry are kept. `type` is set
@@ -586,21 +587,21 @@ export function connect(options = {}) {
   };
 }
 
-/** False when this repository has no token or the server rejects it; a network failure is not a rejection. */
+/** Distinguishes missing and rejected tokens; a network failure is not a rejection. */
 async function tokenUsable({ repo, env, server, tokenRel, fetchImpl }) {
   let config;
   try {
     // CBOARD_GRAPH_URL stands in for the target server; the trust check below replaces resolveConfig's.
     config = resolveConfig({ ...env, CBOARD_GRAPH_URL: server }, repo);
   } catch {
-    return true; // connect() reports the configuration problem as it always did.
+    return "usable"; // connect() reports the configuration problem as it always did.
   }
   const token =
     readToken(config, env) || readToken({ ...config, tokenFile: join(repo, tokenRel) }, env);
-  if (!token) return false;
+  if (!token) return "missing";
   // Never send a token to a server the user has not trusted; assume it works.
   if (config.hosted && !isTrustedServer(server, { ...env, CBOARD_GRAPH_URL: undefined })) {
-    return true;
+    return "usable";
   }
   try {
     await retryWake(
@@ -615,13 +616,13 @@ async function tokenUsable({ repo, env, server, tokenRel, fetchImpl }) {
       { budgetMs: config.hosted ? 60_000 : 0 },
     );
   } catch (error) {
-    return !(error instanceof McpError && error.kind === "unauthorized");
+    return error instanceof McpError && error.kind === "unauthorized" ? "rejected" : "usable";
   }
-  return true;
+  return "usable";
 }
 
 /**
- * `connect`, preceded by the browser (device) login when the repository has no usable token.
+ * `connect`, preceded by the browser (device) login when there is no usable token and no --project.
  * The token is written to the repository's token file before `connect` runs, so `connect` keeps it
  * out of Git. `login` injects the network, browser and clock for tests.
  * `noLogin` skips the token check and the login (the pre-login behaviour).
@@ -655,8 +656,20 @@ export async function connectWithLogin(options = {}) {
   } catch (error) {
     throw new ConnectError(error instanceof Error ? error.message : String(error));
   }
-  if (await tokenUsable({ repo, env, server, tokenRel, fetchImpl: login.fetchImpl })) {
+  const tokenStatus = await tokenUsable({
+    repo,
+    env,
+    server,
+    tokenRel,
+    fetchImpl: login.fetchImpl,
+  });
+  if (tokenStatus === "usable") {
     return connect(rest);
+  }
+  if (options.project) {
+    throw new ConnectError(
+      `--project needs a usable token: token ${tokenStatus === "missing" ? "is missing" : "was rejected by the server"} (${tokenRel.replaceAll("\\", "/")} or $CBOARD_PAT); rerun without --project to log in in the browser, or pass --no-login to write the configuration only`,
+    );
   }
   const interactive = login.interactive ?? (Boolean(process.stdout.isTTY) && !env.CI);
   const granted = await deviceLogin({
@@ -678,11 +691,6 @@ export async function connectWithLogin(options = {}) {
     // connect() adds the token path to .gitignore; if it fails first, do not leave a live token unignored.
     rmSync(tokenFile, { force: true });
     throw error;
-  }
-  if (options.project && options.project !== granted.projectId) {
-    result.warnings.push(
-      `you approved project ${granted.projectId} in the browser, not the --project ${options.project} you passed`,
-    );
   }
   return {
     ...result,
