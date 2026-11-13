@@ -8,6 +8,17 @@ import { graphVisibility, NODE_COLUMNS, visible, visibleNoDocs } from "./visibil
 
 /** Reads leave the documents layer out unless the caller names it in `layers`. */
 const baseFor = (layers?: string[]) => (layers?.includes("documents") ? visible : visibleNoDocs);
+// n checks both endpoints independently. History reads also need endpoints of earlier revisions.
+const edgeCandidates = (
+  filter: string,
+  nodes = "false",
+  headsOnly = true,
+) => `(${nodes}) OR g.id IN (
+  SELECT unnest(ARRAY[candidate.from_id,candidate.to_id]) FROM graph_edges candidate
+  ${headsOnly ? "JOIN graph_edge_heads head USING(project_id,id,revision)" : ""}
+  WHERE candidate.project_id=$1 AND (${filter.replaceAll("g.", "candidate.")}))`;
+const edgeBase = (documents: boolean, filter: string, nodes = "false") =>
+  graphVisibility(documents, filter, edgeCandidates(filter, nodes));
 import {
   loadDocuments,
   documentTreeOf,
@@ -142,7 +153,7 @@ export class GraphReader {
     if (!ids.length) return [];
     const endpoints = incident ? "OR" : "AND";
     const r = await s.c.query<Row>(
-      graphVisibility(
+      edgeBase(
         includeDocuments,
         `(g.from_id=ANY($4::uuid[]) ${endpoints} g.to_id=ANY($4::uuid[]))
          AND ($5::text[] IS NULL OR g.type=ANY($5))
@@ -165,8 +176,20 @@ export class GraphReader {
       throw new GraphError(400, "invalid_direction", "Invalid direction");
     if (q.text && q.text.length > 1000)
       throw new GraphError(400, "invalid_search", "Search too long");
-    const base = baseFor(q.layers);
     const neighbourhood = depth > 0;
+    // Traversal needs intermediate nodes outside the seed filters; plain reads do not.
+    const base = neighbourhood
+      ? baseFor(q.layers)
+      : graphVisibility(
+          q.layers?.includes("documents") ?? false,
+          "true",
+          `($5::text[] IS NULL OR g.type=ANY($5))
+           AND ($6::text[] IS NULL OR g.type IN (SELECT type FROM graph_node_types WHERE layer=ANY($6)))
+           AND ($7::text[] IS NULL OR g.status=ANY($7)) AND ($8::text[] IS NULL OR g.derivation=ANY($8))
+           AND ($9::text IS NULL OR g.client_key=$9) AND ($10::text IS NULL OR g.namespace=$10)
+           AND ($11::uuid IS NULL OR g.id=$11)
+           ${q.text ? "" : "AND ($12::uuid IS NULL OR g.id>$12) AND ($14::bigint IS NULL OR g.graph_revision>$14)"}`,
+        );
     const traversal = neighbourhood
       ? base.replace(/^WITH /, "WITH RECURSIVE ") +
         `, seed_candidates AS (
@@ -294,7 +317,7 @@ export class GraphReader {
     if (cursor) id(cursor);
     return this.read(principal, projectId, false, async (s) => {
       const r = await s.c.query<Row>(
-        visible +
+        graphVisibility(true, "true", "g.type=ANY($4::text[]) OR g.id=$5::uuid") +
           `SELECT ${NODE_COLUMNS.join(",")} FROM n WHERE type=ANY($4::text[]) AND
         ($5::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM n WHERE id=$5))
         ORDER BY created_at DESC,id DESC LIMIT 101`,
@@ -394,14 +417,19 @@ export class GraphReader {
     if (edgeCursor) id(edgeCursor);
     return this.read(principal, projectId, includeInactive, async (s) => {
       const r = await s.c.query<Row>(
-        visible + `SELECT ${NODE_COLUMNS.join(",")} FROM n WHERE id=$4`,
+        graphVisibility(true, "true", "g.id=$4") +
+          `SELECT ${NODE_COLUMNS.join(",")} FROM n WHERE id=$4`,
         [...s.args, nodeId],
       );
       const row = r.rows[0];
       if (!row) throw new GraphError(404, "not_found", "Node not found");
       const node = nodeFrom(row, row.provenance);
       const e = await s.c.query<Row>(
-        visible +
+        edgeBase(
+          true,
+          "(g.from_id=$4 OR g.to_id=$4) AND ($5::uuid IS NULL OR g.id>$5)",
+          "g.id=$4",
+        ) +
           "SELECT * FROM e WHERE (from_id=$4 OR to_id=$4) AND ($5::uuid IS NULL OR id>$5) ORDER BY id LIMIT 301",
         [...s.args, nodeId, edgeCursor ?? null],
       );
@@ -436,16 +464,21 @@ export class GraphReader {
       const parent = new Map<string, { id: string; edge: GraphEdge }>();
       let frontier = [from];
       let truncated = false;
-      const start = await s.c.query<Row>(visible + "SELECT id FROM n WHERE id=ANY($4::uuid[])", [
-        ...s.args,
-        [from, to],
-      ]);
+      const start = await s.c.query<Row>(
+        graphVisibility(true, "true", "g.id=ANY($4::uuid[])") +
+          "SELECT id FROM n WHERE id=ANY($4::uuid[])",
+        [...s.args, [from, to]],
+      );
       if (new Set(start.rows.map((r) => r.id)).size !== (from === to ? 1 : 2))
         throw new GraphError(404, "not_found", "Node not found");
       seen.add(from);
       for (let d = 0; d < maxDepth && !seen.has(to) && frontier.length; d++) {
         const r = await s.c.query<Row>(
-          visible +
+          edgeBase(
+            true,
+            "g.from_id=ANY($4::uuid[]) OR g.to_id=ANY($4::uuid[])",
+            "g.id=ANY($4::uuid[])",
+          ) +
             `SELECT * FROM e WHERE from_id=ANY($4::uuid[]) OR to_id=ANY($4::uuid[]) ORDER BY id LIMIT 601`,
           [...s.args, frontier],
         );
@@ -514,7 +547,11 @@ export class GraphReader {
       if (head !== undefined && head !== s.revision)
         throw new GraphError(409, "stale_cursor", "Graph changed; restart change scan");
       const r = await s.c.query<Row>(
-        baseFor(layers) +
+        graphVisibility(
+          layers?.includes("documents") ?? false,
+          "g.graph_revision>$4",
+          edgeCandidates("g.graph_revision>$4", "g.graph_revision>$4", false),
+        ) +
           `SELECT 'node' kind,g.id,g.revision,g.graph_revision,g.lifecycle FROM graph_nodes g JOIN n ON n.id=g.id
         WHERE g.project_id=$1 AND g.graph_revision>$4 AND
         ($2::boolean OR NOT EXISTS(SELECT 1 FROM graph_node_provenance p WHERE
@@ -549,27 +586,50 @@ export class GraphReader {
   activity(principal: GraphPrincipal, projectId: string, limit = 30, layers?: string[]) {
     bound(limit, 1, 100);
     return this.read(principal, projectId, false, async (s) => {
-      const r = await s.c.query<Row>(
-        baseFor(layers) +
-          `SELECT c.id AS contribution_id,c.graph_revision,c.created_at,c.receipt->>'status' AS contribution_status,
-          ARRAY(SELECT id FROM n WHERE contribution_id=c.id) AS node_ids,
-          ARRAY(SELECT id FROM e WHERE contribution_id=c.id) AS edge_ids
-          FROM graph_contributions c WHERE c.project_id=$1 AND
-          (($2::boolean AND c.actor_id=$5::uuid) OR EXISTS(SELECT 1 FROM n WHERE contribution_id=c.id) OR EXISTS(SELECT 1 FROM e WHERE contribution_id=c.id))
-          ORDER BY c.created_at DESC,c.id DESC LIMIT $4`,
-        [
-          ...s.args,
-          limit,
-          principal.kind === "agent"
-            ? principal.id
-            : principal.kind === "human"
+      const rows: Row[] = [];
+      let before: { createdAt: string; id: string } | undefined;
+      while (rows.length < limit) {
+        // Preserve PostgreSQL's microseconds in the keyset; JavaScript Date rounds to milliseconds.
+        const batch = await s.c.query<{ id: string; created_at: string }>(
+          `SELECT c.id,c.created_at::text FROM graph_contributions c WHERE c.project_id=$1
+           AND ($2::timestamptz IS NULL OR (c.created_at,c.id)<($2,$3::text))
+           ORDER BY c.created_at DESC,c.id DESC LIMIT 100`,
+          [projectId, before?.createdAt ?? null, before?.id ?? null],
+        );
+        if (!batch.rows.length) break;
+        const r = await s.c.query<Row>(
+          edgeBase(
+            layers?.includes("documents") ?? false,
+            "g.contribution_id=ANY($4::text[])",
+            "g.contribution_id=ANY($4::text[])",
+          ) +
+            // One grouped pass per CTE: CTE scans have no index, so per-row subqueries rescan them.
+            `, nc AS (SELECT contribution_id, array_agg(id) ids FROM n GROUP BY contribution_id),
+          ec AS (SELECT contribution_id, array_agg(id) ids FROM e GROUP BY contribution_id)
+          SELECT c.id AS contribution_id,c.graph_revision,c.created_at,c.receipt->>'status' AS contribution_status,
+          COALESCE(nc.ids,'{}'::uuid[]) AS node_ids, COALESCE(ec.ids,'{}'::uuid[]) AS edge_ids
+          FROM graph_contributions c LEFT JOIN nc ON nc.contribution_id=c.id LEFT JOIN ec ON ec.contribution_id=c.id
+          WHERE c.project_id=$1 AND c.id=ANY($4::text[]) AND
+          (($2::boolean AND c.actor_id=$5::uuid) OR nc.ids IS NOT NULL OR ec.ids IS NOT NULL)
+          ORDER BY c.created_at DESC,c.id DESC`,
+          [
+            ...s.args,
+            batch.rows.map((c) => c.id),
+            principal.kind === "agent"
               ? principal.id
-              : null,
-        ],
-      );
+              : principal.kind === "human"
+                ? principal.id
+                : null,
+          ],
+        );
+        rows.push(...r.rows);
+        const last = batch.rows.at(-1);
+        if (!last || batch.rows.length < 100) break;
+        before = { createdAt: last.created_at, id: last.id };
+      }
       return {
         revision: s.revision,
-        items: r.rows.map((r) => ({
+        items: rows.slice(0, limit).map((r) => ({
           revision: safeInteger(r.graph_revision),
           contributionId: r.contribution_id,
           status: r.contribution_status,
@@ -601,7 +661,10 @@ export class GraphReader {
     if (cursor) id(cursor);
     return this.read(principal, projectId, includeInactive, async (s) => {
       const result = await s.c.query<Row>(
-        baseFor(layers) +
+        edgeBase(
+          layers?.includes("documents") ?? false,
+          "($4::text IS NULL OR g.properties->>'contextNamespace'=$4) AND ($5::uuid IS NULL OR g.id>$5) AND ($7::bigint IS NULL OR g.graph_revision>$7)",
+        ) +
           `SELECT * FROM e WHERE ($4::text IS NULL OR properties->>'contextNamespace'=$4) AND ($5::uuid IS NULL OR id>$5) AND ($7::bigint IS NULL OR graph_revision>$7) ORDER BY id LIMIT $6`,
         [...s.args, namespace ?? null, cursor ?? null, limit + 1, since ?? null],
       );
