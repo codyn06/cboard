@@ -245,4 +245,63 @@ describe("bounded production graph reads", () => {
     }
     expect(seen.size).toBe(14);
   });
+  describe("since (incremental head reads, #145)", () => {
+    const member = { kind: "human", id: human } as const;
+    it("returns only node heads changed after the given graph revision", async () => {
+      const all = await reader.queryGraph(principal, project, { types: ["requirement"] });
+      const after = await reader.queryGraph(principal, project, {
+        types: ["requirement"],
+        since: 1,
+      });
+      expect(all.nodes.map((n) => n.id)).toContain(publicNode);
+      expect(after.nodes.map((n) => n.id)).toEqual([other]);
+      const none = await reader.queryGraph(principal, project, { since: 100 });
+      expect(none.nodes).toEqual([]);
+    });
+    it("returns only edge heads changed after the given graph revision", async () => {
+      const all = await reader.queryEdges(principal, project);
+      expect(all.edges.map((e) => e.id)).toEqual([publicEdge]);
+      const same = await reader.queryEdges(principal, project, undefined, undefined, 200, false, 7);
+      expect(same.edges.map((e) => e.id)).toEqual([publicEdge]);
+      const none = await reader.queryEdges(principal, project, undefined, undefined, 200, false, 8);
+      expect(none.edges).toEqual([]);
+      expect(none.revision).toBeGreaterThanOrEqual(8);
+    });
+    it("includes superseded heads with includeInactive and rejects bad values", async () => {
+      const node = randomUUID();
+      const c = await owner.connect();
+      try {
+        await c.query("BEGIN");
+        await c.query("INSERT INTO graph_node_heads VALUES($1,$2,1)", [project, node]);
+        await c.query(
+          `INSERT INTO graph_nodes(project_id,id,revision,type,title,body,aliases,namespace,properties,derivation,lifecycle,created_by,contribution_id,graph_revision)
+          VALUES($1,$2,1,'risk','Superseded node','x','{}','fixture','{}','extracted','superseded',$3,'fixture',500)`,
+          [project, node, human],
+        );
+        await c.query("COMMIT");
+      } catch (e) {
+        await c.query("ROLLBACK");
+        throw e;
+      } finally {
+        c.release();
+      }
+      const active = await reader.queryGraph(member, project, { since: 499 });
+      expect(active.nodes).toEqual([]);
+      const inactive = await reader.queryGraph(member, project, {
+        since: 499,
+        includeInactive: true,
+      });
+      expect(inactive.nodes.map((n) => [n.id, n.lifecycle])).toEqual([[node, "superseded"]]);
+      for (const bad of [-1, 1.5])
+        await expect(reader.queryGraph(principal, project, { since: bad })).rejects.toMatchObject({
+          status: 400,
+        });
+      await expect(
+        reader.queryGraph(principal, project, { since: 1, text: "node" }),
+      ).rejects.toMatchObject({ status: 400 });
+      await expect(
+        reader.queryGraph(principal, project, { since: 1, nodeId: publicNode, depth: 1 }),
+      ).rejects.toMatchObject({ status: 400 });
+    });
+  });
 });

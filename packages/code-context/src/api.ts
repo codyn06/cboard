@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { WAKE_BUDGET_MS, retryWake, type WakeOptions } from "./wake.js";
+import { readHeads, type HeadStore } from "./cache.js";
 import type { Contribution, EdgeInput, Receipt, Result, Snapshot } from "./model.js";
 
 export class GraphHttpError extends Error {
@@ -17,16 +18,25 @@ export class GraphToolError extends Error {
   }
 }
 
+export interface ContextApiOptions extends WakeOptions {
+  /** Mirror of the heads read at the previous sync; reconcile then fetches only what changed. */
+  heads?: HeadStore;
+}
+
 export class ContextApi {
   private readonly base: string;
   private readonly mcp: string;
   private readonly wake: WakeOptions;
+  private readonly heads: HeadStore | undefined;
+  private readonly server: string;
   constructor(
     server: string,
     private readonly project: string,
     private readonly token: string,
-    wake: WakeOptions = {},
+    { heads, ...wake }: ContextApiOptions = {},
   ) {
+    this.heads = heads;
+    this.server = server;
     const url = new URL(server);
     if (
       url.username ||
@@ -119,13 +129,14 @@ export class ContextApi {
     const nodes: Result["nodes"] = [];
     const edges = new Map<string, Result["edges"][number]>();
     let cursor: string | undefined;
-    let revision: number;
+    // Pages are separate snapshots: the oldest one is the revision the whole read is good for.
+    let revision = Number.POSITIVE_INFINITY;
     const seen = new Set<string>();
     do {
       const page = await this.query({ ...filters, limit: "300", ...(cursor ? { cursor } : {}) });
       nodes.push(...page.nodes);
       page.edges.forEach((e) => edges.set(e.id, e));
-      revision = page.revision;
+      revision = Math.min(revision, page.revision);
       cursor = page.nextCursor;
       if (page.truncated && !cursor)
         throw new Error("Graph response truncated without continuation");
@@ -162,25 +173,68 @@ export class ContextApi {
     } while (cursor);
     return edges;
   }
-  async allEdges(namespace: string): Promise<Result["edges"]> {
+  /** Edges of a namespace: active ones, or with `since` every head written after that revision. */
+  async allEdges(
+    namespace: string,
+    since?: number,
+  ): Promise<{ edges: Result["edges"]; revision: number }> {
     const edges: Result["edges"] = [];
     let cursor: string | undefined;
+    let revision = Number.POSITIVE_INFINITY;
     const seen = new Set<string>();
     do {
       const page = await this.request<{
         edges: Result["edges"];
         truncated: boolean;
         nextCursor?: string;
+        revision: number;
       }>(
-        `/edges?${new URLSearchParams({ namespace, limit: "300", ...(cursor ? { cursor } : {}) })}`,
+        `/edges?${new URLSearchParams({
+          namespace,
+          limit: "300",
+          ...(since === undefined ? {} : { include_inactive: "true", since: String(since) }),
+          ...(cursor ? { cursor } : {}),
+        })}`,
       );
       edges.push(...page.edges);
+      revision = Math.min(revision, page.revision);
       cursor = page.nextCursor;
       if (page.truncated && !cursor) throw new Error("Edge list truncated without continuation");
       if (cursor && seen.has(cursor)) throw new Error("Repeated edge cursor");
       if (cursor) seen.add(cursor);
     } while (cursor);
-    return edges;
+    return { edges, revision };
+  }
+  private headKey(kind: string, namespace: string) {
+    return `${kind}|${this.server}|${this.project}|${namespace}`;
+  }
+  /** Active nodes of a namespace, refreshed from the head cache by revision when there is one. */
+  nodeHeads(namespace: string): Promise<{ rows: Result["nodes"]; steady: boolean }> {
+    return readHeads(this.heads, this.headKey("nodes", namespace), async (since) => {
+      const read = await this.all(
+        since === undefined
+          ? { namespace }
+          : { namespace, include_inactive: "true", since: String(since) },
+      );
+      return { rows: read.nodes, revision: read.revision };
+    });
+  }
+  /**
+   * Active edges of a namespace, refreshed from the head cache by revision when there is one.
+   * `fresh` reads them in full: a full read hides edges of inactive nodes, so once a node is
+   * revived its unchanged edges reappear without a newer revision for a delta to find.
+   */
+  async edgeHeads(namespace: string, fresh = false): Promise<Result["edges"]> {
+    const read = await readHeads(
+      this.heads,
+      this.headKey("edges", namespace),
+      async (since) => {
+        const read = await this.allEdges(namespace, since);
+        return { rows: read.edges, revision: read.revision };
+      },
+      fresh,
+    );
+    return read.rows;
   }
 }
 
@@ -288,7 +342,10 @@ const edgeKey = (e: Pick<EdgeInput, "type" | "from" | "to" | "properties">) =>
 /** Up to this many absent keys are looked up one by one; more use the project-wide types scan. */
 const KEY_LOOKUP_MAX = 50;
 
-/** Server state is authoritative; local state is never used to skip reconciliation. */
+/**
+ * The head cache is a mirror refreshed from the server by revision, and the server stays
+ * authoritative: a doubtful cache is dropped for a full read, never trusted.
+ */
 export async function reconcile(
   api: ContextApi,
   snapshot: Snapshot,
@@ -298,8 +355,8 @@ export async function reconcile(
   anchors = new Map<string, string>(),
 ) {
   // Active heads only: history is not re-downloaded on every sync (#145).
-  const existing = await api.all({ namespace });
-  const byKey = new Map(existing.nodes.map((n) => [n.clientKey, n]));
+  const { rows: existing, steady } = await api.nodeHeads(namespace);
+  const byKey = new Map(existing.map((n) => [n.clientKey, n]));
   // Absent keys are new, superseded/withdrawn in this namespace (revived below), or legacy nodes
   // outside the namespace with the same client key. A few are looked up by key; many use one
   // project-wide scan of the snapshot's node types, so a first sync costs pages, not N requests.
@@ -307,8 +364,8 @@ export async function reconcile(
     snapshot.nodes.filter((n) => !byKey.has(n.clientKey)).map((n) => n.clientKey),
   );
   if (absent.size) {
-    const candidates = new Map<string, (typeof existing.nodes)[number][]>();
-    const offer = (n: (typeof existing.nodes)[number]) => {
+    const candidates = new Map<string, (typeof existing)[number][]>();
+    const offer = (n: (typeof existing)[number]) => {
       if (absent.has(n.clientKey))
         candidates.set(n.clientKey, [...(candidates.get(n.clientKey) ?? []), n]);
     };
@@ -347,7 +404,7 @@ export async function reconcile(
       });
   }
   if (supersede)
-    for (const old of existing.nodes)
+    for (const old of existing)
       if (!desired.has(old.clientKey) && old.lifecycle === "active")
         revisions.push({
           nodeId: old.id,
@@ -382,7 +439,11 @@ export async function reconcile(
   for (const batch of chunks(revisions, (revisions) => ({ ...empty(), revisions })))
     contributions += (await submitBatch(api, batch, (revisions) => ({ ...empty(), revisions })))
       .length;
-  const currentEdges = new Map((await api.allEdges(namespace)).map((e) => [e.id, e]));
+  // A revived node (here or elsewhere) can bring back edges no delta reports: read them in full.
+  const revived =
+    !steady ||
+    snapshot.nodes.some((n) => (byKey.get(n.clientKey)?.lifecycle ?? "active") !== "active");
+  const currentEdges = new Map((await api.edgeHeads(namespace, revived)).map((e) => [e.id, e]));
   const desiredEdges = snapshot.edges.map((e) => {
     const from = ids.get(e.from),
       to = ids.get(e.to);
