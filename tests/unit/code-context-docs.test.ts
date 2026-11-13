@@ -8,6 +8,7 @@ import { extractDocs, adrStatus } from "../../packages/code-context/src/docs.js"
 import { reconcile, type ContextApi } from "../../packages/code-context/src/api.js";
 import { main } from "../../packages/code-context/src/cboard.js";
 import type { Contribution } from "../../packages/code-context/src/model.js";
+import { withHeads } from "./heads-mock.js";
 
 const commit = (root: string, message: string) => {
   execFileSync("git", ["add", "-A"], { cwd: root, stdio: "ignore" });
@@ -100,7 +101,7 @@ describe("docs reconcile", () => {
       const submitted: Contribution[] = [];
       const edges: Record<string, unknown>[] = [];
       let n = 0;
-      const api = {
+      const api = withHeads({
         nodeEdges: () => Promise.resolve([]),
         allEdges: () => Promise.resolve(edges),
         all: (filters: Record<string, string>) =>
@@ -131,7 +132,7 @@ describe("docs reconcile", () => {
             conflicts: [],
           });
         },
-      } as unknown as ContextApi;
+      }) as unknown as ContextApi;
       const first = extractDocs(root);
       await reconcile(api, first, first.namespace);
       const count = submitted.length;

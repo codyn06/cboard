@@ -150,6 +150,10 @@ export class GraphReader {
       depth = bound(q.depth ?? 0, 0, 2);
     if (q.cursor) id(q.cursor);
     if (q.nodeId) id(q.nodeId);
+    // Head delta for incremental readers (#145): plain listings only, not ranked search or traversal.
+    const since = q.since === undefined ? null : bound(q.since, 0, Number.MAX_SAFE_INTEGER);
+    if (since !== null && (q.text || depth > 0))
+      throw new GraphError(400, "invalid_since", "since cannot combine with text or depth");
     if (q.direction && !["in", "out", "both"].includes(q.direction))
       throw new GraphError(400, "invalid_direction", "Invalid direction");
     if (q.text && q.text.length > 1000)
@@ -209,7 +213,7 @@ export class GraphReader {
       AND ($5::text[] IS NULL OR type=ANY($5)) AND ($6::text[] IS NULL OR layer=ANY($6))
       AND ($7::text[] IS NULL OR status=ANY($7)) AND ($8::text[] IS NULL OR derivation=ANY($8))
       AND ${neighbourhood ? "true" : "($9::text IS NULL OR client_key=$9)"} AND ($10::text IS NULL OR namespace=$10) AND ${neighbourhood ? "id IN(SELECT id FROM walk)" : "($11::uuid IS NULL OR id=$11)"}
-      AND ($12::uuid IS NULL OR id>$12) ORDER BY id LIMIT $13`,
+      AND ($12::uuid IS NULL OR id>$12) ${neighbourhood ? "" : "AND ($14::bigint IS NULL OR graph_revision>$14)"} ORDER BY id LIMIT $13`,
       [
         ...s.args,
         q.text ?? null,
@@ -224,6 +228,7 @@ export class GraphReader {
         limit + 1,
         ...(neighbourhood ? [depth, q.direction ?? "both", q.relations ?? null] : []),
         ...(ranked ? [loose.any, loose.not] : []),
+        ...(!ranked && !neighbourhood ? [since] : []),
       ],
     );
     const truncated = r.rows.length > limit;
@@ -534,14 +539,17 @@ export class GraphReader {
     cursor?: string,
     limit = 200,
     includeInactive = false,
+    /** Only heads written after this graph revision (#145). */
+    since?: number,
   ) {
     bound(limit, 1, 300);
+    if (since !== undefined) bound(since, 0, Number.MAX_SAFE_INTEGER);
     if (cursor) id(cursor);
     return this.read(principal, projectId, includeInactive, async (s) => {
       const result = await s.c.query<Row>(
         visible +
-          `SELECT * FROM e WHERE ($4::text IS NULL OR properties->>'contextNamespace'=$4) AND ($5::uuid IS NULL OR id>$5) ORDER BY id LIMIT $6`,
-        [...s.args, namespace ?? null, cursor ?? null, limit + 1],
+          `SELECT * FROM e WHERE ($4::text IS NULL OR properties->>'contextNamespace'=$4) AND ($5::uuid IS NULL OR id>$5) AND ($7::bigint IS NULL OR graph_revision>$7) ORDER BY id LIMIT $6`,
+        [...s.args, namespace ?? null, cursor ?? null, limit + 1, since ?? null],
       );
       const edges: GraphEdge[] = [];
       let size = 200;

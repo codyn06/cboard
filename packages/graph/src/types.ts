@@ -188,6 +188,8 @@ export interface GraphQuery {
   relations?: string[];
   direction?: "in" | "out" | "both";
   includeInactive?: boolean;
+  /** Only heads written after this graph revision; not combinable with text or depth (#145). */
+  since?: number;
   derivations?: string[];
   clientKey?: string;
   namespace?: string;

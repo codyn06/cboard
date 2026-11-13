@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { newId } from "@cboard/contracts";
 import { AccessService, issueAccessToken } from "@cboard/access";
 import { ContributionService, GraphReader } from "@cboard/graph";
-import { ContextApi, reconcile, type Snapshot } from "@codyn06/cboard";
+import { ContextApi, reconcile, type HeadStore, type Snapshot } from "@codyn06/cboard";
 import { createGraphHandler } from "@cboard/mcp";
 import { createServer } from "../../apps/server/dist/index.js";
 import { startApi } from "./api-helpers.js";
@@ -120,14 +120,22 @@ it("syncs through real HTTP idempotently, revises per-commit edge provenance, an
     other.edges = [];
     await reconcile(api, other, "code:unrelated");
     expect((await api.all({ namespace })).nodes).toHaveLength(2);
-    const next = await reconcile(api, snapshot("b"), namespace);
-    expect(next.contributions).toBe(2);
-    const edge = (
-      await w.owner.query<{ revision: number; locator: { commit: string } }>(
-        `SELECT h.revision,p.locator FROM graph_edge_heads h JOIN graph_edge_provenance p USING(project_id,id,revision) WHERE h.project_id=$1`,
+    // #145: a new commit alone does not revise unchanged nodes or edges.
+    expect((await reconcile(api, snapshot("b"), namespace)).contributions).toBe(0);
+    const heads = () =>
+      w.owner.query<{ revision: number; locator: { commit: string } }>(
+        `SELECT h.revision,p.locator FROM graph_edge_heads h JOIN graph_edge_provenance p USING(project_id,id,revision) WHERE h.project_id=$1 ORDER BY p.locator->>'startLine'`,
         [project],
-      )
-    ).rows[0];
+      );
+    expect((await heads()).rows[0]).toMatchObject({
+      revision: 1,
+      locator: { commit: "a".repeat(40) },
+    });
+    // A real change (moved line range) revises the edge and records the new commit.
+    const moved = snapshot("b");
+    for (const e of moved.edges) for (const p of e.provenance) p.endLine += 1;
+    expect((await reconcile(api, moved, namespace)).contributions).toBe(1);
+    const edge = (await heads()).rows[0];
     expect(edge?.revision).toBe(2);
     expect(edge?.locator.commit).toBe("b".repeat(40));
     const removed = snapshot("c");
@@ -383,6 +391,195 @@ it("syncs into a created project without touching another project's graph", asyn
     expect((await apiA.all({ namespace })).nodes).toHaveLength(2);
   } finally {
     await sessionApi.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) =>
+      server.close(() => {
+        resolve();
+      }),
+    );
+  }
+});
+
+// #145: a cached sync reads only the heads that changed since the previous sync.
+it("reads only changed heads with a head cache and matches an uncached sync", async () => {
+  const project = newId(),
+    user = newId(),
+    agent = newId(),
+    grant = newId(),
+    namespace = "code:heads";
+  await w.owner.query("INSERT INTO projects VALUES($1,'Head cache','private',$2)", [project, user]);
+  await w.owner.query("INSERT INTO project_members VALUES($1,$2,'editor',NULL)", [project, user]);
+  await w.owner.query("INSERT INTO agent_clients VALUES($1,$2,'extractor')", [agent, user]);
+  await w.owner.query(
+    "INSERT INTO agent_grants VALUES($1,$2,$3,$4,ARRAY['graph:read','graph:context'],NULL)",
+    [grant, agent, project, user],
+  );
+  const pat = await issueAccessToken(w.owner, grant, new Date(Date.now() + 3600000));
+  const secret = randomBytes(48);
+  const server = createServer({
+    db: w.db,
+    sessionSecret: secret,
+    handler: createGraphHandler({ pool: w.runtimePool, sessionSecret: secret }),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  const data = new Map<string, string>();
+  const store: HeadStore = { get: (k) => data.get(k), set: (k, v) => void data.set(k, v) };
+  const cached = new ContextApi(base, project, pat.token, { heads: store });
+  const plain = new ContextApi(base, project, pat.token);
+  // Counts the rows each paged read returns.
+  const reads = { nodes: 0, edges: 0 };
+  const all = cached.all.bind(cached);
+  cached.all = async (f) => {
+    const r = await all(f);
+    reads.nodes += r.nodes.length;
+    return r;
+  };
+  const allEdges = cached.allEdges.bind(cached);
+  cached.allEdges = async (ns, since) => {
+    const r = await allEdges(ns, since);
+    reads.edges += r.edges.length;
+    return r;
+  };
+  const prov = [
+    {
+      kind: "repo" as const,
+      repo: "heads",
+      commit: "a".repeat(40),
+      path: "a.ts",
+      startLine: 1,
+      endLine: 2,
+    },
+  ];
+  const snapshot: Snapshot = {
+    nodes: ["alpha", "beta", "omega"].map((key) => ({
+      clientKey: key,
+      namespace,
+      type: "symbol",
+      title: `Head cache ${key} symbol`,
+      body: `function ${key}(){}`,
+      properties: {},
+      provenance: prov,
+      derivation: "extracted" as const,
+    })),
+    edges: ["beta", "omega"].map((to) => ({
+      type: "calls",
+      from: "alpha",
+      to,
+      properties: {},
+      provenance: prov,
+      derivation: "inferred" as const,
+    })),
+  };
+  const state = async () => {
+    const nodes = (await plain.all({ namespace, include_inactive: "true" })).nodes;
+    const edges = (await plain.allEdges(namespace, 0)).edges;
+    return {
+      nodes: nodes.map((n) => [n.clientKey, n.title, n.lifecycle]).sort(),
+      edges: edges.map((e) => [e.type, e.lifecycle]).sort(),
+    };
+  };
+  try {
+    expect((await reconcile(cached, snapshot, namespace)).contributions).toBe(2);
+    // The second read still sees the first sync's own writes; the third sees nothing new.
+    expect((await reconcile(cached, snapshot, namespace)).contributions).toBe(0);
+    reads.nodes = reads.edges = 0;
+    expect((await reconcile(cached, snapshot, namespace)).contributions).toBe(0);
+    expect(reads).toEqual({ nodes: 0, edges: 0 });
+
+    // Changes made outside this client: revise a node, supersede an edge.
+    const node = (await plain.all({ namespace })).nodes.find((n) => n.clientKey === "beta");
+    const edge = (await plain.allEdges(namespace)).edges[0];
+    if (!node || !edge) throw new Error("fixture missing");
+    await plain.submit({
+      contributionId: newId(),
+      summary: "outside change",
+      nodes: [],
+      edges: [],
+      revisions: [
+        {
+          nodeId: node.id,
+          expectedRevision: node.revision,
+          title: "Changed elsewhere",
+          body: node.body,
+          properties: {},
+          provenance: prov,
+          derivation: "extracted",
+          lifecycle: "active",
+        },
+      ],
+      edgeRevisions: [
+        {
+          edgeId: edge.id,
+          expectedRevision: edge.revision,
+          provenance: edge.provenance,
+          lifecycle: "superseded",
+          reason: "outside change",
+        },
+      ],
+    });
+    reads.nodes = reads.edges = 0;
+    const repaired = await reconcile(cached, snapshot, namespace);
+    expect(repaired.contributions).toBe(2);
+    // Only the changed heads came back, not the whole namespace.
+    expect(reads.nodes).toBeLessThanOrEqual(1);
+    expect(reads.edges).toBeLessThanOrEqual(1);
+    const converged = await state();
+    expect(converged.nodes.find((n) => n[0] === "beta")?.[1]).toBe("Head cache beta symbol");
+    // An uncached reconcile finds nothing left to do and sees the same graph.
+    expect((await reconcile(plain, snapshot, namespace)).contributions).toBe(0);
+    expect(await state()).toEqual(converged);
+    expect((await reconcile(cached, snapshot, namespace)).contributions).toBe(0);
+
+    // A node superseded elsewhere hides its edges from a full read; when the sync revives it, the
+    // unchanged edge comes back without a newer revision, so it must not be created again.
+    const omega = (await plain.all({ namespace })).nodes.find((n) => n.clientKey === "omega");
+    if (!omega) throw new Error("fixture missing");
+    await plain.submit({
+      contributionId: newId(),
+      summary: "outside supersede",
+      nodes: [],
+      edges: [],
+      revisions: [
+        {
+          nodeId: omega.id,
+          expectedRevision: omega.revision,
+          lifecycle: "superseded",
+          reason: "outside change",
+          provenance: omega.provenance,
+        },
+      ],
+      edgeRevisions: [],
+    });
+    await cached.edgeHeads(namespace, true);
+    const edgesBefore = (await plain.allEdges(namespace, 0)).edges.length;
+    expect((await reconcile(cached, snapshot, namespace)).contributions).toBe(1);
+    expect((await plain.allEdges(namespace, 0)).edges.length).toBe(edgesBefore);
+    expect((await plain.allEdges(namespace)).edges).toHaveLength(2);
+    const revivedState = await state();
+    expect((await reconcile(plain, snapshot, namespace)).contributions).toBe(0);
+    expect(await state()).toEqual(revivedState);
+
+    // A corrupt entry falls back to a full read and is rewritten.
+    for (const k of data.keys()) data.set(k, "{corrupt");
+    reads.nodes = reads.edges = 0;
+    expect((await reconcile(cached, snapshot, namespace)).contributions).toBe(0);
+    expect(reads.nodes).toBe(3);
+    expect(reads.edges).toBe(2);
+    for (const v of data.values()) expect(JSON.parse(v)).toMatchObject({ v: 1 });
+
+    // A stored revision above the server's (database reset) also falls back to a full read.
+    for (const [k, v] of data) {
+      const entry = JSON.parse(v) as { revision: number };
+      data.set(k, JSON.stringify({ ...entry, revision: entry.revision + 1_000_000 }));
+    }
+    reads.nodes = reads.edges = 0;
+    expect((await reconcile(cached, snapshot, namespace)).contributions).toBe(0);
+    expect(reads.nodes).toBe(3);
+    expect(reads.edges).toBe(2);
+    for (const v of data.values())
+      expect((JSON.parse(v) as { revision: number }).revision).toBeLessThan(1_000_000);
+  } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) =>
       server.close(() => {

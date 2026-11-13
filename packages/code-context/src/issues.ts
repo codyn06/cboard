@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { ContextApi, reconcile } from "./api.js";
+import { fileHeadStore } from "./cache.js";
 import { resolveSync } from "./cli.js";
 import { repository } from "./extract.js";
 import type { Location, NodeInput, Snapshot } from "./model.js";
@@ -179,7 +180,7 @@ export async function issuesSync(argv: string[], source: IssueSource = githubSou
   const root = resolve(args.repo ?? process.cwd());
   const { project, token, server } = resolveSync(args, root);
   const result = await runIssuesSync(
-    new ContextApi(server, project, token),
+    new ContextApi(server, project, token, { heads: fileHeadStore() }),
     repository(root),
     source,
     { state: args.state, limit: args.limit },
