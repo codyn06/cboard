@@ -36,9 +36,12 @@ const lifecycle = z.enum(["active", "superseded", "merged_into", "withdrawn"]);
 // `.default()` even under `.optional()`, which would turn an omitted value into []/{} and wipe it.
 const aliasesSchema = z.array(z.string().min(1).max(300)).max(30);
 const propertiesSchema = z.record(z.string(), z.unknown());
+/** Body byte limits (ADR 0002): document pages are prose, everything else is a short record. */
+export const BODY_LIMIT = 8192;
+export const DOCUMENT_PAGE_BODY_LIMIT = 32768;
 const fields = {
   title: z.string().min(1).max(300),
-  body: z.string().max(8192).default(""),
+  body: z.string().max(DOCUMENT_PAGE_BODY_LIMIT).default(""),
   status: z.string().max(80).optional(),
   aliases: aliasesSchema.default([]),
   properties: propertiesSchema.default({}),
@@ -53,13 +56,14 @@ export const nodeInputSchema = z
     type: nodeType,
     ...fields,
   })
-  .strict();
+  .strict()
+  .refine((n) => n.type === "document_page" || n.body.length <= BODY_LIMIT);
 export const revisionSchema = z
   .object({
     nodeId: z.uuid(),
     expectedRevision: z.number().int().positive(),
     title: fields.title.optional(),
-    body: z.string().max(8192).optional(),
+    body: z.string().max(DOCUMENT_PAGE_BODY_LIMIT).optional(),
     status: fields.status,
     aliases: aliasesSchema.optional(),
     properties: propertiesSchema.optional(),

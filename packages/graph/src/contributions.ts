@@ -4,9 +4,12 @@ import { newId } from "@cboard/contracts";
 import { pgCode } from "@cboard/postgres";
 import type pg from "pg";
 import { isKnowledgeType, statusInVocabulary, STATUS_VOCABULARY } from "./guide.js";
+import { documentPageProblems, MAX_PAGES, parseCitations, uncitedParagraphs } from "./documents.js";
 import { NODE_LAYERS } from "./registry.js";
 import {
   contributionSchema,
+  BODY_LIMIT,
+  DOCUMENT_PAGE_BODY_LIMIT,
   GraphError,
   type Contribution,
   type ContributionReceipt,
@@ -342,7 +345,8 @@ export class ContributionService {
         item: number,
       ) => {
         const layer = NODE_LAYERS[node.type];
-        if (Buffer.byteLength(JSON.stringify(node)) > 32000)
+        const page = node.type === "document_page";
+        if (Buffer.byteLength(JSON.stringify(node)) > (page ? 40_000 : 32_000))
           conflicts.push(conflict("SIZE_LIMIT", "Node exceeds the complete record budget.", item));
         if (
           !scopes.includes("graph:contribute") &&
@@ -352,7 +356,7 @@ export class ContributionService {
             conflict("SCOPE_DENIED", "Contribution includes content outside the grant.", item),
           );
         if (
-          Buffer.byteLength(node.body) > 8192 ||
+          Buffer.byteLength(node.body) > (page ? DOCUMENT_PAGE_BODY_LIMIT : BODY_LIMIT) ||
           Buffer.byteLength(JSON.stringify(node.properties)) > 8192
         )
           conflicts.push(conflict("SIZE_LIMIT", "Node content exceeds its byte limit.", item));
@@ -487,6 +491,17 @@ export class ContributionService {
               item,
             ),
           );
+        if (
+          to.type === "document_page" &&
+          !(edge.type === "part_of" && from.type === "document_page")
+        )
+          conflicts.push(
+            conflict(
+              "INVALID_RELATION",
+              "Only a document page may be part_of another page; nothing else may point at a page.",
+              item,
+            ),
+          );
         if (edge.from === edge.to || resolve(edge.from) === resolve(edge.to))
           conflicts.push(conflict("INVALID_RELATION", "Self relationships are not allowed.", item));
       };
@@ -554,11 +569,20 @@ export class ContributionService {
               ),
             );
       }
+      const pageWarnings = await this.documentRules(
+        client,
+        projectId,
+        input,
+        newNodes,
+        projected,
+        resolve,
+        conflicts,
+      );
       const receipt: ContributionReceipt = {
         contributionId: input.contributionId,
         status: conflicts.length ? "returned" : "applied",
         conflicts,
-        warnings: this.warnings(input, newNodes, projected, resolve),
+        warnings: [...this.warnings(input, newNodes, projected, resolve), ...pageWarnings],
         nodeIds: [],
         edgeIds: [],
         graphRevision: conflicts.length ? head : head + 1,
@@ -687,6 +711,183 @@ export class ContributionService {
     });
   }
 
+  /**
+   * Reviewer rules for document_page nodes (ADR 0002). Conflicts (appended to `conflicts`): bad
+   * properties, citations that are malformed, unknown, inactive, of another project or pages, and
+   * subpages of subpages. Warnings (returned): UNCITED_PARAGRAPH, CITATION_EDGE_MISSING,
+   * DOCUMENT_PAGE_CAP. A page is checked when it is new or revised with a new body or properties
+   * and stays active. Edges to pages are checked in validateEdge.
+   */
+  private async documentRules(
+    client: pg.PoolClient,
+    projectId: string,
+    input: Contribution,
+    newNodes: { node: NodeInput; id: string }[],
+    projected: Map<string, CurrentNode>,
+    resolve: (id: string) => string,
+    conflicts: Conflict[],
+  ): Promise<ContributionWarning[]> {
+    const warnings: ContributionWarning[] = [];
+    const checked: { id: string; field: "nodes" | "revisions"; item: number }[] = [];
+    for (const [i, { node, id }] of newNodes.entries())
+      if (node.type === "document_page") checked.push({ id, field: "nodes", item: i });
+    for (const [i, r] of input.revisions.entries())
+      if (
+        projected.get(r.nodeId)?.type === "document_page" &&
+        (r.body !== undefined || r.properties !== undefined)
+      )
+        checked.push({ id: r.nodeId, field: "revisions", item: i });
+    const pages = checked.flatMap((c) => {
+      const page = projected.get(c.id);
+      return page && page.lifecycle === "active" ? [{ ...c, page }] : [];
+    });
+    const pageEdge = (type: string, from: string, to: string) =>
+      type === "part_of" &&
+      projected.get(from)?.type === "document_page" &&
+      projected.get(to)?.type === "document_page";
+    const partOf = input.edges
+      .filter((e) => pageEdge(e.type, resolve(e.from), resolve(e.to)))
+      .map((e) => ({ child: resolve(e.from), parent: resolve(e.to) }));
+
+    const cited = [...new Set(pages.flatMap(({ page }) => parseCitations(page.body).ids))];
+    const known = new Map<string, { type: string; lifecycle: string }>();
+    if (cited.length) {
+      const found = await client.query<{ id: string; type: string; lifecycle: string }>(
+        `SELECT n.id,n.type,n.lifecycle FROM graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision)
+        WHERE h.project_id=$1 AND h.id=ANY($2::uuid[])`,
+        [projectId, cited],
+      );
+      for (const row of found.rows) known.set(row.id, row);
+      for (const id of cited) {
+        const now = projected.get(id);
+        if (now && known.has(id)) known.set(id, { type: now.type, lifecycle: now.lifecycle });
+      }
+    }
+    const derived = new Set<string>();
+    const pageIds = pages.map((p) => p.id);
+    if (pageIds.length) {
+      const existing = await client.query<{ from_id: string; to_id: string }>(
+        `SELECT e.from_id,e.to_id FROM graph_edge_heads h JOIN graph_edges e USING(project_id,id,revision)
+        WHERE e.project_id=$1 AND e.type='derived_from' AND e.lifecycle='active' AND e.from_id=ANY($2::uuid[])`,
+        [projectId, pageIds],
+      );
+      for (const e of existing.rows) derived.add(`${e.from_id}>${e.to_id}`);
+      for (const e of input.edges)
+        if (e.type === "derived_from") derived.add(`${resolve(e.from)}>${resolve(e.to)}`);
+    }
+    for (const { id, field, item, page } of pages) {
+      const reject = (code: string, message: string) =>
+        conflicts.push(conflict(code, message, item));
+      for (const problem of documentPageProblems(page.properties))
+        reject("INVALID_DOCUMENT_PAGE", problem);
+      const { ids, malformed } = parseCitations(page.body);
+      for (const token of malformed)
+        reject(
+          "INVALID_CITATION",
+          `Citation "[[cite:${token}]]" must hold a node UUID. A node created in this contribution has no id yet: cite it by revising the page after this contribution applies.`,
+        );
+      const missingEdge: string[] = [];
+      for (const cite of ids) {
+        const target = known.get(cite);
+        if (!target)
+          reject("INVALID_CITATION", `Cited node ${cite} does not exist in this project.`);
+        else if (target.lifecycle !== "active")
+          reject("INVALID_CITATION", `Cited node ${cite} is ${target.lifecycle}, not active.`);
+        else if (target.type === "document_page")
+          reject(
+            "INVALID_CITATION",
+            `Cited node ${cite} is a document page; cite knowledge nodes only.`,
+          );
+        else if (!derived.has(`${id}>${cite}`)) missingEdge.push(cite);
+      }
+      if (missingEdge.length)
+        warnings.push({
+          code: "CITATION_EDGE_MISSING",
+          message: `Page cites ${String(missingEdge.length)} node(s) without a derived_from edge from the page: ${missingEdge.slice(0, 5).join(", ")}. Add derived_from edges so graph traversal finds the page.`,
+          field,
+          item,
+        });
+      const uncited = uncitedParagraphs(page.body);
+      if (uncited.length)
+        warnings.push({
+          code: "UNCITED_PARAGRAPH",
+          message: `${String(uncited.length)} paragraph(s) state no citation: ${uncited
+            .slice(0, 3)
+            .map((u) => `#${String(u.index)} "${u.text}"`)
+            .join(
+              "; ",
+            )}. Cite a knowledge node with [[cite:<node-uuid>]] after each factual paragraph.`,
+          field,
+          item,
+        });
+    }
+
+    // Depth (a subpage has no subpages) and caps, over the final state of the touched documents.
+    const docs = [...new Set(pages.map((p) => String(p.page.properties.document)))];
+    if (!docs.length && !partOf.length) return warnings;
+    const heads = await client.query<{ id: string; doc: string }>(
+      `SELECT n.id,n.properties->>'document' doc FROM graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision)
+      WHERE h.project_id=$1 AND n.type='document_page' AND n.lifecycle='active' AND n.properties->>'document'=ANY($2::text[])`,
+      [projectId, docs],
+    );
+    const inDoc = new Map<string, string>(heads.rows.map((r) => [r.id, r.doc]));
+    for (const { id, page } of pages) inDoc.set(id, String(page.properties.document));
+    const relevant = [...new Set([...inDoc.keys(), ...partOf.flatMap((e) => [e.child, e.parent])])];
+    const links = await client.query<{ id: string; from_id: string; to_id: string }>(
+      `SELECT e.id,e.from_id,e.to_id FROM graph_edge_heads h JOIN graph_edges e USING(project_id,id,revision)
+      WHERE e.project_id=$1 AND e.type='part_of' AND e.lifecycle='active'
+        AND (e.from_id=ANY($2::uuid[]) OR e.to_id=ANY($2::uuid[]))
+        AND EXISTS (SELECT 1 FROM graph_node_heads fh JOIN graph_nodes f USING(project_id,id,revision)
+          WHERE fh.project_id=e.project_id AND fh.id=e.from_id AND f.type='document_page')
+        AND EXISTS (SELECT 1 FROM graph_node_heads th JOIN graph_nodes t USING(project_id,id,revision)
+          WHERE th.project_id=e.project_id AND th.id=e.to_id AND t.type='document_page')`,
+      [projectId, relevant],
+    );
+    const revised = new Set(input.edgeRevisions.map((e) => e.edgeId));
+    const parentOf = new Map<string, string>();
+    for (const l of links.rows) if (!revised.has(l.id)) parentOf.set(l.from_id, l.to_id);
+    for (const e of partOf) parentOf.set(e.child, e.parent);
+    for (const [i, e] of input.edges.entries())
+      if (pageEdge(e.type, resolve(e.from), resolve(e.to))) {
+        const child = resolve(e.from);
+        const parent = resolve(e.to);
+        if (parentOf.has(parent) || [...parentOf.values()].includes(child))
+          conflicts.push(
+            conflict(
+              "INVALID_RELATION",
+              "Document pages nest one level: a subpage cannot have subpages.",
+              i,
+            ),
+          );
+      }
+    for (const doc of docs) {
+      const members = [...inDoc].filter(([, d]) => d === doc).map(([id]) => id);
+      const top = members.filter((id) => !parentOf.has(id)).length;
+      const first = pages.find((p) => p.page.properties.document === doc);
+      if (top > MAX_PAGES)
+        warnings.push({
+          code: "DOCUMENT_PAGE_CAP",
+          message: `Document "${doc}" has ${String(top)} top-level pages; the convention allows ${String(MAX_PAGES)}. Merge pages or move some under a parent.`,
+          field: first?.field ?? "nodes",
+          item: first?.item ?? 0,
+        });
+      const children = new Map<string, number>();
+      for (const id of members) {
+        const parent = parentOf.get(id);
+        if (parent) children.set(parent, (children.get(parent) ?? 0) + 1);
+      }
+      for (const [parent, count] of children)
+        if (count > MAX_PAGES)
+          warnings.push({
+            code: "DOCUMENT_PAGE_CAP",
+            message: `Page ${parent} of document "${doc}" has ${String(count)} subpages; the convention allows ${String(MAX_PAGES)}.`,
+            field: first?.field ?? "nodes",
+            item: first?.item ?? 0,
+          });
+    }
+    return warnings;
+  }
+
   /** Non-blocking authoring guidance; see guide.ts. Never affects whether a contribution applies. */
   private warnings(
     input: Contribution,
@@ -697,7 +898,7 @@ export class ContributionService {
     const out: ContributionWarning[] = [];
     const touched = new Set(input.edges.flatMap((e) => [resolve(e.from), resolve(e.to)]));
     for (const [i, { node, id }] of newNodes.entries()) {
-      if (!isKnowledgeType(node.type)) continue;
+      if (!isKnowledgeType(node.type) && node.type !== "document_page") continue;
       if (!touched.has(id))
         out.push({
           code: "ORPHAN_NODE",
@@ -705,7 +906,7 @@ export class ContributionService {
           field: "nodes",
           item: i,
         });
-      if (!statusInVocabulary(node.type, node.status))
+      if (node.type !== "document_page" && !statusInVocabulary(node.type, node.status))
         out.push({
           code: "STATUS_UNKNOWN",
           message: `Status "${String(node.status)}" is not in the ${node.type} vocabulary: ${(STATUS_VOCABULARY[node.type] ?? []).join(", ")}.`,
