@@ -3,6 +3,15 @@ import type { AccessService } from "@cboard/access";
 import { GraphError } from "./types.js";
 import type { GraphQuery, GraphResult, GraphNode, GraphEdge } from "./types.js";
 import { nodeFrom, edgeFrom, safeInteger, type Row } from "./rows.js";
+import { visible, visibleNoDocs } from "./visibility.js";
+import {
+  loadDocuments,
+  documentTreeOf,
+  documentPageOf,
+  type DocumentTree,
+  type DocumentPageRead,
+  type LoadedDocument,
+} from "./documents-read.js";
 export type GraphPrincipal =
   | { kind: "anonymous" }
   | { kind: "human"; id: string }
@@ -73,24 +82,6 @@ function budgetMeter<R extends object>(lists: (keyof R & string)[]) {
     return total + bytes(rest);
   };
 }
-// Materialization makes visibility a boundary before search, traversal and aggregation.
-const visible = `WITH n AS MATERIALIZED (
- SELECT g.*, t.layer, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance
- FROM graph_nodes g JOIN graph_node_heads h USING(project_id,id,revision) JOIN graph_node_types t USING(type)
- WHERE g.project_id=$1 AND ($3::boolean OR g.lifecycle='active') AND ($2::boolean OR
- (t.layer<>'project_context' AND NOT EXISTS (SELECT 1 FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo')))
-), e AS MATERIALIZED (
- SELECT g.*, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_edge_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance
- FROM graph_edges g JOIN graph_edge_heads h USING(project_id,id,revision)
- JOIN n a ON a.id=g.from_id JOIN n b ON b.id=g.to_id
- WHERE g.project_id=$1 AND ($3::boolean OR g.lifecycle='active') AND ($2::boolean OR NOT EXISTS
- (SELECT 1 FROM graph_edge_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo'))
-) `;
-/** Default reads leave the documents layer out (ADR 0002): pages are a reading layer, not knowledge. */
-const visibleNoDocs = visible.replace(
-  "WHERE g.project_id=$1 AND (",
-  "WHERE g.project_id=$1 AND t.layer<>'documents' AND (",
-);
 type Session = { c: pg.PoolClient; args: unknown[]; revision: number };
 export class GraphReader {
   constructor(
@@ -332,6 +323,45 @@ export class GraphReader {
       if (result.truncated && nodes.length) result.nextCursor = nodes.at(-1)?.id ?? "";
       return result;
     });
+  }
+  /** Document tree for a project: core documents always, others when they have readable pages. */
+  documentTree(principal: GraphPrincipal, projectId: string): Promise<DocumentTree> {
+    return this.read(principal, projectId, false, async (s) =>
+      documentTreeOf(await loadDocuments(s.c, projectId, !!s.args[1]), s.revision),
+    );
+  }
+  /** One page with resolved citations and staleness; 404 when absent or hidden from this reader. */
+  documentPage(
+    principal: GraphPrincipal,
+    projectId: string,
+    slug: string,
+    pageId: string,
+  ): Promise<DocumentPageRead> {
+    id(pageId);
+    return this.read(principal, projectId, false, async (s) => {
+      const page = documentPageOf(
+        await loadDocuments(s.c, projectId, !!s.args[1]),
+        slug,
+        pageId,
+        s.revision,
+      );
+      if (!page) throw new GraphError(404, "not_found", "Page not found");
+      return page;
+    });
+  }
+  /** A document and its readable pages in reading order, or null when it has none. */
+  documentPages(
+    principal: GraphPrincipal,
+    projectId: string,
+    slug: string,
+  ): Promise<{ revision: number; document: LoadedDocument | null }> {
+    return this.read(principal, projectId, false, async (s) => ({
+      revision: s.revision,
+      document:
+        (await loadDocuments(s.c, projectId, !!s.args[1])).find(
+          (d) => d.slug === slug && d.pages.length,
+        ) ?? null,
+    }));
   }
   queryGraph(
     principal: GraphPrincipal,

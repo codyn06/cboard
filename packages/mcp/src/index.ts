@@ -8,6 +8,7 @@ import {
   GraphHealthService,
   guide,
   renderView,
+  renderDocument,
   registry,
   contributionSchema,
   type GraphQuery,
@@ -504,7 +505,7 @@ export function createGraphHandler(options: GraphHandlerOptions) {
       "graph_health",
       {
         description:
-          "Read-only gap report for a project: orphan knowledge nodes, stale open work (older than 7 days), active status/handoff notes (more than one means supersede), and statuses outside the vocabulary. Counts plus up to 5 examples each.",
+          "Read-only gap report for a project: orphan knowledge nodes, stale open work (older than 7 days), active status/handoff notes (more than one means supersede), statuses outside the vocabulary, and stale document pages (cited nodes changed since the page was written; refresh them by revising the page). Counts plus up to 5 examples each.",
         inputSchema: z.object(project),
         annotations: READ,
       },
@@ -550,15 +551,17 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
     server.registerTool(
       "render_view",
       {
+        description:
+          "Read a project document as Markdown. view is a document slug: prd, research, plan, handoff, or any further document the project has (see the documents layer). Returns the agent-written pages in reading order with numbered citations as footnotes; when the document has no written pages it returns the generated raw graph listing after a one-line note. Long documents page by page: pass nextCursor back as cursor.",
         inputSchema: z.object({
           ...project,
-          view: z.enum(["prd", "research", "plan", "handoff"]),
+          view: z.string().regex(/^[a-z0-9-]+$/),
           cursor: z.uuid().optional(),
         }),
         annotations: READ,
       },
       ({ project_id, view, cursor }) =>
-        guarded(() => renderView(reader, principal, project_id, view, cursor)),
+        guarded(() => renderDocument(reader, principal, project_id, view, cursor)),
     );
     return server;
   }
@@ -681,6 +684,14 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
             url.searchParams.has("since") ? Number(url.searchParams.get("since")) : undefined,
           ),
         );
+        return true;
+      }
+      if (parts[4] === "documents" && parts.length === 5) {
+        send(res, 200, await reader.documentTree(principal, projectId));
+        return true;
+      }
+      if (parts[4] === "documents" && parts[5] && parts[6] === "pages" && parts[7]) {
+        send(res, 200, await reader.documentPage(principal, projectId, parts[5], parts[7]));
         return true;
       }
       if (parts[4] === "views" && parts[5]) {
