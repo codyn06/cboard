@@ -23,6 +23,11 @@ export function pgCode(error: unknown): string | undefined {
   return undefined;
 }
 
+/** SQLSTATE raised by the migration 015 triggers when a write hits an archived project. */
+export function isProjectArchived(error: unknown): boolean {
+  return pgCode(error) === "CB451";
+}
+
 export interface RecordRow {
   workspace_id: Uuid;
   kind: RecordKind;

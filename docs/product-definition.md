@@ -18,7 +18,7 @@ A browser-based, human–AI collaborative workspace. Each **project** contains:
 2. a separate **AI whiteboard**,
 3. a shared **knowledge graph** that replaces research, planning and handoff documents
    (owner D-15) and is written only by agents (D-17),
-4. read-only **document views** generated from the graph (D-16),
+4. **documents**: agent-written, cited pages organised for people to read (#148, supersedes D-16),
 
 with real-time collaboration, external agents through **MCP**, and public sharing. [Req]
 
@@ -170,20 +170,29 @@ is migration 004; agent access is 005; graph is 006. Board schema follows later.
   the deterministic Reviewer, graph MCP, code context and graph/document views;
   evidence is recorded in `research/graph-production-2026-11.md`. [Impl: local]
 
-## 5. Document views (generated, read-only; owner D-16)
+## 5. Documents (agent-written pages for people; owner #148, supersedes D-16)
 
-- There are **no separate Markdown document records** and no document editing by humans or
-  agents. "Documents" are read-only views rendered from graph nodes. [Req]
-- Views: **Requirements (PRD)** (Requirement, Acceptance criterion, Decision, Risk, Open issue), **Research
-  summary** (Question, Source, Excerpt, Claim/Finding, evidence edges, Hypothesis, Idea), **Plan** (Plan,
-  Milestone, Task, Acceptance criterion, Risk), **Handoff / status** (latest Handoff note and Status update). Each can
-  be exported as Markdown. [Req]
-- Views are readable by everyone who can read the project; they respect the same visibility
-  rules as nodes (section 9) and carry the same "structurally checked, not verified" wording. [Req]
-- Agents should normally use graph queries. An MCP read tool `render_view(project_id, view)`
-  returns a rendered view (bounded) for agents that want the document form. [Choice]
-- Supersedes the earlier document requirement and the agent document-edit approval rule
-  (D-6, D-10 for documents). [Req]
+- A **document** is a named, ordered set of **document pages** written for people to read. Pages
+  are `document_page` graph nodes in a separate `documents` layer, written by agents through
+  `submit_contribution` with provenance. Humans read documents; they never write them (D-17). The
+  server runs no inference (D-13 kept). ADR: `docs/adr/0002-documents-are-agent-written-graph-pages.md`. [Req]
+- Core documents: **PRD**, **Research**, **Plan**, **Handoff**. Agents may add pages and further
+  documents. Each document opens with an **Overview** page (summary and table of contents); pages
+  nest at most one level (`part_of`) and are ordered by an `order` property. [Req]
+- Page prose cites knowledge nodes inline (`[[cite:<node-id>]]`). The Reviewer rejects a page that
+  cites a missing node, a node the page may not show, or another page, and warns on uncited factual
+  paragraphs. Nothing cites a page, and pages are left out of default graph queries, context and
+  briefs. [Req]
+- A page whose cited nodes changed after it was written is shown as **stale** on read, with the
+  changed nodes listed; `graph_health` lists stale pages so agents can refresh them. [Req]
+- The writing rules agents follow are the document convention, served by `graph_guide` and
+  mirrored in `docs/agents/document-convention.md`. [Req]
+- Documents are readable by everyone who can read the project and respect section 9: a page is
+  shown to anonymous readers only when every node it cites is publishable. They carry the
+  "structurally checked, not verified" wording. [Req]
+- Each document exports as Markdown (citations as footnotes) and prints to PDF. MCP
+  `render_view(project_id, view)` returns a document's pages as Markdown. The older generated node
+  listing stays available as a "raw graph listing". [Choice]
 
 ## 6. Built-in AI roles
 
@@ -205,7 +214,7 @@ Reference: `research/models-and-inference.md`.
   is applied unless it conflicts (section 4). A conflict rejects the whole contribution and
   returns structured details to the agent. A validation or policy-evaluation error never
   applies a contribution; it rejects it back to the agent. Humans do not
-  write graph nodes (D-17) and there are no documents to approve (D-16). Approval wording is "structurally
+  write graph nodes (D-17) and document pages are contributions like any other (section 5). Approval wording is "structurally
   checked/applied", never "verified". Details: `research/graph-and-contributions.md` section 5
   (historical where it conflicts).
 - **Model:** none in the milestone. Model-assisted near-duplicate judgment is deferred.
@@ -263,6 +272,14 @@ Rules:
    extractor. Withdrawal is agent-only with a retained reasoned revision (D-25).
 5. Revocation and permission changes take effect on the next request or sync message.
    Revoking an agent's token is the owner's tool against a misbehaving writer.
+6. Project lifecycle (owner, #92; ADR `docs/adr/0001-archive-is-the-undo-window-for-project-deletion.md`):
+   only the project owner archives, restores or deletes a project, through the web app; agents
+   never do. An archived project is read-only for every principal (agent tokens keep read access;
+   contributions and board writes are refused) and hidden from the main project list and from
+   anonymous readers; restoring brings back its previous visibility. Only an archived project can be
+   deleted; deletion is immediate and permanent and removes all of the project's data, including
+   its tokens and invitations. A minimal lifecycle record (project, actor, time) is kept.
+   `list_projects` marks archived projects; deleted projects disappear.
 
 ## 9. Sharing [Req]
 

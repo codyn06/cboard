@@ -27,6 +27,16 @@ function mapDbError(error: unknown): never {
   throw error;
 }
 
+/** Maps the SQLSTATEs raised by migration 013; the messages are fixed strings from the functions. */
+function mapLifecycleError(error: unknown): never {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  const text = typeof message === "string" ? message : "invalid request";
+  if (code === "CB403") throw new HttpError(403, "FORBIDDEN", "not allowed");
+  if (code === "CB400") throw new HttpError(400, "BAD_REQUEST", text);
+  if (code === "CB409") throw new HttpError(409, "CONFLICT", text);
+  throw error;
+}
+
 /** Project creation (#77); limits are enforced by `cboard_create_project`. */
 export class Projects {
   constructor(private readonly db: Db) {}
@@ -54,6 +64,27 @@ export class Projects {
     if (!row) throw new HttpError(500, "INTERNAL", "internal error");
     return row;
   }
+
+  /** Owner-only lifecycle calls (#92); the database enforces ownership and state. */
+  async archive(actor: Uuid, project: Uuid): Promise<void> {
+    await this.lifecycle("SELECT cboard_archive_project($1, $2)", [actor, project]);
+  }
+
+  async restore(actor: Uuid, project: Uuid): Promise<void> {
+    await this.lifecycle("SELECT cboard_restore_project($1, $2)", [actor, project]);
+  }
+
+  async delete(actor: Uuid, project: Uuid, confirmName: string): Promise<void> {
+    await this.lifecycle("SELECT cboard_delete_project($1, $2, $3)", [actor, project, confirmName]);
+  }
+
+  private async lifecycle(sql: string, params: unknown[]): Promise<void> {
+    try {
+      await this.db.pool.query(sql, params);
+    } catch (error) {
+      mapLifecycleError(error);
+    }
+  }
 }
 
 /** Validates `{title, visibility?}` for a new project. */
@@ -71,4 +102,14 @@ export function parseProjectRequest(body: unknown): {
     throw new HttpError(400, "BAD_REQUEST", "visibility must be private or public");
   }
   return { title, visibility };
+}
+
+/** Validates `{confirmName}` for deleting a project. */
+export function parseDeleteRequest(body: unknown): string {
+  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  const name = record["confirmName"];
+  if (typeof name !== "string" || name.length < 1 || name.length > 200) {
+    throw new HttpError(400, "BAD_REQUEST", "confirmName must be the project name");
+  }
+  return name;
 }

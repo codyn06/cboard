@@ -22,6 +22,7 @@ export const NODE_LAYERS = {
   symbol: "project_context",
   dependency: "project_context",
   config: "project_context",
+  document_page: "documents",
 } as const;
 export const RELATIONS = [
   "supports",

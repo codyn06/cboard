@@ -120,6 +120,63 @@ describe("migration runner", () => {
     expect(await guardTriggers(fx)).toEqual(GUARD_TRIGGERS.slice().sort());
   });
 
+  it("013 locks the lifecycle functions and event table down to the runtime role", async () => {
+    const fx = await createDatabase();
+    await migrate(fx.owner);
+    const fns = await fx.owner.query<{
+      proname: string;
+      definer: boolean;
+      config: string[] | null;
+    }>(
+      `SELECT proname, prosecdef AS definer, proconfig AS config FROM pg_proc
+        WHERE proname IN ('cboard_archive_project','cboard_restore_project','cboard_delete_project',
+                          'cboard_lifecycle_project') ORDER BY proname`,
+    );
+    expect(fns.rows).toHaveLength(4);
+    for (const fn of fns.rows) {
+      expect(fn.definer).toBe(true);
+      expect(fn.config).toContain("search_path=pg_catalog, public");
+    }
+    const execute = async (role: string, signature: string) =>
+      (
+        await fx.owner.query<{ ok: boolean }>(
+          `SELECT has_function_privilege($1, $2, 'EXECUTE') AS ok`,
+          [role, signature],
+        )
+      ).rows[0]?.ok;
+    for (const signature of [
+      "cboard_archive_project(uuid,uuid)",
+      "cboard_restore_project(uuid,uuid)",
+      "cboard_delete_project(uuid,uuid,text)",
+    ]) {
+      expect(await execute("cboard_runtime", signature)).toBe(true);
+      expect(await execute("public", signature)).toBe(false);
+    }
+    expect(await execute("cboard_runtime", "cboard_lifecycle_project(uuid,uuid)")).toBe(false);
+    expect(await runtimeHas(fx, "project_lifecycle_events", "SELECT")).toBe(true);
+    for (const privilege of ["INSERT", "UPDATE", "DELETE", "TRUNCATE"]) {
+      expect(await runtimeHas(fx, "project_lifecycle_events", privilege)).toBe(false);
+    }
+    expect(await runtimeHas(fx, "projects", "UPDATE")).toBe(false);
+    expect(await runtimeHas(fx, "projects", "DELETE")).toBe(false);
+    const open = await fx.owner.query(
+      `SELECT 1 FROM information_schema.role_table_grants
+        WHERE table_name='project_lifecycle_events' AND grantee='PUBLIC'`,
+    );
+    expect(open.rows).toEqual([]);
+    // The event table is append-only even for its owner.
+    await fx.owner.query(
+      `INSERT INTO project_lifecycle_events(project_id, project_name, action, actor_id)
+       VALUES (gen_random_uuid(), 'x', 'archive', gen_random_uuid())`,
+    );
+    await expect(fx.owner.query("DELETE FROM project_lifecycle_events")).rejects.toMatchObject({
+      code: "23000",
+    });
+    await expect(
+      fx.owner.query("UPDATE project_lifecycle_events SET project_name='y'"),
+    ).rejects.toMatchObject({ code: "23000" });
+  });
+
   it("a rerun is a no-op", async () => {
     const fx = await createDatabase();
     await migrate(fx.owner);

@@ -2,6 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ApiClient, type AuthConfig, type Session } from "../lib/http.js";
 import { MembersDialog } from "./MembersDialog.js";
 import { NewProjectDialog } from "./NewProjectDialog.js";
+import { ProjectSettingsDialog, type LifecycleChange } from "./ProjectSettingsDialog.js";
+import { landingProject, partition, readLastProject, rememberProject } from "./lifecycle.js";
 import { TokensDialog } from "./TokensDialog.js";
 import { SignIn } from "./SignIn.js";
 import { DocumentsView } from "../docs/DocumentsView.js";
@@ -22,6 +24,8 @@ export interface Project {
   title: string;
   visibility: string;
   readContext: boolean;
+  owner_id: string;
+  archived: boolean;
 }
 
 type Projects =
@@ -60,22 +64,24 @@ export function AppShell() {
   const [membersOpen, setMembersOpen] = useState(false);
   const [tokensOpen, setTokensOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [authConfig, setAuthConfig] = useState<AuthConfig | null | undefined>(undefined);
   const loginDialog = useRef<HTMLDialogElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
 
   const refresh = useCallback(() => {
-    api.listProjects().then(
-      (list) => {
-        setProjects({ state: "ready", projects: list });
-      },
-      (e: unknown) => {
-        setProjects({ state: "error", message: message(e) });
-      },
-    );
-    api.session().then(setSession, () => {
-      setSession(null);
+    // Both answers are applied together so a stale-URL redirect never sees a new session with an
+    // old project list.
+    void Promise.all([
+      api.listProjects().then(
+        (list): Projects => ({ state: "ready", projects: list }),
+        (e: unknown): Projects => ({ state: "error", message: message(e) }),
+      ),
+      api.session().catch(() => null),
+    ]).then(([list, current]) => {
+      setProjects(list);
+      setSession(current);
     });
   }, [api]);
   useEffect(refresh, [refresh]);
@@ -85,11 +91,22 @@ export function AppShell() {
     });
   }, [api]);
 
-  // `/` (or any unknown path) opens the graph of the first visible project.
-  const list = projects.state === "ready" ? projects.projects : [];
+  // `/` (or any unknown path) opens the graph of the last-used active project, else the first one.
+  // A signed-in visitor whose URL names a project that is gone or not theirs lands there too
+  // (#92); guests keep the sign-in path to a private link.
+  const list = useMemo(() => (projects.state === "ready" ? projects.projects : []), [projects]);
+  const landing = landingProject(list, readLastProject());
+  const missing =
+    projects.state === "ready" &&
+    session !== undefined &&
+    route.projectId !== null &&
+    !list.some((p) => p.id === route.projectId);
   useEffect(() => {
-    if (route.projectId === null && list[0]) navigate(to(list[0].id, "graph"), { replace: true });
-  }, [route.projectId, list]);
+    if (route.projectId === null || (missing && session)) {
+      if (landing) navigate(to(landing, "graph"), { replace: true });
+      else if (missing) navigate(to("", "graph"), { replace: true });
+    }
+  }, [route.projectId, missing, session, landing]);
 
   // Each navigation closes the phone/tablet menu and clears the view's breadcrumb.
   const where = `${route.projectId ?? ""}/${route.surface}`;
@@ -140,6 +157,23 @@ export function AppShell() {
 
   const project = list.find((p) => p.id === route.projectId) ?? null;
   const projectId = route.projectId;
+  const { active: activeProjects, archived: archivedProjects } = partition(list);
+  const isOwner = !!project && !!session && project.owner_id === session.principal_id;
+  useEffect(() => {
+    if (project && !project.archived) rememberProject(project.id);
+  }, [project]);
+
+  const onLifecycle = (change: LifecycleChange) => {
+    if (change !== "delete") {
+      refresh();
+      return;
+    }
+    // The project is gone: leave it at once for the last-used active project (or the empty state).
+    const rest = list.filter((p) => p.id !== projectId);
+    setProjects({ state: "ready", projects: rest });
+    navigate(to(landingProject(rest, readLastProject()) ?? "", "graph"), { replace: true });
+    refresh();
+  };
   const current = SURFACES.find((s) => s.surface === route.surface) ?? SURFACES[1];
   const viewLabel = route.surface === "docs" ? DOC_LABEL[route.doc] : current?.label;
   // Views remount when the project or the signed-in person changes, so they reload with the
@@ -197,11 +231,20 @@ export function AppShell() {
           {projectId && !project && projects.state === "ready" ? (
             <option value={projectId}>Unavailable project</option>
           ) : null}
-          {list.map((p) => (
+          {activeProjects.map((p) => (
             <option key={p.id} value={p.id}>
               {p.title}
             </option>
           ))}
+          {archivedProjects.length ? (
+            <optgroup label="Archived">
+              {archivedProjects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </optgroup>
+          ) : null}
         </select>
         {session ? (
           <button
@@ -355,6 +398,19 @@ export function AppShell() {
               <span className="app-share-label">Share project</span>
             </button>
           )}
+          {isOwner ? (
+            <button
+              type="button"
+              className="app-button app-share"
+              aria-haspopup="dialog"
+              onClick={() => {
+                setSettingsOpen(true);
+              }}
+            >
+              <Icon name="settings" />
+              <span className="app-share-label">Project settings</span>
+            </button>
+          ) : null}
           {session && project ? (
             <button
               type="button"
@@ -370,6 +426,26 @@ export function AppShell() {
             </button>
           ) : null}
         </header>
+        {project?.archived ? (
+          <div role="status" className="app-banner">
+            <p>
+              <strong>This project is archived.</strong> It is read-only: nothing can be added or
+              changed until it is restored.
+              {isOwner ? "" : " Ask the project owner to restore it."}
+            </p>
+            {isOwner ? (
+              <button
+                type="button"
+                className="app-button app-touch"
+                onClick={() => {
+                  setSettingsOpen(true);
+                }}
+              >
+                Restore project…
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         <main className="app-content" id="app-content" tabIndex={-1}>
           {projects.state === "error" && !projectId ? (
@@ -485,8 +561,17 @@ export function AppShell() {
             setNewProjectOpen(false);
           }}
           onCreated={(id) => {
-            refresh();
-            navigate(to(id, "boards"));
+            // List first, then navigate: a project missing from the list is treated as gone.
+            api.listProjects().then(
+              (fresh) => {
+                setProjects({ state: "ready", projects: fresh });
+                navigate(to(id, "boards"));
+              },
+              () => {
+                refresh();
+                navigate(to(id, "boards"));
+              },
+            );
           }}
         />
       ) : null}
@@ -495,6 +580,7 @@ export function AppShell() {
           api={api}
           projectId={project.id}
           projectTitle={project.title}
+          archived={project.archived}
           selfId={session?.principal_id ?? null}
           open={membersOpen}
           onClose={() => {
@@ -502,11 +588,25 @@ export function AppShell() {
           }}
         />
       ) : null}
+      {project && isOwner ? (
+        <ProjectSettingsDialog
+          api={api}
+          projectId={project.id}
+          projectTitle={project.title}
+          archived={project.archived}
+          open={settingsOpen}
+          onClose={() => {
+            setSettingsOpen(false);
+          }}
+          onChanged={onLifecycle}
+        />
+      ) : null}
       {project && session ? (
         <TokensDialog
           api={api}
           projectId={project.id}
           projectTitle={project.title}
+          archived={project.archived}
           open={tokensOpen}
           onClose={() => {
             setTokensOpen(false);
