@@ -16,7 +16,7 @@ const edgeCandidates = (
 ) => `(${nodes}) OR g.id IN (
   SELECT unnest(ARRAY[candidate.from_id,candidate.to_id]) FROM graph_edges candidate
   ${headsOnly ? "JOIN graph_edge_heads head USING(project_id,id,revision)" : ""}
-  WHERE candidate.project_id=$1 AND (${filter.replaceAll("g.", "candidate.")}))`;
+  WHERE candidate.project_id=$1 AND (${filter.replaceAll(/\bg\./g, "candidate.")}))`;
 const edgeBase = (documents: boolean, filter: string, nodes = "false") =>
   graphVisibility(documents, filter, edgeCandidates(filter, nodes));
 import {
