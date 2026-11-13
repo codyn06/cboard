@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { AccessService, issueAccessToken } from "@cboard/access";
 import { newId, type Uuid } from "@cboard/contracts";
 import { ContributionService } from "@cboard/graph";
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startApi, type RunningApi } from "./api-helpers.js";
 import { World } from "./harness.js";
@@ -448,5 +449,45 @@ describe("completeness", () => {
     await expect(w.owner.query("DELETE FROM project_lifecycle_events")).rejects.toMatchObject({
       code: "23000",
     });
+  });
+  it("refuses a non-definer role that sets the delete bypass itself", async () => {
+    const owner = await newUser();
+    const project = await seed(owner, "Bypass check");
+    const role = `evil_${newId().replaceAll("-", "").slice(0, 12)}`;
+    const adminUrl = process.env["CBOARD_PG_ADMIN_URL"];
+    if (!adminUrl) throw new Error("CBOARD_PG_ADMIN_URL is not set");
+    const admin = new pg.Pool({ connectionString: adminUrl, max: 1 });
+    const ownerName = (await w.owner.query<{ u: string }>("SELECT current_user AS u")).rows[0]!.u;
+    await admin.query(`CREATE ROLE ${role}`);
+    await admin.query(`GRANT ${role} TO "${ownerName}"`);
+    await w.owner.query(`GRANT SELECT, DELETE ON graph_nodes, project_lifecycle_events TO ${role}`);
+    await archive(owner, project);
+    const attempt = async (sql: string, setting: string) => {
+      const c = await w.owner.connect();
+      try {
+        await c.query("BEGIN");
+        await c.query(`SET LOCAL ROLE ${role}`);
+        await c.query("SELECT set_config('cboard.project_delete', $1, true)", [setting]);
+        await c.query(sql);
+      } finally {
+        await c.query("ROLLBACK");
+        c.release();
+      }
+    };
+    await expect(attempt("DELETE FROM graph_nodes", project)).rejects.toMatchObject({
+      code: "23000",
+    });
+    await expect(attempt("DELETE FROM project_lifecycle_events", project)).rejects.toMatchObject({
+      code: "23000",
+    });
+    expect((await events(project)).map((e) => e.action)).toEqual(["archive"]);
+    const nodes = await w.owner.query("SELECT 1 FROM graph_nodes WHERE project_id=$1", [project]);
+    expect(nodes.rows.length).toBeGreaterThan(0);
+    // The real path still works and keeps the lifecycle events.
+    expect((await remove(owner, project, { confirmName: "Bypass check" })).status).toBe(200);
+    expect((await events(project)).map((e) => e.action)).toEqual(["archive", "delete"]);
+    await w.owner.query(`REVOKE ALL ON graph_nodes, project_lifecycle_events FROM ${role}`);
+    await admin.query(`DROP ROLE ${role}`);
+    await admin.end();
   });
 });

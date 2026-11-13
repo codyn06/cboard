@@ -30,17 +30,25 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON project_lifecycle_events
 REVOKE ALL ON project_lifecycle_events FROM PUBLIC;
 GRANT SELECT ON project_lifecycle_events TO cboard_runtime;
 
--- The append-only guard (001, 006, 007) lets exactly one thing through: a DELETE while
--- cboard_delete_project has set the transaction-local setting cboard.project_delete. The setting
--- dies with the transaction, takes no table lock (unlike ALTER TABLE ... DISABLE TRIGGER, which
--- needs ACCESS EXCLUSIVE) and needs no table ownership beyond the function owner's, so other
--- sessions keep their guards. The runtime role has no DELETE privilege on these tables, and the
--- guard also refuses it by name, so setting the value by hand is useless.
+-- The append-only guard (001, 006, 007) lets exactly one thing through: a DELETE made by the
+-- owner of cboard_delete_project while that function has set the transaction-local setting
+-- cboard.project_delete to the project being deleted. The setting dies with the transaction and
+-- takes no table lock (unlike ALTER TABLE ... DISABLE TRIGGER, which needs ACCESS EXCLUSIVE), so
+-- other sessions keep their guards. It is an allowlist: any other role that sets the value by
+-- hand is still refused, rows of another project are refused, and the lifecycle record is never
+-- deletable.
 CREATE OR REPLACE FUNCTION deny_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  v_setting text := coalesce(current_setting('cboard.project_delete', true), '');
+  v_project text;
 BEGIN
-  IF TG_OP = 'DELETE' AND coalesce(current_setting('cboard.project_delete', true), '') <> ''
-     AND current_user <> 'cboard_runtime' THEN
-    RETURN OLD;
+  IF TG_OP = 'DELETE' AND v_setting <> '' AND TG_TABLE_NAME <> 'project_lifecycle_events'
+     AND current_user = (SELECT pg_catalog.pg_get_userbyid(p.proowner) FROM pg_catalog.pg_proc p
+                          WHERE p.oid = 'public.cboard_delete_project(uuid,uuid,text)'::regprocedure) THEN
+    v_project := to_jsonb(OLD) ->> 'project_id';
+    IF v_project IS NULL OR v_project = v_setting THEN
+      RETURN OLD;
+    END IF;
   END IF;
   RAISE EXCEPTION '% on % is not allowed: table is append-only', TG_OP, TG_TABLE_NAME
     USING ERRCODE = 'integrity_constraint_violation';
