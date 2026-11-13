@@ -41,7 +41,11 @@ export interface RunningApi {
   close(): Promise<void>;
   /** A valid session cookie and CSRF token for a principal (test-side dev minting). */
   login(principal: Uuid, options?: { now?: Date; ttlSeconds?: number }): Login;
-  request(method: "GET" | "POST", path: string, options?: RequestOptions): Promise<ApiResponse>;
+  request(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    options?: RequestOptions,
+  ): Promise<ApiResponse>;
 }
 
 export async function startApi(
@@ -82,10 +86,10 @@ export async function startApi(
       }),
     async request(method, path, options = {}) {
       const headers: Record<string, string | undefined> = { origin };
-      if (method === "POST") headers["content-type"] = "application/json";
+      if (method !== "GET") headers["content-type"] = "application/json";
       if (options.login) {
         headers["cookie"] = options.login.cookie;
-        if (method === "POST") headers[CSRF_HEADER] = options.login.csrf;
+        if (method !== "GET") headers[CSRF_HEADER] = options.login.csrf;
       }
       Object.assign(headers, options.headers);
       const clean: Record<string, string> = {};

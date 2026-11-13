@@ -14,7 +14,7 @@ import {
 import type { OperationService } from "@cboard/operation-service";
 import type { Db } from "@cboard/postgres";
 import { Accounts, parseInvite, uuidSegment, type AuthOptions } from "./accounts.js";
-import { Projects, parseProjectRequest } from "./projects.js";
+import { Projects, parseDeleteRequest, parseProjectRequest } from "./projects.js";
 import { AccessTokens, parseTokenRequest } from "./tokens.js";
 import {
   Devices,
@@ -728,12 +728,16 @@ export function createApiServer(options: ApiOptions): Server {
 
   async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method ?? "";
-    if (method !== "GET" && method !== "POST") {
+    if (method !== "GET" && method !== "POST" && method !== "DELETE") {
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     }
-    const mutating = method === "POST";
+    const mutating = method !== "GET";
     const url = new URL(req.url ?? "/", "http://localhost");
     const s = url.pathname.split("/").filter((part) => part !== "");
+    // DELETE exists for one route only: DELETE /v1/projects/:id.
+    if (method === "DELETE" && !(s[0] === "v1" && s[1] === "projects" && s.length === 3)) {
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
     // The two device calls come from a CLI (no Origin) and carry no cookie, so cross-site
     // protection does not apply; every other route, including the device session calls, keeps it.
     const deviceCall =
@@ -785,6 +789,29 @@ export function createApiServer(options: ApiOptions): Server {
         "cache-control": "no-store",
       });
       return;
+    }
+    // Owner-only lifecycle (#92): session + CSRF only; the database checks ownership.
+    if (s[1] === "projects" && s[2] !== undefined) {
+      const lifecycle =
+        method === "DELETE" && s.length === 3
+          ? "delete"
+          : method === "POST" && s.length === 4 && (s[3] === "archive" || s[3] === "restore")
+            ? s[3]
+            : undefined;
+      if (lifecycle !== undefined) {
+        const project = uuidSegment(s[2], "project id");
+        const actor = claims.principal_id;
+        if (lifecycle === "delete") {
+          if (!isJsonContentType(req)) throw unsupportedType();
+          const name = parseDeleteRequest(
+            parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)),
+          );
+          await projects.delete(actor, project, name);
+        } else if (lifecycle === "archive") await projects.archive(actor, project);
+        else await projects.restore(actor, project);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
     }
     if (s[1] === "device") return deviceSession(s.slice(2), req, res, claims, mutating);
     if (s[1] === "projects" && s[3] === "tokens") {
