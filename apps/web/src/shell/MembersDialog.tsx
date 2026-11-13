@@ -30,6 +30,7 @@ export function MembersDialog(props: {
   api: ApiClient;
   projectId: string;
   projectTitle: string;
+  archived?: boolean;
   selfId: string | null;
   open: boolean;
   onClose: () => void;
@@ -121,39 +122,46 @@ export function MembersDialog(props: {
       ) : null}
       {data ? (
         <>
-          <form onSubmit={onInvite} aria-label="Invite by email" className="app-invite">
-            <label htmlFor="invite-email">
-              Email
-              <input
-                id="invite-email"
-                type="email"
-                autoComplete="off"
-                required
-                value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                }}
-              />
-            </label>
-            <label htmlFor="invite-role">
-              Role
-              <select
-                id="invite-role"
-                className="app-select"
-                value={role}
-                onChange={(e) => {
-                  setRole(e.target.value as InviteRole);
-                }}
-              >
-                <option value="viewer">Viewer: can read</option>
-                <option value="editor">Editor: can edit boards</option>
-                {canInviteAdmin ? <option value="admin">Admin: can also invite</option> : null}
-              </select>
-            </label>
-            <button type="submit" disabled={busy}>
-              {busy ? "Inviting…" : "Invite"}
-            </button>
-          </form>
+          {props.archived ? (
+            <p className="note">
+              This project is archived, so invitations cannot be created. Restore it to invite
+              people.
+            </p>
+          ) : (
+            <form onSubmit={onInvite} aria-label="Invite by email" className="app-invite">
+              <label htmlFor="invite-email">
+                Email
+                <input
+                  id="invite-email"
+                  type="email"
+                  autoComplete="off"
+                  required
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                  }}
+                />
+              </label>
+              <label htmlFor="invite-role">
+                Role
+                <select
+                  id="invite-role"
+                  className="app-select"
+                  value={role}
+                  onChange={(e) => {
+                    setRole(e.target.value as InviteRole);
+                  }}
+                >
+                  <option value="viewer">Viewer: can read</option>
+                  <option value="editor">Editor: can edit boards</option>
+                  {canInviteAdmin ? <option value="admin">Admin: can also invite</option> : null}
+                </select>
+              </label>
+              <button type="submit" disabled={busy}>
+                {busy ? "Inviting…" : "Invite"}
+              </button>
+            </form>
+          )}
           {invited ? (
             <div className="app-invite-link">
               <p className="note">

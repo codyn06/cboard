@@ -874,3 +874,69 @@ body:has(.app) {
   width: 100%;
   margin-top: var(--space-2);
 }
+
+/* Project lifecycle (#92): settings dialog, destructive styling, archived banner */
+.app-touch {
+  min-height: var(--touch);
+}
+.app-dialog.app-lifecycle {
+  width: min(460px, calc(100vw - 32px));
+}
+.app-lifecycle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line);
+}
+.app-lifecycle-row p {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--text-s);
+}
+.app-lifecycle-list {
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-5);
+  font-size: var(--text-s);
+}
+.app-lifecycle-name {
+  overflow-wrap: anywhere;
+}
+.app-button.app-danger {
+  border-color: var(--red);
+  color: var(--red);
+}
+.app-button.app-danger:hover:not(:disabled) {
+  background: var(--red-bg);
+  border-color: var(--red);
+}
+.app-dialog button.app-danger-solid[type="submit"] {
+  border: 1px solid var(--red);
+  background: var(--red);
+  color: var(--accent-ink);
+}
+.app-dialog button.app-danger-solid[type="submit"]:disabled {
+  border-color: var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.app-banner {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--amber-bg);
+  color: var(--amber);
+  font-size: var(--text-s);
+}
+.app-banner p {
+  margin: 0;
+  flex: 1 1 260px;
+}

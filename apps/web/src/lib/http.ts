@@ -62,6 +62,10 @@ export interface ProjectSummary {
   title: string;
   visibility: string;
   readContext: boolean;
+  /** Owner of the project (only the owner may archive, restore or delete it). */
+  owner_id: string;
+  /** Archived projects stay readable for members and refuse every write (#92). */
+  archived: boolean;
 }
 
 /** A refusal or failure that carries no usable receipt. */
@@ -261,6 +265,33 @@ export class ApiClient {
 
   members(project: string): Promise<Members> {
     return this.getOk(`/v1/projects/${encodeURIComponent(project)}/members`);
+  }
+
+  /** Archives a project the signed-in person owns: it becomes read-only (#92). */
+  async archiveProject(project: string): Promise<void> {
+    await this.postOk(`/v1/projects/${encodeURIComponent(project)}/archive`);
+  }
+
+  async restoreProject(project: string): Promise<void> {
+    await this.postOk(`/v1/projects/${encodeURIComponent(project)}/restore`);
+  }
+
+  /** Permanently deletes an archived project; the server checks the exact name (#92). */
+  async deleteProject(project: string, confirmName: string): Promise<void> {
+    const response = await this.doFetch(
+      `${this.baseUrl}/v1/projects/${encodeURIComponent(project)}`,
+      {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: {
+          "content-type": "application/json",
+          ...(this.csrf === null ? {} : { [CSRF_HEADER]: this.csrf }),
+        },
+        body: JSON.stringify({ confirmName }),
+      },
+    );
+    const parsed = await json(response);
+    if (response.status !== 200) throw errorOf(response.status, parsed);
   }
 
   private async postOk<T>(path: string, body: unknown = {}): Promise<T> {
