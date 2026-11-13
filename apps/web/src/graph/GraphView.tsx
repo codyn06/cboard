@@ -326,13 +326,14 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
     const nodes = new Map<string, GraphNode>();
     const edges = new Map<string, GraphEdge>();
     let page: GraphResult | undefined;
-    let head: { revision: number; readContext: boolean | undefined } | null = null;
+    let oldestRevision = Number.POSITIVE_INFINITY;
     if (layers.size && types.size) {
       do {
-        if (page?.nextCursor) params.set("cursor", page.nextCursor);
+        const previous = page;
+        if (previous?.nextCursor) params.set("cursor", previous.nextCursor);
         page = await graphGet<GraphResult>(`projects/${projectId}/query?${params}`);
         if (current !== generation.current) return;
-        if (head && head.readContext !== page.readContext) {
+        if (previous && previous.readContext !== page.readContext) {
           loadedHead.current = null;
           setGraph({ nodes: [], edges: [], revision: 0, truncated: false });
           setSelected(null);
@@ -340,10 +341,7 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
           return;
         }
         // A later page can see a write that the earlier pages missed.
-        head = {
-          revision: Math.min(head?.revision ?? page.revision, page.revision),
-          readContext: page.readContext,
-        };
+        oldestRevision = Math.min(oldestRevision, page.revision);
         for (const n of page.nodes) nodes.set(n.id, n);
         for (const e of page.edges) edges.set(e.id, e);
       } while (page.nextCursor && nodes.size < NODE_LIMIT);
@@ -358,7 +356,7 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
       truncated: !!page?.nextCursor || nodes.size > NODE_LIMIT,
     };
     if (current === generation.current) {
-      loadedHead.current = head;
+      loadedHead.current = page ? { revision: oldestRevision, readContext: page.readContext } : null;
       setGraph((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
       setSelected((old) => (old ? (next.nodes.find((n) => n.id === old.id) ?? old) : null));
       setError("");
