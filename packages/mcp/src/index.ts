@@ -160,6 +160,8 @@ function jsonResult(data: unknown, board = false): CallToolResult {
 function errorData(error: unknown) {
   if (error instanceof z.ZodError)
     return { status: 400, code: "INVALID_ARGUMENTS", message: "Invalid arguments." };
+  if (error instanceof GraphError && error.status === 503 && error.code === "TIMEOUT")
+    return { status: error.status, code: error.code, message: error.message, retryable: true };
   if (error instanceof AccessError || error instanceof GraphError)
     return { status: error.status, code: error.code, message: error.message };
   // Backstop from the database guard (migration 015) when a write races an archive.
@@ -184,10 +186,10 @@ async function guarded(fn: () => Promise<unknown>, board = false): Promise<CallT
   try {
     return jsonResult(await fn(), board);
   } catch (error) {
-    const e = errorData(error);
+    const { code, message, retryable } = errorData(error);
     return {
       isError: true,
-      content: [{ type: "text", text: JSON.stringify({ code: e.code, message: e.message }) }],
+      content: [{ type: "text", text: JSON.stringify({ code, message, retryable }) }],
     };
   }
 }
@@ -751,8 +753,8 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
       }
       throw new GraphError(404, "NOT_FOUND", "Not found.");
     } catch (error) {
-      const e = errorData(error);
-      send(res, e.status, { error: { code: e.code, message: e.message } });
+      const { status, ...data } = errorData(error);
+      send(res, status, { error: data });
       return true;
     }
   };
