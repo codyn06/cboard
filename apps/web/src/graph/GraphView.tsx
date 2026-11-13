@@ -231,7 +231,7 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
   const container = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
   const generation = useRef(0);
-  const loadedHead = useRef<Pick<GraphResult, "revision" | "readContext"> | null>(null);
+  const loadedHead = useRef<{ revision: number; readContext: boolean | undefined } | null>(null);
   /** A node to move the camera to once it is on the canvas. */
   const jumpTo = useRef<string | null>(null);
 
@@ -326,7 +326,7 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
     const nodes = new Map<string, GraphNode>();
     const edges = new Map<string, GraphEdge>();
     let page: GraphResult | undefined;
-    let head: typeof loadedHead.current = null;
+    let head: { revision: number; readContext: boolean | undefined } | null = null;
     if (layers.size && types.size) {
       do {
         if (page?.nextCursor) params.set("cursor", page.nextCursor);
