@@ -231,6 +231,7 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
   const container = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
   const generation = useRef(0);
+  const loadedRevision = useRef<number | null>(null);
   /** A node to move the camera to once it is on the canvas. */
   const jumpTo = useRef<string | null>(null);
 
@@ -325,11 +326,14 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
     const nodes = new Map<string, GraphNode>();
     const edges = new Map<string, GraphEdge>();
     let page: GraphResult | undefined;
+    let oldestRevision: number | null = null;
     if (layers.size && types.size) {
       do {
         if (page?.nextCursor) params.set("cursor", page.nextCursor);
         page = await graphGet<GraphResult>(`projects/${projectId}/query?${params}`);
         if (current !== generation.current) return;
+        // A later page can see a write that the earlier pages missed.
+        oldestRevision = Math.min(oldestRevision ?? page.revision, page.revision);
         for (const n of page.nodes) nodes.set(n.id, n);
         for (const e of page.edges) edges.set(e.id, e);
       } while (page.nextCursor && nodes.size < NODE_LIMIT);
@@ -344,6 +348,7 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
       truncated: !!page?.nextCursor || nodes.size > NODE_LIMIT,
     };
     if (current === generation.current) {
+      loadedRevision.current = oldestRevision;
       setGraph((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
       setSelected((old) => (old ? (next.nodes.find((n) => n.id === old.id) ?? old) : null));
       setError("");
@@ -352,19 +357,46 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
 
   useEffect(() => {
     let live = true;
-    const run = () => {
-      void reload().catch((e: unknown) => {
-        if (live) setError(message(e));
-      });
+    let pending = false;
+    loadedRevision.current = null;
+    const run = (probe = false) => {
+      if (probe && (document.hidden || pending)) return;
+      pending = true;
+      void (async () => {
+        const revision = loadedRevision.current;
+        if (probe && revision !== null) {
+          const current = generation.current;
+          const result = await graphGet<GraphResult>(
+            `projects/${projectId}/query?since=${String(revision)}&limit=1`,
+          );
+          if (!live || current !== generation.current || document.hidden) return;
+          if (result.revision === revision) {
+            setError("");
+            return;
+          }
+        }
+        await reload();
+      })()
+        .catch((e: unknown) => {
+          if (live) setError(message(e));
+        })
+        .finally(() => {
+          pending = false;
+        });
     };
     run();
-    const timer = setInterval(run, 5000);
+    const probe = () => {
+      run(true);
+    };
+    const timer = setInterval(probe, 5000);
+    document.addEventListener("visibilitychange", probe);
     return () => {
       live = false;
       ++generation.current;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", probe);
     };
-  }, [reload]);
+  }, [reload, projectId]);
 
   const shown = useMemo(
     () =>

@@ -9,7 +9,7 @@ import pg from "pg";
 import { newId } from "@cboard/contracts";
 import { Db, dropDatabaseAfterClose, migrate } from "@cboard/postgres";
 import { AccessService, issueAccessToken } from "@cboard/access";
-import { ContributionService, renderView, GraphReader } from "@cboard/graph";
+import { ContributionService, renderView, GraphReader, type GraphResult } from "@cboard/graph";
 import { createGraphHandler } from "@cboard/mcp";
 import { createServer } from "../../apps/server/dist/index.js";
 import { webServerEnv, WEB_PORT } from "./web-server.js";
@@ -137,6 +137,118 @@ test.afterAll(async () => {
     await dropDatabaseAfterClose(admin, database);
     await admin.end();
   }
+});
+
+test("graph polling probes revisions and pauses while hidden", async ({ page }) => {
+  let revision = 10;
+  const queries: URLSearchParams[] = [];
+  await page.clock.install();
+  await page.route("**/query?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    queries.push(params);
+    if (params.has("since")) {
+      await route.fulfill({ json: { nodes: [], edges: [], revision, truncated: false } });
+    } else {
+      const response = await route.fetch();
+      const graph = (await response.json()) as GraphResult;
+      await route.fulfill({
+        json: {
+          ...graph,
+          revision,
+          nodes: graph.nodes.map((n) => ({
+            ...n,
+            title: `${n.title} (revision ${String(revision)})`,
+          })),
+        },
+      });
+    }
+  });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("2 nodes");
+  const fullLoads = () => queries.filter((q) => !q.has("since")).length;
+  const probes = () => queries.filter((q) => q.has("since"));
+  expect(fullLoads()).toBe(1);
+
+  await page.clock.fastForward(5000);
+  await expect.poll(() => queries.length).toBe(2);
+  expect(probes().map((q) => [...q.entries()])).toEqual([
+    [
+      ["since", "10"],
+      ["limit", "1"],
+    ],
+  ]);
+  expect(fullLoads()).toBe(1);
+
+  revision = 11;
+  await page.clock.fastForward(5000);
+  await expect.poll(fullLoads).toBe(2);
+  await expect(page.locator(".graph-node-list button").first()).toContainText("(revision 11)");
+  await page.clock.fastForward(5000);
+  await expect.poll(() => probes().at(-1)?.get("since")).toBe("11");
+  expect(fullLoads()).toBe(2);
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const beforeHidden = queries.length;
+  await page.clock.fastForward(15000);
+  expect(queries).toHaveLength(beforeHidden);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(() => queries.length).toBe(beforeHidden + 1);
+  expect(probes().at(-1)?.get("since")).toBe("11");
+  expect(fullLoads()).toBe(2);
+});
+
+test("graph polling retries a failed first load at revision zero", async ({ page }) => {
+  let fullLoads = 0;
+  await page.clock.install();
+  await page.route("**/query?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (!params.has("since") && ++fullLoads === 1) {
+      await route.fulfill({
+        status: 500,
+        json: { code: "INTERNAL", message: "First graph load failed" },
+      });
+      return;
+    }
+    await route.fulfill({ json: { nodes: [], edges: [], revision: 0, truncated: false } });
+  });
+  await page.goto("/");
+  await expect(page.getByText("Request failed (500)")).toBeVisible();
+  await page.clock.fastForward(5000);
+  await expect.poll(() => fullLoads).toBe(2);
+  await expect(page.getByText("Request failed (500)")).toHaveCount(0);
+});
+
+test("graph polling catches a revision change between pages", async ({ page }) => {
+  let firstPages = 0;
+  await page.clock.install();
+  await page.route("**/query?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has("since") || params.has("cursor")) {
+      await route.fulfill({ json: { nodes: [], edges: [], revision: 11, truncated: false } });
+      return;
+    }
+    const response = await route.fetch();
+    const graph = (await response.json()) as GraphResult;
+    await route.fulfill({
+      json: {
+        ...graph,
+        ...(++firstPages === 1
+          ? { revision: 10, nextCursor: graph.nodes[0]?.id }
+          : { revision: 11 }),
+      },
+    });
+  });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("2 nodes");
+  expect(firstPages).toBe(1);
+  await page.clock.fastForward(5000);
+  await expect.poll(() => firstPages).toBe(2);
 });
 
 for (const width of [390, 834, 1440])
