@@ -584,6 +584,7 @@ export function DocumentsView({ projectId, doc }: { projectId: string; doc: stri
                 markdown={linkCitations(read.page.body, numbers ?? new Map())}
                 projectId={projectId}
                 onCite={openCite}
+                citationCount={read.citations.length}
               />
             </div>
             {read.citations.length ? (
