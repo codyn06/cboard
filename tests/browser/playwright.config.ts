@@ -70,6 +70,8 @@ export default defineConfig({
     // #29 sign-in and sharing with a stubbed Supabase issuer (needs the database, like web).
     { name: "auth", testMatch: "auth.spec.ts" },
     { name: "device", testMatch: "device.spec.ts" },
+    // #92 project archive, restore and delete in the web app (needs the database, like auth).
+    { name: "lifecycle", testMatch: "lifecycle.spec.ts" },
     // T5 boards against the in-process fake board server (board-fake-server.ts); no database.
     { name: "boards", testMatch: "boards.spec.ts" },
     // #35 production bundle under the hosted Content-Security-Policy; builds apps/web, no database.
