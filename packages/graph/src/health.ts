@@ -1,6 +1,7 @@
 import { AccessService, type GraphPrincipal } from "@cboard/access";
 import type pg from "pg";
 import { OPEN_STATUSES, STALE_OPEN_TYPES, STATUS_VOCABULARY, knowledgeTypes } from "./guide.js";
+import { loadDocuments } from "./documents-read.js";
 import { GraphError } from "./types.js";
 
 export interface HealthExample {
@@ -13,8 +14,18 @@ export interface HealthBucket {
   count: number;
   examples: HealthExample[];
 }
+export interface StalePageExample {
+  id: string;
+  title: string;
+  /** Document slug. */
+  document: string;
+  /** Cited nodes changed since the page was written. */
+  changed: number;
+}
 export interface GraphHealth {
   revision: number;
+  /** Document pages whose cited nodes changed after the page was written (refresh by revision). */
+  stalePages: { count: number; examples: StalePageExample[] };
   orphans: HealthBucket;
   staleOpen: HealthBucket;
   activeHandoffs: HealthBucket;
@@ -84,7 +95,7 @@ export class GraphHealthService {
         )
         SELECT bucket, total::int, id, type, title, status FROM r WHERE rn<=$8 ORDER BY bucket, rn`;
       const r = await c.query<{
-        bucket: keyof Omit<GraphHealth, "revision">;
+        bucket: Exclude<keyof GraphHealth, "revision" | "stalePages">;
         total: number;
         id: string;
         type: string;
@@ -101,10 +112,18 @@ export class GraphHealthService {
         EXAMPLES,
         now.toISOString(),
       ]);
+      const stalePages: StalePageExample[] = (
+        await loadDocuments(c, projectId, access.readContext)
+      ).flatMap((d) =>
+        d.pages
+          .filter((p) => p.stale.length)
+          .map((p) => ({ id: p.id, title: p.title, document: d.slug, changed: p.stale.length })),
+      );
       await c.query("COMMIT");
       const empty = (): HealthBucket => ({ count: 0, examples: [] });
       const out: GraphHealth = {
         revision: Number(head.rows[0]?.revision ?? 0),
+        stalePages: { count: stalePages.length, examples: stalePages.slice(0, EXAMPLES) },
         orphans: empty(),
         staleOpen: empty(),
         activeHandoffs: empty(),

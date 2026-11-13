@@ -3,6 +3,15 @@ import type { AccessService } from "@cboard/access";
 import { GraphError } from "./types.js";
 import type { GraphQuery, GraphResult, GraphNode, GraphEdge } from "./types.js";
 import { nodeFrom, edgeFrom, safeInteger, type Row } from "./rows.js";
+import { visible, visibleNoDocs } from "./visibility.js";
+import {
+  loadDocuments,
+  documentTreeOf,
+  documentPageOf,
+  type DocumentTree,
+  type DocumentPageRead,
+  type LoadedDocument,
+} from "./documents-read.js";
 export type GraphPrincipal =
   | { kind: "anonymous" }
   | { kind: "human"; id: string }
@@ -73,19 +82,6 @@ function budgetMeter<R extends object>(lists: (keyof R & string)[]) {
     return total + bytes(rest);
   };
 }
-// Materialization makes visibility a boundary before search, traversal and aggregation.
-const visible = `WITH n AS MATERIALIZED (
- SELECT g.*, t.layer, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance
- FROM graph_nodes g JOIN graph_node_heads h USING(project_id,id,revision) JOIN graph_node_types t USING(type)
- WHERE g.project_id=$1 AND ($3::boolean OR g.lifecycle='active') AND ($2::boolean OR
- (t.layer<>'project_context' AND NOT EXISTS (SELECT 1 FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo')))
-), e AS MATERIALIZED (
- SELECT g.*, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_edge_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance
- FROM graph_edges g JOIN graph_edge_heads h USING(project_id,id,revision)
- JOIN n a ON a.id=g.from_id JOIN n b ON b.id=g.to_id
- WHERE g.project_id=$1 AND ($3::boolean OR g.lifecycle='active') AND ($2::boolean OR NOT EXISTS
- (SELECT 1 FROM graph_edge_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo'))
-) `;
 type Session = { c: pg.PoolClient; args: unknown[]; revision: number };
 export class GraphReader {
   constructor(
@@ -135,9 +131,10 @@ export class GraphReader {
     direction = "both",
     frontier?: string[],
     incident = false,
+    base = visible,
   ): Promise<GraphEdge[]> {
     const r = await s.c.query<Row>(
-      visible +
+      base +
         `SELECT * FROM e WHERE ((from_id=ANY($4::uuid[]) AND to_id=ANY($4::uuid[])) OR ($8::boolean AND (from_id=ANY($4::uuid[]) OR to_id=ANY($4::uuid[]))))
       AND ($5::text[] IS NULL OR type=ANY($5)) AND ($6::uuid[] IS NULL OR
       ($7<>'in' AND from_id=ANY($6)) OR ($7<>'out' AND to_id=ANY($6))) ORDER BY id LIMIT 601`,
@@ -158,9 +155,10 @@ export class GraphReader {
       throw new GraphError(400, "invalid_direction", "Invalid direction");
     if (q.text && q.text.length > 1000)
       throw new GraphError(400, "invalid_search", "Search too long");
+    const base = q.layers?.includes("documents") ? visible : visibleNoDocs;
     const neighbourhood = depth > 0;
     const traversal = neighbourhood
-      ? visible.replace(/^WITH /, "WITH RECURSIVE ") +
+      ? base.replace(/^WITH /, "WITH RECURSIVE ") +
         `, seed_candidates AS (
       SELECT id FROM n WHERE ($11::uuid IS NOT NULL AND id=$11) OR ($11 IS NULL AND
       ($4::text IS NULL OR search @@ websearch_to_tsquery('english',$4) OR lower(title) % lower($4) OR strpos(lower(title||' '||body),lower($4))>0)
@@ -173,7 +171,7 @@ export class GraphReader {
       FROM walk w JOIN e ON (($15<>'in' AND e.from_id=w.id) OR ($15<>'out' AND e.to_id=w.id))
       WHERE w.depth<$14 AND ($16::text[] IS NULL OR e.type=ANY($16))
     ) `
-      : visible;
+      : base;
     const ranked = !!q.text && !neighbourhood;
     const strictMatch =
       "(search @@ websearch_to_tsquery('english',$4) OR lower(title) % lower($4) OR strpos(lower(title||' '||body),lower($4))>0)";
@@ -187,7 +185,7 @@ export class GraphReader {
     // (empty page) rather than restarting it, so clients that follow nextCursor cannot loop.
     const loose = looseQuery(q.text ?? "");
     const rankedSql =
-      visible +
+      base +
       `, q AS (SELECT websearch_to_tsquery('english',$4) AS wq,
           CASE WHEN $14::text IS NULL THEN NULL ELSE websearch_to_tsquery('english',$14) END AS aq,
           CASE WHEN $15::text IS NULL THEN NULL ELSE websearch_to_tsquery('english',$15) END AS nq),
@@ -240,6 +238,7 @@ export class GraphReader {
       q.direction,
       q.nodeId && depth === 0 ? [q.nodeId] : undefined,
       q.incidentEdges ?? false,
+      base,
     );
     const result: GraphResult = {
       nodes,
@@ -324,6 +323,45 @@ export class GraphReader {
       if (result.truncated && nodes.length) result.nextCursor = nodes.at(-1)?.id ?? "";
       return result;
     });
+  }
+  /** Document tree for a project: core documents always, others when they have readable pages. */
+  documentTree(principal: GraphPrincipal, projectId: string): Promise<DocumentTree> {
+    return this.read(principal, projectId, false, async (s) =>
+      documentTreeOf(await loadDocuments(s.c, projectId, !!s.args[1]), s.revision),
+    );
+  }
+  /** One page with resolved citations and staleness; 404 when absent or hidden from this reader. */
+  documentPage(
+    principal: GraphPrincipal,
+    projectId: string,
+    slug: string,
+    pageId: string,
+  ): Promise<DocumentPageRead> {
+    id(pageId);
+    return this.read(principal, projectId, false, async (s) => {
+      const page = documentPageOf(
+        await loadDocuments(s.c, projectId, !!s.args[1]),
+        slug,
+        pageId,
+        s.revision,
+      );
+      if (!page) throw new GraphError(404, "not_found", "Page not found");
+      return page;
+    });
+  }
+  /** A document and its readable pages in reading order, or null when it has none. */
+  documentPages(
+    principal: GraphPrincipal,
+    projectId: string,
+    slug: string,
+  ): Promise<{ revision: number; document: LoadedDocument | null }> {
+    return this.read(principal, projectId, false, async (s) => ({
+      revision: s.revision,
+      document:
+        (await loadDocuments(s.c, projectId, !!s.args[1])).find(
+          (d) => d.slug === slug && d.pages.length,
+        ) ?? null,
+    }));
   }
   queryGraph(
     principal: GraphPrincipal,

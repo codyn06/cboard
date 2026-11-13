@@ -17,6 +17,7 @@ export const MIGRATIONS = [
   "011_project_create.sql",
   "012_device_grants.sql",
   "013_project_lifecycle.sql",
+  "014_document_pages.sql",
   "015_project_archived_guard.sql",
 ] as const;
 
