@@ -7,7 +7,10 @@ export function withHeads<
 >(api: T) {
   return {
     ...api,
-    nodeHeads: async (namespace: string) => (await api.all({ namespace })).nodes,
+    nodeHeads: async (namespace: string) => ({
+      rows: (await api.all({ namespace })).nodes,
+      steady: false,
+    }),
     edgeHeads: (namespace: string) => api.allEdges(namespace),
   };
 }

@@ -209,7 +209,7 @@ export class ContextApi {
     return `${kind}|${this.server}|${this.project}|${namespace}`;
   }
   /** Active nodes of a namespace, refreshed from the head cache by revision when there is one. */
-  nodeHeads(namespace: string): Promise<Result["nodes"]> {
+  nodeHeads(namespace: string): Promise<{ rows: Result["nodes"]; steady: boolean }> {
     return readHeads(this.heads, this.headKey("nodes", namespace), async (since) => {
       const read = await this.all(
         since === undefined
@@ -219,12 +219,22 @@ export class ContextApi {
       return { rows: read.nodes, revision: read.revision };
     });
   }
-  /** Active edges of a namespace, refreshed from the head cache by revision when there is one. */
-  edgeHeads(namespace: string): Promise<Result["edges"]> {
-    return readHeads(this.heads, this.headKey("edges", namespace), async (since) => {
-      const read = await this.allEdges(namespace, since);
-      return { rows: read.edges, revision: read.revision };
-    });
+  /**
+   * Active edges of a namespace, refreshed from the head cache by revision when there is one.
+   * `fresh` reads them in full: a full read hides edges of inactive nodes, so once a node is
+   * revived its unchanged edges reappear without a newer revision for a delta to find.
+   */
+  async edgeHeads(namespace: string, fresh = false): Promise<Result["edges"]> {
+    const read = await readHeads(
+      this.heads,
+      this.headKey("edges", namespace),
+      async (since) => {
+        const read = await this.allEdges(namespace, since);
+        return { rows: read.edges, revision: read.revision };
+      },
+      fresh,
+    );
+    return read.rows;
   }
 }
 
@@ -345,7 +355,7 @@ export async function reconcile(
   anchors = new Map<string, string>(),
 ) {
   // Active heads only: history is not re-downloaded on every sync (#145).
-  const existing = await api.nodeHeads(namespace);
+  const { rows: existing, steady } = await api.nodeHeads(namespace);
   const byKey = new Map(existing.map((n) => [n.clientKey, n]));
   // Absent keys are new, superseded/withdrawn in this namespace (revived below), or legacy nodes
   // outside the namespace with the same client key. A few are looked up by key; many use one
@@ -429,7 +439,11 @@ export async function reconcile(
   for (const batch of chunks(revisions, (revisions) => ({ ...empty(), revisions })))
     contributions += (await submitBatch(api, batch, (revisions) => ({ ...empty(), revisions })))
       .length;
-  const currentEdges = new Map((await api.edgeHeads(namespace)).map((e) => [e.id, e]));
+  // A revived node (here or elsewhere) can bring back edges no delta reports: read them in full.
+  const revived =
+    !steady ||
+    snapshot.nodes.some((n) => (byKey.get(n.clientKey)?.lifecycle ?? "active") !== "active");
+  const currentEdges = new Map((await api.edgeHeads(namespace, revived)).map((e) => [e.id, e]));
   const desiredEdges = snapshot.edges.map((e) => {
     const from = ids.get(e.from),
       to = ids.get(e.to);

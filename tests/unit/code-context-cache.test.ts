@@ -23,19 +23,52 @@ const stored = (store: { data: Map<string, string> }) =>
     revision: number;
     rows: Row[];
   } | null;
+const rowsOf = async (...args: Parameters<typeof readHeads<Row>>) =>
+  (await readHeads<Row>(...args)).rows;
 
 describe("readHeads", () => {
   it("reads in full without a store", async () => {
     const fetch = vi.fn(async () => ({ rows: [row("a", 1)], revision: 5 }));
-    expect(await readHeads(undefined, "k", fetch)).toEqual([row("a", 1)]);
+    expect(await readHeads(undefined, "k", fetch)).toEqual({ rows: [row("a", 1)], steady: false });
     expect(fetch).toHaveBeenCalledWith();
+  });
+  it("is steady for a delta of edits and new rows, not for a revived row", async () => {
+    const store = memory();
+    await readHeads(store, "k", async () => ({ rows: [row("a", 1)], revision: 5 }));
+    const delta = await readHeads(store, "k", async () => ({
+      rows: [row("a", 2), row("n", 1), row("gone", 3, "superseded")],
+      revision: 6,
+    }));
+    expect(delta.steady).toBe(true);
+    const revived = await readHeads(store, "k", async () => ({
+      rows: [row("back", 3)],
+      revision: 7,
+    }));
+    expect(revived).toMatchObject({ steady: false });
+    expect(revived.rows.map((r) => r.id).sort()).toEqual(["a", "back", "n"]);
+  });
+  it("reads in full when asked for a fresh read", async () => {
+    const store = memory();
+    await readHeads(store, "k", async () => ({ rows: [row("a", 1)], revision: 5 }));
+    const calls: (number | undefined)[] = [];
+    await readHeads(
+      store,
+      "k",
+      async (since) => {
+        calls.push(since);
+        return { rows: [], revision: 6 };
+      },
+      true,
+    );
+    expect(calls).toEqual([undefined]);
+    expect(stored(store)).toMatchObject({ revision: 6, rows: [] });
   });
   it("saves a full read and then asks only for the delta", async () => {
     const store = memory();
     await readHeads(store, "k", async () => ({ rows: [row("a", 1), row("b", 1)], revision: 5 }));
     expect(stored(store)).toMatchObject({ v: 1, revision: 5 });
     const calls: (number | undefined)[] = [];
-    const rows = await readHeads(store, "k", async (since) => {
+    const rows = await rowsOf(store, "k", async (since) => {
       calls.push(since);
       return { rows: [row("b", 2, "active", "b2"), row("c", 1)], revision: 7 };
     });
@@ -54,7 +87,7 @@ describe("readHeads", () => {
       rows: [row("a", 3), row("b", 1), row("c", 1)],
       revision: 5,
     }));
-    const rows = await readHeads(store, "k", async () => ({
+    const rows = await rowsOf(store, "k", async () => ({
       rows: [row("a", 2, "active", "stale"), row("b", 2, "superseded"), row("d", 1, "withdrawn")],
       revision: 6,
     }));
@@ -70,11 +103,13 @@ describe("readHeads", () => {
     ["unparseable", "{nope"],
     ["wrong version", JSON.stringify({ v: 2, revision: 1, rows: [] })],
     ["malformed", JSON.stringify({ v: 1, revision: "x", rows: {} })],
+    ["null row", JSON.stringify({ v: 1, revision: 1, rows: [null] })],
+    ["row without id", JSON.stringify({ v: 1, revision: 1, rows: [{ revision: 1 }] })],
   ])("falls back to a full read on a %s entry", async (_name, value) => {
     const store = memory();
     store.set("k", value);
     const calls: (number | undefined)[] = [];
-    const rows = await readHeads(store, "k", async (since) => {
+    const rows = await rowsOf(store, "k", async (since) => {
       calls.push(since);
       return { rows: [row("a", 1)], revision: 2 };
     });
@@ -86,7 +121,7 @@ describe("readHeads", () => {
     const store = memory();
     await readHeads(store, "k", async () => ({ rows: [row("a", 1)], revision: 5 }));
     const calls: (number | undefined)[] = [];
-    const rows = await readHeads(store, "k", async (since) => {
+    const rows = await rowsOf(store, "k", async (since) => {
       calls.push(since);
       if (since !== undefined) throw new GraphHttpError(400);
       return { rows: [row("z", 1)], revision: 6 };
@@ -107,7 +142,7 @@ describe("readHeads", () => {
     const store = memory();
     await readHeads(store, "k", async () => ({ rows: [row("old", 1)], revision: 50 }));
     const calls: (number | undefined)[] = [];
-    const rows = await readHeads(store, "k", async (since) => {
+    const rows = await rowsOf(store, "k", async (since) => {
       calls.push(since);
       return { rows: [row("new", 1)], revision: 3 };
     });

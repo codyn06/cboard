@@ -531,6 +531,35 @@ it("reads only changed heads with a head cache and matches an uncached sync", as
     expect(await state()).toEqual(converged);
     expect((await reconcile(cached, snapshot, namespace)).contributions).toBe(0);
 
+    // A node superseded elsewhere hides its edges from a full read; when the sync revives it, the
+    // unchanged edge comes back without a newer revision, so it must not be created again.
+    const omega = (await plain.all({ namespace })).nodes.find((n) => n.clientKey === "omega");
+    if (!omega) throw new Error("fixture missing");
+    await plain.submit({
+      contributionId: newId(),
+      summary: "outside supersede",
+      nodes: [],
+      edges: [],
+      revisions: [
+        {
+          nodeId: omega.id,
+          expectedRevision: omega.revision,
+          lifecycle: "superseded",
+          reason: "outside change",
+          provenance: omega.provenance,
+        },
+      ],
+      edgeRevisions: [],
+    });
+    await cached.edgeHeads(namespace, true);
+    const edgesBefore = (await plain.allEdges(namespace, 0)).edges.length;
+    expect((await reconcile(cached, snapshot, namespace)).contributions).toBe(1);
+    expect((await plain.allEdges(namespace, 0)).edges.length).toBe(edgesBefore);
+    expect((await plain.allEdges(namespace)).edges).toHaveLength(2);
+    const revivedState = await state();
+    expect((await reconcile(plain, snapshot, namespace)).contributions).toBe(0);
+    expect(await state()).toEqual(revivedState);
+
     // A corrupt entry falls back to a full read and is rewritten.
     for (const k of data.keys()) data.set(k, "{corrupt");
     reads.nodes = reads.edges = 0;
