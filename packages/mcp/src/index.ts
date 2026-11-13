@@ -158,6 +158,9 @@ function errorData(error: unknown) {
     return { status: 400, code: "INVALID_ARGUMENTS", message: "Invalid arguments." };
   if (error instanceof AccessError || error instanceof GraphError)
     return { status: error.status, code: error.code, message: error.message };
+  // Backstop from the database guard (migration 015) when a write races an archive.
+  if ((error as { code?: unknown } | null)?.code === "CB451")
+    return { status: 409, code: "PROJECT_ARCHIVED", message: "PROJECT_ARCHIVED" };
   if (error instanceof SnapshotError)
     return {
       status:

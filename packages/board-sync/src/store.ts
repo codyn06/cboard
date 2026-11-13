@@ -30,7 +30,7 @@ const WRITER_ROLES = new Set(["owner", "admin", "editor"]);
 /**
  * Effective mode from project membership: owner/admin/editor edit, viewer reads, removed
  * members are non-members; non-members (and anonymous callers) read public projects only.
- * Archived boards are read-only.
+ * Archived boards and boards of archived projects are read-only.
  */
 export function modeFor(role: string | null, visibility: string, archived: boolean): Mode | null {
   let mode: Mode | null = null;
@@ -51,8 +51,10 @@ export async function boardAccess(
     archived: boolean;
     visibility: string;
     role: string | null;
+    project_archived: boolean;
   }>(
-    `SELECT b.project_id, b.surface, b.archived, p.visibility, m.role
+    `SELECT b.project_id, b.surface, b.archived, p.visibility, m.role,
+            (p.archived_at IS NOT NULL) AS project_archived
        FROM whiteboards b JOIN projects p ON p.id = b.project_id
        LEFT JOIN project_members m
          ON m.project_id = b.project_id AND m.user_id = $2 AND m.removed_at IS NULL
@@ -65,7 +67,7 @@ export async function boardAccess(
     boardId,
     projectId: row.project_id,
     surface: row.surface,
-    mode: modeFor(row.role, row.visibility, row.archived),
+    mode: modeFor(row.role, row.visibility, row.archived || row.project_archived),
   };
 }
 
@@ -75,15 +77,19 @@ export async function projectMode(
   userId: string | null,
 ): Promise<Mode | null> {
   if (!isUuid(projectId)) return null;
-  const { rows } = await db.query<{ visibility: string; role: string | null }>(
-    `SELECT p.visibility, m.role FROM projects p
+  const { rows } = await db.query<{
+    visibility: string;
+    role: string | null;
+    archived: boolean;
+  }>(
+    `SELECT p.visibility, m.role, (p.archived_at IS NOT NULL) AS archived FROM projects p
        LEFT JOIN project_members m
          ON m.project_id = p.id AND m.user_id = $2 AND m.removed_at IS NULL
       WHERE p.id = $1`,
     [projectId, userId],
   );
   const row = rows[0];
-  return row ? modeFor(row.role, row.visibility, false) : null;
+  return row ? modeFor(row.role, row.visibility, row.archived) : null;
 }
 
 interface ElementRow {

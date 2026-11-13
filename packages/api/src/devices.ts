@@ -94,6 +94,7 @@ export function encryptForClient(publicKey: string, secret: string): string {
 
 function mapDbError(error: unknown): never {
   const code = (error as { code?: unknown } | null)?.code;
+  if (code === "CB451") throw new HttpError(409, "PROJECT_ARCHIVED", "project is archived");
   if (code === "CB403") throw new HttpError(403, "FORBIDDEN", "not allowed for your role");
   if (code === "CB400") throw new HttpError(400, "BAD_REQUEST", "invalid token request");
   if (code === "CB404") throw new HttpError(404, "NOT_FOUND", "no such request");
@@ -173,9 +174,16 @@ export class Devices {
   }
 
   /** The signed-in user's projects with their role, newest membership last. */
-  async projects(actor: Uuid): Promise<{ id: Uuid; title: string; role: string }[]> {
-    const { rows } = await this.db.pool.query<{ id: Uuid; title: string; role: string }>(
-      `SELECT p.id, p.title, m.role FROM project_members m JOIN projects p ON p.id = m.project_id
+  async projects(
+    actor: Uuid,
+  ): Promise<{ id: Uuid; title: string; role: string; archived: boolean }[]> {
+    const { rows } = await this.db.pool.query<{
+      id: Uuid;
+      title: string;
+      role: string;
+      archived: boolean;
+    }>(
+      `SELECT p.id, p.title, m.role, (p.archived_at IS NOT NULL) AS archived FROM project_members m JOIN projects p ON p.id = m.project_id
         WHERE m.user_id = $1 AND m.removed_at IS NULL ORDER BY p.title, p.id LIMIT 200`,
       [actor],
     );

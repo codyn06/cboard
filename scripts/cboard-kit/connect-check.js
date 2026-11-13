@@ -66,7 +66,7 @@ async function checkMain(config, env, { fetchImpl, timeoutMs, wake }) {
   if (config.projectId && !projects.some((p) => p.id === config.projectId)) {
     return {
       code: 1,
-      message: `connected to ${config.api}, but project ${config.projectId} is not visible to this token; ${tokenFix(config)}`,
+      message: `connected to ${config.api}, but project ${config.projectId} is not visible to this token: project not found or deleted; ${tokenFix(config)}`,
     };
   }
   // Optional: an older server lacks whoami; any failure keeps the plain message. One short try only.
@@ -80,9 +80,12 @@ async function checkMain(config, env, { fetchImpl, timeoutMs, wake }) {
     }),
   );
   const info = me ? describeWhoami(me) : null;
-  const head = info?.readOnly
-    ? "CONNECTED (read-only): you can query, not contribute"
-    : "CONNECTED";
+  const archived = projects.some((p) => p.id === config.projectId && p.archived === true);
+  const head = archived
+    ? "CONNECTED (archived, read-only)"
+    : info?.readOnly
+      ? "CONNECTED (read-only): you can query, not contribute"
+      : "CONNECTED";
   const tail = info?.warning ? `; ${info.warning}` : "";
   return { code: 0, message: `${head} (${config.api}/mcp)${tail}` };
 }

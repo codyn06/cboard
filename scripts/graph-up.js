@@ -13,6 +13,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { ensureSnapshotPage, snapshotPageStale } from "./snapshot-page.js";
 import { McpError, mcpCall } from "./graph-mcp.js";
 import { connectCheck } from "./cboard-kit/connect-check.js";
+import { readConfigFile } from "./cboard-kit/config.js";
 import { headersResult } from "./cboard-kit/headers.js";
 import { graphTarget } from "./graph-target.js";
 import {
@@ -59,15 +60,31 @@ function readPat() {
   return fromFile || process.env.CBOARD_PAT?.trim() || "";
 }
 
-// Returns "ok" | "unauthorized" | "error"; never reports content. The hosted service may need
+// Returns "ok" | "archived" | "missing" | "unauthorized" | "error"; never reports content.
+// "archived"/"missing" only when .cboard.json names a project that is archived / not listed. The hosted service may need
 // up to a minute to wake from idle.
 async function checkPat(token) {
   try {
-    await mcpCall({ api, token, name: "list_projects", timeoutMs: target.hosted ? 75_000 : 5000 });
-    return "ok";
+    const listed = await mcpCall({
+      api,
+      token,
+      name: "list_projects",
+      timeoutMs: target.hosted ? 75_000 : 5000,
+    });
+    const projectId = readConfigFile(root)?.projectId;
+    if (typeof projectId !== "string" || !Array.isArray(listed?.data)) return "ok";
+    const project = listed.data.find((p) => p.id === projectId);
+    return project ? (project.archived === true ? "archived" : "ok") : "missing";
   } catch (error) {
     return error instanceof McpError ? error.kind : "error";
   }
+}
+
+function statusLine(state) {
+  if (state === "ok") return `CONNECTED (${api}/mcp)`;
+  if (state === "archived") return `CONNECTED (archived, read-only) (${api}/mcp)`;
+  if (state === "missing") return "project not found or deleted";
+  return `API up but PAT ${state}; run: npm run graph:up`;
 }
 
 function pgBin(name) {
@@ -221,10 +238,8 @@ async function main() {
       return;
     }
     const state = await checkPat(readPat());
-    log(
-      state === "ok" ? `CONNECTED (${api}/mcp)` : `API up but PAT ${state}; run: npm run graph:up`,
-    );
-    if (state !== "ok") process.exitCode = 1;
+    log(statusLine(state));
+    if (state !== "ok" && state !== "archived") process.exitCode = 1;
     return;
   }
   await ensureServer();
@@ -234,9 +249,11 @@ async function main() {
     token = reseed();
     state = await checkPat(token);
   }
-  if (state !== "ok") throw new Error(`MCP check failed (${state}); see .local/graph-server.log`);
+  if (state === "missing") log(statusLine(state));
+  else if (state !== "ok" && state !== "archived")
+    throw new Error(`MCP check failed (${state}); see .local/graph-server.log`);
   if (mode === "--headers") console.log(JSON.stringify({ Authorization: `Bearer ${token}` }));
-  else log(`CONNECTED (${api}/mcp)`);
+  else if (state !== "missing") log(statusLine(state));
 }
 
 main().catch((error) => {

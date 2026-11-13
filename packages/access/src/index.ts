@@ -20,6 +20,8 @@ export type ProjectAccess = {
   visibility: "private" | "public";
   owner_id: string;
   readContext: boolean;
+  /** Archived projects (#92) stay readable for members and refuse every write. */
+  archived: boolean;
 };
 export type Whoami = {
   project: { id: string; title: string };
@@ -121,7 +123,12 @@ export class AccessService {
     }
     if (userId !== null && !uuid.test(userId)) throw new AccessError(404, "not_found");
     const row = (
-      await db.query<Omit<ProjectAccess, "readContext"> & { role: string | null }>(
+      await db.query<
+        Omit<ProjectAccess, "readContext" | "archived"> & {
+          role: string | null;
+          archived_at: Date | null;
+        }
+      >(
         `SELECT p.*,m.role FROM projects p LEFT JOIN project_members m ON m.project_id=p.id AND m.user_id=$2 AND m.removed_at IS NULL WHERE p.id=$1`,
         [projectId, userId],
       )
@@ -148,11 +155,18 @@ export class AccessService {
       });
       throw new AccessError(visible ? 403 : 404, visible ? "forbidden" : "not_found");
     }
+    // After the policy check, so outsiders still see 404 and read-only members 403.
+    if (
+      row.archived_at instanceof Date &&
+      (action === "graph.contribute" || action === "board.write")
+    )
+      throw new AccessError(409, "PROJECT_ARCHIVED");
     return {
       id: row.id,
       title: row.title,
       visibility: row.visibility,
       owner_id: row.owner_id,
+      archived: row.archived_at instanceof Date,
       readContext:
         member &&
         (principal.kind === "human" ||
