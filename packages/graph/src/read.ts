@@ -1,9 +1,10 @@
 import type pg from "pg";
 import type { AccessService } from "@cboard/access";
+import { pgCode } from "@cboard/postgres";
 import { GraphError } from "./types.js";
 import type { GraphQuery, GraphResult, GraphNode, GraphEdge } from "./types.js";
 import { nodeFrom, edgeFrom, safeInteger, type Row } from "./rows.js";
-import { NODE_COLUMNS, visible, visibleNoDocs } from "./visibility.js";
+import { graphVisibility, NODE_COLUMNS, visible, visibleNoDocs } from "./visibility.js";
 
 /** Reads leave the documents layer out unless the caller names it in `layers`. */
 const baseFor = (layers?: string[]) => (layers?.includes("documents") ? visible : visibleNoDocs);
@@ -122,6 +123,8 @@ export class GraphReader {
         () => false,
         () => true,
       );
+      if (pgCode(error) === "57014")
+        throw new GraphError(503, "TIMEOUT", "Graph read timed out. Retry the request.");
       throw error;
     } finally {
       c.release(discard);
@@ -134,14 +137,18 @@ export class GraphReader {
     direction = "both",
     frontier?: string[],
     incident = false,
-    base = visible,
+    includeDocuments = true,
   ): Promise<GraphEdge[]> {
+    if (!ids.length) return [];
+    const endpoints = incident ? "OR" : "AND";
     const r = await s.c.query<Row>(
-      base +
-        `SELECT * FROM e WHERE ((from_id=ANY($4::uuid[]) AND to_id=ANY($4::uuid[])) OR ($8::boolean AND (from_id=ANY($4::uuid[]) OR to_id=ANY($4::uuid[]))))
-      AND ($5::text[] IS NULL OR type=ANY($5)) AND ($6::uuid[] IS NULL OR
-      ($7<>'in' AND from_id=ANY($6)) OR ($7<>'out' AND to_id=ANY($6))) ORDER BY id LIMIT 601`,
-      [...s.args, ids, relations ?? null, frontier ?? null, direction, incident],
+      graphVisibility(
+        includeDocuments,
+        `(g.from_id=ANY($4::uuid[]) ${endpoints} g.to_id=ANY($4::uuid[]))
+         AND ($5::text[] IS NULL OR g.type=ANY($5))
+         AND ($6::uuid[] IS NULL OR ($7<>'in' AND g.from_id=ANY($6)) OR ($7<>'out' AND g.to_id=ANY($6)))`,
+      ) + "SELECT * FROM e ORDER BY id LIMIT 601",
+      [...s.args, ids, relations ?? null, frontier ?? null, direction],
     );
     return r.rows.map((r) => edgeFrom(r, r.provenance));
   }
@@ -241,7 +248,7 @@ export class GraphReader {
       q.direction,
       q.nodeId && depth === 0 ? [q.nodeId] : undefined,
       q.incidentEdges ?? false,
-      base,
+      q.layers?.includes("documents") ?? false,
     );
     const result: GraphResult = {
       nodes,

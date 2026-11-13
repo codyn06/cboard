@@ -341,6 +341,81 @@ describe("production graph contributions and MCP", () => {
       );
     }
   });
+  it("returns retryable graph read timeouts over HTTP and MCP, then serves the same reads", async () => {
+    const f = await fixture();
+    const receipt = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [node("Readable after a statement timeout")],
+    });
+    expect(receipt.status).toBe("applied");
+    const sessionSecret = randomBytes(48);
+    const server = createServer({
+      db: w.db,
+      sessionSecret,
+      handler: createGraphHandler({ pool: w.runtimePool, sessionSecret }),
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+    const client = new Client({ name: "integration", version: "1" });
+    const headers = { authorization: `Bearer ${f.pat.token}` };
+    const httpRead = () => fetch(`${url}/v1/graph/projects/${f.project}/query`, { headers });
+    const mcpRead = () =>
+      client.callTool({ name: "query_graph", arguments: { project_id: f.project } });
+    const lock = await w.owner.connect();
+    try {
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(url + "/mcp"), {
+          requestInit: { headers },
+        }),
+      );
+
+      await lock.query("BEGIN");
+      await lock.query("LOCK TABLE graph_nodes IN ACCESS EXCLUSIVE MODE");
+      const httpTimeout = await httpRead();
+      await lock.query("ROLLBACK");
+      expect(httpTimeout.status).toBe(503);
+      expect(await httpTimeout.json()).toEqual({
+        error: {
+          code: "TIMEOUT",
+          message: "Graph read timed out. Retry the request.",
+          retryable: true,
+        },
+      });
+      const httpSuccess = await httpRead();
+      expect(httpSuccess.status).toBe(200);
+      expect(await httpSuccess.json()).toMatchObject({ nodes: [{ id: receipt.nodeIds[0] }] });
+
+      await lock.query("BEGIN");
+      await lock.query("LOCK TABLE graph_edges IN ACCESS EXCLUSIVE MODE");
+      const mcpTimeout = await mcpRead();
+      await lock.query("ROLLBACK");
+      expect(mcpTimeout.isError).toBe(true);
+      const failure = mcpTimeout.content[0];
+      expect(failure?.type === "text" && JSON.parse(failure.text)).toEqual({
+        code: "TIMEOUT",
+        message: "Graph read timed out. Retry the request.",
+        retryable: true,
+      });
+      const mcpSuccess = await mcpRead();
+      expect(mcpSuccess.isError).not.toBe(true);
+      const success = mcpSuccess.content[0];
+      expect(success?.type === "text" && JSON.parse(success.text)).toMatchObject({
+        untrusted: true,
+        data: { nodes: [{ id: receipt.nodeIds[0] }] },
+      });
+    } finally {
+      await lock.query("ROLLBACK").finally(() => {
+        lock.release();
+      });
+      await client.close();
+      server.closeAllConnections();
+      await new Promise<void>((r) =>
+        server.close(() => {
+          r();
+        }),
+      );
+    }
+  });
   it("checks duplicate identities in the final revised state and normalizes stored Unicode", async () => {
     const f = await fixture();
     const initial = await f.service.submitContribution(f.principal, f.project, {

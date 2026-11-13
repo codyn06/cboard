@@ -175,6 +175,38 @@ describe("bounded production graph reads", () => {
       status: 404,
     });
   });
+  it("filters incident edges by direction, relation and visibility while retaining provenance", async () => {
+    expect((await reader.queryGraph(principal, project, { nodeId: publicNode })).edges).toEqual([]);
+    const incident = { nodeId: publicNode, incidentEdges: true } as const;
+    expect(
+      (
+        await reader.queryGraph(principal, project, {
+          ...incident,
+          direction: "out",
+          relations: ["tests"],
+        })
+      ).edges,
+    ).toMatchObject([
+      {
+        id: publicEdge,
+        from: publicNode,
+        to: other,
+        provenance: [{ kind: "url", ref: "https://example.com" }],
+      },
+    ]);
+    expect(
+      (await reader.queryGraph(principal, project, { ...incident, direction: "in" })).edges,
+    ).toEqual([]);
+    expect(
+      (await reader.queryGraph(principal, project, { ...incident, relations: ["depends_on"] }))
+        .edges,
+    ).toEqual([]);
+    expect(
+      (
+        await reader.queryGraph(principal, project, { ...incident, nodeId: other, direction: "in" })
+      ).edges.map((edge) => edge.id),
+    ).toEqual([publicEdge]);
+  });
   it("paginates changes without losing tied graph revisions", async () => {
     const first = await reader.changedSince(principal, project, 0, 1);
     expect(first.truncated).toBe(true);
