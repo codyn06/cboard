@@ -4,14 +4,15 @@ import { useEffect, useState } from "react";
  * App routes. Every view has its own address so it can be linked and the back button works:
  *   /projects/{id}/boards[/{boardId}]   whiteboards
  *   /projects/{id}/graph[?node={id}]    knowledge graph, optionally with a node selected
- *   /projects/{id}/docs[/{kind}]        generated document views
+ *   /projects/{id}/docs[/{doc}[/{pageId}]]  documents and their pages (a doc is its slug)
  * Anything else (including `/`) is the graph of the first project the visitor can see.
  * `/legacy` is handled before this router (main.tsx).
  */
 export type Surface = "boards" | "graph" | "docs";
 export const DOC_KINDS = ["prd", "research", "plan", "handoff"] as const;
 export type DocKind = (typeof DOC_KINDS)[number];
-export const DOC_LABEL: Record<DocKind, string> = {
+/** Labels of the core documents; other documents are labelled by their own title. */
+export const DOC_LABEL: Record<DocKind, string> & Record<string, string | undefined> = {
   prd: "Requirements",
   research: "Research",
   plan: "Plan",
@@ -22,14 +23,17 @@ export interface AppRoute {
   projectId: string | null;
   surface: Surface;
   boardId: string | null;
-  doc: DocKind;
+  /** Document slug (a core kind or any further document the project has). */
+  doc: string;
+  /** Page id inside the document; null = the document's default page. */
+  page: string | null;
   nodeId: string | null;
   /** Graph focus mode: 0 = whole graph, 1 or 2 = that many levels around `nodeId`. */
   focus: 0 | 1 | 2;
 }
 
-const PATTERN = /^\/projects\/([^/]+)\/(boards|graph|docs)(?:\/([^/]+))?\/?$/;
-const isDoc = (v: string | undefined): v is DocKind => DOC_KINDS.includes(v as DocKind);
+const PATTERN = /^\/projects\/([^/]+)\/(boards|graph|docs)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/;
+const isSlug = (v: string | undefined): v is string => !!v && /^[a-z0-9-]+$/.test(v);
 
 export function parseRoute(pathname: string, search: string): AppRoute {
   const home: AppRoute = {
@@ -37,6 +41,7 @@ export function parseRoute(pathname: string, search: string): AppRoute {
     surface: "graph",
     boardId: null,
     doc: "prd",
+    page: null,
     nodeId: null,
     focus: 0,
   };
@@ -45,6 +50,7 @@ export function parseRoute(pathname: string, search: string): AppRoute {
   try {
     const projectId = decodeURIComponent(match[1]);
     const surface = match[2] as Surface;
+    if (surface !== "docs" && match[4]) return home;
     const rest = match[3] ? decodeURIComponent(match[3]) : undefined;
     const query = new URLSearchParams(search);
     const nodeId = surface === "graph" ? query.get("node") : null;
@@ -53,7 +59,8 @@ export function parseRoute(pathname: string, search: string): AppRoute {
       projectId,
       surface,
       boardId: surface === "boards" ? (rest ?? null) : null,
-      doc: surface === "docs" && isDoc(rest) ? rest : "prd",
+      doc: surface === "docs" && isSlug(rest) ? rest : "prd",
+      page: surface === "docs" && isSlug(rest) && match[4] ? decodeURIComponent(match[4]) : null,
       nodeId,
       focus: nodeId && (depth === "1" || depth === "2") ? (Number(depth) as 1 | 2) : 0,
     };
@@ -67,7 +74,10 @@ export function hrefFor(route: AppRoute): string {
   const base = `/projects/${encodeURIComponent(route.projectId)}/${route.surface}`;
   if (route.surface === "boards")
     return route.boardId ? `${base}/${encodeURIComponent(route.boardId)}` : base;
-  if (route.surface === "docs") return `${base}/${route.doc}`;
+  if (route.surface === "docs")
+    return route.page
+      ? `${base}/${route.doc}/${encodeURIComponent(route.page)}`
+      : `${base}/${route.doc}`;
   if (!route.nodeId) return base;
   const focus = route.focus ? `&focus=${String(route.focus)}` : "";
   return `${base}?node=${encodeURIComponent(route.nodeId)}${focus}`;
@@ -75,7 +85,16 @@ export function hrefFor(route: AppRoute): string {
 
 /** The route for a surface of a project, with that surface's defaults. */
 export function to(projectId: string, surface: Surface, extra: Partial<AppRoute> = {}): AppRoute {
-  return { projectId, surface, boardId: null, doc: "prd", nodeId: null, focus: 0, ...extra };
+  return {
+    projectId,
+    surface,
+    boardId: null,
+    doc: "prd",
+    page: null,
+    nodeId: null,
+    focus: 0,
+    ...extra,
+  };
 }
 
 const CHANGE = "cboard:navigate";

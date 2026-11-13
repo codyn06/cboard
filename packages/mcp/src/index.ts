@@ -9,8 +9,10 @@ import {
   guide,
   renderView,
   renderDocument,
+  serialiseDocument,
   registry,
   contributionSchema,
+  type MarkdownCitation,
   type GraphQuery,
   type GraphResult,
 } from "@cboard/graph";
@@ -692,6 +694,31 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
       }
       if (parts[4] === "documents" && parts[5] && parts[6] === "pages" && parts[7]) {
         send(res, 200, await reader.documentPage(principal, projectId, parts[5], parts[7]));
+        return true;
+      }
+      if (parts[4] === "documents" && parts[5] && parts[6] === "export" && parts.length === 7) {
+        // Whole document as one Markdown text, through the same pure serialiser as render_view.
+        const { document } = await reader.documentPages(principal, projectId, parts[5]);
+        if (!document) throw new GraphError(404, "NOT_FOUND", "Document not found.");
+        const citations = new Map<string, MarkdownCitation>();
+        for (const p of document.pages)
+          for (const c of p.citations)
+            citations.set(c.nodeId.toLowerCase(), { title: c.title, sources: c.sources });
+        res.writeHead(200, {
+          "content-type": "text/markdown; charset=utf-8",
+          "cache-control": "no-store",
+        });
+        res.end(
+          serialiseDocument({
+            title: document.title,
+            citations,
+            pages: document.pages.map((p) => ({
+              title: p.title,
+              body: p.body,
+              level: p.parentId ? 3 : 2,
+            })),
+          }),
+        );
         return true;
       }
       if (parts[4] === "views" && parts[5]) {
