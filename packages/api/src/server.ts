@@ -12,7 +12,7 @@ import {
   type Uuid,
 } from "@cboard/contracts";
 import type { OperationService } from "@cboard/operation-service";
-import type { Db } from "@cboard/postgres";
+import { isProjectArchived, type Db } from "@cboard/postgres";
 import { Accounts, parseInvite, uuidSegment, type AuthOptions } from "./accounts.js";
 import { Projects, parseDeleteRequest, parseProjectRequest } from "./projects.js";
 import { AccessTokens, parseTokenRequest } from "./tokens.js";
@@ -859,6 +859,11 @@ export function createApiServer(options: ApiOptions): Server {
       }
       if (error instanceof HttpError) {
         sendError(res, error);
+        return;
+      }
+      // Backstop from the database guard (migration 015) when a write races an archive.
+      if (isProjectArchived(error)) {
+        sendError(res, new HttpError(409, "PROJECT_ARCHIVED", "project is archived"));
         return;
       }
       // Never echo internal error text: it can carry connection strings or request data.

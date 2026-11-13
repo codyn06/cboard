@@ -31,7 +31,6 @@ const DEFAULT_INVITE_DAYS = 7;
  */
 function mapDbError(error: unknown): never {
   const code = (error as { code?: unknown } | null)?.code;
-  if (code === "CB451") throw new HttpError(409, "PROJECT_ARCHIVED", "project is archived");
   if (code === "CB403") throw new HttpError(403, "FORBIDDEN", "not allowed for your role");
   if (code === "CB400") throw new HttpError(400, "BAD_REQUEST", "invalid invitation");
   if (code === "CB409") throw new HttpError(409, "CONFLICT", "already a member");

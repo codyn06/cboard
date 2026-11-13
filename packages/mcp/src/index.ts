@@ -33,6 +33,7 @@ import {
   createAiBoardSchema,
   snapshotSchema,
 } from "@cboard/board-sync";
+import { isProjectArchived } from "@cboard/postgres";
 import { SnapshotError, type SnapshotRenderer } from "@cboard/board-snapshot";
 
 const READ = {
@@ -162,7 +163,7 @@ function errorData(error: unknown) {
   if (error instanceof AccessError || error instanceof GraphError)
     return { status: error.status, code: error.code, message: error.message };
   // Backstop from the database guard (migration 015) when a write races an archive.
-  if ((error as { code?: unknown } | null)?.code === "CB451")
+  if (isProjectArchived(error))
     return { status: 409, code: "PROJECT_ARCHIVED", message: "PROJECT_ARCHIVED" };
   if (error instanceof SnapshotError)
     return {

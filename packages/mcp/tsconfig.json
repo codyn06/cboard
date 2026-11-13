@@ -16,6 +16,9 @@
       "path": "../graph"
     },
     {
+      "path": "../postgres"
+    },
+    {
       "path": "../board-sync"
     },
     {

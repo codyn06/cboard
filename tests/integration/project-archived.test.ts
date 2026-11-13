@@ -10,6 +10,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer } from "../../apps/server/dist/index.js";
 import { startApi, type RunningApi } from "./api-helpers.js";
+import { isProjectArchived } from "@cboard/postgres";
 import { World } from "./harness.js";
 
 // #92 ticket 02: an archived project keeps reads and refuses every write with PROJECT_ARCHIVED.
@@ -206,6 +207,16 @@ describe("writes are refused with PROJECT_ARCHIVED", () => {
       newId(),
     ]);
     expect(invite).toBe("CB451");
+    const raced = await w.runtimePool
+      .query("SELECT cboard_invite($1,$2,$3,'viewer',interval '1 day',$4)", [
+        f.owner,
+        f.project,
+        "late2@example.org",
+        newId(),
+      ])
+      .catch((e: unknown) => e);
+    expect(isProjectArchived(raced)).toBe(true);
+    expect(isProjectArchived(new Error("x"))).toBe(false);
     const create = await outcome(
       "INSERT INTO whiteboards(id,project_id,surface,name,created_by,created_by_kind) VALUES($1,$2,'ai','b',$3,'system')",
       [newId(), f.project, f.owner],

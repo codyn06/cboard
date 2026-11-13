@@ -94,7 +94,6 @@ export function encryptForClient(publicKey: string, secret: string): string {
 
 function mapDbError(error: unknown): never {
   const code = (error as { code?: unknown } | null)?.code;
-  if (code === "CB451") throw new HttpError(409, "PROJECT_ARCHIVED", "project is archived");
   if (code === "CB403") throw new HttpError(403, "FORBIDDEN", "not allowed for your role");
   if (code === "CB400") throw new HttpError(400, "BAD_REQUEST", "invalid token request");
   if (code === "CB404") throw new HttpError(404, "NOT_FOUND", "no such request");
