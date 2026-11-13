@@ -231,7 +231,7 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
   const container = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
   const generation = useRef(0);
-  const loadedRevision = useRef<number | null>(null);
+  const loadedHead = useRef<Pick<GraphResult, "revision" | "readContext"> | null>(null);
   /** A node to move the camera to once it is on the canvas. */
   const jumpTo = useRef<string | null>(null);
 
@@ -326,14 +326,24 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
     const nodes = new Map<string, GraphNode>();
     const edges = new Map<string, GraphEdge>();
     let page: GraphResult | undefined;
-    let oldestRevision: number | null = null;
+    let head: typeof loadedHead.current = null;
     if (layers.size && types.size) {
       do {
         if (page?.nextCursor) params.set("cursor", page.nextCursor);
         page = await graphGet<GraphResult>(`projects/${projectId}/query?${params}`);
         if (current !== generation.current) return;
+        if (head && head.readContext !== page.readContext) {
+          loadedHead.current = null;
+          setGraph({ nodes: [], edges: [], revision: 0, truncated: false });
+          setSelected(null);
+          setTrail([]);
+          return;
+        }
         // A later page can see a write that the earlier pages missed.
-        oldestRevision = Math.min(oldestRevision ?? page.revision, page.revision);
+        head = {
+          revision: Math.min(head?.revision ?? page.revision, page.revision),
+          readContext: page.readContext,
+        };
         for (const n of page.nodes) nodes.set(n.id, n);
         for (const e of page.edges) edges.set(e.id, e);
       } while (page.nextCursor && nodes.size < NODE_LIMIT);
@@ -348,7 +358,7 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
       truncated: !!page?.nextCursor || nodes.size > NODE_LIMIT,
     };
     if (current === generation.current) {
-      loadedRevision.current = oldestRevision;
+      loadedHead.current = head;
       setGraph((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
       setSelected((old) => (old ? (next.nodes.find((n) => n.id === old.id) ?? old) : null));
       setError("");
@@ -358,19 +368,24 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
   useEffect(() => {
     let live = true;
     let pending = false;
-    loadedRevision.current = null;
+    loadedHead.current = null;
     const run = (probe = false) => {
       if (probe && (document.hidden || pending)) return;
       pending = true;
       void (async () => {
-        const revision = loadedRevision.current;
-        if (probe && revision !== null) {
+        const head = loadedHead.current;
+        if (probe && head) {
           const current = generation.current;
           const result = await graphGet<GraphResult>(
-            `projects/${projectId}/query?since=${String(revision)}&limit=1`,
+            `projects/${projectId}/query?since=${String(head.revision)}&limit=1`,
           );
           if (!live || current !== generation.current || document.hidden) return;
-          if (result.revision === revision) {
+          if (result.readContext !== head.readContext) {
+            loadedHead.current = null;
+            setGraph({ nodes: [], edges: [], revision: 0, truncated: false });
+            setSelected(null);
+            setTrail([]);
+          } else if (result.revision === head.revision) {
             setError("");
             return;
           }

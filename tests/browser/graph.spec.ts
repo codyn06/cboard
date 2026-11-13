@@ -141,13 +141,16 @@ test.afterAll(async () => {
 
 test("graph polling probes revisions and pauses while hidden", async ({ page }) => {
   let revision = 10;
+  let readContext = true;
   const queries: URLSearchParams[] = [];
   await page.clock.install();
   await page.route("**/query?*", async (route) => {
     const params = new URL(route.request().url()).searchParams;
     queries.push(params);
     if (params.has("since")) {
-      await route.fulfill({ json: { nodes: [], edges: [], revision, truncated: false } });
+      await route.fulfill({
+        json: { nodes: [], edges: [], revision, readContext, truncated: false },
+      });
     } else {
       const response = await route.fetch();
       const graph = (await response.json()) as GraphResult;
@@ -155,7 +158,8 @@ test("graph polling probes revisions and pauses while hidden", async ({ page }) 
         json: {
           ...graph,
           revision,
-          nodes: graph.nodes.map((n) => ({
+          readContext,
+          nodes: graph.nodes.slice(0, readContext ? undefined : 1).map((n) => ({
             ...n,
             title: `${n.title} (revision ${String(revision)})`,
           })),
@@ -180,8 +184,12 @@ test("graph polling probes revisions and pauses while hidden", async ({ page }) 
   expect(fullLoads()).toBe(1);
 
   revision = 11;
-  await page.clock.fastForward(5000);
-  await expect.poll(fullLoads).toBe(2);
+  await expect
+    .poll(async () => {
+      if (fullLoads() < 2) await page.clock.fastForward(5000);
+      return fullLoads();
+    })
+    .toBe(2);
   await expect(page.locator(".graph-node-list button").first()).toContainText("(revision 11)");
   await page.clock.fastForward(5000);
   await expect.poll(() => probes().at(-1)?.get("since")).toBe("11");
@@ -201,6 +209,15 @@ test("graph polling probes revisions and pauses while hidden", async ({ page }) 
   await expect.poll(() => queries.length).toBe(beforeHidden + 1);
   expect(probes().at(-1)?.get("since")).toBe("11");
   expect(fullLoads()).toBe(2);
+
+  readContext = false;
+  await expect
+    .poll(async () => {
+      if (fullLoads() < 3) await page.clock.fastForward(5000);
+      return fullLoads();
+    })
+    .toBe(3);
+  await expect(page.locator(".graph-canvas-label")).toContainText("1 node");
 });
 
 test("graph polling retries a failed first load at revision zero", async ({ page }) => {
@@ -230,7 +247,9 @@ test("graph polling catches a revision change between pages", async ({ page }) =
   await page.route("**/query?*", async (route) => {
     const params = new URL(route.request().url()).searchParams;
     if (params.has("since") || params.has("cursor")) {
-      await route.fulfill({ json: { nodes: [], edges: [], revision: 11, truncated: false } });
+      await route.fulfill({
+        json: { nodes: [], edges: [], revision: 11, readContext: false, truncated: false },
+      });
       return;
     }
     const response = await route.fetch();

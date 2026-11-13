@@ -247,6 +247,7 @@ export class GraphReader {
       nodes,
       edges: all.slice(0, 600),
       revision: s.revision,
+      readContext: s.args[1] === true,
       truncated: truncated || all.length > 600 || !!r.rows[0]?.seeds_truncated,
       ...(r.rows[0]?.seeds_truncated
         ? { notice: "Search seed limit reached; narrow the query." }

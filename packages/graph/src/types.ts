@@ -202,6 +202,8 @@ export interface GraphQuery {
 }
 export interface GraphResult {
   notice?: string;
+  /** Whether the current reader can see project context. May change without a graph revision. */
+  readContext?: boolean;
   nodes: GraphNode[];
   edges: GraphEdge[];
   revision: number;
