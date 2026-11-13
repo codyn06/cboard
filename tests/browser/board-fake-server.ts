@@ -227,6 +227,8 @@ export async function startFakeBoardServer(options: {
           title: options.projectTitles?.[id] ?? id,
           visibility: publicProjects.has(id) ? "public" : "private",
           readContext: false,
+          owner_id: "",
+          archived: false,
         })),
       });
     }

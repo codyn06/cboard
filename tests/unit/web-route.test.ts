@@ -6,6 +6,7 @@ const base: AppRoute = {
   surface: "graph",
   boardId: null,
   doc: "prd",
+  page: null,
   nodeId: null,
   focus: 0,
 };
@@ -42,8 +43,17 @@ describe("app routes", () => {
     expect(parseRoute("/projects/p%201/graph", "?focus=1").focus).toBe(0);
   });
 
-  it("falls back on unknown document kinds and bad encodings", () => {
-    expect(parseRoute("/projects/p/docs/nope", "").doc).toBe("prd");
+  it("reads a document slug and page id; old /docs/:kind links keep working", () => {
+    expect(parseRoute("/projects/p/docs/architecture", "")).toMatchObject({
+      doc: "architecture",
+      page: null,
+    });
+    expect(parseRoute("/projects/p/docs/prd/0f1e", "")).toMatchObject({ doc: "prd", page: "0f1e" });
+    expect(parseRoute("/projects/p/boards/a/b", "").projectId).toBeNull();
+  });
+
+  it("falls back on malformed document slugs and bad encodings", () => {
+    expect(parseRoute("/projects/p/docs/No!", "").doc).toBe("prd");
     expect(parseRoute("/projects/%E0%A4%A/graph", "").projectId).toBeNull();
   });
 
@@ -54,6 +64,7 @@ describe("app routes", () => {
       { ...base, nodeId: "n 1" },
       { ...base, nodeId: "n 1", focus: 1 },
       { ...base, surface: "docs", doc: "handoff" },
+      { ...base, surface: "docs", doc: "prd", page: "p/1" },
     ];
     for (const route of routes) {
       const url = new URL(hrefFor(route), "http://x");

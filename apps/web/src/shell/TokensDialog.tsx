@@ -43,6 +43,7 @@ export function TokensDialog(props: {
   api: ApiClient;
   projectId: string;
   projectTitle: string;
+  archived?: boolean;
   open: boolean;
   onClose: () => void;
 }) {
@@ -174,65 +175,72 @@ export function TokensDialog(props: {
               </button>
             </div>
           ) : null}
-          <form onSubmit={onCreate} aria-label="Create a token" className="app-token-form">
-            <label htmlFor="token-label">
-              Name
-              <input
-                id="token-label"
-                autoComplete="off"
-                required
-                maxLength={100}
-                placeholder="e.g. laptop Claude Code"
-                value={label}
-                onChange={(e) => {
-                  setLabel(e.target.value);
-                }}
-              />
-            </label>
-            <fieldset className="app-token-scopes">
-              <legend>Scopes</legend>
-              {offered.map((s) => (
-                <label key={s.scope} className="app-check">
-                  <input
-                    type="checkbox"
-                    checked={scopes.includes(s.scope)}
-                    onChange={(e) => {
-                      const on = e.target.checked;
-                      setScopes((prev) =>
-                        on ? [...prev, s.scope] : prev.filter((x) => x !== s.scope),
-                      );
-                    }}
-                  />
-                  <span>
-                    {s.label} <code className="app-muted">{s.scope}</code>
-                  </span>
-                </label>
-              ))}
-              {!canWrite ? (
-                <p className="note">As a viewer you can create read-only tokens.</p>
-              ) : null}
-            </fieldset>
-            <label htmlFor="token-days">
-              Expires after
-              <select
-                id="token-days"
-                className="app-select"
-                value={days}
-                onChange={(e) => {
-                  setDays(Number(e.target.value));
-                }}
-              >
-                {LIFETIMES.map((d) => (
-                  <option key={d} value={d}>
-                    {d} days
-                  </option>
+          {props.archived ? (
+            <p className="note">
+              This project is archived, so new tokens cannot be created. Restore it first. Existing
+              tokens can still be revoked.
+            </p>
+          ) : (
+            <form onSubmit={onCreate} aria-label="Create a token" className="app-token-form">
+              <label htmlFor="token-label">
+                Name
+                <input
+                  id="token-label"
+                  autoComplete="off"
+                  required
+                  maxLength={100}
+                  placeholder="e.g. laptop Claude Code"
+                  value={label}
+                  onChange={(e) => {
+                    setLabel(e.target.value);
+                  }}
+                />
+              </label>
+              <fieldset className="app-token-scopes">
+                <legend>Scopes</legend>
+                {offered.map((s) => (
+                  <label key={s.scope} className="app-check">
+                    <input
+                      type="checkbox"
+                      checked={scopes.includes(s.scope)}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        setScopes((prev) =>
+                          on ? [...prev, s.scope] : prev.filter((x) => x !== s.scope),
+                        );
+                      }}
+                    />
+                    <span>
+                      {s.label} <code className="app-muted">{s.scope}</code>
+                    </span>
+                  </label>
                 ))}
-              </select>
-            </label>
-            <button type="submit" disabled={busy}>
-              {busy ? "Creating…" : "Create token"}
-            </button>
-          </form>
+                {!canWrite ? (
+                  <p className="note">As a viewer you can create read-only tokens.</p>
+                ) : null}
+              </fieldset>
+              <label htmlFor="token-days">
+                Expires after
+                <select
+                  id="token-days"
+                  className="app-select"
+                  value={days}
+                  onChange={(e) => {
+                    setDays(Number(e.target.value));
+                  }}
+                >
+                  {LIFETIMES.map((d) => (
+                    <option key={d} value={d}>
+                      {d} days
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button type="submit" disabled={busy}>
+                {busy ? "Creating…" : "Create token"}
+              </button>
+            </form>
+          )}
           <p role="status" className="app-muted app-members-status">
             {status}
           </p>

@@ -179,20 +179,23 @@ for (const width of [390, 834, 1440])
       .getByRole("link", { name: /Document views|Documents/ })
       .click();
     await expect(page).toHaveURL(/\/docs\/prd$/);
-    await page.getByRole("link", { name: "Requirements", exact: true }).click();
+    // No pages are written in this fixture: the document is empty and the raw listing shows the graph.
+    await expect(page.getByRole("heading", { level: 1, name: "No document yet" })).toBeVisible();
+    const toggle = page.getByRole("button", { name: "Raw graph listing" });
+    await toggle.click();
     await expect(page.locator(".graph-document")).toContainText("Protect the human whiteboard");
     await expect(page.locator(".graph-document")).not.toContainText("Private repository detail");
     await page.screenshot({ path: `test-results/graph-prd-${String(width)}.png`, fullPage: true });
     const expected = await renderView(reader, { kind: "anonymous" }, project, "prd");
-    const download = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Export Markdown" }).click();
-    const file = await download;
-    const stream = await file.createReadStream();
-    const buffers: Buffer[] = [];
-    for await (const chunk of stream) buffers.push(Buffer.from(chunk as Uint8Array));
-    expect(Buffer.concat(buffers).toString("utf8")).toBe(expected.markdown);
+    expect(expected.markdown).toContain("Protect the human whiteboard");
+    // Below the 1100px breakpoint the navbar is a drawer behind "Contents".
     for (const name of ["Research", "Plan", "Handoff"]) {
-      await page.getByRole("link", { name, exact: true }).click();
+      if (width < 1100) await page.getByRole("button", { name: "Contents", exact: true }).click();
+      await page
+        .getByRole("navigation", { name: "Documents" })
+        .getByRole("link", { name, exact: true })
+        .click();
+      await page.getByRole("button", { name: "Raw graph listing" }).click();
       await expect(page.locator(".graph-document")).toContainText("Structurally checked");
     }
     expect(
@@ -312,10 +315,14 @@ test("shell: addresses, back button, node deep links and disabled placeholders",
     "page",
   );
   await views.getByRole("link", { name: "Document views" }).click();
-  await page.getByRole("link", { name: "Plan", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Documents" })
+    .getByRole("link", { name: "Plan", exact: true })
+    .click();
   await expect(page).toHaveURL(/\/docs\/plan$/);
   await page.goBack();
   await expect(page).toHaveURL(/\/docs\/prd$/);
+  await page.getByRole("button", { name: "Raw graph listing" }).click();
   await expect(page.locator(".graph-document")).toContainText("Protect the human whiteboard");
   const nodeLink = page.locator(".doc-node-link").first();
   await expect(nodeLink).toBeVisible();
@@ -351,6 +358,8 @@ test("shell on a phone: menu drawer and bottom tabs", async ({ page }) => {
     .getByRole("link", { name: "Documents" })
     .click();
   await expect(page).toHaveURL(/\/docs\/prd$/);
+  await expect(page.getByRole("heading", { level: 1, name: "No document yet" })).toBeVisible();
+  await page.getByRole("button", { name: "Raw graph listing" }).click();
   await expect(page.locator(".graph-document")).toContainText("Protect the human whiteboard");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,

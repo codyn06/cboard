@@ -6,3 +6,8 @@ export * from "./rows.js";
 export * from "./views.js";
 export * from "./guide.js";
 export * from "./health.js";
+export * from "./documents.js";
+export { DOCUMENT_CONVENTION } from "./document-convention.js";
+export * from "./documents-read.js";
+export * from "./documents-markdown.js";
+export * from "./document-views.js";

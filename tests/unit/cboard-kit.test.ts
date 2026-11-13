@@ -261,6 +261,17 @@ describe("kit connection check", () => {
     expect(hidden.code).toBe(1);
     expect(hidden.message).toContain(`project ${PROJECT} is not visible`);
     expect(JSON.stringify([bad, hidden])).not.toContain('"t"');
+    expect(hidden.message).toContain("project not found or deleted");
+  });
+
+  it("marks an archived project as read-only", async () => {
+    const dir = repo(base);
+    const archived = fakeMcp({
+      list_projects: { data: [{ id: PROJECT, title: "p", archived: true }] },
+    });
+    const result = await connectCheck({ CBOARD_PAT: "t" }, dir, { fetchImpl: archived.fetchImpl });
+    expect(result.code).toBe(0);
+    expect(result.message).toContain("CONNECTED (archived, read-only)");
   });
 });
 
