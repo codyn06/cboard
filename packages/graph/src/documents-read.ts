@@ -59,6 +59,8 @@ export interface DocumentSummary {
 }
 export interface DocumentTree {
   revision: number;
+  /** True when the project has more pages than one read returns (PAGE_LIMIT); the rest are not listed. */
+  truncated: boolean;
   documents: DocumentSummary[];
 }
 export interface DocumentPageRead {
@@ -125,17 +127,21 @@ const byOrder = (a: LoadedPage, b: LoadedPage) =>
  * false). A page citing a node the reader cannot see is hidden whole for them, so prose never
  * carries what the node would not (product definition section 9); its citation titles are never sent.
  */
+export type LoadedDocuments = LoadedDocument[] & { truncated: boolean };
+
 export async function loadDocuments(
   c: pg.PoolClient,
   projectId: string,
   readContext: boolean,
-): Promise<LoadedDocument[]> {
+): Promise<LoadedDocuments> {
   const args = [projectId, readContext, false];
   const pageRows = await c.query<Row>(
-    visible + `SELECT * FROM n WHERE type='document_page' ORDER BY id LIMIT ${String(PAGE_LIMIT)}`,
+    visible +
+      `SELECT * FROM n WHERE type='document_page' ORDER BY id LIMIT ${String(PAGE_LIMIT + 1)}`,
     args,
   );
-  const nodes = pageRows.rows.map((r) => nodeFrom(r, r.provenance));
+  const truncated = pageRows.rows.length > PAGE_LIMIT;
+  const nodes = pageRows.rows.slice(0, PAGE_LIMIT).map((r) => nodeFrom(r, r.provenance));
   const citedIds = [...new Set(nodes.flatMap((n) => parseCitations(n.body).ids))];
   const cited = new Map<string, GraphNode>();
   if (citedIds.length) {
@@ -222,7 +228,8 @@ export async function loadDocuments(
     documents.push({ slug, title: CORE_TITLES[slug] ?? group.title ?? slug, core, pages: ordered });
   }
   const rank = (d: LoadedDocument) => (d.core ? CORE_DOCUMENTS.indexOf(d.slug as never) : 99);
-  return documents.sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
+  documents.sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
+  return Object.assign(documents, { truncated });
 }
 
 const ref = (p: LoadedPage): PageRef => ({ id: p.id, title: p.title });
@@ -240,9 +247,10 @@ function summary(p: LoadedPage, children: DocumentPageSummary[]): DocumentPageSu
   };
 }
 
-export function documentTreeOf(documents: LoadedDocument[], revision: number): DocumentTree {
+export function documentTreeOf(documents: LoadedDocuments, revision: number): DocumentTree {
   return {
     revision,
+    truncated: documents.truncated,
     documents: documents.map((d) => {
       const pages = d.pages
         .filter((p) => !p.parentId)

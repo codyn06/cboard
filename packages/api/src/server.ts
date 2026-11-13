@@ -107,6 +107,9 @@ const DEVICE_LIMITS: DeviceLimits = {
   lockoutSeconds: 900,
 };
 
+/** A delete confirmation carries one project title (at most 200 characters). */
+const DELETE_CONFIRM_BODY_MAX_BYTES = 4096;
+
 const INGEST_LIMITS: Record<IngestRoute, number> = {
   url: INGEST_URL_BODY_MAX_BYTES,
   doi: INGEST_URL_BODY_MAX_BYTES,
@@ -804,7 +807,7 @@ export function createApiServer(options: ApiOptions): Server {
         if (lifecycle === "delete") {
           if (!isJsonContentType(req)) throw unsupportedType();
           const name = parseDeleteRequest(
-            parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)),
+            parseJson(await readBody(req, DELETE_CONFIRM_BODY_MAX_BYTES)),
           );
           await projects.delete(actor, project, name);
         } else if (lifecycle === "archive") await projects.archive(actor, project);

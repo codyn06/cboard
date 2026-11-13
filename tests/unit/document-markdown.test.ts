@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { serialiseDocument, type MarkdownCitation } from "@cboard/graph";
+import { documentTreeOf, serialiseDocument, type MarkdownCitation } from "@cboard/graph";
 
 const A = "01a1d293-3988-76a1-b441-b592886c4b12";
 const B = "01a1a2ac-c06c-7631-aa36-9c59958f1e73";
@@ -62,5 +62,13 @@ describe("serialiseDocument", () => {
     expect(
       serialiseDocument({ pages: [{ title: "P", level: 1, body: "Plain." }], citations }),
     ).toBe("# P\n\nPlain.\n");
+  });
+});
+
+describe("documentTreeOf", () => {
+  it("reports whether the page read hit its limit", () => {
+    const some = (truncated: boolean) => Object.assign([], { truncated });
+    expect(documentTreeOf(some(true), 3)).toMatchObject({ revision: 3, truncated: true });
+    expect(documentTreeOf(some(false), 3).truncated).toBe(false);
   });
 });

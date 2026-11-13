@@ -49,7 +49,7 @@ function build(projectId: string, onCite: Props["onCite"], citationCount: number
               aria-label={`Citation ${String(n)}`}
               aria-haspopup="dialog"
               onClick={(e) => {
-                onCite?.(n, e.currentTarget);
+                onCite(n, e.currentTarget);
               }}
             >
               {n}

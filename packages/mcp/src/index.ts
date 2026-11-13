@@ -712,7 +712,7 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
       if (parts[4] === "documents" && parts[5] && parts[6] === "export" && parts.length === 7) {
         // Whole document as one Markdown text, through the same pure serialiser as render_view.
         const { document } = await reader.documentPages(principal, projectId, parts[5]);
-        if (!document) throw new GraphError(404, "NOT_FOUND", "Document not found.");
+        if (!document) throw new GraphError(404, "not_found", "Document not found.");
         const citations = new Map<string, MarkdownCitation>();
         for (const p of document.pages)
           for (const c of p.citations)
