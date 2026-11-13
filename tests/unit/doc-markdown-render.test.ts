@@ -1,7 +1,11 @@
-import { createElement } from "react";
+import { createElement, type FunctionComponent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DocMarkdown } from "../../apps/web/src/docs/DocMarkdown.js";
+
+// Loaded by path: the tests project does not compile the web app's JSX.
+const { DocMarkdown } = (await import(
+  /* @vite-ignore */ new URL("../../apps/web/src/docs/DocMarkdown.tsx", import.meta.url).href
+)) as { DocMarkdown: FunctionComponent<Record<string, unknown>> };
 
 const render = (markdown: string, props: { citationCount?: number; onCite?: () => void } = {}) =>
   renderToStaticMarkup(createElement(DocMarkdown, { markdown, projectId: "p", ...props }));

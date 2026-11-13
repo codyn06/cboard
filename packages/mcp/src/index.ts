@@ -414,10 +414,11 @@ export function createGraphHandler(options: GraphHandlerOptions) {
           limit: z.number().int().min(1).max(300).default(200),
           include_inactive: z.boolean().default(false),
           since: z.number().int().min(0).optional(),
+          layers: z.array(z.string()).max(5).optional(),
         }),
         annotations: READ,
       },
-      ({ project_id, namespace, cursor, limit, include_inactive, since }) =>
+      ({ project_id, namespace, cursor, limit, include_inactive, since, layers }) =>
         guarded(() =>
           reader.queryEdges(
             principal,
@@ -427,6 +428,7 @@ export function createGraphHandler(options: GraphHandlerOptions) {
             limit,
             include_inactive,
             since,
+            layers,
           ),
         ),
     );
@@ -452,19 +454,25 @@ export function createGraphHandler(options: GraphHandlerOptions) {
           revision: z.number().int().nonnegative(),
           limit: z.number().int().min(1).max(100).default(100),
           cursor: z.string().optional(),
+          layers: z.array(z.string()).max(5).optional(),
         }),
         annotations: READ,
       },
-      ({ project_id, revision, limit, cursor }) =>
-        guarded(() => reader.changedSince(principal, project_id, revision, limit, cursor)),
+      ({ project_id, revision, limit, cursor, layers }) =>
+        guarded(() => reader.changedSince(principal, project_id, revision, limit, cursor, layers)),
     );
     server.registerTool(
       "graph_activity",
       {
-        inputSchema: z.object({ ...project, limit: z.number().int().min(1).max(100).default(30) }),
+        inputSchema: z.object({
+          ...project,
+          limit: z.number().int().min(1).max(100).default(30),
+          layers: z.array(z.string()).max(5).optional(),
+        }),
         annotations: READ,
       },
-      ({ project_id, limit }) => guarded(() => reader.activity(principal, project_id, limit)),
+      ({ project_id, limit, layers }) =>
+        guarded(() => reader.activity(principal, project_id, limit, layers)),
     );
     server.registerTool(
       "submit_contribution",
@@ -688,6 +696,7 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
             Number(url.searchParams.get("limit") ?? 200),
             url.searchParams.get("include_inactive") === "true",
             url.searchParams.has("since") ? Number(url.searchParams.get("since")) : undefined,
+            url.searchParams.get("layers")?.split(","),
           ),
         );
         return true;

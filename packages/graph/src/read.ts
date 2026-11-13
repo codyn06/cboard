@@ -4,6 +4,9 @@ import { GraphError } from "./types.js";
 import type { GraphQuery, GraphResult, GraphNode, GraphEdge } from "./types.js";
 import { nodeFrom, edgeFrom, safeInteger, type Row } from "./rows.js";
 import { visible, visibleNoDocs } from "./visibility.js";
+
+/** Reads leave the documents layer out unless the caller names it in `layers`. */
+const baseFor = (layers?: string[]) => (layers?.includes("documents") ? visible : visibleNoDocs);
 import {
   loadDocuments,
   documentTreeOf,
@@ -155,7 +158,7 @@ export class GraphReader {
       throw new GraphError(400, "invalid_direction", "Invalid direction");
     if (q.text && q.text.length > 1000)
       throw new GraphError(400, "invalid_search", "Search too long");
-    const base = q.layers?.includes("documents") ? visible : visibleNoDocs;
+    const base = baseFor(q.layers);
     const neighbourhood = depth > 0;
     const traversal = neighbourhood
       ? base.replace(/^WITH /, "WITH RECURSIVE ") +
@@ -483,6 +486,7 @@ export class GraphReader {
     revision: number,
     limit = 100,
     cursor?: string,
+    layers?: string[],
   ) {
     bound(revision, 0, Number.MAX_SAFE_INTEGER);
     bound(limit, 1, 300);
@@ -499,7 +503,7 @@ export class GraphReader {
       if (head !== undefined && head !== s.revision)
         throw new GraphError(409, "stale_cursor", "Graph changed; restart change scan");
       const r = await s.c.query<Row>(
-        visible +
+        baseFor(layers) +
           `SELECT 'node' kind,g.id,g.revision,g.graph_revision,g.lifecycle FROM graph_nodes g JOIN n ON n.id=g.id
         WHERE g.project_id=$1 AND g.graph_revision>$4 AND
         ($2::boolean OR NOT EXISTS(SELECT 1 FROM graph_node_provenance p WHERE
@@ -531,11 +535,11 @@ export class GraphReader {
       };
     });
   }
-  activity(principal: GraphPrincipal, projectId: string, limit = 30) {
+  activity(principal: GraphPrincipal, projectId: string, limit = 30, layers?: string[]) {
     bound(limit, 1, 100);
     return this.read(principal, projectId, false, async (s) => {
       const r = await s.c.query<Row>(
-        visible +
+        baseFor(layers) +
           `SELECT c.id AS contribution_id,c.graph_revision,c.created_at,c.receipt->>'status' AS contribution_status,
           ARRAY(SELECT id FROM n WHERE contribution_id=c.id) AS node_ids,
           ARRAY(SELECT id FROM e WHERE contribution_id=c.id) AS edge_ids
@@ -579,13 +583,14 @@ export class GraphReader {
     includeInactive = false,
     /** Only heads written after this graph revision (#145). */
     since?: number,
+    layers?: string[],
   ) {
     bound(limit, 1, 300);
     if (since !== undefined) bound(since, 0, Number.MAX_SAFE_INTEGER);
     if (cursor) id(cursor);
     return this.read(principal, projectId, includeInactive, async (s) => {
       const result = await s.c.query<Row>(
-        visible +
+        baseFor(layers) +
           `SELECT * FROM e WHERE ($4::text IS NULL OR properties->>'contextNamespace'=$4) AND ($5::uuid IS NULL OR id>$5) AND ($7::bigint IS NULL OR graph_revision>$7) ORDER BY id LIMIT $6`,
         [...s.args, namespace ?? null, cursor ?? null, limit + 1, since ?? null],
       );

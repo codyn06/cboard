@@ -288,6 +288,93 @@ describe("visibility", () => {
   });
 });
 
+describe("visibility across every read path", () => {
+  it("hides a page citing a non-public node from anonymous readers everywhere", async () => {
+    const f = await fixture();
+    const open = await write(f, "Open page", `P ${cite(f.k1)}`, prdPage(1), [f.k1]);
+    const closed = await write(f, "Closed page", `Q ${cite(f.k2)} ${cite(f.k1)}`, prdPage(2), [
+      f.k2,
+      f.k1,
+    ]);
+    const docs = ["documents"];
+    const ids = (r: { nodes: { id: string }[] }) => r.nodes.map((n) => n.id);
+    const changed = async (principal: typeof anonymous | typeof f.principal) =>
+      (await f.reader.changedSince(principal, f.project, 0, 100, undefined, docs)).changes.map(
+        (c) => c.id,
+      );
+    const touched = async (principal: typeof anonymous | typeof f.principal) =>
+      (await f.reader.activity(principal, f.project, 30, docs)).items.flatMap((i) => i.nodeIds);
+    const edgeFrom = async (principal: typeof anonymous | typeof f.principal) =>
+      (
+        await f.reader.queryEdges(
+          principal,
+          f.project,
+          undefined,
+          undefined,
+          300,
+          false,
+          undefined,
+          docs,
+        )
+      ).edges.map((e) => e.from);
+
+    await expect(f.reader.getNode(anonymous, f.project, closed)).rejects.toMatchObject({
+      status: 404,
+    });
+    expect((await f.reader.getNode(anonymous, f.project, open)).node.id).toBe(open);
+    expect(ids(await f.reader.queryGraph(anonymous, f.project, { layers: docs }))).toEqual([open]);
+    expect(ids(await f.reader.viewPage(anonymous, f.project, ["document_page"]))).toEqual([open]);
+    expect(await edgeFrom(anonymous)).toContain(open);
+    expect(await edgeFrom(anonymous)).not.toContain(closed);
+    expect(await changed(anonymous)).toContain(open);
+    expect(await changed(anonymous)).not.toContain(closed);
+    expect(await touched(anonymous)).toContain(open);
+    expect(await touched(anonymous)).not.toContain(closed);
+    await expect(f.reader.paths(anonymous, f.project, f.k1, closed)).rejects.toMatchObject({
+      status: 404,
+    });
+    expect((await f.reader.paths(anonymous, f.project, f.k1, open)).path).toEqual([f.k1, open]);
+
+    // Members still see both.
+    expect(ids(await f.reader.queryGraph(f.principal, f.project, { layers: docs })).sort()).toEqual(
+      [open, closed].sort(),
+    );
+    expect(await changed(f.principal)).toContain(closed);
+    expect(await edgeFrom(f.principal)).toContain(closed);
+    expect(await touched(f.principal)).toContain(closed);
+  });
+
+  it("leaves pages out of edge, change and activity reads unless the documents layer is named", async () => {
+    const f = await fixture();
+    const page = await write(f, "Open page", `P ${cite(f.k1)}`, prdPage(1), [f.k1]);
+    const read = (layers?: string[]) =>
+      Promise.all([
+        f.reader.queryEdges(
+          f.principal,
+          f.project,
+          undefined,
+          undefined,
+          300,
+          false,
+          undefined,
+          layers,
+        ),
+        f.reader.changedSince(f.principal, f.project, 0, 100, undefined, layers),
+        f.reader.activity(f.principal, f.project, 30, layers),
+      ]);
+    const [edges, changes, activity] = await read();
+    expect(edges.edges.some((e) => e.from === page)).toBe(false);
+    expect(changes.changes.some((c) => c.id === page)).toBe(false);
+    expect(activity.items.some((i) => i.nodeIds.includes(page))).toBe(false);
+    const [edgesOn, changesOn, activityOn] = await read(["documents"]);
+    expect(edgesOn.edges.some((e) => e.from === page)).toBe(true);
+    expect(changesOn.changes.some((c) => c.id === page)).toBe(true);
+    expect(activityOn.items.some((i) => i.nodeIds.includes(page))).toBe(true);
+    // A node read by id is unaffected.
+    expect((await f.reader.getNode(f.principal, f.project, page)).node.id).toBe(page);
+  });
+});
+
 describe("render_view and routes", () => {
   it("returns written pages as Markdown, the raw listing with a note otherwise; serves both REST routes", async () => {
     const f = await fixture();
