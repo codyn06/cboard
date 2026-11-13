@@ -3,7 +3,7 @@ import type pg from "pg";
 import { CORE_DOCUMENTS, parseCitations } from "./documents.js";
 import { nodeFrom, type Row } from "./rows.js";
 import type { GraphNode, Provenance } from "./types.js";
-import { visible, visibleNoDocs } from "./visibility.js";
+import { NODE_COLUMNS, visible, visibleNoDocs } from "./visibility.js";
 
 const CORE_TITLES: Record<string, string> = {
   prd: "PRD",
@@ -137,7 +137,7 @@ export async function loadDocuments(
   const args = [projectId, readContext, false];
   const pageRows = await c.query<Row>(
     visible +
-      `SELECT * FROM n WHERE type='document_page' ORDER BY id LIMIT ${String(PAGE_LIMIT + 1)}`,
+      `SELECT ${NODE_COLUMNS.join(",")} FROM n WHERE type='document_page' ORDER BY id LIMIT ${String(PAGE_LIMIT + 1)}`,
     args,
   );
   const truncated = pageRows.rows.length > PAGE_LIMIT;
@@ -145,10 +145,10 @@ export async function loadDocuments(
   const citedIds = [...new Set(nodes.flatMap((n) => parseCitations(n.body).ids))];
   const cited = new Map<string, GraphNode>();
   if (citedIds.length) {
-    const r = await c.query<Row>(visibleNoDocs + "SELECT * FROM n WHERE id=ANY($4::uuid[])", [
-      ...args,
-      citedIds,
-    ]);
+    const r = await c.query<Row>(
+      visibleNoDocs + `SELECT ${NODE_COLUMNS.join(",")} FROM n WHERE id=ANY($4::uuid[])`,
+      [...args, citedIds],
+    );
     for (const row of r.rows) cited.set(row.id, nodeFrom(row, row.provenance));
   }
   const edges = nodes.length

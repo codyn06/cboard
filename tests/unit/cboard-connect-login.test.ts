@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CBOARD_ROOT, ConnectError, connectWithLogin } from "../../scripts/cboard-connect.js";
 import { DeviceError } from "../../scripts/cboard-kit/device.js";
 
-const PROJECT = "11111111-2222-7333-8444-555555555555";
+const PROJECT = "11111111-2222-7333-8444-55555555555a";
 const TOKEN = "cbp_DEVICEFLOWSECRETDEVICEFLOWSECRETDEVICEFLOW1";
 const cli = join(CBOARD_ROOT, "scripts", "cboard-connect.js");
 
@@ -44,6 +44,7 @@ const servers: Server[] = [];
 async function fakeServer(options: {
   steps?: Step[];
   codeStatus?: number;
+  mcpStatus?: number;
   interval?: number;
   expiresIn?: number;
 }) {
@@ -60,6 +61,9 @@ async function fakeServer(options: {
         res.end(JSON.stringify(payload));
         return true;
       };
+      if (req.url === "/mcp" && options.mcpStatus) {
+        return send(options.mcpStatus, { error: "unauthorized" });
+      }
       if (req.url === "/v1/device/code") {
         seen.codeBodies.push(body);
         if (options.codeStatus) return send(options.codeStatus, { error: { code: "X" } });
@@ -225,37 +229,94 @@ describe("cboard connect browser login", () => {
     expect(c.sleeps).toEqual([5000, 10_000]);
   });
 
-  it("warns when the browser project differs from --project", async () => {
-    const { url } = await fakeServer({});
-    const other = "99999999-2222-7333-8444-555555555555";
-    const result = await login(url, repo(), { project: other }).done;
-    expect(result.warnings.join("\n")).toContain(PROJECT);
+  it("rejects --project with a missing token without starting browser login", async () => {
+    const { url, seen } = await fakeServer({});
+    const opened: string[] = [];
+    const c = clock();
+    const done = connectWithLogin({
+      repo: repo(),
+      server: url,
+      project: PROJECT,
+      env: {},
+      login: { sleep: c.sleep, now: c.now, print: () => undefined, open: (u) => opened.push(u) },
+    });
+    await expect(done).rejects.toThrow(ConnectError);
+    await expect(done).rejects.toThrow(/missing.*\.cboard\/token.*\$CBOARD_PAT/);
+    await expect(done).rejects.toThrow(/rerun without --project.*browser.*--no-login/);
+    expect(seen.codeBodies).toHaveLength(0);
+    expect(seen.tokenCalls).toBe(0);
+    expect(opened).toEqual([]);
   });
 
-  it("does not log in when a token is saved and accepted", async () => {
-    const { url, seen } = await fakeServer({});
+  it.each([
+    { project: PROJECT, visibleProject: PROJECT, allowed: true },
+    { project: PROJECT.toUpperCase(), visibleProject: PROJECT, allowed: true },
+    { project: PROJECT, visibleProject: "a-different-project", allowed: false },
+  ])(
+    "checks that an accepted token can access the explicit project ($allowed)",
+    async ({ project, visibleProject, allowed }) => {
+      const { url, seen } = await fakeServer({});
+      const dir = repo();
+      const fetchImpl = (() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              result: {
+                content: [
+                  { type: "text", text: JSON.stringify({ data: [{ id: visibleProject }] }) },
+                ],
+              },
+            }),
+            { status: 200 },
+          ),
+        )) as typeof fetch;
+      const { writeFileSync, mkdirSync } = await import("node:fs");
+      mkdirSync(join(dir, ".cboard"), { recursive: true });
+      writeFileSync(join(dir, ".cboard/token"), "cbp_existing\n");
+      const result = connectWithLogin({
+        repo: dir,
+        project,
+        server: url,
+        env: {},
+        login: { fetchImpl },
+      });
+      if (allowed) {
+        await expect(result).resolves.toMatchObject({ code: 0 });
+      } else {
+        await expect(result).rejects.toThrow(/does not have access to project.*--no-login/);
+        expect(existsSync(join(dir, ".cboard.json"))).toBe(false);
+      }
+      expect(seen.codeBodies).toHaveLength(0);
+    },
+  );
+
+  it("rejects --project with a rejected token without starting browser login", async () => {
+    const { url, seen } = await fakeServer({ mcpStatus: 401 });
     const dir = repo();
-    const fetchImpl = (() =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({
-            result: { content: [{ type: "text", text: JSON.stringify({ data: [] }) }] },
-          }),
-          { status: 200 },
-        ),
-      )) as typeof fetch;
     const { writeFileSync, mkdirSync } = await import("node:fs");
     mkdirSync(join(dir, ".cboard"), { recursive: true });
-    writeFileSync(join(dir, ".cboard/token"), "cbp_existing\n");
-    const result = await connectWithLogin({
+    writeFileSync(join(dir, ".cboard/token"), "cbp_revoked\n");
+    const opened: string[] = [];
+    const c = clock();
+    const done = connectWithLogin({
       repo: dir,
-      project: PROJECT,
       server: url,
-      env: {},
-      login: { fetchImpl },
+      project: PROJECT,
+      env: { CBOARD_API_PORT: new URL(url).port },
+      login: {
+        sleep: c.sleep,
+        now: c.now,
+        print: () => undefined,
+        open: (u) => opened.push(u),
+      },
     });
-    expect(result.code).toBe(0);
+    await expect(done).rejects.toThrow(ConnectError);
+    await expect(done).rejects.toThrow(/rejected by the server.*\.cboard\/token.*\$CBOARD_PAT/);
+    await expect(done).rejects.toThrow(/rerun without --project.*browser.*--no-login/);
+    await expect(done).rejects.not.toThrow("cbp_revoked");
     expect(seen.codeBodies).toHaveLength(0);
+    expect(seen.tokenCalls).toBe(0);
+    expect(opened).toEqual([]);
   });
 
   it("logs in again when the saved token is rejected", async () => {

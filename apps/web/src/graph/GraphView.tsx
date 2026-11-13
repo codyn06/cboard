@@ -231,8 +231,25 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
   const container = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
   const generation = useRef(0);
+  const loadedRevision = useRef<number | null>(null);
+  const accessScope = useRef<boolean | undefined>(undefined);
+  const accessEpoch = useRef(0);
   /** A node to move the camera to once it is on the canvas. */
   const jumpTo = useRef<string | null>(null);
+
+  const updateAccessScope = useCallback((readContext: boolean | undefined) => {
+    const changed = accessScope.current !== undefined && accessScope.current !== readContext;
+    accessScope.current = readContext;
+    if (changed) {
+      ++accessEpoch.current;
+      loadedRevision.current = null;
+      jumpTo.current = null;
+      setGraph({ nodes: [], edges: [], revision: 0, truncated: false });
+      setSelected(null);
+      setTrail([]);
+    }
+    return changed;
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -266,14 +283,15 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
     }
     if (selected?.id === nodeId) return;
     let live = true;
+    const access = accessEpoch.current;
     void graphGet<{ node: GraphNode }>(`projects/${projectId}/nodes/${nodeId}`).then(
       (data) => {
-        if (!live) return;
+        if (!live || access !== accessEpoch.current) return;
         jumpTo.current = data.node.id;
         setSelected(data.node);
       },
       (e: unknown) => {
-        if (live) setError(message(e));
+        if (live && access === accessEpoch.current) setError(message(e));
       },
     );
     return () => {
@@ -325,11 +343,16 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
     const nodes = new Map<string, GraphNode>();
     const edges = new Map<string, GraphEdge>();
     let page: GraphResult | undefined;
+    let oldestRevision = Number.POSITIVE_INFINITY;
     if (layers.size && types.size) {
       do {
-        if (page?.nextCursor) params.set("cursor", page.nextCursor);
+        const previous = page;
+        if (previous?.nextCursor) params.set("cursor", previous.nextCursor);
         page = await graphGet<GraphResult>(`projects/${projectId}/query?${params}`);
         if (current !== generation.current) return;
+        if (updateAccessScope(page.readContext) && previous) return;
+        // A later page can see a write that the earlier pages missed.
+        oldestRevision = Math.min(oldestRevision, page.revision);
         for (const n of page.nodes) nodes.set(n.id, n);
         for (const e of page.edges) edges.set(e.id, e);
       } while (page.nextCursor && nodes.size < NODE_LIMIT);
@@ -344,27 +367,67 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
       truncated: !!page?.nextCursor || nodes.size > NODE_LIMIT,
     };
     if (current === generation.current) {
+      loadedRevision.current = page ? oldestRevision : null;
       setGraph((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
       setSelected((old) => (old ? (next.nodes.find((n) => n.id === old.id) ?? old) : null));
       setError("");
     }
-  }, [projectId, nodeId, focus, onlyMatches, search, status, registry, layers, types, derivation]);
+  }, [
+    projectId,
+    nodeId,
+    focus,
+    onlyMatches,
+    search,
+    status,
+    registry,
+    layers,
+    types,
+    derivation,
+    updateAccessScope,
+  ]);
 
   useEffect(() => {
     let live = true;
-    const run = () => {
-      void reload().catch((e: unknown) => {
-        if (live) setError(message(e));
-      });
+    let pending = false;
+    loadedRevision.current = null;
+    const run = (probe = false) => {
+      if (probe && (document.hidden || pending)) return;
+      pending = true;
+      void (async () => {
+        const revision = loadedRevision.current;
+        if (probe && revision !== null) {
+          const current = generation.current;
+          const result = await graphGet<GraphResult>(
+            `projects/${projectId}/query?since=${String(revision)}&limit=1`,
+          );
+          if (!live || current !== generation.current || document.hidden) return;
+          if (!updateAccessScope(result.readContext) && result.revision === revision) {
+            setError("");
+            return;
+          }
+        }
+        await reload();
+      })()
+        .catch((e: unknown) => {
+          if (live) setError(message(e));
+        })
+        .finally(() => {
+          pending = false;
+        });
     };
     run();
-    const timer = setInterval(run, 5000);
+    const probe = () => {
+      run(true);
+    };
+    const timer = setInterval(probe, 5000);
+    document.addEventListener("visibilitychange", probe);
     return () => {
       live = false;
       ++generation.current;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", probe);
     };
-  }, [reload]);
+  }, [reload, projectId, updateAccessScope]);
 
   const shown = useMemo(
     () =>
@@ -673,9 +736,11 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
     });
   };
   async function expand(node: GraphNode) {
+    const access = accessEpoch.current;
     const next = await graphGet<GraphResult>(
       `projects/${projectId}/query?node_id=${node.id}&depth=1&limit=100&incident_edges=true`,
     );
+    if (access !== accessEpoch.current || updateAccessScope(next.readContext)) return;
     setGraph((old) => {
       const nodes = [
         ...new Map([...old.nodes, ...next.nodes].map((n) => [n.id, n])).values(),

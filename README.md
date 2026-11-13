@@ -12,7 +12,7 @@ A shared project graph that people and AI agents build together: humans draw and
 ## Quick start
 
 1. In the cboard web app, create a project and a token (**Agent tokens** in the project header).
-2. In your repository, run `npx @codyn06/cboard connect --project <id>`.
+2. In your repository, run `npx @codyn06/cboard connect --project <id> --no-login` to write the configuration only.
 3. Save the token to `.cboard/token`.
 4. Run `npx @codyn06/cboard sync`, then open Claude Code in the repository.
 
