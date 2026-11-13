@@ -9,7 +9,7 @@ Contributors to cboard itself: see [development.md](../development.md). Operator
 
 1. In the cboard web app, create a project and open **Agent tokens** in the project header to
    create a token (see [The token](#the-token)). Note the project ID.
-2. In your repository, run `npx @codyn06/cboard connect --project <id>`.
+2. In your repository, run `npx @codyn06/cboard connect --project <id> --no-login` to write the configuration only.
 3. Save the token to `.cboard/token` in the repository (`connect` adds it to `.gitignore`), or
    export it as `CBOARD_PAT`.
 4. Run `npx @codyn06/cboard sync` to send the committed code to the graph, then open Claude Code
@@ -103,8 +103,13 @@ project in the web app, then run this in the target repository (no cboard checko
 
 ```sh
 npx @codyn06/cboard connect --project <project-uuid> [--server <https url>]
-# options: --repo <path> --no-hooks --no-agents --no-skill --strict --codex
+# options: --repo <path> --no-hooks --no-agents --no-skill --no-login --strict --codex
 ```
+
+`--project` requires a usable token in the repository's token file (normally `.cboard/token`)
+or `$CBOARD_PAT`. If the token is missing or rejected by the server, the command fails without
+opening a browser. Omit `--project` to log in in the browser and choose a project there, or pass
+`--no-login` to write the configuration only before saving a token.
 
 Or install the command once (`npm i -g @codyn06/cboard`) and use `cboard connect --project <project-uuid>`,
 `cboard sync` and `cboard check` directly. From a cboard checkout (development) the old form still

@@ -3,7 +3,7 @@ import type { AccessService } from "@cboard/access";
 import { GraphError } from "./types.js";
 import type { GraphQuery, GraphResult, GraphNode, GraphEdge } from "./types.js";
 import { nodeFrom, edgeFrom, safeInteger, type Row } from "./rows.js";
-import { visible, visibleNoDocs } from "./visibility.js";
+import { NODE_COLUMNS, visible, visibleNoDocs } from "./visibility.js";
 
 /** Reads leave the documents layer out unless the caller names it in `layers`. */
 const baseFor = (layers?: string[]) => (layers?.includes("documents") ? visible : visibleNoDocs);
@@ -202,7 +202,7 @@ export class GraphReader {
         UNION ALL SELECT l.*, 1 AS tier, ts_rank(l.search,q.aq)+similarity(lower(l.title),lower($4)) AS score
           FROM loose l, q),
       cur AS (SELECT tier AS ct, score AS cs, id AS cid FROM pool WHERE id=$12::uuid)
-      SELECT pool.*, false AS seeds_truncated FROM pool WHERE
+      SELECT ${NODE_COLUMNS.map((c) => `pool.${c}`).join(",")}, pool.tier, pool.score, false AS seeds_truncated FROM pool WHERE
         ($12::uuid IS NULL OR EXISTS (SELECT 1 FROM cur WHERE
           pool.tier>ct OR (pool.tier=ct AND (pool.score<cs OR (pool.score=cs AND pool.id>cid)))))
       ORDER BY tier, score DESC, id LIMIT $13`;
@@ -210,7 +210,7 @@ export class GraphReader {
       ranked
         ? rankedSql
         : traversal +
-            `SELECT n.*,${neighbourhood ? "(SELECT count(*) FROM seed_candidates)>100" : "false"} AS seeds_truncated FROM n WHERE ${neighbourhood ? "true" : "($4::text IS NULL OR search @@ websearch_to_tsquery('english',$4) OR lower(title) % lower($4) OR strpos(lower(title||' '||body),lower($4))>0)"}
+            `SELECT ${NODE_COLUMNS.join(",")},${neighbourhood ? "(SELECT count(*) FROM seed_candidates)>100" : "false"} AS seeds_truncated FROM n WHERE ${neighbourhood ? "true" : "($4::text IS NULL OR search @@ websearch_to_tsquery('english',$4) OR lower(title) % lower($4) OR strpos(lower(title||' '||body),lower($4))>0)"}
       AND ($5::text[] IS NULL OR type=ANY($5)) AND ($6::text[] IS NULL OR layer=ANY($6))
       AND ($7::text[] IS NULL OR status=ANY($7)) AND ($8::text[] IS NULL OR derivation=ANY($8))
       AND ${neighbourhood ? "true" : "($9::text IS NULL OR client_key=$9)"} AND ($10::text IS NULL OR namespace=$10) AND ${neighbourhood ? "id IN(SELECT id FROM walk)" : "($11::uuid IS NULL OR id=$11)"}
@@ -247,6 +247,7 @@ export class GraphReader {
       nodes,
       edges: all.slice(0, 600),
       revision: s.revision,
+      readContext: s.args[1] === true,
       truncated: truncated || all.length > 600 || !!r.rows[0]?.seeds_truncated,
       ...(r.rows[0]?.seeds_truncated
         ? { notice: "Search seed limit reached; narrow the query." }
@@ -287,7 +288,7 @@ export class GraphReader {
     return this.read(principal, projectId, false, async (s) => {
       const r = await s.c.query<Row>(
         visible +
-          `SELECT * FROM n WHERE type=ANY($4::text[]) AND
+          `SELECT ${NODE_COLUMNS.join(",")} FROM n WHERE type=ANY($4::text[]) AND
         ($5::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM n WHERE id=$5))
         ORDER BY created_at DESC,id DESC LIMIT 101`,
         [...s.args, types, cursor ?? null],
@@ -385,7 +386,10 @@ export class GraphReader {
     id(nodeId);
     if (edgeCursor) id(edgeCursor);
     return this.read(principal, projectId, includeInactive, async (s) => {
-      const r = await s.c.query<Row>(visible + "SELECT * FROM n WHERE id=$4", [...s.args, nodeId]);
+      const r = await s.c.query<Row>(
+        visible + `SELECT ${NODE_COLUMNS.join(",")} FROM n WHERE id=$4`,
+        [...s.args, nodeId],
+      );
       const row = r.rows[0];
       if (!row) throw new GraphError(404, "not_found", "Node not found");
       const node = nodeFrom(row, row.provenance);

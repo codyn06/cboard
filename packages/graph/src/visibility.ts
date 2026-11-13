@@ -1,3 +1,28 @@
+// Keep search available inside CTEs, but never transfer the stored tsvector in node results.
+export const NODE_COLUMNS = [
+  "id",
+  "project_id",
+  "revision",
+  "type",
+  "title",
+  "body",
+  "status",
+  "aliases",
+  "properties",
+  "derivation",
+  "lifecycle",
+  "namespace",
+  "client_key",
+  "created_by",
+  "contribution_id",
+  "created_at",
+  "graph_revision",
+  "reason",
+  "merged_into",
+  "layer",
+  "provenance",
+] as const;
+
 // Materialization makes visibility a boundary before search, traversal and aggregation. A document
 // page is hidden from non-members (readContext false) unless every node it cites is visible to them,
 // so prose never carries what a cited node would not (product definition section 9).

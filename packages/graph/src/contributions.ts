@@ -6,6 +6,8 @@ import type pg from "pg";
 import { isKnowledgeType, statusInVocabulary, STATUS_VOCABULARY } from "./guide.js";
 import { documentPageProblems, MAX_PAGES, parseCitations, uncitedParagraphs } from "./documents.js";
 import { NODE_LAYERS } from "./registry.js";
+import { NODE_COLUMNS } from "./visibility.js";
+
 import {
   contributionSchema,
   BODY_LIMIT,
@@ -16,6 +18,11 @@ import {
   type Conflict,
   type ContributionWarning,
 } from "./types.js";
+
+// Contribution validation reads the stored node, without the visibility CTE additions.
+const currentNodeColumns = NODE_COLUMNS.filter((c) => c !== "layer" && c !== "provenance")
+  .map((c) => `n.${c}`)
+  .join(",");
 
 type NodeInput = Contribution["nodes"][number];
 type Revision = Contribution["revisions"][number];
@@ -229,7 +236,7 @@ export class ContributionService {
         ]),
       ].filter((id) => uuid.test(id));
       const existing = await client.query<CurrentNode>(
-        `SELECT n.* FROM graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision)
+        `SELECT ${currentNodeColumns} FROM graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision)
         WHERE h.project_id=$1 AND h.id=ANY($2::uuid[])`,
         [projectId, endpointIds],
       );
@@ -519,7 +526,7 @@ export class ContributionService {
         for (const edge of result.rows) oldEdges.set(edge.id, edge);
         const moreIds = result.rows.flatMap((e) => [e.from_id, e.to_id]);
         const more = await client.query<CurrentNode>(
-          `SELECT n.* FROM graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision) WHERE h.project_id=$1 AND h.id=ANY($2::uuid[])`,
+          `SELECT ${currentNodeColumns} FROM graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision) WHERE h.project_id=$1 AND h.id=ANY($2::uuid[])`,
           [projectId, moreIds],
         );
         for (const node of more.rows) if (!projected.has(node.id)) projected.set(node.id, node);
