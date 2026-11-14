@@ -256,6 +256,7 @@ describe("cboard-connect", () => {
       "graph_health",
       "/mcp__cboard__orient",
       "/mcp__cboard__record",
+      "one `claim` per independently useful finding",
       `npx @codyn06/cboard@${kitVersion()} sync`,
     ]) {
       expect(agents).toContain(text);

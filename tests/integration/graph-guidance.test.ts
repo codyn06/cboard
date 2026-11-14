@@ -187,6 +187,7 @@ describe("MCP guidance surface", () => {
       expect(instructions.length).toBeLessThanOrEqual(1300);
       expect(instructions).toContain("graph_guide");
       expect(instructions).toContain("graph_health");
+      expect(instructions).toContain("one claim per independently useful finding");
       const names = (await client.listTools()).tools.map((t) => t.name);
       expect(names).toEqual(expect.arrayContaining(["graph_guide", "graph_health"]));
       const guideResult = await client.callTool({ name: "graph_guide", arguments: {} });
@@ -200,11 +201,21 @@ describe("MCP guidance surface", () => {
         arguments: { project_id: f.project, kind: "status" },
       });
       expect(JSON.stringify(record.messages)).toContain("supersedes");
+      const research = await client.getPrompt({
+        name: "record",
+        arguments: { project_id: f.project, kind: "research" },
+      });
+      expect(JSON.stringify(research.messages)).toContain(
+        "one `claim` per independently useful finding",
+      );
       const orient = await client.getPrompt({
         name: "orient",
         arguments: { project_id: f.project, topic: "contribution" },
       });
       expect(JSON.stringify(orient.messages)).toContain("query_graph");
+      expect(JSON.stringify(orient.messages)).toContain(
+        "fetch relevant findings with get_graph_node",
+      );
       const submit = await client.callTool({
         name: "submit_contribution",
         arguments: {

@@ -33,6 +33,8 @@ describe("graph guide vocabulary", () => {
     const md = guide().markdown;
     expect(md).toContain("## Research workflow");
     expect(md).toContain("excerpt node part_of its source");
+    expect(md).toContain("one claim per independently useful finding");
+    expect(md).toContain('layers: ["research"] and search terms for the feature');
     expect(md).toContain("[[cite:<uuid>]]");
   });
 });

@@ -18,6 +18,20 @@ tables directly; contribute with `submit_contribution`. Never print or read the 
   what moved recently. The session brief names the current status node: read it first.
 - In repositories with code sync, code nodes can lag `HEAD`. Read files for exact code.
 
+## Research
+
+- Use one `question` per distinct research question and one `claim` per independently useful finding.
+  A session can produce several questions and findings, including in research-only folders.
+- Give each finding a searchable title and a body that explains what you found, why it matters,
+  when it applies, and how certain it is. Cite evidence in provenance, link the claim with `answers`
+  to its question, and link relevant evidence with `supports` or `contradicts`. Group evidence for
+  the same finding. A full report can cite those nodes for people reading end to end.
+- Record each `source` with URL provenance. Link quoted `excerpt` nodes with `part_of` to the source
+  and cite them with `excerpt` provenance. Use `hypothesis` for untested explanations and `idea` for
+  loose leads. If you write a report as a `document_page`, cite the findings with `[[cite:<uuid>]]`.
+- Before building, `query_graph` with `layers: ["research"]` and search terms for the feature.
+  Read the relevant nodes with `get_graph_node`. Open the report when broader context is needed.
+
 ## 2. Contribute with links
 
 Every node you add must link to at least one existing node with the most specific relation that is
@@ -26,6 +40,8 @@ true. A node with no relation cannot be found by traversal.
 | New node | Relation | Target |
 | --- | --- | --- |
 | decision | `answers` | the `question` or `open_issue` it resolves |
+| claim | `answers` | the research `question` it addresses |
+| question | `part_of` | a broader research `question` |
 | decision | `amends` / `supersedes` / `qualifies` | an earlier decision it changes, replaces or narrows |
 | task | `implements` | the requirement or decision it carries out |
 | task, plan | `part_of` / `depends_on` / `blocks` | its milestone, plan or other tasks |
@@ -136,14 +152,6 @@ The first node needs something to link to. `npx @codyn06/cboard connect --goal "
 project's goal, one `requirement` node whose id is `goalNodeId` in `.cboard.json` (the session brief
 names it). Link the first decisions to it with `answers`, then create the first `status_update`. With
 no goal, ask the owner for one line first. Rerunning with a different text revises the node.
-
-### Research projects
-
-Start from a `question` (the goal in a folder without Git). Add each `source` (`url` provenance) and
-its `excerpt` nodes `part_of` the source. Record a `claim` or `hypothesis` that `supports` or
-`contradicts` another, or `answers` the question, citing excerpts in provenance (kind `excerpt`). Use
-`idea` for loose leads. Revise statuses instead of duplicating. When findings settle, write a
-`document_page` that cites nodes with `[[cite:<uuid>]]`.
 
 ## 3. Read the warnings
 
