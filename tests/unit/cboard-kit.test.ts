@@ -22,6 +22,8 @@ afterEach(() => {
 function repo(config?: Record<string, unknown>) {
   const dir = mkdtempSync(join(tmpdir(), "cboard-kit-"));
   dirs.push(dir);
+  // An empty .git marks a repository; without one the kit runs in research-only mode.
+  mkdirSync(join(dir, ".git"));
   if (config) writeFileSync(join(dir, ".cboard.json"), JSON.stringify(config));
   return dir;
 }

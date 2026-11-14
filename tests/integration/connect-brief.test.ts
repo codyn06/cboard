@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,9 +65,11 @@ async function tokenFor(user: Uuid, project: string) {
   return (await issueAccessToken(w.owner, grant, new Date(Date.now() + 3600000))).token;
 }
 
-function connectedRepo(projectId: string) {
+// An empty .git marks a repository; `git: false` is a research-only folder.
+function connectedRepo(projectId: string, { git = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cboard-connect-it-"));
   dirs.push(dir);
+  if (git) mkdirSync(join(dir, ".git"));
   writeFileSync(
     join(dir, ".cboard.json"),
     JSON.stringify({ server: "https://cboard.example.org", projectId, tokenEnv: "CBOARD_PAT" }),
@@ -221,4 +223,74 @@ it("connect --goal creates one goal node, revises it, and the empty-project brie
   const started = await briefForRoot({ root, env });
   expect(started).toContain("First session has a linked goal");
   expect(started).not.toContain("No status node found");
+});
+
+it("a research-only folder (no Git) gets a question goal that decisions answer, and a sync-free brief", async () => {
+  const user = newId();
+  await w.owner.query("INSERT INTO users(id,email) VALUES($1,$2)", [user, `${user}@example.org`]);
+  const project = await createProject(user, "Research goal test");
+  const env = {
+    CBOARD_GRAPH_URL: `http://127.0.0.1:${port}`,
+    CBOARD_API_PORT: port,
+    CBOARD_PAT: await tokenFor(user, project),
+  };
+  const root = connectedRepo(project, { git: false });
+  const api = `http://127.0.0.1:${port}`;
+  const nodesOf = async (type: string) =>
+    (
+      (await mcpCall({
+        api,
+        token: env.CBOARD_PAT,
+        name: "query_graph",
+        args: { project_id: project, types: [type], limit: 50 },
+      })) as { data: { nodes: { id: string; title: string; status: string }[] } }
+    ).data.nodes;
+
+  const created = await setGoal({ repo: root, goal: "Does option A scale?", env });
+  expect(created.action).toBe("created");
+  expect(await nodesOf("requirement")).toEqual([]);
+  expect(await nodesOf("question")).toMatchObject([
+    { id: created.nodeId, title: "Does option A scale?", status: "open" },
+  ]);
+  // Same text again finds the question instead of creating a second goal.
+  expect(await setGoal({ repo: root, goal: "Does option A scale?", env })).toEqual({
+    action: "unchanged",
+    nodeId: created.nodeId,
+  });
+
+  const provenance = [{ kind: "url", ref: "https://example.org/source" }];
+  const firstSession = (await mcpCall({
+    api,
+    token: env.CBOARD_PAT,
+    name: "submit_contribution",
+    args: {
+      project_id: project,
+      contribution: {
+        contributionId: newId(),
+        nodes: [
+          { ref: "decision", type: "decision", title: "A scales", status: "accepted", provenance },
+          {
+            ref: "status",
+            type: "status_update",
+            title: "Research started",
+            status: "open",
+            provenance,
+          },
+        ],
+        edges: [
+          { type: "answers", from: "decision", to: created.nodeId, provenance },
+          { type: "part_of", from: "status", to: created.nodeId, provenance },
+        ],
+      },
+    },
+  })) as { data: { status: string; warnings: { code: string }[] } };
+  expect(firstSession.data.status).toBe("applied");
+  expect(firstSession.data.warnings).toEqual([]);
+
+  const brief = await briefForRoot({ root, env });
+  expect(brief).toContain("Research started");
+  expect(brief).toContain("research-only");
+  expect(brief).not.toMatch(/sync|behind HEAD|lag/i);
+  expect(await connectCheck(env, root)).toMatchObject({ code: 0 });
+  expect((await connectCheck(env, root)).message).toContain("research-only mode");
 });

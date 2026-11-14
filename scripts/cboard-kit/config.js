@@ -116,6 +116,17 @@ export function findRoot(start) {
   }
 }
 
+/** True when `.git` (a directory, or a file in a worktree) exists at or above `start`: a repository, not a research-only folder. */
+export function isGitRepo(start) {
+  let dir = resolve(start);
+  for (;;) {
+    if (existsSync(join(dir, ".git"))) return true;
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
 /** Raw parsed `.cboard.json` of a repository root, or null when absent. */
 export function readConfigFile(root) {
   const file = join(root, CONFIG_FILE);
