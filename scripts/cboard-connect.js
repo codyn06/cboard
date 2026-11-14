@@ -570,8 +570,8 @@ export function connect(options = {}) {
   if (options.codex) {
     lines.push(
       "",
-      "Codex (~/.codex/config.toml; key names from memory of the Codex streamable-HTTP MCP format, not",
-      "verified against current docs; Codex reads the token from the environment, not from the token file):",
+      "Codex (~/.codex/config.toml; load the repository token into the environment before starting Codex,",
+      "using the bearer_token_env_var below):",
       "  [mcp_servers.cboard]",
       `  url = "${server}/mcp"`,
       `  bearer_token_env_var = "${config.tokenEnv}"`,

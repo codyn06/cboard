@@ -1,4 +1,4 @@
-# Nightly backup (#31): pg_dump of the hosted cboard database as cboard_migrator, encrypted with
+# Weekly backup (#31): pg_dump of the hosted cboard database as cboard_migrator, encrypted with
 # age to the public key in the BACKUP_AGE_RECIPIENT repository variable, uploaded as a 30-day
 # artifact with a data-free manifest. The private key never enters GitHub. Scheduled runs use
 # the default branch. Runbook (setup, restore drill): docs/runbooks/backup.md.
@@ -6,7 +6,7 @@ name: backup
 
 on:
   schedule:
-    - cron: "17 7 * * *"
+    - cron: "17 7 * * 0"
   workflow_dispatch:
     inputs:
       dry_run:

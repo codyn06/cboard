@@ -113,7 +113,11 @@ Lifecycle (`active`, `superseded`, `merged_into`, `withdrawn`) is separate from
 type-specific progress status. Agents may withdraw with a required reason through
 contributions. Withdrawn revisions remain stored and are hidden by default;
 authorized readers may explicitly include them. Humans never write graph records.
-[Req, D-25]
+[Req, D-25] Owner-approved exception (2026-11-14),
+[ADR 0003](adr/0003-compact-imported-code-history-on-free-plan.md), permits compaction of
+historical importer-owned project-context revisions while preserving every logical head and
+its selected revision, all knowledge history, and explicit recovery for historical-read gaps.
+The maintenance implementation remains pending.
 
 **Delivery order (D-23):** startup, graph access, typed graph, Reviewer, graph MCP,
 code context, graph/document views, then board work. Project identity/membership
@@ -151,7 +155,10 @@ is migration 004; agent access is 005; graph is 006. Board schema follows later.
   AST) or `inferred` (name-resolution heuristics). It uses the idempotent `client_key`
   scheme (`research/graph-and-contributions.md` section 4). Each sync is a **snapshot per
   commit**: nodes from older commits that are no longer present are marked superseded, not
-  deleted. This replaces Graphify as the code-knowledge source. [Req, D-18]
+  deleted. This replaces Graphify as the code-knowledge source. [Req, D-18] Historical imported
+  code revisions may be compacted under the owner-approved retention exception in
+  [ADR 0003](adr/0003-compact-imported-code-history-on-free-plan.md). Every current logical head,
+  including inactive heads, remains retained.
   - **Runner 1 (milestone):** a CLI, `npx cboard-context sync --project <id>`, run by a
     human or an agent on a local checkout, submitting `submit_contribution`-equivalent
     batches through the authenticated HTTP API (the same Reviewer path the MCP tool uses)

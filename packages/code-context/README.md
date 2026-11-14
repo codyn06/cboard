@@ -7,7 +7,7 @@ graph, and checks that the connection works.
 Requires Node 20 or newer. No native modules and no install scripts.
 
 ```sh
-npx @codyn06/cboard connect --project <project-uuid>   # once per repository; rerun to update the kit
+npx @codyn06/cboard connect                          # browser login and project selection
 npx @codyn06/cboard sync                               # sync the committed code to the graph
 npx @codyn06/cboard check                              # is the token accepted, is the project visible?
 npx @codyn06/cboard connect --goal "<one line>"        # record the project goal as a requirement node
@@ -19,7 +19,7 @@ Or install it once and use the `cboard` command directly:
 
 ```sh
 npm install --global @codyn06/cboard
-cboard connect --project <project-uuid>
+cboard connect
 cboard sync
 cboard check
 ```
@@ -38,6 +38,10 @@ changed. `cboard connect` also keeps the generated files on LF with a marked `# 
 `# cboard:end` block in `.gitattributes`, and prints the Codex MCP snippet only with `--codex`.
 
 ## The token
+
+`cboard connect` opens browser device login and saves the token to the repository's ignored
+`.cboard/token` file. To configure a repository before signing in, use
+`cboard connect --project <project-uuid> --no-login`, then save a token manually.
 
 Create a token in the cboard web app (the "Agent tokens" button in the project header; members pick
 `graph:read`, `graph:contribute` and `graph:context`, viewers are read-only) and save it to `.cboard/token` in the repository

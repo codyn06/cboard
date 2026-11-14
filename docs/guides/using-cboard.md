@@ -7,13 +7,24 @@ Contributors to cboard itself: see [development.md](../development.md). Operator
 
 ## Quick start
 
-1. In the cboard web app, create a project and open **Agent tokens** in the project header to
-   create a token (see [The token](#the-token)). Note the project ID.
-2. In your repository, run `npx @codyn06/cboard connect --project <id> --no-login` to write the configuration only.
-3. Save the token to `.cboard/token` in the repository (`connect` adds it to `.gitignore`), or
-   export it as `CBOARD_PAT`.
-4. Run `npx @codyn06/cboard sync` to send the committed code to the graph, then open Claude Code
-   in the repository. Run `npx @codyn06/cboard check` at any time to test the token and project.
+Install Node 20 or newer. From the root of any Git repository, follow these steps.
+
+1. Run `npx @codyn06/cboard connect`. Open the printed device-login link, sign in, confirm the
+   displayed code and choose or create a project. The CLI saves its token to `.cboard/token`.
+2. Run `npx @codyn06/cboard check` to confirm that the token is accepted and the project is visible.
+3. Run `npx @codyn06/cboard sync` to send committed code to the graph. Commit the source you want
+   included first. For a research-only project, continue without code sync.
+4. Open Claude Code in the repository and approve the `cboard` MCP server and its headers helper.
+   Check `/mcp`, then ask the agent to query the project graph before it works.
+
+`connect` installs the project configuration, local kit and agent guidance. Rerunning it updates
+the kit. The token stays in an ignored file. The hosted service may take up to a minute to wake.
+
+### Manual token setup
+
+For unattended setup, create a token with **Agent tokens** in the web app and note the project ID.
+Run `npx @codyn06/cboard connect --project <id> --no-login`, save the token to `.cboard/token`, then
+run `npx @codyn06/cboard check`. An existing usable token also lets you connect with `--project <id>`.
 
 ## The token
 
@@ -44,9 +55,11 @@ be rerun: an unchanged rerun sends nothing.
 ## Claude Code first run
 
 The first time Claude Code opens a connected repository it asks you to approve the project's
-`cboard` MCP server and its `headersHelper` (the script that reads your token). Approve both, then
-restart Claude Code so the server loads. Run `/mcp` to confirm that `cboard` is connected. The
-hosted service sleeps when idle, so the first call can take up to a minute.
+`cboard` MCP server and its `headersHelper` (the script that reads your token). Approve both and
+run `/mcp` to confirm that `cboard` is connected. Reconnect or restart Claude Code if the server
+remains pending approval. A reference named `platform` appears separately as `cboard-ref-platform`.
+After connection, ask Claude Code to call `list_projects` and `query_graph` for the project in
+`.cboard.json`. The hosted service sleeps when idle, so the first call can take up to a minute.
 
 ## Inviting teammates
 
@@ -58,8 +71,10 @@ member takes effect on their next request.
 
 ## Renewing tokens
 
-When a token expires or is revoked, the server rejects it and `cboard check` fails. Create a new token with **Agent tokens**, overwrite `.cboard/token` (or update
-`CBOARD_PAT`) and run `npx @codyn06/cboard check`. Nothing else needs to change.
+When a token expires or is revoked, the server rejects it and `cboard check` fails. Run
+`npx @codyn06/cboard connect` without `--project` to log in again. For manual setup, create a new
+token with **Agent tokens**, overwrite `.cboard/token` (or update `CBOARD_PAT`) and run
+`npx @codyn06/cboard check`.
 
 ## Troubleshooting
 
@@ -69,6 +84,10 @@ When a token expires or is revoked, the server rejects it and `cboard check` fai
 - Token rejected: see Renewing tokens above, and check that the token file path in `.cboard.json`
   is the one you saved to.
 - Rerun `connect` after upgrading the package to refresh the generated kit.
+- Project unavailable with `--project` on the current source version means the token cannot see it.
+  Ask its owner for membership or rerun without `--project` and choose an accessible project.
+  npm 0.3.0 needs an explicit `check` after changing the project ID. Its connect command
+  does not yet reject inaccessible project IDs, as recorded in [#156](https://github.com/codyn06/cboard/issues/156).
 
 ## Reading other projects
 
@@ -87,7 +106,9 @@ This records `references: [{ "name", "projectId", "tokenFile" }]` in `.cboard.js
 file `.cboard/ref-<name>.token`, added to `.gitignore`), adds an MCP server `cboard-ref-<name>`
 whose header helper sends that reference's own token (never the main token or `$CBOARD_PAT`), and
 adds read-only rules to the `AGENTS.md` block and the `cboard-graph` skill. Agents query the
-reference with the `cboard-ref-<name>` tools and never contribute there. Rerunning is idempotent;
+reference with the `cboard-ref-<name>` tools and never contribute there. `connect` enables the
+reference server in Claude Code's project settings, and Claude Code may ask you to approve it.
+The writable project remains the `cboard` server. Rerunning is idempotent;
 `--remove-reference <name>` removes the config and the MCP entry and leaves the token file.
 
 `cboard check` and the session check test each reference: a missing token, "not visible to this token:
@@ -102,7 +123,8 @@ hooks that show the graph brief, graph-first agent guidance, code sync). Create 
 project in the web app, then run this in the target repository (no cboard checkout needed):
 
 ```sh
-npx @codyn06/cboard connect --project <project-uuid> [--server <https url>]
+npx @codyn06/cboard connect
+# for a custom server, add --server <https-origin>
 # options: --repo <path> --no-hooks --no-agents --no-skill --no-login --strict --codex
 ```
 
@@ -141,7 +163,7 @@ The server defaults to the hosted service; it is named in one place
   generated files (`.cboard/**`, `.cboard.json`, `.mcp.json`, the skill) on LF, so Windows
   `core.autocrlf` does not warn on `git add`. Lines outside the markers are never touched;
 - adds the token file to `.gitignore` and warns (exit 1 with `--strict`) if Git tracks it. It
-  never reads or prints the token.
+  never prints the token.
 
 `.cboard.json` is tracked, so it cannot send your token just anywhere: `tokenFile` must be a
 relative path inside the repository, `tokenEnv` must look like `CBOARD_*`, and a server other
@@ -157,8 +179,8 @@ when the server is too old to have the tool, and on any failure (short timeout; 
 
 Rerunning updates the kit (the new package version is recorded in `.cboard/package.json`) and
 changes nothing else when nothing changed. If a `CLAUDE.md` exists without an `@AGENTS.md` import,
-connect prints a one-line suggestion; it never edits `CLAUDE.md`. Create a token with the **Agent
-tokens** button (see [The token](#the-token)) and save it to `.cboard/token`.
+connect prints a one-line suggestion; it never edits `CLAUDE.md`. Browser login saves the token
+automatically. Manual tokens use the same file (see [The token](#the-token)).
 Code nodes sync with the same package, which reads `.cboard.json` and the repo token file itself:
 
 ```sh
@@ -169,15 +191,22 @@ Against a local development graph add the address: `npx @codyn06/cboard sync --s
 http://127.0.0.1:5394` (the token comes from `.local/cboard.pat`). This repository's `.cboard.json`
 names `.local/cboard-hosted.pat`, so the plain command syncs to the hosted graph here too.
 
-Codex has no hooks here; `cboard connect --codex` prints this snippet for `~/.codex/config.toml`
-(export the token as `CBOARD_PAT`; key names follow the Codex streamable-HTTP MCP format; check the
-current Codex docs if it does not connect):
+## Codex
+
+Run `npx @codyn06/cboard connect --codex` to print the following configuration. Add it to
+`~/.codex/config.toml`. The command prints a snippet and leaves the Codex file for you to edit.
+Codex reads the token from the environment. Load it in the shell that starts Codex, for example
+in PowerShell, `$env:CBOARD_PAT = (Get-Content -Raw .cboard/token).Trim()`.
 
 ```toml
 [mcp_servers.cboard]
 url = "https://cboard-fij7.onrender.com/mcp"
 bearer_token_env_var = "CBOARD_PAT"
 ```
+
+The installed Codex CLI accepted these keys during the November 14 onboarding check. Use
+`codex mcp get cboard` to inspect the entry. For a reference project, add a separate server entry
+and a separate environment variable loaded from that reference's read-only token file.
 
 This repository is connected the same way (`.cboard.json` also sets `releaseBranch` and
 `statusNodeFile`, which enable the release-lag line and a pinned status node in the brief).
