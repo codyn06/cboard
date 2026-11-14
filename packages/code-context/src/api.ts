@@ -238,26 +238,22 @@ export class ContextApi {
   }
 }
 
-/**
- * Batch sizing: the server accepts 200 items and 200,000 bytes per contribution. The item cap
- * stays at 50 (below) because server cost per contribution is roughly quadratic in items; raising
- * it risks the statement timeout for little gain. Write requests scale as nodes/50, reads as pages.
- * The server allows 200,000 bytes, measured after the MCP tool schema fills defaults (aliases,
- * namespace, properties…). Batches leave 20,000 bytes for those.
- */
+// Leave room for defaults filled by the server before it checks the 200,000-byte limit.
 const BATCH_BYTES = 180_000;
-/**
- * Each contribution is one SERIALIZABLE transaction with pairwise similarity() queries, so cost
- * grows roughly quadratically with batch size; 50 stays under the 5 s statement timeout (#43).
- */
+// Node writes run pairwise similarity checks (#43); relationship-only writes skip those checks.
 export const BATCH_ITEMS = 50;
-export function chunks<T>(items: T[], make: (items: T[]) => Contribution): T[][] {
+const EDGE_BATCH_ITEMS = 200;
+export function chunks<T>(
+  items: T[],
+  make: (items: T[]) => Contribution,
+  maxItems = BATCH_ITEMS,
+): T[][] {
   const result: T[][] = [];
   let current: T[] = [];
   for (const item of items) {
     const candidate = [...current, item];
     if (
-      candidate.length > BATCH_ITEMS ||
+      candidate.length > maxItems ||
       Buffer.byteLength(JSON.stringify(make(candidate))) > BATCH_BYTES
     ) {
       if (!current.length) throw new Error("Single contribution item exceeds 200KB");
@@ -339,8 +335,9 @@ const edgeKey = (e: Pick<EdgeInput, "type" | "from" | "to" | "properties">) =>
     e.type === "amends" ? (e.properties.scope ?? null) : null,
   ]);
 
-/** Up to this many absent keys are looked up one by one; more use the project-wide types scan. */
+/** Up to this many absent keys get individual lookups; more use the project-wide types scan. */
 const KEY_LOOKUP_MAX = 50;
+const KEY_LOOKUP_CONCURRENCY = 5;
 
 /**
  * The head cache is a mirror refreshed from the server by revision, and the server stays
@@ -369,10 +366,17 @@ export async function reconcile(
       if (absent.has(n.clientKey))
         candidates.set(n.clientKey, [...(candidates.get(n.clientKey) ?? []), n]);
     };
-    if (absent.size <= KEY_LOOKUP_MAX)
-      for (const client_key of absent)
-        (await api.all({ client_key, include_inactive: "true" })).nodes.forEach(offer);
-    else {
+    if (absent.size <= KEY_LOOKUP_MAX) {
+      const keys = [...absent];
+      for (let start = 0; start < keys.length; start += KEY_LOOKUP_CONCURRENCY) {
+        const results = await Promise.all(
+          keys
+            .slice(start, start + KEY_LOOKUP_CONCURRENCY)
+            .map((client_key) => api.all({ client_key, include_inactive: "true" })),
+        );
+        for (const { nodes } of results) nodes.forEach(offer);
+      }
+    } else {
       const types = [...new Set(snapshot.nodes.map((n) => n.type))].join(",");
       (await api.all({ types, include_inactive: "true" })).nodes.forEach(offer);
     }
@@ -486,7 +490,8 @@ export async function reconcile(
   );
   const wanted = new Set(edges.map(edgeKey));
   const missing = edges.filter((e) => !active.has(edgeKey(e)));
-  for (const batch of chunks(missing, (edges) => ({ ...empty(), edges })))
+  // The server serializes contributions for a project. Keep dependent writes and retries ordered.
+  for (const batch of chunks(missing, (edges) => ({ ...empty(), edges }), EDGE_BATCH_ITEMS))
     contributions += (await submitBatch(api, batch, (edges) => ({ ...empty(), edges }))).length;
   const activeByKey = new Map<string, Result["edges"][number]>();
   const duplicateIds = new Set<string>();
@@ -532,7 +537,11 @@ export async function reconcile(
         : "Absent from repository snapshot",
     }))
     .concat(updated);
-  for (const batch of chunks(edgeRevisions, (edgeRevisions) => ({ ...empty(), edgeRevisions })))
+  for (const batch of chunks(
+    edgeRevisions,
+    (edgeRevisions) => ({ ...empty(), edgeRevisions }),
+    EDGE_BATCH_ITEMS,
+  ))
     contributions += (
       await submitBatch(api, batch, (edgeRevisions) => ({ ...empty(), edgeRevisions }))
     ).length;

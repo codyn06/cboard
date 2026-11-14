@@ -210,6 +210,82 @@ it("syncs through real HTTP idempotently, revises per-commit edge provenance, an
   }
 });
 
+it("applies and supersedes more than 200 relationships in ordered large batches", async () => {
+  const project = newId();
+  const user = newId();
+  const agent = newId();
+  const grant = newId();
+  const namespace = "code:edge-scale";
+  await w.owner.query("INSERT INTO projects VALUES($1,'Edge scale','private',$2)", [project, user]);
+  await w.owner.query("INSERT INTO project_members VALUES($1,$2,'editor',NULL)", [project, user]);
+  await w.owner.query("INSERT INTO agent_clients VALUES($1,$2,'extractor')", [agent, user]);
+  await w.owner.query(
+    "INSERT INTO agent_grants VALUES($1,$2,$3,$4,ARRAY['graph:read','graph:context'],NULL)",
+    [grant, agent, project, user],
+  );
+  const pat = await issueAccessToken(w.owner, grant, new Date(Date.now() + 3600000));
+  const secret = randomBytes(48);
+  const server = createServer({
+    db: w.db,
+    sessionSecret: secret,
+    handler: createGraphHandler({ pool: w.runtimePool, sessionSecret: secret }),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const api = new ContextApi(
+    `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`,
+    project,
+    pat.token,
+  );
+  const nodes: Snapshot["nodes"] = Array.from({ length: 15 }, () => {
+    const key = newId();
+    return {
+      clientKey: key,
+      namespace,
+      type: "symbol",
+      title: key,
+      body: "",
+      properties: {},
+      provenance: [
+        {
+          kind: "repo",
+          repo: "fixture",
+          commit: "a".repeat(40),
+          path: "a.ts",
+          startLine: 1,
+          endLine: 1,
+        },
+      ],
+      derivation: "extracted",
+    };
+  });
+  const edges: Snapshot["edges"] = nodes.flatMap((from) =>
+    nodes
+      .filter((to) => from !== to)
+      .map((to) => ({
+        type: "calls",
+        from: from.clientKey,
+        to: to.clientKey,
+        provenance: from.provenance,
+        derivation: "extracted",
+        properties: {},
+      })),
+  );
+  try {
+    expect((await reconcile(api, { nodes, edges }, namespace)).contributions).toBe(3);
+    expect((await api.allEdges(namespace)).edges).toHaveLength(210);
+    expect((await reconcile(api, { nodes, edges }, namespace)).contributions).toBe(0);
+    expect((await reconcile(api, { nodes, edges: [] }, namespace)).contributions).toBe(2);
+    expect((await api.allEdges(namespace)).edges).toHaveLength(0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+  }
+});
+
 // Acceptance row 8d: repository-derived (Project context) nodes are private by default, even
 // in a public project (product definition, section 4). Anonymous readers see none of them; a
 // project member does.
