@@ -86,6 +86,7 @@ export function kitVersion() {
 export const KIT_FILES = [
   "config.js",
   "mcp.js",
+  "wait.js",
   "headers.js",
   "connect-check.js",
   "brief.js",

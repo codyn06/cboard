@@ -107,6 +107,19 @@ describe("cboard-connect", () => {
     expect(result.changed).toContain(".cboard/brief.js");
   });
 
+  it("runs the generated SessionStart hook with its complete module dependencies", () => {
+    const dir = repo();
+    run(dir);
+    const hook = spawnSync(process.execPath, [".cboard/connect-check.js"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, CBOARD_PAT: "", CBOARD_GRAPH_URL: "" },
+    });
+    expect(hook.status).toBe(1);
+    expect(hook.stderr).toContain("token");
+    expect(hook.stderr).not.toContain("ERR_MODULE_NOT_FOUND");
+  });
+
   it("is idempotent: a rerun changes nothing and leaves every file byte-identical", () => {
     const dir = repo();
     run(dir);
