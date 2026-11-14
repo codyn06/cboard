@@ -29,4 +29,10 @@ describe("graph guide vocabulary", () => {
     expect(g.statusVocabulary.decision).toContain("accepted");
     expect(() => JSON.stringify(g)).not.toThrow();
   });
+  it("describes the research workflow", () => {
+    const md = guide().markdown;
+    expect(md).toContain("## Research workflow");
+    expect(md).toContain("excerpt node part_of its source");
+    expect(md).toContain("[[cite:<uuid>]]");
+  });
 });

@@ -33,6 +33,11 @@ npx @codyn06/cboard connect --goal "Describe the outcome this project should ach
 
 The agent's session brief explains how to link decisions and create the first status update.
 A project can also hold research and planning without code. Code sync is optional for those projects.
+See [Research-only project](docs/guides/using-cboard.md#research-only-project-no-repository) and
+[Daily use](docs/guides/using-cboard.md#daily-use).
+
+Create a token with **Agent tokens**. Members choose `graph:read`, `graph:contribute` and
+`graph:context`. Viewers are read-only and can only create a `graph:read` token.
 
 ## Read another project
 
