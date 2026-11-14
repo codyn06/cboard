@@ -87,11 +87,11 @@ it("packs, installs outside the checkout, then connects, checks and syncs a repo
     run(`npm install --no-audit --no-fund "${tarball}"`, consumer);
     const installed = join(consumer, "node_modules", "@codyn06", "cboard");
     // Async on purpose: the server under test runs in this process and must keep answering.
-    const cboard = (args: string[], cwd: string) =>
+    const runNode = (args: string[], cwd: string) =>
       new Promise<{ status: number; stdout: string; stderr: string }>((done) => {
         execFile(
           process.execPath,
-          [join(installed, "bin", "cboard.js"), ...args],
+          args,
           {
             cwd,
             encoding: "utf8",
@@ -103,6 +103,8 @@ it("packs, installs outside the checkout, then connects, checks and syncs a repo
           },
         );
       });
+    const cboard = (args: string[], cwd: string) =>
+      runNode([join(installed, "bin", "cboard.js"), ...args], cwd);
     const version = (
       JSON.parse(readFileSync(join(installed, "package.json"), "utf8")) as { version: string }
     ).version;
@@ -145,6 +147,10 @@ it("packs, installs outside the checkout, then connects, checks and syncs a repo
     expect(JSON.parse(readFileSync(join(repo, ".cboard.json"), "utf8"))).toMatchObject({
       projectId: project,
     });
+
+    const hook = await runNode([".cboard/connect-check.js"], repo);
+    expect(hook.status, hook.stderr).toBe(0);
+    expect(hook.stderr).toContain("CONNECTED");
 
     const checked = await cboard(["check"], repo);
     expect(checked.stderr).toContain("CONNECTED");
