@@ -1,7 +1,8 @@
 # Backup and restore runbook
 
 Supabase Free keeps no backups. `.github/workflows/backup.yml` backs up the hosted `cboard`
-database every night at 07:17 UTC, and on demand.
+database weekly on Sunday at 07:17 UTC, and on demand. The owner accepted up to seven days of
+data loss on restore (decision 2026-11-14), assuming scheduled backups succeed.
 
 ## What a backup is
 
