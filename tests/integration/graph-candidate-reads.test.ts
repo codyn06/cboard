@@ -315,25 +315,24 @@ describe("candidate graph reads (#168)", () => {
       for (const layers of [undefined, docs]) {
         const hiddenNodes = label === "member" ? [5] : [1, 2, 4, 5];
         if (!layers) hiddenNodes.push(3, 4);
-        const expectedNodes = activityNodes
-          .slice(0, 26)
-          .filter((_, i) => !hiddenNodes.includes(i))
-          .slice(0, 25);
-        const expectedEdges = activityEdges
+        const sampledNodes = activityNodes.slice(0, 26).filter((_, i) => !hiddenNodes.includes(i));
+        const expectedNodes = sampledNodes.slice(0, 25);
+        const sampledEdges = activityEdges
           .slice(0, 26)
           .filter(
             (_, i) =>
               !hiddenNodes.includes(i % 1500) &&
               i !== 8 &&
               (label === "member" || ![7, 1507].includes(i)),
-          )
-          .slice(0, 25);
+          );
+        const expectedEdges = sampledEdges.slice(0, 25);
         const result = await reader.activity(principal, activityProject, 1, layers);
         expect(result.revision).toBe(10);
         expect(result.items).toHaveLength(1);
         expect(result.items[0]).toMatchObject({
           contributionId: "large-sync",
-          truncated: true,
+          // Only visible sampled rows count, so hidden rows never set the flag.
+          truncated: sampledNodes.length > 25 || sampledEdges.length > 25,
           revision: 10,
           status: "applied",
           visibleChanges: expectedNodes.length + expectedEdges.length,

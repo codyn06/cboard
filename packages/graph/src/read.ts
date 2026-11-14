@@ -639,9 +639,10 @@ export class GraphReader {
             `, nc AS (SELECT n.contribution_id, (array_agg(n.id ORDER BY n.id))[1:${String(ACTIVITY_ID_CAP)}] ids
               FROM n JOIN activity_nodes candidate USING(id,contribution_id) GROUP BY n.contribution_id),
           ec AS (SELECT contribution_id, (array_agg(id ORDER BY id))[1:${String(ACTIVITY_ID_CAP)}] ids FROM e GROUP BY contribution_id),
+          -- Count visible sampled rows only, so truncated says nothing about hidden rows.
           counts AS (SELECT contribution_id, bool_or(total>${String(ACTIVITY_ID_CAP)}) truncated FROM (
-            SELECT contribution_id,count(*) total FROM activity_nodes GROUP BY contribution_id
-            UNION ALL SELECT contribution_id,count(*) total FROM activity_edges GROUP BY contribution_id
+            SELECT n.contribution_id,count(*) total FROM n JOIN activity_nodes candidate USING(id,contribution_id) GROUP BY n.contribution_id
+            UNION ALL SELECT contribution_id,count(*) total FROM e GROUP BY contribution_id
           ) totals GROUP BY contribution_id)
           SELECT c.id AS contribution_id,c.graph_revision,c.created_at,c.receipt->>'status' AS contribution_status,
           COALESCE(nc.ids,'{}'::uuid[]) AS node_ids, COALESCE(ec.ids,'{}'::uuid[]) AS edge_ids,
