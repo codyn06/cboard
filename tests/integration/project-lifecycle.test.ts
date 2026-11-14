@@ -307,6 +307,16 @@ async function seed(owner: Uuid, title: string): Promise<string> {
      VALUES ($1,$2,$3,'viewer',$4, now() + interval '1 day')`,
     [newId(), project, `${newId()}@example.org`, owner],
   );
+  // Code history compaction records (migration 017) go with the project through their foreign keys.
+  await o.query(
+    "INSERT INTO graph_code_retention(project_id, boundary_revision, actor_id) VALUES($1,1,$2)",
+    [project, owner],
+  );
+  await o.query(
+    `INSERT INTO graph_code_compactions(project_id, actor_id, rule_version, dry_run, counts, boundary_revision)
+     VALUES($1,$2,1,false,'{}',1)`,
+    [project, owner],
+  );
   const tokenId = (
     await o.query<{ id: string }>("SELECT id FROM access_tokens WHERE grant_id=$1", [grant])
   ).rows[0]!.id;

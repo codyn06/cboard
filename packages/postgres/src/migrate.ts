@@ -20,6 +20,7 @@ export const MIGRATIONS = [
   "014_document_pages.sql",
   "015_project_archived_guard.sql",
   "016_graph_candidate_reads.sql",
+  "017_code_history_compaction.sql",
 ] as const;
 
 const BASELINE = "001_init.sql";
