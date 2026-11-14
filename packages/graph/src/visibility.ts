@@ -32,8 +32,28 @@ export function graphVisibility(
   edgeFilter = "true",
   nodeFilter = "true",
 ) {
-  return `WITH n AS MATERIALIZED (
- SELECT g.*, t.layer, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance
+  return visibility(includeDocuments, edgeFilter, nodeFilter, false);
+}
+
+export function graphVisibilityIds(
+  includeDocuments: boolean,
+  edgeFilter: string,
+  nodeFilter: string,
+  candidateCtes = "",
+) {
+  return visibility(includeDocuments, edgeFilter, nodeFilter, true, candidateCtes);
+}
+
+function visibility(
+  includeDocuments: boolean,
+  edgeFilter: string,
+  nodeFilter: string,
+  idsOnly: boolean,
+  candidateCtes = "",
+) {
+  // Semi-joins let PostgreSQL hash endpoint ids instead of repeatedly scanning materialized nodes.
+  return `WITH ${candidateCtes}n AS MATERIALIZED (
+ SELECT ${idsOnly ? "g.id, g.contribution_id" : "g.*, t.layer, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance"}
  FROM graph_nodes g JOIN graph_node_heads h USING(project_id,id,revision) JOIN graph_node_types t USING(type)
  WHERE g.project_id=$1 AND (${nodeFilter}) ${includeDocuments ? "" : "AND t.layer<>'documents'"} AND ($3::boolean OR g.lifecycle='active') AND ($2::boolean OR
  (t.layer<>'project_context' AND NOT EXISTS (SELECT 1 FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo')))
@@ -45,10 +65,15 @@ export function graphVisibility(
    AND ct.layer NOT IN ('project_context','documents')
    AND NOT EXISTS (SELECT 1 FROM graph_node_provenance p WHERE (p.project_id,p.id,p.revision)=(c.project_id,c.id,c.revision) AND p.locator->>'kind'='repo'))))
 ), e AS MATERIALIZED (
- SELECT g.*, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_edge_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance
+ SELECT ${idsOnly ? "g.id, g.contribution_id" : "g.*, COALESCE((SELECT jsonb_agg(p.locator ORDER BY p.ordinal) FROM graph_edge_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision)), '[]'::jsonb) provenance"}
  FROM graph_edges g JOIN graph_edge_heads h USING(project_id,id,revision)
- JOIN n a ON a.id=g.from_id JOIN n b ON b.id=g.to_id
- WHERE g.project_id=$1 AND (${edgeFilter}) AND ($3::boolean OR g.lifecycle='active') AND ($2::boolean OR NOT EXISTS
+ WHERE g.project_id=$1 AND (${edgeFilter}) AND ${
+   // Id-only reads can span thousands of nodes; one array avoids plans that rescan n per edge.
+   idsOnly
+     ? "g.from_id = ANY(ARRAY(SELECT id FROM n)) AND g.to_id = ANY(ARRAY(SELECT id FROM n))"
+     : "g.from_id IN (SELECT id FROM n) AND g.to_id IN (SELECT id FROM n)"
+ }
+ AND ($3::boolean OR g.lifecycle='active') AND ($2::boolean OR NOT EXISTS
  (SELECT 1 FROM graph_edge_provenance p WHERE (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo'))
 ) `;
 }

@@ -15,6 +15,9 @@ const edge = (i: number) => `019a6000-0000-7000-8002-${i.toString(16).padStart(1
 const member = { kind: "human", id: human } as const;
 const visitor = { kind: "anonymous" } as const;
 const docs = ["documents"];
+const activityProject = randomUUID();
+const activityNodes = Array.from({ length: 1500 }, (_, i) => node(10000 + i));
+const activityEdges = Array.from({ length: 2000 }, (_, i) => edge(10000 + i));
 let owner: pg.Pool, runtime: pg.Pool, reader: GraphReader;
 
 beforeAll(async () => {
@@ -118,6 +121,51 @@ beforeAll(async () => {
       project,
       edge(8),
     ]);
+    await c.query("INSERT INTO projects VALUES($1,'Large activity','public',$2)", [
+      activityProject,
+      human,
+    ]);
+    await c.query("INSERT INTO graph_sequences VALUES($1,10)", [activityProject]);
+    await c.query(
+      `INSERT INTO graph_contributions(project_id,id,actor_id,digest,receipt,graph_revision,created_at)
+      VALUES($1,'large-sync',$2,'fixture','{"status":"applied"}',10,'2026-03-01 00:00:00+00')`,
+      [activityProject, actor],
+    );
+    await c.query("INSERT INTO graph_node_heads SELECT $1,id,1 FROM unnest($2::uuid[]) id", [
+      activityProject,
+      activityNodes,
+    ]);
+    await c.query(
+      `INSERT INTO graph_nodes(project_id,id,revision,type,title,body,aliases,namespace,properties,derivation,lifecycle,created_by,contribution_id,graph_revision,reason)
+      SELECT $1,id,1,CASE WHEN i=2 THEN 'file' WHEN i IN (3,4) THEN 'document_page' ELSE 'requirement' END,
+      'Activity node ' || i, CASE WHEN i=3 THEN $4 WHEN i=4 THEN $5 ELSE '' END,
+      '{}','default','{}','extracted',CASE WHEN i=5 THEN 'withdrawn' ELSE 'active' END,
+      $2,'large-sync',10,CASE WHEN i=5 THEN 'Fixture withdrawal' ELSE NULL END
+      FROM unnest($3::uuid[]) WITH ORDINALITY t(id,ordinal) CROSS JOIN LATERAL (SELECT ordinal-1 AS i) x`,
+      [activityProject, actor, activityNodes, `[[cite:${node(10000)}]]`, `[[cite:${node(10001)}]]`],
+    );
+    await c.query(
+      `INSERT INTO graph_node_provenance SELECT $1,id,1,0,
+      CASE WHEN id=$3::uuid THEN '{"kind":"repo"}'::jsonb ELSE '{"kind":"url","ref":"https://example.org"}'::jsonb END
+      FROM unnest($2::uuid[]) id`,
+      [activityProject, activityNodes, node(10001)],
+    );
+    await c.query("INSERT INTO graph_edge_heads SELECT $1,id,1 FROM unnest($2::uuid[]) id", [
+      activityProject,
+      activityEdges,
+    ]);
+    await c.query(
+      `INSERT INTO graph_edges(project_id,id,revision,type,from_id,to_id,properties,derivation,lifecycle,created_by,contribution_id,graph_revision,reason)
+      SELECT $1,id,1,'supports',$4,($5::uuid[])[(i % 1500 + 1)::integer],'{}','extracted',
+      CASE WHEN i=8 THEN 'withdrawn' ELSE 'active' END,$2,'large-sync',10,
+      CASE WHEN i=8 THEN 'Fixture withdrawal' ELSE NULL END
+      FROM unnest($3::uuid[]) WITH ORDINALITY t(id,ordinal) CROSS JOIN LATERAL (SELECT ordinal-1 AS i) x`,
+      [activityProject, actor, activityEdges, node(10000), activityNodes],
+    );
+    await c.query(
+      `INSERT INTO graph_edge_provenance SELECT $1,id,1,0,'{"kind":"repo"}'::jsonb FROM unnest($2::uuid[]) id`,
+      [activityProject, [edge(10007), edge(11507)]],
+    );
     await c.query("COMMIT");
   } catch (error) {
     await c.query("ROLLBACK");
@@ -249,6 +297,8 @@ describe("candidate graph reads (#168)", () => {
           : ["page", "public", "bulk"],
       );
       const publicItem = result.items.find((i) => i.contributionId === "public");
+      expect(publicItem?.truncated).toBe(false);
+      expect(publicItem?.visibleChanges).toBe(4 + expectedEdges.filter((i) => i !== 7).length);
       expect(publicItem?.nodeIds.slice().sort()).toEqual([0, 1, 7, 8].map(node));
       expect(publicItem?.edgeIds.slice().sort()).toEqual(
         expectedEdges.filter((i) => i !== 7).map(edge),
@@ -259,6 +309,55 @@ describe("candidate graph reads (#168)", () => {
       expect(
         (await reader.activity(principal, project, 10)).items.map((i) => i.contributionId),
       ).not.toContain("page");
+    });
+
+    it(`${label}: activity caps ids from the first 26 candidates of a large code-sync contribution`, async () => {
+      for (const layers of [undefined, docs]) {
+        const hiddenNodes = label === "member" ? [5] : [1, 2, 4, 5];
+        if (!layers) hiddenNodes.push(3, 4);
+        const expectedNodes = activityNodes
+          .slice(0, 26)
+          .filter((_, i) => !hiddenNodes.includes(i))
+          .slice(0, 25);
+        const expectedEdges = activityEdges
+          .slice(0, 26)
+          .filter(
+            (_, i) =>
+              !hiddenNodes.includes(i % 1500) &&
+              i !== 8 &&
+              (label === "member" || ![7, 1507].includes(i)),
+          )
+          .slice(0, 25);
+        const result = await reader.activity(principal, activityProject, 1, layers);
+        expect(result.revision).toBe(10);
+        expect(result.items).toHaveLength(1);
+        expect(result.items[0]).toMatchObject({
+          contributionId: "large-sync",
+          truncated: true,
+          revision: 10,
+          status: "applied",
+          visibleChanges: expectedNodes.length + expectedEdges.length,
+          createdAt: "2026-03-01T00:00:00.000Z",
+          summary: "Structurally checked/applied graph contribution",
+        });
+        expect(result.items[0]?.nodeIds.slice().sort()).toEqual(expectedNodes);
+        expect(result.items[0]?.edgeIds.slice().sort()).toEqual(expectedEdges);
+      }
+    });
+
+    it(`${label}: activity bounds visible node and edge CTEs for large contributions`, async () => {
+      const plans = await explainRead(
+        () => reader.activity(principal, activityProject, 1, docs),
+        (sql) => sql.includes("nc AS"),
+      );
+      for (const name of ["n", "e"]) {
+        const materialized = plans.find((plan) => plan["Subplan Name"] === `CTE ${name}`);
+        expect(materialized).toBeDefined();
+        expect(materialized?.["Actual Rows"]).toBeGreaterThan(0);
+        expect(materialized?.["Actual Rows"]).toBeLessThanOrEqual(20 * 26 * 3);
+        for (const scan of plans.filter((plan) => plan["CTE Name"] === name))
+          expect(scan["Actual Rows"]).toBeLessThanOrEqual(20 * 26 * 3);
+      }
     });
 
     it(`${label}: viewPage and queryEdges keep visibility and cursors`, async () => {
@@ -327,6 +426,8 @@ describe("candidate graph reads (#168)", () => {
 type Plan = {
   "Node Type": string;
   "CTE Name"?: string;
+  "Relation Name"?: string;
+  "Parent Relationship"?: string;
   "Subplan Name"?: string;
   "Actual Rows": number;
   Plans?: Plan[];
@@ -336,6 +437,19 @@ async function expectCandidateBound(
   matches: (sql: string) => boolean,
   maximum: number,
 ) {
+  const plans = await explainRead(run, matches);
+  const materialized = plans.find((plan) => plan["Subplan Name"] === "CTE n");
+  expect(materialized).toBeDefined();
+  expect(materialized?.["Actual Rows"]).toBeGreaterThan(0);
+  expect(materialized?.["Actual Rows"]).toBeLessThanOrEqual(maximum);
+  const scans = plans.filter((plan) => plan["CTE Name"] === "n");
+  expect(scans.length).toBeGreaterThan(0);
+  for (const scan of scans) expect(scan["Actual Rows"]).toBeLessThanOrEqual(maximum);
+}
+function flattenPlan(plan: Plan): Plan[] {
+  return [plan, ...(plan.Plans ?? []).flatMap(flattenPlan)];
+}
+async function explainRead(run: () => Promise<unknown>, matches: (sql: string) => boolean) {
   // Observe the SQL actually executed by the reader; no duplicate test-only query builder.
   const spy = vi.spyOn(pg.Client.prototype, "query");
   let calls: unknown[][];
@@ -351,19 +465,7 @@ async function expectCandidateBound(
     "EXPLAIN (ANALYZE, FORMAT JSON) " + String(call?.[0]),
     call?.[1] as unknown[],
   );
-  const plans: Plan[] = [];
-  const walk = (plan: Plan) => {
-    plans.push(plan);
-    plan.Plans?.forEach(walk);
-  };
   const plan = result.rows[0]?.["QUERY PLAN"][0]?.Plan;
   if (!plan) throw new Error("EXPLAIN did not return a plan");
-  walk(plan);
-  const materialized = plans.find((plan) => plan["Subplan Name"] === "CTE n");
-  expect(materialized).toBeDefined();
-  expect(materialized?.["Actual Rows"]).toBeGreaterThan(0);
-  expect(materialized?.["Actual Rows"]).toBeLessThanOrEqual(maximum);
-  const scans = plans.filter((plan) => plan["CTE Name"] === "n");
-  expect(scans.length).toBeGreaterThan(0);
-  for (const scan of scans) expect(scan["Actual Rows"]).toBeLessThanOrEqual(maximum);
+  return flattenPlan(plan);
 }
