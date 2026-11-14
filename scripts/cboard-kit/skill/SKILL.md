@@ -40,6 +40,8 @@ true. A node with no relation cannot be found by traversal.
 | New node | Relation | Target |
 | --- | --- | --- |
 | decision | `answers` | the `question` or `open_issue` it resolves |
+| claim | `answers` | the research `question` it addresses |
+| question | `part_of` | a broader research `question` |
 | decision | `amends` / `supersedes` / `qualifies` | an earlier decision it changes, replaces or narrows |
 | task | `implements` | the requirement or decision it carries out |
 | task, plan | `part_of` / `depends_on` / `blocks` | its milestone, plan or other tasks |
