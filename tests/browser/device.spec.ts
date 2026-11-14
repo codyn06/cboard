@@ -201,7 +201,8 @@ test("sign in on /device keeps the code, then approve for a project", async ({ p
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 
   // The code is kept for a redirect sign-in (GitHub, Google, emailed link).
-  expect(await page.evaluate(() => sessionStorage.getItem("cboard.device.code"))).toBe(code);
+  const kept = await page.evaluate(() => localStorage.getItem("cboard.device.code"));
+  expect(JSON.parse(kept ?? "null")).toMatchObject({ code });
   await expect(page.getByText(code, { exact: true })).toBeVisible();
   const projectPicker = page.getByRole("combobox", { name: "Project", exact: true });
   await expect(projectPicker.locator("option:checked")).toContainText(
@@ -216,7 +217,67 @@ test("sign in on /device keeps the code, then approve for a project", async ({ p
   expect(row?.status).toBe("approved");
   expect(row?.project_id).toBe(project);
   expect(row?.scopes).toEqual(["graph:read", "graph:contribute", "graph:context"]);
-  expect(await page.evaluate(() => sessionStorage.getItem("cboard.device.code"))).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem("cboard.device.code"))).toBeNull();
+});
+
+test("signing in from a second tab still lets the first tab approve the pending code (#155)", async ({
+  page,
+  context,
+}) => {
+  await stubSupabase(page, { [ownerEmail]: ownerSubject });
+  const code = await startGrant();
+  await page.goto(`/device?code=${code}`);
+  await expect(page.getByText("Sign in to approve this request.")).toBeVisible();
+  expect(
+    JSON.parse((await page.evaluate(() => localStorage.getItem("cboard.device.code"))) ?? "null"),
+  ).toMatchObject({ code });
+
+  // A second tab signs in; the session cookie is shared by the browser context.
+  const other = await context.newPage();
+  await stubSupabase(other, { [ownerEmail]: ownerSubject });
+  await other.goto("/device");
+  await other.getByLabel("Email", { exact: true }).fill(ownerEmail);
+  await other.getByLabel("Password", { exact: true }).fill("correct horse");
+  await other.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(other.getByLabel("Code from your terminal")).toBeVisible();
+  await other.close();
+
+  // Back in the first tab the pending code is still there and can be approved.
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByText(code, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("status")).toContainText("You can close this tab");
+  expect((await grant(code))?.status).toBe("approved");
+  expect(await page.evaluate(() => localStorage.getItem("cboard.device.code"))).toBeNull();
+});
+
+test("a sign-in finished in a new tab resumes the pending code there (#155)", async ({
+  page,
+  context,
+}) => {
+  await stubSupabase(page, { [ownerEmail]: ownerSubject });
+  const code = await startGrant();
+  await page.goto(`/device?code=${code}`);
+  await expect(page.getByText("Sign in to approve this request.")).toBeVisible();
+
+  // The emailed-link tab: sign-in completes there and it lands on the same pending code.
+  const other = await context.newPage();
+  await stubSupabase(other, { [ownerEmail]: ownerSubject });
+  await other.goto("/device");
+  await other.getByLabel("Email", { exact: true }).fill(ownerEmail);
+  await other.getByLabel("Password", { exact: true }).fill("correct horse");
+  await other.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(other.getByLabel("Code from your terminal")).toBeVisible();
+  const resumed = await other.evaluate(() => {
+    const raw = localStorage.getItem("cboard.device.code");
+    return raw ? (JSON.parse(raw) as { code: string }).code : null;
+  });
+  expect(resumed).toBe(code);
+  await other.goto(`/device?code=${resumed ?? ""}`);
+  await other.getByRole("button", { name: "Approve" }).click();
+  await expect(other.getByRole("status")).toContainText("You can close this tab");
+  expect((await grant(code))?.status).toBe("approved");
 });
 
 test("a typed code, a new private project and Deny", async ({ page }) => {

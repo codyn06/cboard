@@ -21,18 +21,35 @@ export const SCOPE_LABEL: Partial<Record<TokenScope, string>> = {
   "graph:context": "Sync code context",
 };
 
-/** Remembers the code across a sign-in redirect; storage may be unavailable, so it never throws. */
-export function rememberCode(code: string): void {
+/** A device code lives 10 minutes on the server (DEVICE_TTL_SECONDS); this is the upper bound. */
+const CODE_TTL_MS = 600_000;
+
+/**
+ * Remembers the code across a sign-in redirect, in localStorage so a sign-in finished in another
+ * tab (an emailed link, a provider popup) can still resume it (#155). The entry carries the code
+ * only (never a token) and expires with the code. Storage may be unavailable, so this never throws.
+ * `expiresAt` is the server's expiry once known; before that the full lifetime is assumed.
+ */
+export function rememberCode(code: string, expiresAt?: string, now = Date.now()): void {
+  const server = expiresAt ? Date.parse(expiresAt) : NaN;
+  const exp = Number.isFinite(server) ? server : now + CODE_TTL_MS;
   try {
-    sessionStorage.setItem(KEY, code);
+    localStorage.setItem(KEY, JSON.stringify({ code, exp }));
   } catch {
     /* storage blocked: the code is still in the address bar until the redirect */
   }
 }
 
-export function recalledCode(): string | null {
+export function recalledCode(now = Date.now()): string | null {
   try {
-    return normalizeCode(sessionStorage.getItem(KEY));
+    const raw = localStorage.getItem(KEY);
+    if (raw === null) return null;
+    const entry = JSON.parse(raw) as { code?: unknown; exp?: unknown };
+    if (typeof entry.exp === "number" && entry.exp > now) {
+      return normalizeCode(typeof entry.code === "string" ? entry.code : null);
+    }
+    localStorage.removeItem(KEY);
+    return null;
   } catch {
     return null;
   }
@@ -40,7 +57,7 @@ export function recalledCode(): string | null {
 
 export function forgetCode(): void {
   try {
-    sessionStorage.removeItem(KEY);
+    localStorage.removeItem(KEY);
   } catch {
     /* nothing to clear */
   }

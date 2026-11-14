@@ -5,6 +5,8 @@ export class HttpError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Seconds for a Retry-After header (429 rate limits). */
+    readonly retryAfter?: number,
   ) {
     super(message);
   }
@@ -44,7 +46,11 @@ export function sendError(res: ServerResponse, error: HttpError): void {
     res,
     error.status,
     { error: { code: error.code, message: error.message } },
-    error.status === 413 ? { connection: "close" } : {},
+    error.status === 413
+      ? { connection: "close" }
+      : error.retryAfter === undefined
+        ? {}
+        : { "retry-after": String(error.retryAfter) },
   );
 }
 

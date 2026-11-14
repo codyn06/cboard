@@ -56,6 +56,28 @@ export function DevicePage() {
     })();
   }, [api]);
 
+  // Signing in can finish in another tab (emailed link, provider redirect); the session cookie is
+  // shared, so pick it up when this tab regains focus and the pending code is still here (#155).
+  const signedOut = auth.state === "out";
+  useEffect(() => {
+    if (!signedOut) return;
+    const recheck = () => {
+      if (document.visibilityState === "hidden") return;
+      void api
+        .session()
+        .then((s) => {
+          if (s) setAuth({ state: "in" });
+        })
+        .catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", recheck);
+    window.addEventListener("focus", recheck);
+    return () => {
+      document.removeEventListener("visibilitychange", recheck);
+      window.removeEventListener("focus", recheck);
+    };
+  }, [api, signedOut]);
+
   // The exchange already stored the CSRF token on the client.
   const onSession = () => {
     setAuth({ state: "in" });
@@ -75,7 +97,10 @@ export function DevicePage() {
       ) : auth.state === "out" ? (
         <>
           {code ? <CodeBadge code={code} /> : null}
-          <p className="note">Sign in to approve this request.</p>
+          <p className="note">
+            Sign in to approve this request. If sign-in opens in another tab, come back here when
+            you are done; this page keeps your code.
+          </p>
           <SignIn api={api} config={auth.config} onSession={onSession} />
         </>
       ) : (
@@ -127,7 +152,11 @@ function Approve(props: {
         setProjects(mine);
         setChoice((current) => current || mine[0]?.id || NEW);
         setLookup(found);
-        setProblem(lookupProblem(found));
+        const stop = lookupProblem(found);
+        setProblem(stop);
+        // Keep the pending code only as long as the server says it can be approved.
+        if (stop) forgetCode();
+        else rememberCode(code, found.expires_at);
       } catch (e) {
         setProblem(lookupFailure(e));
       }
