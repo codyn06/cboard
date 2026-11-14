@@ -189,6 +189,7 @@ const status = await withDisposablePostgres("evidence", async (env) => {
       { type: "derived_from", from: "p", to: k2, provenance: source },
     ],
   });
+  if (pageResult.status !== "applied") throw new Error("document page fixture was not applied");
   await owner.query(
     "INSERT INTO whiteboards(id,project_id,surface,name,created_by,created_by_kind) VALUES($1,$2,'human','Evidence board',$3,'human')",
     [newId(), project, ids.owner],
