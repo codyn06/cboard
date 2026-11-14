@@ -81,7 +81,7 @@ export function statusInVocabulary(type: string, status: string | null | undefin
 export const GUIDE_MARKDOWN = `# cboard graph authoring guide
 
 ## Orient first
-1. query_graph (text, types, layers) and graph_changed_since for what you are about to touch. Text search is relevance-ranked, excludes the code layer unless layers/types are given, and trims long bodies; use get_graph_node for the full record.
+1. query_graph (text, types, layers) and graph_changed_since for what you are about to touch. Text search is relevance-ranked, excludes the code layer unless layers/types are given, and trims long bodies; use get_graph_node for the full record. If graph_changed_since returns a retentionGap, old code history was compacted: read the current head with query_graph instead of trusting the delta.
 2. graph_health shows gaps: orphans, stale open work, multiple active handoffs, unknown statuses.
 
 ## Rules for every contribution
