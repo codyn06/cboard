@@ -626,11 +626,24 @@ export class GraphReader {
         lifecycle: r.lifecycle,
       }));
       const truncated = r.rows.length > limit;
+      // ADR 0003: compaction removed code revisions up to boundary_revision. Only readers that see
+      // code (readContext) can miss them. An additive field on the success result, not an error,
+      // because the enumerated changes remain valid; clients recover with a full current-head read.
+      const retention = s.args[1]
+        ? await s.c.query<{ boundary: string }>(
+            "SELECT boundary_revision::text boundary FROM graph_code_retention WHERE project_id=$1",
+            [s.args[0]],
+          )
+        : undefined;
+      const boundary = safeInteger(retention?.rows[0]?.boundary ?? 0);
       return {
         changes,
         head: s.revision,
         revision: s.revision,
         truncated,
+        ...(revision < boundary
+          ? { retentionGap: { boundaryRevision: boundary, recover: "full_read" as const } }
+          : {}),
         ...(truncated
           ? { nextCursor: `${String(s.revision)}:${String(offset + changes.length)}` }
           : {}),

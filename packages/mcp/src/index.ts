@@ -451,6 +451,8 @@ export function createGraphHandler(options: GraphHandlerOptions) {
     server.registerTool(
       "graph_changed_since",
       {
+        description:
+          "Node and edge revisions changed after a graph revision. A `retentionGap` in the result means code history up to that revision was compacted: the list may miss code changes, so do a full query_graph read of the current head instead of trusting the delta.",
         inputSchema: z.object({
           ...project,
           revision: z.number().int().nonnegative(),
@@ -461,7 +463,25 @@ export function createGraphHandler(options: GraphHandlerOptions) {
         annotations: READ,
       },
       ({ project_id, revision, limit, cursor, layers }) =>
-        guarded(() => reader.changedSince(principal, project_id, revision, limit, cursor, layers)),
+        guarded(async () => {
+          const result = await reader.changedSince(
+            principal,
+            project_id,
+            revision,
+            limit,
+            cursor,
+            layers,
+          );
+          if (!result.retentionGap) return result;
+          const { boundaryRevision } = result.retentionGap;
+          return {
+            ...result,
+            retentionGap: {
+              ...result.retentionGap,
+              message: `Code history before revision ${String(boundaryRevision)} was compacted; do a full query_graph read.`,
+            },
+          };
+        }),
     );
     server.registerTool(
       "graph_activity",

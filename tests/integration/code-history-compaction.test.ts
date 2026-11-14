@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { newId } from "@cboard/contracts";
 import { AccessService, issueAccessToken } from "@cboard/access";
-import { ContributionService } from "@cboard/graph";
+import { ContributionService, GraphReader } from "@cboard/graph";
 import { ContextApi, reconcile, type Snapshot } from "@codyn06/cboard";
 import { createGraphHandler } from "@cboard/mcp";
 import { createServer } from "../../apps/server/dist/index.js";
@@ -363,6 +363,75 @@ it("compacts only eligible importer-owned history and keeps every current read i
     // And the new history compacts on the next run.
     const next = await compact(owner, project, false);
     expect(next.nodeRevisions).toBeGreaterThan(0);
+  } finally {
+    await close();
+  }
+});
+
+it("reports a retention gap on historical reads that could include removed code history", async () => {
+  const { project, owner, pat, api, close } = await setup();
+  try {
+    const access = new AccessService(w.runtimePool);
+    const reader = new GraphReader(w.runtimePool, access);
+    const member = await access.authenticate(`Bearer ${pat.token}`);
+    for (let v = 1; v <= 4; v++) await reconcile(api, snapshot(NS, v), NS);
+
+    // Nothing compacted yet: full history, no gap.
+    expect(await reader.changedSince(member, project, 0)).not.toHaveProperty("retentionGap");
+
+    const currentBefore = await api.all({ include_inactive: "true" });
+    const dry = await compact(owner, project, true);
+    expect(dry.nodeRevisions).toBeGreaterThan(0);
+    // A dry run records no boundary.
+    expect(await reader.changedSince(member, project, 0)).not.toHaveProperty("retentionGap");
+
+    await compact(owner, project, false);
+    const boundary = Number(
+      (
+        await w.owner.query<{ b: string }>(
+          "SELECT boundary_revision AS b FROM graph_code_retention WHERE project_id=$1",
+          [project],
+        )
+      ).rows[0]?.b,
+    );
+    expect(boundary).toBeGreaterThan(0);
+
+    // Below the boundary the success result says history is missing and how to recover.
+    const gap = { boundaryRevision: boundary, recover: "full_read" };
+    const below = await reader.changedSince(member, project, 0);
+    expect(below.retentionGap).toEqual(gap);
+    expect(below.changes.length).toBeGreaterThan(0);
+    expect((await reader.changedSince(member, project, boundary - 1)).retentionGap).toEqual(gap);
+    // Every page of a scan carries it.
+    const first = await reader.changedSince(member, project, 0, 1);
+    expect(first.nextCursor).toBeDefined();
+    expect(
+      (await reader.changedSince(member, project, 0, 1, first.nextCursor)).retentionGap,
+    ).toEqual(gap);
+    // Narrowing the layers does not hide it: code changes are still enumerated.
+    expect(
+      (await reader.changedSince(member, project, 0, 100, undefined, ["knowledge"])).retentionGap,
+    ).toEqual(gap);
+
+    // At or above the boundary the scan is complete: normal result.
+    const at = await reader.changedSince(member, project, boundary);
+    expect(at).not.toHaveProperty("retentionGap");
+    expect(at.head).toBe(at.revision);
+
+    // Readers without code access never see code history, so there is no gap for them.
+    await w.owner.query("UPDATE projects SET visibility='public' WHERE id=$1", [project]);
+    const anon = await reader.changedSince({ kind: "anonymous" }, project, 0);
+    expect(anon).not.toHaveProperty("retentionGap");
+    expect(anon.changes).toEqual([]);
+
+    // Head reads are untouched.
+    expect(await api.all({ include_inactive: "true" })).toEqual(currentBefore);
+
+    // A later sync moves the head past the boundary: scans from there are complete again.
+    await reconcile(api, snapshot(NS, 5), NS);
+    const later = await reader.changedSince(member, project, boundary);
+    expect(later).not.toHaveProperty("retentionGap");
+    expect(later.changes.length).toBeGreaterThan(0);
   } finally {
     await close();
   }
