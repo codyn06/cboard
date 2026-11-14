@@ -45,6 +45,7 @@ import {
   ConfigError,
   isStaleSyncCommand,
   pinSyncCommand,
+  isGitRepo,
   isLocalHost,
   isLocalOrHttps,
   isTrustedServer,
@@ -189,6 +190,8 @@ export function connect(options = {}) {
     throw new ConnectError(`${repo} is not a directory`);
   }
   const self = IN_CHECKOUT && realpathSync(repo) === realpathSync(CBOARD_ROOT);
+  // No Git repository: a research-only folder, so code sync and docs sync do not apply.
+  const researchOnly = !isGitRepo(repo);
   const changed = [];
   const warnings = [];
   const lines = [];
@@ -201,7 +204,8 @@ export function connect(options = {}) {
     const temporary = `${file}.tmp-${String(process.pid)}`;
     writeFileSync(temporary, text);
     renameSync(temporary, file);
-    changed.push(rel(file));
+    // A file written in several steps (.gitignore) is reported once.
+    if (!changed.includes(rel(file))) changed.push(rel(file));
     return true;
   };
 
@@ -418,7 +422,7 @@ export function connect(options = {}) {
       "   items, duplicate active handoffs). Claude Code prompts: `/mcp__cboard__orient`,",
       "   `/mcp__cboard__record`. Older servers may lack these; the rules above still apply.",
       "",
-      "Empty project? `.cboard.json` may name a `goalNodeId`: the project goal (a `requirement` node). Link the first",
+      `Empty project? \`.cboard.json\` may name a \`goalNodeId\`: the project goal (a ${researchOnly ? "`question`" : "`requirement`"} node). Link the first`,
       "decisions to it with `answers`, then create the first `status_update`. No goal yet: ask the owner for one line and",
       `run \`${syncCommand} connect --goal "<text>"\`.`,
       "",
@@ -430,11 +434,18 @@ export function connect(options = {}) {
             "",
           ]
         : []),
-      "Keep code nodes current: run the sync below when the session brief says they lag HEAD.",
-      "",
-      "```sh",
-      `${syncCommand} sync`,
-      "```",
+      ...(researchOnly
+        ? [
+            "This is a research-only folder (no Git repository): code sync and docs sync are not used.",
+            "Record sources, findings and questions in the graph.",
+          ]
+        : [
+            "Keep code nodes current: run the sync below when the session brief says they lag HEAD.",
+            "",
+            "```sh",
+            `${syncCommand} sync`,
+            "```",
+          ]),
     ];
     const agentsFile = join(repo, "AGENTS.md");
     const current = existsSync(agentsFile) ? readFileSync(agentsFile, "utf8") : "";
@@ -540,7 +551,7 @@ export function connect(options = {}) {
   if (!env[config.tokenEnv] && !existsSync(tokenFile)) {
     lines.push(
       `No token yet. In the cboard web app press "Agent tokens" in the project header; members choose graph:read, ` +
-        `graph:contribute, graph:context; viewers are read-only (graph:read only)), then save it to ${tokenRel} or export ${config.tokenEnv}.`,
+        `graph:contribute, graph:context; viewers are read-only (graph:read only). Then save it to ${tokenRel} or export ${config.tokenEnv}.`,
     );
   }
   for (const ref of references) {
@@ -564,8 +575,12 @@ export function connect(options = {}) {
   }
   lines.push(
     "",
-    "Sync code nodes:",
-    `  ${pinSyncCommand(String(config.syncCommand ?? DEFAULT_SYNC_COMMAND), kitVersion())} sync`,
+    ...(researchOnly
+      ? ["Research-only mode: no Git repository here, so code sync and docs sync are not used."]
+      : [
+          "Sync code nodes:",
+          `  ${pinSyncCommand(String(config.syncCommand ?? DEFAULT_SYNC_COMMAND), kitVersion())} sync`,
+        ]),
   );
   if (suggestions.length) lines.push(...suggestions);
   if (options.codex) {
@@ -719,9 +734,9 @@ export async function connectWithLogin(options = {}) {
 export const GOAL_KEY = "cboard:project-goal";
 
 /**
- * Creates or revises the project's goal: one `requirement` node (client key `cboard:project-goal`,
- * property `cboardGoal`), remembered as `goalNodeId` in .cboard.json. The same text changes nothing;
- * a different text revises the node. Needs a token with graph:read and graph:contribute.
+ * Creates or revises the project's goal: one node (client key `cboard:project-goal`, a `requirement`,
+ * or a `question` in a research-only folder without Git; property `cboardGoal`),
+ * remembered as `goalNodeId` in .cboard.json. The same text changes nothing; a different text revises the node. Needs a token with graph:read and graph:contribute.
  * @returns {Promise<{ action: "created" | "revised" | "unchanged", nodeId: string }>}
  */
 export async function setGoal({ repo, goal, env = process.env, fetchImpl }) {
@@ -751,6 +766,8 @@ export async function setGoal({ repo, goal, env = process.env, fetchImpl }) {
       ...(fetchImpl ? { fetchImpl } : {}),
     });
   const project_id = config.projectId;
+  // A folder without Git is research-only: its goal is the research question, not a requirement.
+  const researchOnly = !isGitRepo(repo);
   try {
     let node = null;
     if (config.goalNodeId) {
@@ -759,7 +776,11 @@ export async function setGoal({ repo, goal, env = process.env, fetchImpl }) {
         null;
     }
     if (!node) {
-      const found = await call("query_graph", { project_id, types: ["requirement"], limit: 50 });
+      const found = await call("query_graph", {
+        project_id,
+        types: ["requirement", "question"],
+        limit: 50,
+      });
       node = (found.data?.nodes ?? []).find((n) => n.properties?.cboardGoal === true) ?? null;
     }
     const stamp = createHash("sha256").update(title).digest("hex").slice(0, 12);
@@ -778,10 +799,10 @@ export async function setGoal({ repo, goal, env = process.env, fetchImpl }) {
               {
                 ref: "goal",
                 clientKey: GOAL_KEY,
-                type: "requirement",
+                type: researchOnly ? "question" : "requirement",
                 title,
                 body: "Project goal, set with `cboard connect --goal`.",
-                status: "req",
+                status: researchOnly ? "open" : "req",
                 properties: { cboardGoal: true },
                 provenance,
               },
@@ -874,7 +895,7 @@ async function main() {
         repo: resolve(values.repo ?? process.cwd()),
         goal: values.goal,
       });
-      console.log(`Goal ${goal.action}: requirement node ${goal.nodeId}`);
+      console.log(`Goal ${goal.action}: node ${goal.nodeId}`);
     }
     for (const warning of result.warnings) console.error(`cboard-connect: warning: ${warning}`);
     process.exitCode = result.code;
