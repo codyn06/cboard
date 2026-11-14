@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-non-null-assertion -- Fixture nodes are known to exist. */
 /* eslint-disable @typescript-eslint/require-await -- Async mocks implement the API contract. */
 import { describe, it, expect } from "vitest";
 import type { ContextApi } from "../../packages/code-context/src/api.js";
@@ -125,6 +126,34 @@ describe("issues sync", () => {
     const n = g.nodes.find((x) => x.type === "open_issue");
     expect(n?.status).toBe("resolved");
     expect(n?.lifecycle).toBe("active");
+  });
+
+  it("maps closed issues from labels and state_reason, and flags truncated bodies", async () => {
+    const g = fakeGraph();
+    const closed = (n: number, extra: Partial<GithubIssue>) =>
+      issue(n, { state: "closed", labels: [], ...extra });
+    await run(g, [
+      closed(1, { state_reason: "completed" }),
+      closed(2, { state_reason: "not_planned" }),
+      closed(3, { labels: ["wontfix"], state_reason: "completed" }),
+      closed(4, { labels: [{ name: "Duplicate" }] }),
+      closed(5, { labels: ["invalid"], state_reason: "not_planned" }),
+      closed(6, {}),
+      issue(7, { body: "x".repeat(4001) }),
+      issue(8),
+    ]);
+    const by = (n: number) => g.nodes.find((x) => x.title.startsWith(`#${String(n)} `))!;
+    expect([1, 2, 3, 4, 5, 6].map((n) => by(n).status)).toEqual([
+      "resolved",
+      "wontfix",
+      "wontfix",
+      "moot",
+      "moot",
+      "resolved",
+    ]);
+    expect(by(7).body).toHaveLength(4000);
+    expect(by(7).properties.bodyTruncated).toBe(true);
+    expect(by(8).properties.bodyTruncated).toBeUndefined();
   });
 
   it("does not supersede unseen issues for --state open or --limit", async () => {
