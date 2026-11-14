@@ -102,6 +102,31 @@ GitHub disables schedules after 60 days without repository activity: `gh workflo
 If a pause warning email arrives anyway: open the Supabase dashboard (that counts as activity), run
 `gh workflow run keepalive.yml`, and note it on #52.
 
+## Weekly code history compaction (ADR 0003)
+
+The last step of `backup.yml`, "Compact imported code history (ADR 0003)", runs only after the
+backup and its upload succeeded (a failed backup skips it). As `cboard_migrator` it:
+
+1. lists every project that is not archived and has compactable superseded importer-owned code
+   revisions (the same read-only report as `compact-code-history.js --dry-run`);
+2. picks the project's active `owner` (earliest-created user, then lowest user id) and calls
+   `cboard_compact_code_history(owner, project, false)` in one transaction per project. A project
+   without an active owner is reported as `skipped_no_owner`; archived projects are read-only and
+   are not touched (counted in `archivedSkipped`);
+3. runs plain `VACUUM (ANALYZE)` on `graph_nodes`, `graph_edges`, `graph_node_provenance` and
+   `graph_edge_provenance` (no exclusive lock; freed space is reused, the files shrink only with a
+   manual `VACUUM FULL`).
+
+Run it by hand: `gh workflow run backup.yml` (a full backup, then compaction). With
+`-f dry_run=true` the workflow does not dump; compaction only prints what it would do and writes
+nothing (no receipt, no VACUUM).
+
+Read the JSON in the step log: per project `status` (`compacted`, `would_compact`,
+`skipped_no_owner`, `failed`), `ownerId`, `counts` (`nodeRevisions`, `edgeRevisions`,
+`boundaryRevision`, ...), then `vacuum`, `databaseBytesBefore`/`databaseBytesAfter` and `failed`.
+The step exits non-zero if any project or the VACUUM failed; the other projects are still
+attempted. It never prints the database URL or row content.
+
 ## Drill log
 
 | Date | Backup run | Result | By |
