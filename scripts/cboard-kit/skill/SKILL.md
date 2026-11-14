@@ -16,7 +16,7 @@ tables directly; contribute with `submit_contribution`. Never print or read the 
   bodies (`bodyTruncated: true`; read the whole node with `get_graph_node`).
 - `graph_paths` for dependencies between two nodes; `graph_changed_since` / `graph_activity` for
   what moved recently. The session brief names the current status node: read it first.
-- Code nodes can lag `HEAD`. Read files for exact code.
+- In repositories with code sync, code nodes can lag `HEAD`. Read files for exact code.
 
 ## 2. Contribute with links
 
@@ -136,6 +136,14 @@ The first node needs something to link to. `npx @codyn06/cboard connect --goal "
 project's goal, one `requirement` node whose id is `goalNodeId` in `.cboard.json` (the session brief
 names it). Link the first decisions to it with `answers`, then create the first `status_update`. With
 no goal, ask the owner for one line first. Rerunning with a different text revises the node.
+
+### Research projects
+
+Start from a `question` (the goal in a folder without Git). Add each `source` (`url` provenance) and
+its `excerpt` nodes `part_of` the source. Record a `claim` or `hypothesis` that `supports` or
+`contradicts` another, or `answers` the question, citing excerpts in provenance (kind `excerpt`). Use
+`idea` for loose leads. Revise statuses instead of duplicating. When findings settle, write a
+`document_page` that cites nodes with `[[cite:<uuid>]]`.
 
 ## 3. Read the warnings
 

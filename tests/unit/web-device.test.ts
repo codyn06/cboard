@@ -5,6 +5,7 @@ import {
   forgetCode,
   lookupProblem,
   normalizeCode,
+  recalledCode,
   rememberCode,
   scopesForRole,
 } from "../../apps/web/src/device/code.js";
@@ -45,7 +46,7 @@ describe("pending code storage", () => {
   const store = new Map<string, string>();
   beforeEach(() => {
     store.clear();
-    vi.stubGlobal("sessionStorage", {
+    vi.stubGlobal("localStorage", {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => store.set(k, v),
       removeItem: (k: string) => store.delete(k),
@@ -63,11 +64,25 @@ describe("pending code storage", () => {
     expect(afterSignInPath()).toBe("/");
   });
 
+  it("expires with the code and stores no token (#155)", () => {
+    const t0 = 1_000_000;
+    rememberCode("ABCD-EFGH", undefined, t0);
+    expect(recalledCode(t0 + 599_000)).toBe("ABCD-EFGH");
+    expect(recalledCode(t0 + 600_000)).toBeNull();
+    expect(store.size).toBe(0); // the expired entry is removed when read
+    // The server's expiry, when known, replaces the assumed lifetime.
+    rememberCode("ABCD-EFGH", new Date(t0 + 60_000).toISOString(), t0);
+    expect(recalledCode(t0 + 59_000)).toBe("ABCD-EFGH");
+    expect(recalledCode(t0 + 61_000)).toBeNull();
+    rememberCode("ABCD-EFGH", undefined, t0);
+    expect([...store.values()].join()).toMatch(/^\{"code":"ABCD-EFGH","exp":\d+\}$/);
+  });
+
   it("does not throw when storage is unavailable", () => {
     const boom = () => {
       throw new Error("blocked");
     };
-    vi.stubGlobal("sessionStorage", { getItem: boom, setItem: boom, removeItem: boom });
+    vi.stubGlobal("localStorage", { getItem: boom, setItem: boom, removeItem: boom });
     expect(() => {
       rememberCode("ABCD-EFGH");
       forgetCode();

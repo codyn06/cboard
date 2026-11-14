@@ -29,6 +29,9 @@ import { TOKEN_SCOPES, type TokenScope } from "./tokens.js";
  * The poll returns it once; the database never holds the plain secret.
  */
 export const DEVICE_SCHEME = "cboard-device-v1";
+// shortcut: poll and start limits are in-memory counters per API instance (one hosted instance on
+// Render), so a second instance would multiply them; move them to a shared store (the database)
+// when the API runs on more than one instance.
 const USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 symbols, no I O 0 1
 const USER_CODE_LENGTH = 8; // 40 bits
 const DEVICE_TTL_SECONDS = 600;

@@ -20,6 +20,9 @@ export const TABLES = [
   { name: "graph_node_provenance", scope: BY_PROJECT, key: "id, revision, ordinal" },
   { name: "graph_edge_provenance", scope: BY_PROJECT, key: "id, revision, ordinal" },
   { name: "graph_identities", scope: BY_PROJECT, key: "namespace, client_key" },
+  // Compaction boundary and audit receipts (ADR 0003): the copy must keep the retention gap.
+  { name: "graph_code_retention", scope: BY_PROJECT, key: "project_id" },
+  { name: "graph_code_compactions", scope: BY_PROJECT, key: "id" },
   // Human boards first: an AI board's source_board_ids must already exist (whiteboards.guard).
   { name: "whiteboards", scope: BY_PROJECT, key: "surface = 'ai', id" },
   { name: "whiteboard_seq", scope: BY_BOARD, key: "board_id" },
@@ -115,6 +118,14 @@ export function remapProject(exported, ownerId) {
     graph_node_provenance: rows("graph_node_provenance", (r) => r),
     graph_edge_provenance: rows("graph_edge_provenance", (r) => r),
     graph_identities: rows("graph_identities", (r) => r),
+    graph_code_retention: rows("graph_code_retention", (r) => ({
+      ...r,
+      actor_id: maybe(r.actor_id),
+    })),
+    graph_code_compactions: rows("graph_code_compactions", (r) => ({
+      ...r,
+      actor_id: maybe(r.actor_id),
+    })),
     whiteboards: rows("whiteboards", (r) =>
       r.created_by_kind === "agent" ? r : { ...r, created_by: human(r.created_by, "whiteboards") },
     ),

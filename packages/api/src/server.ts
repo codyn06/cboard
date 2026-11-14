@@ -98,6 +98,9 @@ export interface DeviceLimits {
   lockoutSeconds: number;
 }
 
+/** Floor for the poll interval a client is told to use (RFC 8628 default is 5; 1 is never tight). */
+export const MIN_POLL_INTERVAL_SECONDS = 1;
+
 const DEVICE_LIMITS: DeviceLimits = {
   startPerMinute: 20,
   pollPerMinute: 120,
@@ -247,6 +250,9 @@ export function createApiServer(options: ApiOptions): Server {
     });
   }
 
+  /** Never tell a client to poll faster than the floor, whatever the stored interval says (#157). */
+  const pollInterval = (r: { interval: number }) => Math.max(MIN_POLL_INTERVAL_SECONDS, r.interval);
+
   /** Unauthenticated: the CLI polls with its device code (RFC 8628 errors, flat body). */
   async function deviceToken(req: IncomingMessage, res: ServerResponse) {
     limit(`device-poll:${clientIp(req)}`, limits.pollPerMinute);
@@ -268,10 +274,15 @@ export function createApiServer(options: ApiOptions): Server {
         });
         return;
       case "pending":
-        sendJson(res, 400, { error: "authorization_pending", interval: result.interval });
+        sendJson(res, 400, { error: "authorization_pending", interval: pollInterval(result) });
         return;
       case "slow_down":
-        sendJson(res, 400, { error: "slow_down", interval: result.interval });
+        sendJson(
+          res,
+          400,
+          { error: "slow_down", interval: pollInterval(result) },
+          { "retry-after": String(pollInterval(result)) },
+        );
         return;
       case "expired":
         sendJson(res, 400, { error: "expired_token" });
