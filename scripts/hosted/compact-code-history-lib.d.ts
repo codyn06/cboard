@@ -22,6 +22,10 @@ export interface CompactionReport {
   }[];
   dependencyChecks: Record<string, number>;
 }
-export const QUERIES: Record<string, string>;
+export const REPORT_SQL: string;
 export const PROJECTS_SQL: string;
-export function dryRunReport(client: Queryable, projectIds?: string[]): Promise<CompactionReport>;
+export function dryRunReport(
+  client: Queryable,
+  projectIds?: string[],
+  options?: { statementTimeoutMs?: number },
+): Promise<CompactionReport>;
