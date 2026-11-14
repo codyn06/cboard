@@ -232,6 +232,8 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
   const cy = useRef<Core | null>(null);
   const generation = useRef(0);
   const loadedRevision = useRef<number | null>(null);
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
   const accessScope = useRef<boolean | undefined>(undefined);
   const accessEpoch = useRef(0);
   /** A node to move the camera to once it is on the canvas. */
@@ -244,7 +246,8 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
       ++accessEpoch.current;
       loadedRevision.current = null;
       jumpTo.current = null;
-      setGraph({ nodes: [], edges: [], revision: 0, truncated: false });
+      graphRef.current = { nodes: [], edges: [], revision: 0, truncated: false };
+      setGraph(graphRef.current);
       setSelected(null);
       setTrail([]);
     }
@@ -323,9 +326,7 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
     [projectId, focus],
   );
 
-  const reload = useCallback(async () => {
-    if (!registry.nodeTypes.length) return;
-    const current = ++generation.current;
+  const queryParams = useMemo(() => {
     const allLayers = new Set(registry.nodeTypes.map((t) => t.layer));
     const params = new URLSearchParams({ limit: "300", incident_edges: "true" });
     if (focus && nodeId) {
@@ -340,6 +341,13 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
       if (types.size < registry.nodeTypes.length) params.set("types", [...types].join(","));
       if (derivation !== "all") params.set("derivations", derivation);
     }
+    return params;
+  }, [registry, focus, nodeId, onlyMatches, search, status, layers, types, derivation]);
+
+  const reload = useCallback(async () => {
+    if (!registry.nodeTypes.length) return;
+    const current = ++generation.current;
+    const params = new URLSearchParams(queryParams);
     const nodes = new Map<string, GraphNode>();
     const edges = new Map<string, GraphEdge>();
     let page: GraphResult | undefined;
@@ -368,23 +376,128 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
     };
     if (current === generation.current) {
       loadedRevision.current = page ? oldestRevision : null;
+      graphRef.current = next;
       setGraph((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
       setSelected((old) => (old ? (next.nodes.find((n) => n.id === old.id) ?? old) : null));
       setError("");
     }
-  }, [
-    projectId,
-    nodeId,
-    focus,
-    onlyMatches,
-    search,
-    status,
-    registry,
-    layers,
-    types,
-    derivation,
-    updateAccessScope,
-  ]);
+  }, [projectId, registry, queryParams, layers, types, updateAccessScope]);
+
+  const refreshDelta = useCallback(
+    async (revision: number) => {
+      const previous = graphRef.current;
+      // Search/traversal, capped snapshots and readers without context access need authoritative membership.
+      // A public node can become invisible through provenance changes without a readable tombstone.
+      if (focus || (onlyMatches && search) || previous.truncated || accessScope.current !== true)
+        return false;
+      const current = generation.current;
+      const nodes = new Map<string, GraphNode>();
+      const edges = new Map<string, GraphEdge>();
+      let head: number | undefined;
+      for (const endpoint of ["query", "edges"] as const) {
+        const params =
+          endpoint === "query" ? new URLSearchParams(queryParams) : new URLSearchParams();
+        params.delete("statuses");
+        params.delete("derivations");
+        // Entering nodes need their unchanged relationships as well as revised edges.
+        if (endpoint === "query") params.set("incident_edges", "true");
+        params.set("since", String(revision));
+        params.set("include_inactive", "true");
+        params.set("limit", "300");
+        if (queryParams.has("layers")) params.set("layers", queryParams.get("layers") ?? "");
+        const cursors = new Set<string>();
+        for (let pages = 0; ; pages++) {
+          const page = await graphGet<{
+            nodes?: GraphNode[];
+            edges: GraphEdge[];
+            revision: number;
+            readContext?: boolean;
+            truncated: boolean;
+            nextCursor?: string;
+          }>(`projects/${projectId}/${endpoint}?${params}`);
+          if (current !== generation.current || document.hidden) return true;
+          if (endpoint === "query" && updateAccessScope(page.readContext)) return false;
+          if (head !== undefined && page.revision !== head) return false;
+          head = page.revision;
+          if (endpoint === "query") {
+            // The API uses one truncation flag for node and incident-edge budgets.
+            // A cursor alone cannot prove that all incident relationships were returned.
+            if (page.truncated) return false;
+            for (const node of page.nodes ?? []) nodes.set(node.id, node);
+          }
+          for (const edge of page.edges) {
+            if ((edges.get(edge.id)?.revision ?? 0) <= edge.revision) edges.set(edge.id, edge);
+          }
+          // Bound catch-up traffic after a large sync, then reload the current bounded view.
+          if (nodes.size > NODE_LIMIT || edges.size > NODE_LIMIT * 4) return false;
+          if (!page.truncated) break;
+          if (!page.nextCursor || cursors.has(page.nextCursor) || pages >= 7) return false;
+          cursors.add(page.nextCursor);
+          params.set("cursor", page.nextCursor);
+        }
+      }
+      // Edge pages do not carry scope metadata. Recheck access and the head before applying anything.
+      const confirmed = await graphGet<GraphResult>(
+        `projects/${projectId}/query?since=${String(head)}&limit=1`,
+      );
+      if (current !== generation.current || document.hidden) return true;
+      if (
+        updateAccessScope(confirmed.readContext) ||
+        confirmed.readContext !== true ||
+        confirmed.revision !== head
+      )
+        return false;
+      const mergedNodes = new Map(previous.nodes.map((node) => [node.id, node]));
+      for (const node of nodes.values()) {
+        if ((mergedNodes.get(node.id)?.revision ?? 0) > node.revision) continue;
+        if (
+          node.lifecycle === "active" &&
+          types.has(node.type) &&
+          layers.has(node.layer) &&
+          (!status || status.split(",").some((value) => value === node.status)) &&
+          (derivation === "all" || node.derivation === derivation)
+        )
+          mergedNodes.set(node.id, node);
+        else mergedNodes.delete(node.id);
+      }
+      if (mergedNodes.size > NODE_LIMIT) return false;
+      const mergedEdges = new Map(previous.edges.map((edge) => [edge.id, edge]));
+      for (const edge of edges.values()) {
+        if ((mergedEdges.get(edge.id)?.revision ?? 0) > edge.revision) continue;
+        if (edge.lifecycle === "active") mergedEdges.set(edge.id, edge);
+        else mergedEdges.delete(edge.id);
+      }
+      const next: GraphResult = {
+        nodes: [...mergedNodes.values()].sort((a, b) => a.id.localeCompare(b.id)),
+        edges: [...mergedEdges.values()].filter(
+          (edge) => mergedNodes.has(edge.from) && mergedNodes.has(edge.to),
+        ),
+        revision: confirmed.revision,
+        readContext: confirmed.readContext,
+        truncated: false,
+      };
+      graphRef.current = next;
+      loadedRevision.current = confirmed.revision;
+      setGraph(next);
+      setSelected((old) =>
+        old ? (mergedNodes.get(old.id) ?? (nodes.has(old.id) ? null : old)) : null,
+      );
+      setError("");
+      return true;
+    },
+    [
+      projectId,
+      queryParams,
+      focus,
+      onlyMatches,
+      search,
+      types,
+      layers,
+      status,
+      derivation,
+      updateAccessScope,
+    ],
+  );
 
   useEffect(() => {
     let live = true;
@@ -401,10 +514,12 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
             `projects/${projectId}/query?since=${String(revision)}&limit=1`,
           );
           if (!live || current !== generation.current || document.hidden) return;
-          if (!updateAccessScope(result.readContext) && result.revision === revision) {
+          const accessChanged = updateAccessScope(result.readContext);
+          if (!accessChanged && result.revision === revision) {
             setError("");
             return;
           }
+          if (!accessChanged && (await refreshDelta(revision))) return;
         }
         await reload();
       })()
@@ -427,7 +542,7 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
       clearInterval(timer);
       document.removeEventListener("visibilitychange", probe);
     };
-  }, [reload, projectId, updateAccessScope]);
+  }, [reload, refreshDelta, projectId, updateAccessScope]);
 
   const shown = useMemo(
     () =>
