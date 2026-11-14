@@ -165,7 +165,9 @@ export class ContributionService {
     }
     const input = parsed.data;
     return this.transaction(async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [projectId]);
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text,0))", [
+        projectId,
+      ]);
       await this.access.authorize(principal, projectId, "graph.contribute", client);
       const auth = await client.query<{ scopes: string[] }>(
         `SELECT g.scopes FROM access_tokens t JOIN agent_grants g ON g.id=t.grant_id WHERE t.id=$1`,

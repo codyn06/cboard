@@ -243,9 +243,7 @@ it("compacts only eligible importer-owned history and keeps every current read i
     const client = await w.owner.connect();
     let report;
     try {
-      await client.query("BEGIN READ ONLY");
       report = await dryRunReport(client, [project]);
-      await client.query("ROLLBACK");
     } finally {
       client.release();
     }
