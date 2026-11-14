@@ -466,6 +466,8 @@ export function createGraphHandler(options: GraphHandlerOptions) {
     server.registerTool(
       "graph_activity",
       {
+        description:
+          "Recent contributions with visible ids capped at 25 per kind per item; truncated indicates more candidate heads exist.",
         inputSchema: z.object({
           ...project,
           limit: z.number().int().min(1).max(100).default(30),

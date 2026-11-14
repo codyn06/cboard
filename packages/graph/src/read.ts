@@ -4,20 +4,28 @@ import { pgCode } from "@cboard/postgres";
 import { GraphError } from "./types.js";
 import type { GraphQuery, GraphResult, GraphNode, GraphEdge } from "./types.js";
 import { nodeFrom, edgeFrom, safeInteger, type Row } from "./rows.js";
-import { graphVisibility, NODE_COLUMNS, visible, visibleNoDocs } from "./visibility.js";
+import {
+  graphVisibility,
+  graphVisibilityIds,
+  NODE_COLUMNS,
+  visible,
+  visibleNoDocs,
+} from "./visibility.js";
 
 /** Reads leave the documents layer out unless the caller names it in `layers`. */
 const baseFor = (layers?: string[]) => (layers?.includes("documents") ? visible : visibleNoDocs);
 // n checks both endpoints independently. History reads also need endpoints of earlier revisions.
 // = ANY(ARRAY(...)) is an index condition; IN (subquery) forced a scan of every node revision.
+// Matching head (id, revision) pairs reads only head rows, not each endpoint's whole history.
 const edgeCandidates = (
   filter: string,
   nodes = "false",
   headsOnly = true,
-) => `(${nodes}) OR g.id = ANY(ARRAY(
+) => `(${nodes}) OR (g.id,g.revision) IN (SELECT endpoint.id,endpoint.revision FROM graph_node_heads endpoint
+  WHERE endpoint.project_id=$1 AND endpoint.id = ANY(ARRAY(
   SELECT unnest(ARRAY[candidate.from_id,candidate.to_id]) FROM graph_edges candidate
   ${headsOnly ? "JOIN graph_edge_heads head USING(project_id,id,revision)" : ""}
-  WHERE candidate.project_id=$1 AND (${filter.replaceAll(/\bg\./g, "candidate.")})))`;
+  WHERE candidate.project_id=$1 AND (${filter.replaceAll(/\bg\./g, "candidate.")}))))`;
 const edgeBase = (documents: boolean, filter: string, nodes = "false") =>
   graphVisibility(documents, filter, edgeCandidates(filter, nodes));
 import {
@@ -98,6 +106,8 @@ function budgetMeter<R extends object>(lists: (keyof R & string)[]) {
     return total + bytes(rest);
   };
 }
+const ACTIVITY_ID_CAP = 25;
+const ACTIVITY_BATCH_SIZE = 20;
 type Session = { c: pg.PoolClient; args: unknown[]; revision: number };
 export class GraphReader {
   constructor(
@@ -587,29 +597,58 @@ export class GraphReader {
   activity(principal: GraphPrincipal, projectId: string, limit = 30, layers?: string[]) {
     bound(limit, 1, 100);
     return this.read(principal, projectId, false, async (s) => {
-      const rows: Row[] = [];
+      const rows: (Row & { truncated: boolean })[] = [];
       let before: { createdAt: string; id: string } | undefined;
       while (rows.length < limit) {
         // Preserve PostgreSQL's microseconds in the keyset; JavaScript Date rounds to milliseconds.
         const batch = await s.c.query<{ id: string; created_at: string }>(
           `SELECT c.id,c.created_at::text FROM graph_contributions c WHERE c.project_id=$1
            AND ($2::timestamptz IS NULL OR (c.created_at,c.id)<($2,$3::text))
-           ORDER BY c.created_at DESC,c.id DESC LIMIT 100`,
+           ORDER BY c.created_at DESC,c.id DESC LIMIT ${String(ACTIVITY_BATCH_SIZE)}`,
           [projectId, before?.createdAt ?? null, before?.id ?? null],
         );
         if (!batch.rows.length) break;
-        const r = await s.c.query<Row>(
-          edgeBase(
+        const r = await s.c.query<Row & { truncated: boolean }>(
+          graphVisibilityIds(
             layers?.includes("documents") ?? false,
-            "g.contribution_id=ANY($4::text[])",
-            "g.contribution_id=ANY($4::text[])",
+            "(g.id,g.revision) IN (SELECT id,revision FROM activity_edges)",
+            `(g.id,g.revision) IN (SELECT endpoint.id,endpoint.revision FROM graph_node_heads endpoint
+              WHERE endpoint.project_id=$1 AND endpoint.id = ANY(ARRAY(
+                SELECT id FROM activity_nodes
+                UNION SELECT unnest(ARRAY[from_id,to_id]) FROM activity_edges)))`,
+            `activity_nodes AS MATERIALIZED (
+              SELECT candidate.* FROM unnest($4::text[]) contribution(id)
+              CROSS JOIN LATERAL (
+                SELECT g.id,g.revision,g.contribution_id FROM graph_nodes g
+                JOIN graph_node_heads h USING(project_id,id,revision)
+                WHERE g.project_id=$1 AND g.contribution_id=contribution.id
+                ORDER BY g.id LIMIT ${String(ACTIVITY_ID_CAP + 1)}
+              ) candidate
+            ), activity_edges AS MATERIALIZED (
+              SELECT candidate.* FROM unnest($4::text[]) contribution(id)
+              CROSS JOIN LATERAL (
+                SELECT g.id,g.revision,g.contribution_id,g.from_id,g.to_id FROM graph_edges g
+                JOIN graph_edge_heads h USING(project_id,id,revision)
+                WHERE g.project_id=$1 AND g.contribution_id=contribution.id
+                ORDER BY g.id LIMIT ${String(ACTIVITY_ID_CAP + 1)}
+              ) candidate
+            ), `,
           ) +
             // One grouped pass per CTE: CTE scans have no index, so per-row subqueries rescan them.
-            `, nc AS (SELECT contribution_id, array_agg(id) ids FROM n GROUP BY contribution_id),
-          ec AS (SELECT contribution_id, array_agg(id) ids FROM e GROUP BY contribution_id)
+            // First 26 candidates of each kind all invisible: omit the contribution unless it is the caller's own.
+            `, nc AS (SELECT n.contribution_id, (array_agg(n.id ORDER BY n.id))[1:${String(ACTIVITY_ID_CAP)}] ids
+              FROM n JOIN activity_nodes candidate USING(id,contribution_id) GROUP BY n.contribution_id),
+          ec AS (SELECT contribution_id, (array_agg(id ORDER BY id))[1:${String(ACTIVITY_ID_CAP)}] ids FROM e GROUP BY contribution_id),
+          -- Count visible sampled rows only, so truncated says nothing about hidden rows.
+          counts AS (SELECT contribution_id, bool_or(total>${String(ACTIVITY_ID_CAP)}) truncated FROM (
+            SELECT n.contribution_id,count(*) total FROM n JOIN activity_nodes candidate USING(id,contribution_id) GROUP BY n.contribution_id
+            UNION ALL SELECT contribution_id,count(*) total FROM e GROUP BY contribution_id
+          ) totals GROUP BY contribution_id)
           SELECT c.id AS contribution_id,c.graph_revision,c.created_at,c.receipt->>'status' AS contribution_status,
-          COALESCE(nc.ids,'{}'::uuid[]) AS node_ids, COALESCE(ec.ids,'{}'::uuid[]) AS edge_ids
+          COALESCE(nc.ids,'{}'::uuid[]) AS node_ids, COALESCE(ec.ids,'{}'::uuid[]) AS edge_ids,
+          COALESCE(counts.truncated,false) AS truncated
           FROM graph_contributions c LEFT JOIN nc ON nc.contribution_id=c.id LEFT JOIN ec ON ec.contribution_id=c.id
+          LEFT JOIN counts ON counts.contribution_id=c.id
           WHERE c.project_id=$1 AND c.id=ANY($4::text[]) AND
           (($2::boolean AND c.actor_id=$5::uuid) OR nc.ids IS NOT NULL OR ec.ids IS NOT NULL)
           ORDER BY c.created_at DESC,c.id DESC`,
@@ -625,7 +664,7 @@ export class GraphReader {
         );
         rows.push(...r.rows);
         const last = batch.rows.at(-1);
-        if (!last || batch.rows.length < 100) break;
+        if (!last || batch.rows.length < ACTIVITY_BATCH_SIZE) break;
         before = { createdAt: last.created_at, id: last.id };
       }
       return {
@@ -636,6 +675,7 @@ export class GraphReader {
           status: r.contribution_status,
           nodeIds: r.node_ids,
           edgeIds: r.edge_ids,
+          truncated: r.truncated,
           visibleChanges: r.node_ids.length + r.edge_ids.length,
           createdAt: new Date(r.created_at).toISOString(),
           summary:
