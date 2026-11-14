@@ -183,4 +183,42 @@ it("connect --goal creates one goal node, revises it, and the empty-project brie
   expect(brief).toContain(`Goal node ${created.nodeId}`);
   expect(brief).toContain("`answers`");
   expect(brief).toContain("first `status_update`");
+
+  const provenance = [{ kind: "url", ref: "https://example.org/project-goal" }];
+  const firstSession = (await mcpCall({
+    api: `http://127.0.0.1:${port}`,
+    token: env.CBOARD_PAT,
+    name: "submit_contribution",
+    args: {
+      project_id: project,
+      contribution: {
+        contributionId: newId(),
+        nodes: [
+          {
+            ref: "decision",
+            type: "decision",
+            title: "Use a weekly delivery review",
+            status: "accepted",
+            provenance,
+          },
+          {
+            ref: "status",
+            type: "status_update",
+            title: "First session has a linked goal",
+            status: "open",
+            provenance,
+          },
+        ],
+        edges: [
+          { type: "answers", from: "decision", to: created.nodeId, provenance },
+          { type: "part_of", from: "status", to: created.nodeId, provenance },
+        ],
+      },
+    },
+  })) as { data: { status: string; warnings: { code: string }[] } };
+  expect(firstSession.data.status).toBe("applied");
+  expect(firstSession.data.warnings).toEqual([]);
+  const started = await briefForRoot({ root, env });
+  expect(started).toContain("First session has a linked goal");
+  expect(started).not.toContain("No status node found");
 });

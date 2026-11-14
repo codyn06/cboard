@@ -139,21 +139,341 @@ test.afterAll(async () => {
   }
 });
 
+test("graph polling merges node and edge deltas without a full reload", async ({ page }) => {
+  let revision = 10;
+  let fullLoads = 0;
+  let original: GraphResult;
+  const addedId = newId();
+  const edgeId = newId();
+  await page.clock.install();
+  await page.route("**/query?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (!params.has("since")) {
+      fullLoads++;
+      const response = await route.fetch();
+      original = (await response.json()) as GraphResult;
+      await route.fulfill({ json: { ...original, revision, readContext: true } });
+      return;
+    }
+    const since = Number(params.get("since"));
+    const first = original.nodes[0];
+    if (!first) throw new Error("Missing fixture node");
+    const added = {
+      ...first,
+      id: addedId,
+      title: "A newly added project goal",
+      revision: 1,
+      graphRevision: 11,
+    };
+    const nodes =
+      since >= revision
+        ? []
+        : revision === 11
+          ? [
+              {
+                ...first,
+                title: "A revised project requirement",
+                revision: first.revision + 1,
+                graphRevision: 11,
+              },
+              added,
+            ]
+          : revision === 12
+            ? [
+                {
+                  ...first,
+                  lifecycle: "withdrawn",
+                  revision: first.revision + 2,
+                  graphRevision: 12,
+                },
+              ]
+            : [];
+    await route.fulfill({
+      json: { nodes, edges: [], revision, readContext: true, truncated: false },
+    });
+  });
+  await page.route("**/edges?*", async (route) => {
+    const originalEdge = original.edges[0];
+    const remainingNode = original.nodes[1];
+    if (!originalEdge || !remainingNode) throw new Error("Missing fixture edge or node");
+    const edges =
+      revision === 13
+        ? [
+            {
+              ...originalEdge,
+              id: edgeId,
+              type: "supports",
+              from: remainingNode.id,
+              to: addedId,
+              revision: 1,
+              graphRevision: 13,
+            },
+          ]
+        : [];
+    await route.fulfill({ json: { edges, revision, truncated: false } });
+  });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("2 nodes");
+  revision = 11;
+  await page.clock.fastForward(5000);
+  await expect(page.locator(".graph-node-list")).toContainText("A revised project requirement");
+  await expect(page.locator(".graph-node-list")).toContainText("A newly added project goal");
+  await expect(page.locator(".graph-canvas-label")).toContainText("3 nodes");
+  expect(fullLoads).toBe(1);
+
+  revision = 12;
+  await page.clock.fastForward(5000);
+  await expect(page.locator(".graph-node-list")).not.toContainText("A revised project requirement");
+  await expect(page.locator(".graph-canvas-label")).toContainText("2 nodes");
+
+  revision = 13;
+  await page.clock.fastForward(5000);
+  await expect
+    .poll(() =>
+      page.locator(".graph-canvas").evaluate((element) => {
+        const canvas = element as unknown as {
+          _cyreg?: {
+            cy?: {
+              edges: () => {
+                map: (f: (edge: { data: (key: string) => unknown }) => unknown) => unknown[];
+              };
+            };
+          };
+        };
+        return canvas._cyreg?.cy?.edges().map((edge) => edge.data("relation")) ?? [];
+      }),
+    )
+    .toContain("supports");
+  expect(fullLoads).toBe(1);
+});
+
+test("graph delta restores unchanged incident edges when a node re-enters a status filter", async ({
+  page,
+}) => {
+  let revision = 10;
+  let fullLoads = 0;
+  let original: GraphResult;
+  await page.clock.install();
+  await page.route("**/query?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (!params.has("since")) {
+      fullLoads++;
+      if (fullLoads === 1) {
+        const response = await route.fetch();
+        original = (await response.json()) as GraphResult;
+      }
+      await route.fulfill({
+        json: {
+          ...original,
+          revision,
+          readContext: true,
+          nodes: original.nodes.map((node) => ({ ...node, status: "open" })),
+        },
+      });
+      return;
+    }
+    const first = original.nodes[0];
+    if (!first) throw new Error("Missing fixture node");
+    const changed = Number(params.get("since")) < revision;
+    await route.fulfill({
+      json: {
+        nodes: changed
+          ? [
+              {
+                ...first,
+                status: revision === 11 ? "closed" : "open",
+                revision,
+                graphRevision: revision,
+              },
+            ]
+          : [],
+        edges: changed && params.get("incident_edges") === "true" ? original.edges : [],
+        revision,
+        readContext: true,
+        truncated: false,
+      },
+    });
+  });
+  await page.route("**/edges?*", async (route) => {
+    await route.fulfill({ json: { edges: [], revision, truncated: false } });
+  });
+  const edgeCount = () =>
+    page.locator(".graph-canvas").evaluate((element) => {
+      const canvas = element as unknown as {
+        _cyreg?: { cy?: { edges: () => { length: number } } };
+      };
+      return canvas._cyreg?.cy?.edges().length ?? 0;
+    });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("2 nodes");
+  await page.getByLabel("Status", { exact: true }).fill("open,planned");
+  await expect.poll(() => fullLoads).toBe(2);
+  await expect.poll(edgeCount).toBe(1);
+  revision = 11;
+  await page.clock.fastForward(5000);
+  await expect(page.locator(".graph-canvas-label")).toContainText("1 node");
+  await expect.poll(edgeCount).toBe(0);
+  revision = 12;
+  await page.clock.fastForward(5000);
+  await expect(page.locator(".graph-canvas-label")).toContainText("2 nodes");
+  await expect.poll(edgeCount).toBe(1);
+  expect(fullLoads).toBe(2);
+});
+
+test("graph delta retries failed edge pages without applying partial node changes", async ({
+  page,
+}) => {
+  let revision = 10;
+  let fullLoads = 0;
+  let edgeReads = 0;
+  let original: GraphResult;
+  const deltaRevisions: string[] = [];
+  await page.clock.install();
+  await page.route("**/query?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (!params.has("since")) {
+      fullLoads++;
+      const response = await route.fetch();
+      original = (await response.json()) as GraphResult;
+      await route.fulfill({ json: { ...original, revision, readContext: true } });
+      return;
+    }
+    const first = original.nodes[0];
+    if (!first) throw new Error("Missing fixture node");
+    if (params.get("limit") === "300") deltaRevisions.push(params.get("since") ?? "");
+    await route.fulfill({
+      json: {
+        nodes:
+          Number(params.get("since")) < revision
+            ? [{ ...first, title: "A complete retried delta", revision, graphRevision: revision }]
+            : [],
+        edges: [],
+        revision,
+        readContext: true,
+        truncated: false,
+      },
+    });
+  });
+  await page.route("**/edges?*", async (route) => {
+    edgeReads++;
+    if (edgeReads === 2) {
+      await route.fulfill({ status: 500, json: { message: "Interrupted second edge page" } });
+      return;
+    }
+    const params = new URL(route.request().url()).searchParams;
+    const edge = original.edges[0];
+    if (!edge) throw new Error("Missing fixture edge");
+    await route.fulfill({
+      json: params.has("cursor")
+        ? { edges: [], revision, truncated: false }
+        : { edges: [edge], revision, truncated: true, nextCursor: edge.id },
+    });
+  });
+  await page.goto("/");
+  await expect(page.locator(".graph-canvas-label")).toContainText("2 nodes");
+  revision = 11;
+  await page.clock.fastForward(5000);
+  await expect(page.getByText("Request failed (500)")).toBeVisible();
+  await expect(page.locator(".graph-node-list")).not.toContainText("A complete retried delta");
+  await page.clock.fastForward(5000);
+  await expect(page.locator(".graph-node-list")).toContainText("A complete retried delta");
+  await expect(page.getByText("Request failed (500)")).toHaveCount(0);
+  expect(deltaRevisions).toEqual(["10", "10"]);
+  expect(fullLoads).toBe(1);
+});
+
+for (const change of ["revision", "access"] as const) {
+  test(`graph delta reloads when ${change} changes between node and edge reads`, async ({
+    page,
+  }) => {
+    let revision = 10;
+    let readContext = true;
+    let fullLoads = 0;
+    let original: GraphResult;
+    await page.clock.install();
+    await page.route("**/query?*", async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (!params.has("since")) {
+        fullLoads++;
+        if (fullLoads === 1) {
+          const response = await route.fetch();
+          original = (await response.json()) as GraphResult;
+        }
+        await route.fulfill({
+          json: {
+            ...original,
+            revision,
+            readContext,
+            nodes: original.nodes
+              .slice(readContext ? 0 : 1)
+              .map((node) => ({ ...node, title: `${node.title} at revision ${String(revision)}` })),
+          },
+        });
+        return;
+      }
+      const first = original.nodes[0];
+      if (!first) throw new Error("Missing fixture node");
+      await route.fulfill({
+        json: {
+          nodes:
+            Number(params.get("since")) < revision
+              ? [{ ...first, title: "An unconfirmed delta", revision, graphRevision: revision }]
+              : [],
+          edges: [],
+          revision,
+          readContext,
+          truncated: false,
+        },
+      });
+    });
+    await page.route("**/edges?*", async (route) => {
+      if (change === "revision") revision = 12;
+      else readContext = false;
+      await route.fulfill({ json: { edges: [], revision, truncated: false } });
+    });
+    await page.goto("/");
+    await expect(page.locator(".graph-canvas-label")).toContainText("2 nodes");
+    revision = 11;
+    await page.clock.fastForward(5000);
+    await expect.poll(() => fullLoads).toBe(2);
+    await expect(page.locator(".graph-node-list")).not.toContainText("An unconfirmed delta");
+    if (change === "access")
+      await expect(page.locator(".graph-canvas-label")).toContainText("1 node");
+    else await expect(page.locator(".graph-node-list")).toContainText("at revision 12");
+  });
+}
+
 test("graph polling probes revisions and pauses while hidden", async ({ page }) => {
   let revision = 10;
   let readContext = true;
   const queries: URLSearchParams[] = [];
+  let listedNodes: GraphResult["nodes"] = [];
   await page.clock.install();
   await page.route("**/query?*", async (route) => {
     const params = new URL(route.request().url()).searchParams;
     queries.push(params);
     if (params.has("since")) {
       await route.fulfill({
-        json: { nodes: [], edges: [], revision, readContext, truncated: false },
+        json: {
+          nodes:
+            Number(params.get("since")) < revision
+              ? listedNodes.slice(0, Number(params.get("limit"))).map((node) => ({
+                  ...node,
+                  title: `${node.title} (revision ${String(revision)})`,
+                  revision,
+                  graphRevision: revision,
+                }))
+              : [],
+          edges: [],
+          revision,
+          readContext,
+          truncated: false,
+        },
       });
     } else {
       const response = await route.fetch();
       const graph = (await response.json()) as GraphResult;
+      listedNodes = graph.nodes;
       await route.fulfill({
         json: {
           ...graph,
@@ -166,6 +486,9 @@ test("graph polling probes revisions and pauses while hidden", async ({ page }) 
         },
       });
     }
+  });
+  await page.route("**/edges?*", async (route) => {
+    await route.fulfill({ json: { edges: [], revision, truncated: false } });
   });
   await page.goto("/");
   await expect(page.locator(".graph-canvas-label")).toContainText("2 nodes");
@@ -186,14 +509,13 @@ test("graph polling probes revisions and pauses while hidden", async ({ page }) 
   revision = 11;
   await expect
     .poll(async () => {
-      if (fullLoads() < 2) await page.clock.fastForward(5000);
-      return fullLoads();
+      await page.clock.fastForward(5000);
+      return page.locator(".graph-node-list button").first().textContent();
     })
-    .toBe(2);
-  await expect(page.locator(".graph-node-list button").first()).toContainText("(revision 11)");
+    .toContain("(revision 11)");
   await page.clock.fastForward(5000);
   await expect.poll(() => probes().at(-1)?.get("since")).toBe("11");
-  expect(fullLoads()).toBe(2);
+  expect(fullLoads()).toBe(1);
 
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
@@ -208,15 +530,15 @@ test("graph polling probes revisions and pauses while hidden", async ({ page }) 
   });
   await expect.poll(() => queries.length).toBe(beforeHidden + 1);
   expect(probes().at(-1)?.get("since")).toBe("11");
-  expect(fullLoads()).toBe(2);
+  expect(fullLoads()).toBe(1);
 
   readContext = false;
   await expect
     .poll(async () => {
-      if (fullLoads() < 3) await page.clock.fastForward(5000);
+      if (fullLoads() < 2) await page.clock.fastForward(5000);
       return fullLoads();
     })
-    .toBe(3);
+    .toBe(2);
   await expect(page.locator(".graph-canvas-label")).toContainText("1 node");
 });
 

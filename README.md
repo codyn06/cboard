@@ -11,12 +11,34 @@ A shared project graph that people and AI agents build together: humans draw and
 
 ## Quick start
 
-1. In the cboard web app, create a project and a token (**Agent tokens** in the project header).
-2. In your repository, run `npx @codyn06/cboard connect --project <id> --no-login` to write the configuration only.
-3. Save the token to `.cboard/token`.
-4. Run `npx @codyn06/cboard sync`, then open Claude Code in the repository.
+Requires Node 20 or newer and a Git repository. Run these commands from that repository.
 
-Claude Code asks once to approve the `cboard` MCP server; restart it and check with `/mcp`.
+1. Run `npx @codyn06/cboard connect`. Open the printed browser link, sign in and choose or create a project.
+2. Run `npx @codyn06/cboard check` to confirm the token and project connection.
+3. Run `npx @codyn06/cboard sync` to add the repository's committed code to the graph.
+4. Open Claude Code in the repository, approve the `cboard` MCP server and headers helper, then check `/mcp`.
+
+The device login saves a token to the ignored `.cboard/token` file. Reconnect or restart Claude Code
+if its server remains pending approval.
+
+![Example project graph with typed nodes and relationships](docs/images/project-graph.png)
+
+## Start a project
+
+Give the first decisions a goal to answer, for example
+
+```sh
+npx @codyn06/cboard connect --goal "Describe the outcome this project should achieve"
+```
+
+The agent's session brief explains how to link decisions and create the first status update.
+A project can also hold research and planning without code. Code sync is optional for those projects.
+
+## Read another project
+
+Use `connect --reference <project-id> --name platform` and a separate token with only `graph:read`.
+Claude Code calls that server `cboard-ref-platform`. The repository's writable server is `cboard`.
+See the user guide for token setup and Codex configuration.
 
 ## Documentation
 
