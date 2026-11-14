@@ -86,7 +86,7 @@ token with **Agent tokens**, overwrite `.cboard/token` (or update `CBOARD_PAT`) 
 - Rerun `connect` after upgrading the package to refresh the generated kit.
 - Project unavailable with `--project` on the current source version means the token cannot see it.
   Ask its owner for membership or rerun without `--project` and choose an accessible project.
-  Published npm 0.3.0 needs an explicit `check` after changing the project ID. Its connect command
+  npm 0.3.0 needs an explicit `check` after changing the project ID. Its connect command
   does not yet reject inaccessible project IDs, as recorded in [#156](https://github.com/codyn06/cboard/issues/156).
 
 ## Reading other projects
