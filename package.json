@@ -33,6 +33,7 @@
     "supabase:migrate": "tsc -b && node scripts/supabase/migrate.js",
     "supabase:migrate:ci": "tsc -b && node scripts/supabase/migrate-ci.js",
     "supabase:check-grants": "node scripts/supabase/check-grants.js",
+    "backup:compact:ci": "node scripts/backup/compact-ci.js",
     "backup:dump:ci": "node scripts/backup/dump-ci.js",
     "backup:relink": "node scripts/backup/relink.js",
     "backup:restore-drill": "node scripts/backup/restore-drill.js",
