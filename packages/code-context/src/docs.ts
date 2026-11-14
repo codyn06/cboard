@@ -4,7 +4,7 @@ import { posix, resolve } from "node:path";
 import { ContextApi, reconcile } from "./api.js";
 import { fileHeadStore } from "./cache.js";
 import { options, resolveSync } from "./cli.js";
-import { repository, repositoryNode } from "./extract.js";
+import { repository } from "./extract.js";
 import { issuesNamespace, parseGithubRemote } from "./issues.js";
 import { globMatcher } from "./languages.js";
 import type { Location, Snapshot } from "./model.js";
@@ -198,7 +198,9 @@ export function references(text: string, github?: { owner: string; name: string 
     return label;
   });
   if (github)
-    for (const m of issueUrls(rest).matchAll(/(?<![\w#&/])#(\d+)\b/g)) issues.add(Number(m[1]));
+    // shortcut: prose like "priority #1" still links when issue 1 is mirrored; only #N glued to a
+    // word, "#" or "&" is skipped. Upgrade to a Markdown-aware parser if that misfires.
+    for (const m of issueUrls(rest).matchAll(/(?<=^|[\s(\x5b])#(\d+)\b/g)) issues.add(Number(m[1]));
   return { links, issues: [...issues] };
 }
 
@@ -276,7 +278,7 @@ export function extractDocs(
       derivation: "extracted",
       properties: {},
     });
-  // One repository node for every layer: the code sync's (docsSync creates it when missing).
+  // One repository node for every layer: the code sync's (`cboard sync` creates it; docs sync requires it).
   const repoKey = `${codeNamespace}:.`;
   const issueRefs: { from: string; number: number; path: string }[] = [];
   const fileLinks: { from: string; path: string; target: string; anchor: string }[] = [];
@@ -387,24 +389,20 @@ export function extractDocs(
   return { nodes, edges, repo, commit, namespace, codeNamespace, repoKey, issueRefs, summary };
 }
 
-/** The code sync's repository node id; created first when the code layer is not synced yet. */
-async function ensureRepositoryNode(api: ContextApi, snapshot: ReturnType<typeof extractDocs>) {
-  const find = async () =>
-    (await api.all({ namespace: snapshot.codeNamespace, types: "repository" })).nodes.find(
-      (n) => n.clientKey === snapshot.repoKey && n.lifecycle === "active",
-    )?.id;
-  const found = await find();
-  if (found) return found;
-  const node = repositoryNode({ ...snapshot, namespace: snapshot.codeNamespace });
-  await reconcile(api, { nodes: [node], edges: [] }, snapshot.codeNamespace, false);
-  const created = await find();
-  if (!created) throw new Error("The repository node could not be created");
-  return created;
+/** The code sync's active repository node id; docs sync never creates it. */
+async function repositoryNodeId(api: ContextApi, snapshot: ReturnType<typeof extractDocs>) {
+  const found = (
+    await api.all({ namespace: snapshot.codeNamespace, types: "repository" })
+  ).nodes.find((n) => n.clientKey === snapshot.repoKey && n.lifecycle === "active");
+  if (!found)
+    throw new Error("The repository node is missing from the graph; run `cboard sync` first");
+  return found.id;
 }
 
 /** Reconciles an extracted docs snapshot, linking to the shared repository and mirrored issues. */
 export async function runDocsSync(api: ContextApi, snapshot: ReturnType<typeof extractDocs>) {
-  const anchors = new Map([[snapshot.repoKey, await ensureRepositoryNode(api, snapshot)]]);
+  const anchors = new Map([[snapshot.repoKey, await repositoryNodeId(api, snapshot)]]);
+  const edges = [...snapshot.edges];
   // Issue references link to mirrored issue nodes; numbers not in the graph are skipped.
   if (snapshot.issueRefs.length) {
     const namespace = issuesNamespace(snapshot.repo);
@@ -420,7 +418,7 @@ export async function runDocsSync(api: ContextApi, snapshot: ReturnType<typeof e
       if (!id || seen.has(`${ref.from}\0${to}`)) continue;
       seen.add(`${ref.from}\0${to}`);
       anchors.set(to, id);
-      snapshot.edges.push({
+      edges.push({
         type: "mentions",
         from: ref.from,
         to,
@@ -439,7 +437,8 @@ export async function runDocsSync(api: ContextApi, snapshot: ReturnType<typeof e
       });
     }
   }
-  return reconcile(api, snapshot, snapshot.namespace, true, anchors);
+  const result = await reconcile(api, { ...snapshot, edges }, snapshot.namespace, true, anchors);
+  return { ...result, edges: edges.length };
 }
 
 /** `cboard docs sync`: Markdown docs of this repository into the graph. */
@@ -456,7 +455,7 @@ export async function docsSync(argv: string[]) {
     JSON.stringify({
       commit: snapshot.commit,
       nodes: snapshot.nodes.length,
-      edges: snapshot.edges.length,
+      edges: result.edges,
       contributions: result.contributions,
       summary: snapshot.summary,
     }),

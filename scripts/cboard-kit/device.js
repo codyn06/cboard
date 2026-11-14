@@ -185,7 +185,8 @@ export async function deviceLogin({
     }
     const code = isObject(body) ? body.error : undefined;
     if (code === "authorization_pending") {
-      if (Number.isFinite(Number(body.interval))) interval = floor(Number(body.interval), interval);
+      if (typeof body.interval === "number" && Number.isFinite(body.interval))
+        interval = floor(body.interval, interval);
     } else if (code === "slow_down") {
       interval = Number(body.interval) >= 0 ? floor(Number(body.interval), interval) : interval + 5;
       if (polled.retryAfter)

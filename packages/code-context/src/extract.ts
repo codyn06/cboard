@@ -5,7 +5,7 @@ import { posix, resolve } from "node:path";
 import type { Node } from "web-tree-sitter";
 import { adapterFor, openAdapter } from "./adapters/index.js";
 import { globMatcher, languageOf } from "./languages.js";
-import type { Location, NodeInput, Snapshot } from "./model.js";
+import type { Location, Snapshot } from "./model.js";
 
 const git = (root: string, args: string[]) =>
   execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -74,28 +74,6 @@ function sourceSnippet(text: string): string {
   }
   return result;
 }
-/**
- * The repository node exactly as the code sync writes it. Docs sync creates it with this when
- * the code layer has not been synced yet, so both layers share one repository node in any order.
- */
-export function repositoryNode({
-  repo,
-  commit,
-  namespace,
-}: Pick<ReturnType<typeof repository>, "repo" | "commit" | "namespace">): NodeInput {
-  const clientKey = `${namespace}:.`;
-  return {
-    clientKey,
-    namespace,
-    type: "repository",
-    title: `Repository ${repo} [${createHash("sha256").update(clientKey).digest("hex").slice(0, 16)}]`,
-    body: "",
-    properties: {},
-    provenance: [{ kind: "repo", repo, commit, path: ".", startLine: 1, endLine: 1 }],
-    derivation: "extracted",
-  };
-}
-
 /** `.cboard.json` `code` block: globs relative to the repository root. */
 export interface CodeConfig {
   include?: string[];

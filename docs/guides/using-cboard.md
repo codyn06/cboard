@@ -50,6 +50,8 @@ be rerun: an unchanged rerun sends nothing.
   mark issues it did not see as closed; run a full `--state all` pass to catch up.
 - `npx @codyn06/cboard docs sync` imports `README.md`, `docs/**/*.md` and ADR folders (`docs/adr`,
   `adr`, `docs/decisions`) as `source`, `excerpt`, `decision` and `plan` nodes, with no AI involved.
+  Run `sync` first: docs link to the repository node that `sync` creates, and docs sync stops with an
+  error when it is missing.
   Set `"docs": {"include": [...], "exclude": [...]}` in `.cboard.json` to change the paths.
 
 ## Research-only project (no repository)
@@ -93,7 +95,8 @@ Statuses are short words per type. For example, a `question` is `open` or `answe
 When to rerun the sync commands (each is safe to repeat):
 
 - `npx @codyn06/cboard sync` after you commit code changes you want in the graph.
-- `npx @codyn06/cboard docs sync` after you commit changes to Markdown files. It reads committed
+- `npx @codyn06/cboard docs sync` after you commit changes to Markdown files (run `sync` at least
+  once before, because docs link to its repository node). It reads committed
   files only, so uncommitted edits do not appear. It links a Markdown link between two files as a
   `mentions` edge, and a `#N` issue reference as a `mentions` edge to that issue.
 - `npx @codyn06/cboard issues sync` after issues change on GitHub. Closed issues become `wontfix`,
