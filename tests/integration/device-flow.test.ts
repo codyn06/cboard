@@ -145,6 +145,7 @@ describe("device flow: poll states", () => {
     expect(first.json).toEqual({ error: "authorization_pending", interval: 5 });
     const second = await cli("/v1/device/token", { device_code: grant.device_code });
     expect(second.json).toEqual({ error: "slow_down", interval: 10 });
+    expect(second.headers.get("retry-after")).toBe("10");
   });
 
   it("answers expired_token after the lifetime", async () => {
@@ -480,7 +481,10 @@ describe("device flow: abuse limits", () => {
       for (let i = 0; i < 3; i += 1) {
         expect((await cli("/v1/device/token", { device_code: code }, limited)).status).toBe(400);
       }
-      expect((await cli("/v1/device/token", { device_code: code }, limited)).status).toBe(429);
+      const slow = await cli("/v1/device/token", { device_code: code }, limited);
+      expect(slow.status).toBe(429);
+      expect(Number(slow.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThan(0);
     } finally {
       await limited.close();
     }
