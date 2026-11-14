@@ -34,6 +34,7 @@ export function referenceServer(name: string): string;
 export function referenceTokenFile(name: string): string;
 export function readReferenceToken(reference: CboardReference): string;
 export function findRoot(start: string): string | null;
+export function isGitRepo(start: string): boolean;
 export function readConfigFile(root: string): Record<string, unknown> | null;
 export function resolveConfig(
   env: Record<string, string | undefined>,

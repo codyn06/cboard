@@ -52,12 +52,17 @@ const ISSUES_HELP = `Usage: cboard issues sync [--state all|open] [--limit N] [-
 Mirrors the origin repository's GitHub issues (not pull requests) as open_issue nodes linked to the
 repository node; run "cboard sync" first. Reads through "gh api", or GITHUB_TOKEN when gh is
 unavailable. --state open or --limit mirrors a partial list and keeps issues it did not see.
+Closed issues become resolved, wontfix (label wontfix or not_planned) or moot (label duplicate/invalid);
+bodies cut at 4000 characters set bodyTruncated.
 `;
 
 const DOCS_HELP = `Usage: cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
 
 Imports README.md, docs/**/*.md and ADR folders (docs/adr, adr, docs/decisions) as source,
-excerpt, decision and plan nodes. Configure paths with .cboard.json "docs": {"include": [...], "exclude": [...]}.
+excerpt, decision and plan nodes linked to the repository node of the code sync (run "cboard sync" first; docs
+sync stops with an error when that node is missing). Relative Markdown links between imported files become "mentions" edges, and #N or
+github.com issue URLs of this repository link to mirrored issues (run "cboard issues sync" first).
+Configure paths with .cboard.json "docs": {"include": [...], "exclude": [...]}.
 `;
 
 const CHECK_HELP = `Usage: cboard check

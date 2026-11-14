@@ -21,7 +21,16 @@ const PROJECT = "11111111-2222-7333-8444-55555555555a";
 const TOKEN = "cbp_DEVICEFLOWSECRETDEVICEFLOWSECRETDEVICEFLOW1";
 const cli = join(CBOARD_ROOT, "scripts", "cboard-connect.js");
 
-type Step = "pending" | "slow_down" | "denied" | "expired" | "ok" | "rate";
+type Step =
+  | "pending"
+  | "slow_down"
+  | "denied"
+  | "expired"
+  | "ok"
+  | "rate"
+  | "rate-after"
+  | "slow-after"
+  | "pending-null";
 
 /** The server half of cboard-device-v1, real encryption included. */
 function encrypt(clientX: string, plain: string): string {
@@ -56,8 +65,12 @@ async function fakeServer(options: {
     req.on("data", (c: Buffer) => (raw += c.toString()));
     req.on("end", () => {
       const body = raw ? JSON.parse(raw) : {};
-      const send = (status: number, payload: unknown): true => {
-        res.writeHead(status, { "content-type": "application/json" });
+      const send = (
+        status: number,
+        payload: unknown,
+        headers: Record<string, string> = {},
+      ): true => {
+        res.writeHead(status, { "content-type": "application/json", ...headers });
         res.end(JSON.stringify(payload));
         return true;
       };
@@ -80,9 +93,15 @@ async function fakeServer(options: {
       if (req.url === "/v1/device/token") {
         seen.tokenCalls += 1;
         const step = (steps.length > 1 ? steps.shift() : steps[0]) ?? "ok";
+        if (step === "rate-after")
+          return send(429, { error: { code: "RATE_LIMITED" } }, { "retry-after": "12" });
+        if (step === "slow-after")
+          return send(400, { error: "slow_down", interval: 3 }, { "retry-after": "9" });
         if (step === "rate") return send(429, { error: { code: "RATE_LIMITED" } });
         if (step === "pending")
           return send(400, { error: "authorization_pending", interval: options.interval ?? 5 });
+        if (step === "pending-null")
+          return send(400, { error: "authorization_pending", interval: null });
         if (step === "slow_down") return send(400, { error: "slow_down", interval: 7 });
         if (step === "denied") return send(400, { error: "access_denied" });
         if (step === "expired") return send(400, { error: "expired_token" });
@@ -181,6 +200,13 @@ describe("cboard connect browser login", () => {
     expect(c.sleeps).toEqual([5000, 5000, 5000]);
   });
 
+  it("keeps the previous interval when authorization_pending sends a null interval", async () => {
+    const { url } = await fakeServer({ steps: ["pending-null", "ok"], interval: 5 });
+    const { done, c } = login(url, repo());
+    await done;
+    expect(c.sleeps).toEqual([5000, 5000]);
+  });
+
   it("honours slow_down and its interval", async () => {
     const { url } = await fakeServer({ steps: ["slow_down", "ok"], interval: 5 });
     const { done, c } = login(url, repo());
@@ -227,6 +253,27 @@ describe("cboard connect browser login", () => {
     const { done, c } = login(url, repo());
     await done;
     expect(c.sleeps).toEqual([5000, 10_000]);
+  });
+
+  it("honours Retry-After on a 429 while polling (#157)", async () => {
+    const { url } = await fakeServer({ steps: ["rate-after", "ok"], interval: 5 });
+    const { done, c } = login(url, repo());
+    await done;
+    expect(c.sleeps).toEqual([5000, 12_000]);
+  });
+
+  it("honours Retry-After on slow_down when it exceeds the interval (#157)", async () => {
+    const { url } = await fakeServer({ steps: ["slow-after", "ok"], interval: 5 });
+    const { done, c } = login(url, repo());
+    await done;
+    expect(c.sleeps).toEqual([5000, 9000]);
+  });
+
+  it("raises a zero poll interval to the 1 second floor (#157)", async () => {
+    const { url } = await fakeServer({ steps: ["pending", "ok"], interval: 0 });
+    const { done, c } = login(url, repo());
+    await done;
+    expect(c.sleeps).toEqual([1000, 1000]);
   });
 
   it("rejects --project with a missing token without starting browser login", async () => {

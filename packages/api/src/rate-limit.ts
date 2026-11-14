@@ -71,5 +71,6 @@ export function tooMany(retryAfterSeconds: number): HttpError {
     429,
     "RATE_LIMITED",
     `too many requests, retry in ${String(retryAfterSeconds)}s`,
+    retryAfterSeconds,
   );
 }

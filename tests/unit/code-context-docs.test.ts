@@ -37,6 +37,7 @@ const files = {
   "notes/other.md": "# Other\n\n## A\n\nx\n",
   "docs/big.md": `# Big\n\n## Huge\n\n${"word ".repeat(3000)}\n`,
 };
+const anchor = (s: { repoKey: string }) => new Map([[s.repoKey, "repo-node"]]);
 const withRepo = async (run: (root: string) => void | Promise<void>) => {
   const root = fixture(files);
   try {
@@ -134,17 +135,17 @@ describe("docs reconcile", () => {
         },
       }) as unknown as ContextApi;
       const first = extractDocs(root);
-      await reconcile(api, first, first.namespace);
+      await reconcile(api, first, first.namespace, true, anchor(first));
       const count = submitted.length;
       expect(count).toBeGreaterThan(0);
-      const again = await reconcile(api, extractDocs(root), first.namespace);
+      const again = await reconcile(api, extractDocs(root), first.namespace, true, anchor(first));
       expect(again.contributions).toBe(0);
       expect(submitted).toHaveLength(count);
 
       writeFileSync(join(root, "docs/guide.md"), "# Guide\n\nNo sections now.\n");
       commit(root, "rm");
       const next = extractDocs(root);
-      await reconcile(api, next, next.namespace);
+      await reconcile(api, next, next.namespace, true, anchor(next));
       const superseded = submitted
         .flatMap((c) => c.revisions)
         .filter((r) => r.lifecycle === "superseded");

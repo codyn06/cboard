@@ -18,6 +18,7 @@ export interface GithubIssue {
   state: string;
   html_url: string;
   labels?: (string | { name?: string })[];
+  state_reason?: string | null;
   pull_request?: unknown;
 }
 export interface IssueRequest {
@@ -105,6 +106,28 @@ async function fetchIssues(path: string, token: string, limit?: number): Promise
   }
 }
 
+/** Stable namespace of the issue mirror for a repository (also how docs sync finds issue nodes). */
+export const issuesNamespace = (repo: string) =>
+  `issues:${createHash("sha256").update(repo).digest("hex").slice(0, 32)}`;
+
+const labelNames = (i: GithubIssue) =>
+  (i.labels ?? []).map((l) => (typeof l === "string" ? l : l.name)).filter((l): l is string => !!l);
+
+/**
+ * open -> open. Closed: label wontfix or state_reason not_planned -> wontfix; label duplicate or
+ * invalid (or state_reason duplicate) -> moot; otherwise resolved. A wontfix label wins over
+ * duplicate/invalid, and both labels win over the state_reason.
+ */
+export function issueStatus(i: GithubIssue): string {
+  if (i.state === "open") return "open";
+  const labels = labelNames(i).map((l) => l.toLowerCase());
+  if (labels.includes("wontfix")) return "wontfix";
+  if (labels.includes("duplicate") || labels.includes("invalid")) return "moot";
+  if (i.state_reason === "not_planned") return "wontfix";
+  if (i.state_reason === "duplicate") return "moot";
+  return "resolved";
+}
+
 function snapshotOf(issues: GithubIssue[], namespace: string, repoKey: string): Snapshot {
   const nodes: NodeInput[] = [];
   const edges: Snapshot["edges"] = [];
@@ -112,18 +135,18 @@ function snapshotOf(issues: GithubIssue[], namespace: string, repoKey: string): 
     const clientKey = `${namespace}:#${String(i.number)}`;
     // Issue nodes cite the issue URL (the graph's url provenance), not a repository commit.
     const provenance = [{ kind: "url", ref: i.html_url }] as unknown as Location[];
+    const full = (i.body ?? "").trim();
     nodes.push({
       clientKey,
       namespace,
       type: "open_issue",
       title: `#${String(i.number)} ${i.title}`.slice(0, 300),
-      body: (i.body ?? "").trim().slice(0, BODY_MAX),
-      status: i.state === "open" ? "open" : "resolved",
+      body: full.slice(0, BODY_MAX),
+      status: issueStatus(i),
       properties: {
         url: i.html_url,
-        labels: (i.labels ?? [])
-          .map((l) => (typeof l === "string" ? l : l.name))
-          .filter((l): l is string => !!l),
+        labels: labelNames(i),
+        ...(full.length > BODY_MAX ? { bodyTruncated: true } : {}),
       },
       provenance,
       derivation: "extracted",
@@ -157,7 +180,7 @@ export async function runIssuesSync(
   ).nodes.find((n) => n.clientKey === repoKey && n.lifecycle === "active");
   if (!repoNode)
     throw new Error("The repository node is missing from the graph; run `cboard sync` first");
-  const namespace = `issues:${createHash("sha256").update(identity.repo).digest("hex").slice(0, 32)}`;
+  const namespace = issuesNamespace(identity.repo);
   const fetched = await source({ owner, name, state: options.state, limit: options.limit });
   const issues = fetched
     .filter((i) => !i.pull_request)

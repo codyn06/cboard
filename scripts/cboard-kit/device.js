@@ -87,7 +87,8 @@ async function post(fetchImpl, server, path, body) {
   } catch {
     // Handled by status below.
   }
-  return { status: res.status, ok: res.ok, json };
+  const retryAfter = Number(res.headers.get("retry-after"));
+  return { status: res.status, ok: res.ok, json, retryAfter: retryAfter > 0 ? retryAfter : 0 };
 }
 
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -129,7 +130,12 @@ export async function deviceLogin({
     throw new DeviceError(`the server did not start a login (status ${String(started.status)})`);
   }
   const deadline = now() + (Number(grant.expires_in) > 0 ? Number(grant.expires_in) : 600) * 1000;
-  let interval = Number(grant.interval) >= 0 ? Number(grant.interval) : 5;
+  // A server-given interval below the floor (0, negative, NaN) is raised to it, never obeyed.
+  const MIN_INTERVAL = 1;
+  const MAX_RETRY_AFTER = 300;
+  const floor = (value, fallback) =>
+    Math.max(MIN_INTERVAL, Number.isFinite(value) ? value : fallback);
+  let interval = floor(Number(grant.interval), 5);
   const url =
     typeof grant.verification_uri_complete === "string"
       ? grant.verification_uri_complete
@@ -159,7 +165,10 @@ export async function deviceLogin({
       throw error;
     }
     if (polled.status === 429) {
-      interval += 5;
+      // Retry-After (seconds) wins over the blind back-off.
+      interval = polled.retryAfter
+        ? Math.max(interval, Math.min(polled.retryAfter, MAX_RETRY_AFTER))
+        : interval + 5;
       continue;
     }
     const body = polled.json;
@@ -176,9 +185,12 @@ export async function deviceLogin({
     }
     const code = isObject(body) ? body.error : undefined;
     if (code === "authorization_pending") {
-      if (Number(body.interval) >= 0) interval = Number(body.interval);
+      if (typeof body.interval === "number" && Number.isFinite(body.interval))
+        interval = floor(body.interval, interval);
     } else if (code === "slow_down") {
-      interval = Number(body.interval) >= 0 ? Number(body.interval) : interval + 5;
+      interval = Number(body.interval) >= 0 ? floor(Number(body.interval), interval) : interval + 5;
+      if (polled.retryAfter)
+        interval = Math.max(interval, Math.min(polled.retryAfter, MAX_RETRY_AFTER));
     } else if (code === "expired_token") {
       throw new DeviceError("the login code expired; run connect again");
     } else if (code === "access_denied") {

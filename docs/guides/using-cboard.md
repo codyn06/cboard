@@ -30,7 +30,7 @@ run `npx @codyn06/cboard check`. An existing usable token also lets you connect 
 
 Create a token with the **Agent tokens** button in the project header. A project member picks the
 scopes: `graph:read`, `graph:contribute` and `graph:context` (code sync needs `graph:read` and
-`graph:context`). Viewers are read-only: they can read the graph but cannot contribute. A token lasts
+`graph:context`). Viewers are read-only: they can only create a `graph:read` token. A token lasts
 at most 90 days; the owner creates a new one when it expires or is revoked. Save it to the token
 file named in `.cboard.json` (default `.cboard/token`) or export `CBOARD_PAT`. The repository's token
 file takes precedence over `CBOARD_PAT`. Never commit a token. It is sent only to the default cboard
@@ -50,7 +50,71 @@ be rerun: an unchanged rerun sends nothing.
   mark issues it did not see as closed; run a full `--state all` pass to catch up.
 - `npx @codyn06/cboard docs sync` imports `README.md`, `docs/**/*.md` and ADR folders (`docs/adr`,
   `adr`, `docs/decisions`) as `source`, `excerpt`, `decision` and `plan` nodes, with no AI involved.
+  Run `sync` first: docs link to the repository node that `sync` creates, and docs sync stops with an
+  error when it is missing.
   Set `"docs": {"include": [...], "exclude": [...]}` in `.cboard.json` to change the paths.
+
+## Research-only project (no repository)
+
+Use this when you want to collect sources and findings, not code.
+
+1. Create the project in the web app.
+2. Make a plain folder and open a terminal in it. Do not run `git init`: a folder with no `.git` at or
+   above it is research-only.
+3. Run `npx @codyn06/cboard connect --goal "<your research question>"` and sign in.
+4. Run `npx @codyn06/cboard check`. It adds "research-only mode" to its output.
+5. Open Claude Code in the folder and approve the `cboard` MCP server.
+
+The goal becomes a `question` node (status open), not a `requirement`. The `AGENTS.md` block and the
+session brief say that code sync and docs sync are not used, so you never run `sync` or `docs sync`.
+
+The agent records `source` nodes (a link each) and `excerpt` nodes for the passages it quotes. It
+records `claim` and `hypothesis` nodes that support or contradict each other or answer your question,
+and `idea` nodes for loose leads. When findings settle, it writes a document page that cites those nodes.
+
+## Daily use
+
+At the start of each session the brief shows the current status node, recent activity, the project
+goal and a graph health line. Read the status node first. Ask the agent to record decisions and a
+status update before it ends the session.
+
+Nodes sit in layers:
+
+- Research: `question`, `source`, `excerpt`, `claim`, `hypothesis`, `idea`.
+- Planning: `requirement`, `acceptance_criterion`, `decision`, `plan`, `milestone`, `task`, `risk`,
+  `open_issue`.
+- Handoff: `status_update`, `handoff_note`.
+- Code: files and symbols from `sync`.
+- Documents: pages written for people.
+
+Statuses are short words per type. For example, a `question` is `open` or `answered`, a `claim` is
+`recorded`, `disputed` or `retracted`, a `hypothesis` is `open`, `supported` or `refuted`, and a
+`task` is `todo`, `doing` or `done`. The agent revises a node when its status changes. Ask it to run
+`graph_guide` for the full list.
+
+When to rerun the sync commands (each is safe to repeat):
+
+- `npx @codyn06/cboard sync` after you commit code changes you want in the graph.
+- `npx @codyn06/cboard docs sync` after you commit changes to Markdown files (run `sync` at least
+  once before, because docs link to its repository node). It reads committed
+  files only, so uncommitted edits do not appear. It links a Markdown link between two files as a
+  `mentions` edge, and a `#N` issue reference as a `mentions` edge to that issue.
+- `npx @codyn06/cboard issues sync` after issues change on GitHub. Closed issues become `wontfix`,
+  `moot` or `resolved`, depending on their labels and close reason.
+
+Common errors:
+
+- Token expired or rejected: rerun `npx @codyn06/cboard connect` (see Renewing tokens).
+- First call is slow: the hosted service wakes up on demand and can take up to a minute. Retry.
+- Read-only token: the agent can read but its contributions are refused. Create a new token with
+  `graph:contribute` (viewers cannot, ask a member).
+
+## Reading results in the web app
+
+Open the project in the web app. The graph view shows nodes and relations, and you can select a node
+to read its text and where it came from. The documents view lists the pages agents wrote, with
+numbered citations back to the nodes. Press Ctrl+/ (or Cmd+/) to open the command palette and jump
+to a view, document or node by name.
 
 ## Claude Code first run
 
