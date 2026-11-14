@@ -1,15 +1,16 @@
 ---
-status: proposed
+status: accepted
 ---
 # Compact historical imported code revisions to stay on the Free plan
 
 The owner chose Free-only hosting on November 14, 2026. The cboard database measured
 198,063,795 bytes that morning, and an earlier audit counted 41,775 superseded code revisions
 among 47,569 node rows. Those counts identify a retention candidate without establishing
-reclaimable disk space. This proposal compacts historical importer-owned code revisions while
+reclaimable disk space. The accepted design compacts historical importer-owned code revisions while
 preserving the current graph, stable repository identities and knowledge history.
 
-The budget decision is accepted. The retention rules below are proposed for review.
+The owner approved the Free-only budget and retention exception on November 14, 2026.
+Maintenance implementation remains pending the dry run and recovery evidence below.
 
 ## Retention boundary
 
@@ -28,9 +29,9 @@ revive stable identities.
 
 ## Historical read contract
 
-The canonical product definition currently promises retained withdrawn revisions in section 4
-(D-25) and a snapshot per commit for code context (D-18). Accepting this ADR would narrow those
-promises for eligible historical imported code revisions. Current logical state and non-code
+This ADR narrows the retained-withdrawn-revision requirement in section 4 (D-25) and the
+snapshot-per-commit requirement for code context (D-18) to permit compaction of eligible
+historical imported code revisions. Current logical state and non-code
 history remain retained.
 
 `GraphReader.changedSince` currently enumerates historical node and edge revisions. Compaction
@@ -63,7 +64,7 @@ traffic savings before claiming the Free limits are sustainable.
   full backups grow.
 - Supabase Pro. Excluded by the owner's Free-only budget decision.
 
-Weekly backups and GraphView delta merging reduce traffic alongside this proposed retention
+Weekly backups and GraphView delta merging reduce traffic alongside this retention
 work. They are delivered separately through [PR #179](https://github.com/codyn06/cboard/pull/179).
 
 ## Source contracts
