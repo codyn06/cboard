@@ -1,7 +1,8 @@
 # Weekly backup (#31): pg_dump of the hosted cboard database as cboard_migrator, encrypted with
 # age to the public key in the BACKUP_AGE_RECIPIENT repository variable, uploaded as a 30-day
-# artifact with a data-free manifest. The private key never enters GitHub. Scheduled runs use
-# the default branch. Runbook (setup, restore drill): docs/runbooks/backup.md.
+# artifact with a data-free manifest. The private key never enters GitHub. After a successful
+# backup (and only then) the last step compacts imported code history (ADR 0003) and runs a plain
+# VACUUM; with dry_run it only reports. Scheduled runs use the default branch. Runbook (setup, restore drill): docs/runbooks/backup.md.
 name: backup
 
 on:
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Validate the inputs only; no database connection and no artifact.
+        description: Validate the inputs and report what compaction would do (read-only); no dump, no artifact, no writes.
         type: boolean
         default: false
 
@@ -24,7 +25,7 @@ concurrency:
 jobs:
   backup:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
       CBOARD_PG_BIN: /usr/lib/postgresql/17/bin
     steps:
@@ -75,3 +76,17 @@ jobs:
             ${{ runner.temp }}/backup-out/manifest.json
           retention-days: 30
           if-no-files-found: error
+      - name: Compact imported code history (ADR 0003)
+        env:
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SUPABASE_POOLER_HOST: ${{ secrets.SUPABASE_POOLER_HOST }}
+          SUPABASE_POOLER_PORT: ${{ secrets.SUPABASE_POOLER_PORT }}
+          SUPABASE_MIGRATOR_PASSWORD: ${{ secrets.SUPABASE_MIGRATOR_PASSWORD }}
+          SUPABASE_CA_CERT: ${{ runner.temp }}/supabase-ca.crt
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npm run backup:compact:ci -- --dry-run
+          else
+            npm run backup:compact:ci
+          fi
