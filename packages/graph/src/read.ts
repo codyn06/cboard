@@ -121,32 +121,75 @@ export class GraphReader {
     fn: (s: Session) => Promise<T>,
   ): Promise<T> {
     id(projectId);
+    const readStart = performance.now();
     const c = await this.pool.connect();
+    const connectMs = performance.now() - readStart;
+    let step = "begin";
+    let statementStart = performance.now();
+    let queries = 0;
+    let readerQueries = false;
+    // Keep instrumentation on a read-local wrapper, never on the pooled client.
+    const client = Object.create(c) as pg.PoolClient;
+    client.query = new Proxy(c.query.bind(c), {
+      apply(target, _receiver, args: unknown[]) {
+        if (readerQueries && typeof args[0] === "string") {
+          const sql = args[0].replace(/\s+/g, " ").trim();
+          step = sql.length <= 120 ? sql : `${sql.slice(0, 40)}...${sql.slice(-80)}`;
+        }
+        statementStart = performance.now();
+        queries++;
+        return Reflect.apply(target, c, args) as unknown;
+      },
+    });
     let discard = false;
     try {
-      await c.query<Row>("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      await c.query<Row>("SET LOCAL statement_timeout='3000ms'");
-      const access = await this.access.authorize(principal, projectId, "graph.read", c);
+      await client.query<Row>("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      step = "statement_timeout";
+      await client.query<Row>("SET LOCAL statement_timeout='3000ms'");
+      step = "authorize";
+      const access = await this.access.authorize(principal, projectId, "graph.read", client);
       if (inactive && !access.readContext)
         throw new GraphError(403, "forbidden", "Inactive graph requires project membership");
-      const head = await c.query<Row>("SELECT revision FROM graph_sequences WHERE project_id=$1", [
-        projectId,
-      ]);
+      step = "head";
+      const head = await client.query<Row>(
+        "SELECT revision FROM graph_sequences WHERE project_id=$1",
+        [projectId],
+      );
+      readerQueries = true;
       const result = await fn({
-        c,
+        c: client,
         args: [projectId, access.readContext, inactive],
         revision: safeInteger(head.rows[0]?.revision ?? 0),
       });
-      await c.query<Row>("COMMIT");
+      await client.query<Row>("COMMIT");
       return result;
     } catch (error) {
+      const statementMs = performance.now() - statementStart;
+      const readMs = performance.now() - readStart;
       // A failed ROLLBACK leaves the session mid-transaction: destroy it, never pool it.
       discard = await c.query<Row>("ROLLBACK").then(
         () => false,
         () => true,
       );
-      if (pgCode(error) === "57014")
+      if (pgCode(error) === "57014") {
+        console.warn(
+          JSON.stringify({
+            component: "graph",
+            event: "read_timeout",
+            step,
+            statementMs,
+            readMs,
+            connectMs,
+            queries,
+            pool: {
+              total: this.pool.totalCount,
+              idle: this.pool.idleCount,
+              waiting: this.pool.waitingCount,
+            },
+          }),
+        );
         throw new GraphError(503, "TIMEOUT", "Graph read timed out. Retry the request.");
+      }
       throw error;
     } finally {
       c.release(discard);

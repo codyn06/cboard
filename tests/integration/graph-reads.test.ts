@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AccessService } from "@cboard/access";
 import { GraphReader } from "../../packages/graph/src/read.js";
+import { GraphError } from "../../packages/graph/src/types.js";
 import { renderView } from "../../packages/graph/src/views.js";
 import { setupUrls } from "./harness.js";
 
@@ -138,6 +139,57 @@ afterAll(async () => {
 });
 
 describe("bounded production graph reads", () => {
+  it("logs the timed-out reader statement without parameter values", async () => {
+    const client = await runtime.connect();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let statement = "";
+    const originalQuery = client.query.bind(client);
+    const query = vi.spyOn(client, "query").mockImplementation(
+      // eslint-disable-next-line @typescript-eslint/no-misused-promises -- pg also declares callback overloads; this read uses promises.
+      new Proxy(originalQuery, {
+        async apply(target, _receiver, args: unknown[]) {
+          const sql = args[0];
+          if (typeof sql === "string" && sql.startsWith("WITH")) {
+            statement = sql.replace(/\s+/g, " ").trim();
+            await (Reflect.apply(target, client, [
+              "SET LOCAL statement_timeout='1ms'",
+            ]) as Promise<unknown>);
+            return Reflect.apply(target, client, ["SELECT pg_sleep(0.1)"]) as Promise<unknown>;
+          }
+          return Reflect.apply(target, client, args) as Promise<unknown>;
+        },
+      }),
+    );
+    // This is the pool's only client; the read will borrow it with the query spy installed.
+    client.release();
+    try {
+      const failure: unknown = await reader.queryEdges(principal, project).catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(GraphError);
+      expect(failure).toMatchObject({ status: 503, code: "TIMEOUT" });
+      expect(warn).toHaveBeenCalledTimes(1);
+      const line: unknown = warn.mock.calls[0]?.[0];
+      expect(typeof line).toBe("string");
+      if (typeof line !== "string") throw new Error("Expected JSON warning");
+      expect(statement).not.toBe("");
+      const log = JSON.parse(line) as Record<string, unknown>;
+      expect(log).toMatchObject({
+        component: "graph",
+        event: "read_timeout",
+        step: `${statement.slice(0, 40)}...${statement.slice(-80)}`,
+        queries: 5,
+      });
+      for (const field of ["statementMs", "readMs", "connectMs"])
+        expect(typeof log[field]).toBe("number");
+      for (const field of ["total", "idle", "waiting"])
+        expect(log.pool).toHaveProperty(field, expect.any(Number));
+      expect(line).not.toContain(project);
+      expect(line).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      expect(Object.getOwnPropertyDescriptor(client, "query")?.value as unknown).toBe(query);
+    } finally {
+      query.mockRestore();
+      warn.mockRestore();
+    }
+  });
   it("filters repository provenance before search, including planning nodes", async () => {
     const result = await reader.queryGraph(principal, project, { text: "secret" });
     expect(result.nodes).toEqual([]);
