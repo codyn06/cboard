@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { extractDocs, references, runDocsSync } from "../../packages/code-context/src/docs.js";
 import { reconcile, type ContextApi } from "../../packages/code-context/src/api.js";
-import { extract, repositoryNode } from "../../packages/code-context/src/extract.js";
+import { extract } from "../../packages/code-context/src/extract.js";
 import type { Contribution } from "../../packages/code-context/src/model.js";
 import { withHeads } from "./heads-mock.js";
 
@@ -106,6 +106,13 @@ describe("docs references", () => {
     expect([...found.issues].sort()).toEqual([7, 8]);
     expect(references("see #7", undefined).issues).toEqual([]);
   });
+
+  it("links #N only after start, whitespace, ( or [", () => {
+    const github = { owner: "acme", name: "widgets" };
+    const issues = (text: string) => references(text, github).issues.sort();
+    expect(issues("#1 first\nx (#2) [#3] a #4.")).toEqual([1, 2, 3, 4]);
+    expect(issues("a-#5 b:#6 '#7' ##8 v1#9 &#10;")).toEqual([]);
+  });
 });
 
 describe("docs linking", () => {
@@ -129,29 +136,50 @@ describe("docs linking", () => {
 });
 
 describe("docs sync graph links", () => {
-  it("shares one repository node with the code sync in either order", async () => {
+  it("needs the code sync's repository node and never creates it", async () => {
     await withRepo(async (root) => {
       const snap = extractDocs(root);
       const code = await extract(root);
-      expect(repositoryNode(code)).toEqual(code.nodes.find((n) => n.type === "repository"));
-
-      // Docs first: the code-layer repository node is created, then code sync reuses it.
       const g = fakeGraph();
-      await runDocsSync(g.api, snap);
-      const repos = () => g.nodes.filter((n) => n.type === "repository");
-      expect(repos()).toHaveLength(1);
-      expect(repos()[0]!.namespace).toBe(snap.codeNamespace);
-      await reconcile(g.api, code, code.namespace);
-      expect(repos()).toHaveLength(1);
-      expect(
-        g.edges.filter((e) => e.type === "derived_from" && e.to === repos()[0]!.id),
-      ).toHaveLength(snap.summary.files);
+      await expect(runDocsSync(g.api, snap)).rejects.toThrow(
+        "The repository node is missing from the graph; run `cboard sync` first",
+      );
+      expect(g.nodes).toHaveLength(0);
 
-      // Code first: docs sync links to the existing node and adds none.
-      const h = fakeGraph();
-      await reconcile(h.api, code, code.namespace);
-      await runDocsSync(h.api, extractDocs(root));
-      expect(h.nodes.filter((n) => n.type === "repository")).toHaveLength(1);
+      await reconcile(g.api, code, code.namespace);
+      await runDocsSync(g.api, snap);
+      const repos = g.nodes.filter((n) => n.type === "repository");
+      expect(repos).toHaveLength(1);
+      expect(repos[0]!.namespace).toBe(snap.codeNamespace);
+      expect(
+        g.edges.filter((e) => e.type === "derived_from" && e.to === repos[0]!.id),
+      ).toHaveLength(snap.summary.files);
+    });
+  });
+
+  it("does not mutate the snapshot and counts the issue edges it adds", async () => {
+    await withRepo(async (root) => {
+      const g = fakeGraph();
+      const ns = `issues:${createHash("sha256").update(ORIGIN).digest("hex").slice(0, 32)}`;
+      g.nodes.push({
+        id: "issue-7",
+        revision: 1,
+        lifecycle: "active",
+        clientKey: `${ns}:#7`,
+        namespace: ns,
+        type: "open_issue",
+        title: "#7",
+        body: "",
+        properties: {},
+        provenance: [],
+        derivation: "extracted",
+      });
+      await reconcile(g.api, await extract(root), extractDocs(root).codeNamespace);
+      const snap = extractDocs(root);
+      const before = snap.edges.length;
+      const result = await runDocsSync(g.api, snap);
+      expect(snap.edges).toHaveLength(before);
+      expect(result.edges).toBe(before + 1);
     });
   });
 
@@ -172,6 +200,7 @@ describe("docs sync graph links", () => {
         provenance: [],
         derivation: "extracted",
       });
+      await reconcile(g.api, await extract(root), extractDocs(root).codeNamespace);
       await runDocsSync(g.api, extractDocs(root));
       const live = () => g.edges.filter((e) => e.type === "mentions" && e.lifecycle === "active");
       const toIssue = () => live().filter((e) => e.to === "issue-7");

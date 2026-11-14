@@ -2,6 +2,7 @@ import { ApiError, type DeviceLookup, type MemberRole, type TokenScope } from ".
 
 /** Same alphabet and length as the server (packages/api/src/devices.ts): no I, O, 0 or 1. */
 const CODE = /^[A-HJ-NP-Z2-9]{8}$/;
+// One shared key: with several tabs, the last-started device login wins on resume.
 const KEY = "cboard.device.code";
 
 /** `abcd-efgh` or ` ABCD EFGH ` -> `ABCD-EFGH`; null when it cannot be a user code. */

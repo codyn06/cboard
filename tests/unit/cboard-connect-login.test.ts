@@ -22,7 +22,15 @@ const TOKEN = "cbp_DEVICEFLOWSECRETDEVICEFLOWSECRETDEVICEFLOW1";
 const cli = join(CBOARD_ROOT, "scripts", "cboard-connect.js");
 
 type Step =
-  "pending" | "slow_down" | "denied" | "expired" | "ok" | "rate" | "rate-after" | "slow-after";
+  | "pending"
+  | "slow_down"
+  | "denied"
+  | "expired"
+  | "ok"
+  | "rate"
+  | "rate-after"
+  | "slow-after"
+  | "pending-null";
 
 /** The server half of cboard-device-v1, real encryption included. */
 function encrypt(clientX: string, plain: string): string {
@@ -92,6 +100,8 @@ async function fakeServer(options: {
         if (step === "rate") return send(429, { error: { code: "RATE_LIMITED" } });
         if (step === "pending")
           return send(400, { error: "authorization_pending", interval: options.interval ?? 5 });
+        if (step === "pending-null")
+          return send(400, { error: "authorization_pending", interval: null });
         if (step === "slow_down") return send(400, { error: "slow_down", interval: 7 });
         if (step === "denied") return send(400, { error: "access_denied" });
         if (step === "expired") return send(400, { error: "expired_token" });
@@ -188,6 +198,13 @@ describe("cboard connect browser login", () => {
     await done;
     expect(seen.tokenCalls).toBe(3);
     expect(c.sleeps).toEqual([5000, 5000, 5000]);
+  });
+
+  it("keeps the previous interval when authorization_pending sends a null interval", async () => {
+    const { url } = await fakeServer({ steps: ["pending-null", "ok"], interval: 5 });
+    const { done, c } = login(url, repo());
+    await done;
+    expect(c.sleeps).toEqual([5000, 5000]);
   });
 
   it("honours slow_down and its interval", async () => {

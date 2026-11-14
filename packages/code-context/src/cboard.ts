@@ -59,8 +59,8 @@ bodies cut at 4000 characters set bodyTruncated.
 const DOCS_HELP = `Usage: cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
 
 Imports README.md, docs/**/*.md and ADR folders (docs/adr, adr, docs/decisions) as source,
-excerpt, decision and plan nodes linked to the shared repository node (created when the code layer is
-not synced yet). Relative Markdown links between imported files become "mentions" edges, and #N or
+excerpt, decision and plan nodes linked to the repository node of the code sync (run "cboard sync" first; docs
+sync stops with an error when that node is missing). Relative Markdown links between imported files become "mentions" edges, and #N or
 github.com issue URLs of this repository link to mirrored issues (run "cboard issues sync" first).
 Configure paths with .cboard.json "docs": {"include": [...], "exclude": [...]}.
 `;
