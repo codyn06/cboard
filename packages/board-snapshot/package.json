@@ -13,12 +13,12 @@
     "build:page": "vite build --config page/vite.config.ts"
   },
   "dependencies": {
-    "playwright-core": "1.65.0"
+    "playwright-core": "1.65.1"
   },
   "devDependencies": {
     "@excalidraw/excalidraw": "0.18.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "vite": "8.3.6"
+    "vite": "8.3.8"
   }
 }
