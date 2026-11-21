@@ -493,6 +493,12 @@ test.describe("boards: layout, keyboard and accessibility", () => {
         await expect
           .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().zoom.value))
           .toBeGreaterThan(1.2);
+        // While zooming the cached element bitmaps are reused (smooth on big boards); once the
+        // zoom settles they are redrawn at full sharpness.
+        const cacheIgnore = () =>
+          page.evaluate(() => window.__cboardBoard?.api.getAppState().shouldCacheIgnoreZoom);
+        expect(await cacheIgnore()).toBe(true);
+        await expect.poll(cacheIgnore).toBe(false);
         await page.mouse.wheel(0, 120);
         await expect
           .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().zoom.value))
@@ -501,6 +507,18 @@ test.describe("boards: layout, keyboard and accessibility", () => {
         expect(
           await page.evaluate(() => window.__cboardBoard?.api.getAppState().scrollY ?? 0),
         ).toBeCloseTo(scrollY, 0);
+        // A trackpad two-finger swipe pans instead of zooming.
+        await page.waitForTimeout(200);
+        const scrollX = await page.evaluate(
+          () => window.__cboardBoard?.api.getAppState().scrollX ?? 0,
+        );
+        await page.mouse.wheel(60, 0);
+        await expect
+          .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().scrollX ?? 0))
+          .toBeCloseTo(scrollX - 60, 0);
+        expect(
+          await page.evaluate(() => window.__cboardBoard?.api.getAppState().zoom.value),
+        ).toBeCloseTo(1, 2);
       }
       if (viewport.name === "phone") {
         // Touch devices get a pen-mode switch driving Excalidraw's own pen mode.

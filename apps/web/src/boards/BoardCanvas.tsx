@@ -7,7 +7,7 @@ import {
 import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useEffect, useRef, useState } from "react";
-import { wheelZoomFactor } from "../shell/CanvasNav.js";
+import { wheelNavigator } from "../shell/CanvasNav.js";
 import { useCommand } from "../shell/commands.js";
 import { checkImage, sha256Hex } from "./files.js";
 import { BoardSync, type ElementAuthor, type SyncStatus } from "./sync.js";
@@ -22,6 +22,9 @@ const UI_OPTIONS = {
 } as const;
 
 const UNLABELLED: [string, string][] = [[".main-menu-trigger", "Main menu"]];
+
+/** Quiet time after the last zoom step before elements are redrawn at full sharpness. */
+const ZOOM_SETTLE_MS = 300;
 
 /** Content address for an inserted image (board-protocol: fileId = sha256 of the bytes). */
 async function idForFile(file: File): Promise<string> {
@@ -193,32 +196,47 @@ export default function BoardCanvas(props: {
   }, [api, boardId, initialMode]);
 
   const host = useRef<HTMLDivElement>(null);
-  // Shared wheel rule (shell/CanvasNav.tsx): on the canvas the wheel zooms at the pointer
-  // instead of scrolling the board. Captured on our wrapper, before Excalidraw's own wheel
-  // listeners on its container; menus and side panels keep normal scrolling.
+  // Shared wheel rule (shell/CanvasNav.tsx): the mouse wheel and pinch zoom at the pointer, a
+  // trackpad swipe pans; applied once per animation frame. Captured on our wrapper, before
+  // Excalidraw's own wheel listeners; menus and side panels keep normal scrolling.
   useEffect(() => {
     const root = host.current;
     if (!root || !api) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!(e.target instanceof HTMLCanvasElement)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const s = api.getAppState();
-      const z = s.zoom.value;
-      const target = Math.min(30, Math.max(0.1, z * wheelZoomFactor(e)));
-      const px = e.clientX - s.offsetLeft;
-      const py = e.clientY - s.offsetTop;
-      api.updateScene({
-        appState: {
-          zoom: { value: target as typeof s.zoom.value },
-          scrollX: s.scrollX + px / target - px / z,
-          scrollY: s.scrollY + py / target - py / z,
-        },
-      });
-    };
-    root.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    // While zooming, reuse each element's cached bitmap instead of re-rasterising it at every
+    // zoom step (what Excalidraw's own wheel zoom does); redraw sharp once zooming settles.
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    const nav = wheelNavigator(
+      (e) => e.target instanceof HTMLCanvasElement,
+      ({ panX, panY, zoom, x, y }) => {
+        const s = api.getAppState();
+        const z = s.zoom.value;
+        const target = Math.min(30, Math.max(0.1, z * zoom));
+        const px = x - s.offsetLeft;
+        const py = y - s.offsetTop;
+        const sx = s.scrollX - panX / z;
+        const sy = s.scrollY - panY / z;
+        const zooming = target !== z;
+        api.updateScene({
+          appState: {
+            zoom: { value: target as typeof s.zoom.value },
+            scrollX: sx + px / target - px / z,
+            scrollY: sy + py / target - py / z,
+            shouldCacheIgnoreZoom: zooming || s.shouldCacheIgnoreZoom,
+          },
+        });
+        if (zooming) {
+          clearTimeout(settle);
+          settle = setTimeout(() => {
+            api.updateScene({ appState: { shouldCacheIgnoreZoom: false } });
+          }, ZOOM_SETTLE_MS);
+        }
+      },
+    );
+    root.addEventListener("wheel", nav.onWheel, { capture: true, passive: false });
     return () => {
-      root.removeEventListener("wheel", onWheel, { capture: true });
+      root.removeEventListener("wheel", nav.onWheel, { capture: true });
+      nav.dispose();
+      clearTimeout(settle);
     };
   }, [api]);
 

@@ -1020,6 +1020,13 @@ test("graph navigation follows the shared canvas standard", async ({ page }) => 
   await page.mouse.wheel(0, -120);
   await page.keyboard.up("Control");
   await expect.poll(async () => (await view())?.zoom).toBeGreaterThan(1.2);
+  // A trackpad two-finger swipe (pixel deltas with a horizontal part) pans instead of zooming.
+  await page.waitForTimeout(200);
+  const before = await view();
+  await page.mouse.wheel(40, 30);
+  await expect.poll(async () => (await view())?.pan.x).toBeCloseTo((before?.pan.x ?? 0) - 40, 0);
+  expect((await view())?.pan.y).toBeCloseTo((before?.pan.y ?? 0) - 30, 0);
+  expect((await view())?.zoom).toBeCloseTo(before?.zoom ?? 1, 3);
   // Dragging with the middle (wheel) button moves the view, as on the whiteboard.
   const panned = await view();
   await page.mouse.down({ button: "middle" });
