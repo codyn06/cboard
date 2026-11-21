@@ -23,6 +23,9 @@ const UI_OPTIONS = {
 
 const UNLABELLED: [string, string][] = [[".main-menu-trigger", "Main menu"]];
 
+/** Quiet time after the last zoom step before elements are redrawn at full sharpness. */
+const ZOOM_SETTLE_MS = 300;
+
 /** Content address for an inserted image (board-protocol: fileId = sha256 of the bytes). */
 async function idForFile(file: File): Promise<string> {
   checkImage(file.type, file.size);
@@ -199,6 +202,9 @@ export default function BoardCanvas(props: {
   useEffect(() => {
     const root = host.current;
     if (!root || !api) return;
+    // While zooming, reuse each element's cached bitmap instead of re-rasterising it at every
+    // zoom step (what Excalidraw's own wheel zoom does); redraw sharp once zooming settles.
+    let settle: ReturnType<typeof setTimeout> | undefined;
     const nav = wheelNavigator(
       (e) => e.target instanceof HTMLCanvasElement,
       ({ panX, panY, zoom, x, y }) => {
@@ -209,19 +215,28 @@ export default function BoardCanvas(props: {
         const py = y - s.offsetTop;
         const sx = s.scrollX - panX / z;
         const sy = s.scrollY - panY / z;
+        const zooming = target !== z;
         api.updateScene({
           appState: {
             zoom: { value: target as typeof s.zoom.value },
             scrollX: sx + px / target - px / z,
             scrollY: sy + py / target - py / z,
+            shouldCacheIgnoreZoom: zooming || s.shouldCacheIgnoreZoom,
           },
         });
+        if (zooming) {
+          clearTimeout(settle);
+          settle = setTimeout(() => {
+            api.updateScene({ appState: { shouldCacheIgnoreZoom: false } });
+          }, ZOOM_SETTLE_MS);
+        }
       },
     );
     root.addEventListener("wheel", nav.onWheel, { capture: true, passive: false });
     return () => {
       root.removeEventListener("wheel", nav.onWheel, { capture: true });
       nav.dispose();
+      clearTimeout(settle);
     };
   }, [api]);
 
