@@ -112,6 +112,33 @@ describe("sync scale", () => {
     expect(counts.byKeyLookups).toBe(2);
     expect(counts.submits).toBe(1); // only k1 is new; k0 is adopted unchanged
   });
+  it("looks up each absent key once with at most five reads in flight", async () => {
+    const { api, counts, requests } = countingApi({ ns: [], other: [] });
+    const all = api.all.bind(api);
+    let active = 0;
+    let peak = 0;
+    api.all = async (filters) => {
+      if (!filters.client_key) return all(filters);
+      peak = Math.max(peak, ++active);
+      try {
+        await Promise.resolve();
+        return await all(filters);
+      } finally {
+        active--;
+      }
+    };
+
+    await reconcile(api, snapshot(12), "ns");
+
+    expect(peak).toBe(5);
+    expect(counts.reads).toBe(14); // namespace, 12 key reads and edges
+    expect(requests.filter((r) => r.client_key)).toEqual(
+      snapshot(12).nodes.map(({ clientKey }) => ({
+        client_key: clientKey,
+        include_inactive: "true",
+      })),
+    );
+  });
   it("revives a superseded node of the namespace instead of duplicating it", async () => {
     const { api, requests } = countingApi(
       { ns: [node("k0"), node("k1")], other: [] },
@@ -163,6 +190,39 @@ describe("sync scale", () => {
     expect((await reconcile(api, snapshot(1000), "ns")).contributions).toBe(0);
     expect(counts.submits).toBe(0);
     expect(counts.reads).toBe(Math.ceil(1000 / PAGE) + 1);
+  });
+  it("reduces cold relationship writes without changing endpoints or the contribution size limit", async () => {
+    const next = snapshot(421);
+    next.edges = next.nodes.slice(1).map(({ clientKey }) => ({
+      type: "calls",
+      from: "k0",
+      to: clientKey,
+      provenance,
+      derivation: "extracted",
+      properties: { resolution: "fixture" },
+    }));
+    const { api } = countingApi({ ns: next.nodes, other: [] });
+    const submit = api.submit.bind(api);
+    const writes: Contribution[] = [];
+    api.submit = async (body) => {
+      writes.push(body);
+      return submit(body);
+    };
+
+    const result = await reconcile(api, next, "ns");
+
+    expect(result.contributions).toBe(3); // nine requests with the old 50-item cap
+    expect(writes.map(({ edges }) => edges.length)).toEqual([200, 200, 20]);
+    for (const write of writes)
+      expect(Buffer.byteLength(JSON.stringify(write))).toBeLessThanOrEqual(180_000);
+    expect(writes.flatMap(({ edges }) => edges)).toEqual(
+      next.edges.map((edge, i) => ({
+        ...edge,
+        from: "id-k0-0",
+        to: `id-k${String(i + 1)}-${String(i + 1)}`,
+        properties: { resolution: "fixture", contextNamespace: "ns" },
+      })),
+    );
   });
 });
 
