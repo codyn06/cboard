@@ -324,7 +324,8 @@ const SHORTCUTS: { group: string; rows: [string, string][] }[] = [
   {
     group: "Moving around (whiteboard and graph alike)",
     rows: [
-      ["Wheel, trackpad swipe or pinch", "Zoom at the pointer"],
+      ["Mouse wheel or trackpad pinch", "Zoom at the pointer"],
+      ["Trackpad two-finger swipe", "Move the view in any direction"],
       [
         "Middle-button drag",
         "Move the view (also: drag empty graph space; on the whiteboard Space + drag or the hand tool)",
