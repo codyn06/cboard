@@ -28,6 +28,8 @@ const run = (command: string, cwd: string, env?: NodeJS.ProcessEnv) =>
 
 it("packs, installs outside the checkout, then connects, checks and syncs a repository", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "cboard-pack-"));
+  // #160: the CLI keeps its sync head cache under the user cache dir; point it into scratch instead.
+  const cacheHome = join(scratch, "cache");
   const project = newId(),
     user = newId(),
     agent = newId(),
@@ -95,7 +97,13 @@ it("packs, installs outside the checkout, then connects, checks and syncs a repo
           {
             cwd,
             encoding: "utf8",
-            env: { ...process.env, CBOARD_PAT: pat.token, CBOARD_API_PORT: new URL(url).port },
+            env: {
+              ...process.env,
+              CBOARD_PAT: pat.token,
+              CBOARD_API_PORT: new URL(url).port,
+              XDG_CACHE_HOME: cacheHome,
+              LOCALAPPDATA: cacheHome,
+            },
           },
           (error, stdout, stderr) => {
             const code = (error as { code?: unknown } | null)?.code;
@@ -161,6 +169,8 @@ it("packs, installs outside the checkout, then connects, checks and syncs a repo
     git("commit", "-q", "-m", "connect");
     const synced = await cboard(["sync"], repo);
     expect(synced.status, synced.stderr).toBe(0);
+    // The head cache landed in the temp dir, proving the override is honored.
+    expect(existsSync(join(cacheHome, "cboard", "sync"))).toBe(true);
     const api = new ContextApi(url, project, pat.token);
     const nodes = (await api.all({})).nodes;
     expect(nodes.some((n) => n.type === "file" && n.title.includes("hello.ts"))).toBe(true);
