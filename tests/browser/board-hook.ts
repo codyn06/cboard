@@ -28,6 +28,7 @@ export interface BoardTestHook {
       zoom: { value: number };
       activeTool: { type: string };
       penMode: boolean;
+      shouldCacheIgnoreZoom: boolean;
       collaborators: Map<string, { username?: string; pointer?: { x: number; y: number } }>;
     };
     getFiles(): Record<string, unknown>;

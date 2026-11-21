@@ -493,6 +493,12 @@ test.describe("boards: layout, keyboard and accessibility", () => {
         await expect
           .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().zoom.value))
           .toBeGreaterThan(1.2);
+        // While zooming the cached element bitmaps are reused (smooth on big boards); once the
+        // zoom settles they are redrawn at full sharpness.
+        const cacheIgnore = () =>
+          page.evaluate(() => window.__cboardBoard?.api.getAppState().shouldCacheIgnoreZoom);
+        expect(await cacheIgnore()).toBe(true);
+        await expect.poll(cacheIgnore).toBe(false);
         await page.mouse.wheel(0, 120);
         await expect
           .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().zoom.value))
