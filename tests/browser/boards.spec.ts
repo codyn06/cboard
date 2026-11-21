@@ -501,6 +501,18 @@ test.describe("boards: layout, keyboard and accessibility", () => {
         expect(
           await page.evaluate(() => window.__cboardBoard?.api.getAppState().scrollY ?? 0),
         ).toBeCloseTo(scrollY, 0);
+        // A trackpad two-finger swipe pans instead of zooming.
+        await page.waitForTimeout(200);
+        const scrollX = await page.evaluate(
+          () => window.__cboardBoard?.api.getAppState().scrollX ?? 0,
+        );
+        await page.mouse.wheel(60, 0);
+        await expect
+          .poll(() => page.evaluate(() => window.__cboardBoard?.api.getAppState().scrollX ?? 0))
+          .toBeCloseTo(scrollX - 60, 0);
+        expect(
+          await page.evaluate(() => window.__cboardBoard?.api.getAppState().zoom.value),
+        ).toBeCloseTo(1, 2);
       }
       if (viewport.name === "phone") {
         // Touch devices get a pen-mode switch driving Excalidraw's own pen mode.

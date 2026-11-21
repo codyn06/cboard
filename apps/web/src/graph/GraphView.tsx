@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import cytoscape, { type Core } from "cytoscape";
 import fcose from "cytoscape-fcose";
 import type { GraphNode, GraphEdge, GraphResult } from "@cboard/graph";
-import { CanvasNav, canvasNavKey, wheelZoomFactor } from "../shell/CanvasNav.js";
+import { CanvasNav, canvasNavKey, wheelNavigator } from "../shell/CanvasNav.js";
 import { Icon } from "../shell/Icon.js";
 import { useCommand } from "../shell/commands.js";
 import { navigate, to } from "../shell/route.js";
@@ -714,20 +714,23 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
       host.style.cursor = "";
     });
 
-    // Same wheel rule as the whiteboard (shell/CanvasNav.tsx): the wheel zooms at the pointer.
-    // Captured on the wrapper so Cytoscape's own wheel handling never runs.
+    // Same wheel rule as the whiteboard (shell/CanvasNav.tsx): the mouse wheel and pinch zoom at
+    // the pointer, a trackpad swipe pans. Captured on the wrapper so Cytoscape's own wheel
+    // handling never runs.
     const wrap = host.parentElement;
-    const onWheel = (e: WheelEvent) => {
-      if (!(e.target instanceof Node) || !host.contains(e.target)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const box = host.getBoundingClientRect();
-      instance.zoom({
-        level: instance.zoom() * wheelZoomFactor(e),
-        renderedPosition: { x: e.clientX - box.left, y: e.clientY - box.top },
-      });
-    };
-    wrap?.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    const nav = wheelNavigator(
+      (e) => e.target instanceof Node && host.contains(e.target),
+      ({ panX, panY, zoom, x, y }) => {
+        const box = host.getBoundingClientRect();
+        instance.panBy({ x: -panX, y: -panY });
+        if (zoom !== 1)
+          instance.zoom({
+            level: instance.zoom() * zoom,
+            renderedPosition: { x: x - box.left, y: y - box.top },
+          });
+      },
+    );
+    wrap?.addEventListener("wheel", nav.onWheel, { capture: true, passive: false });
 
     // Middle (wheel) button drag moves the view, as on the whiteboard. Handled before Cytoscape
     // sees the press; preventing the default stops the browser's auto-scroll mode.
@@ -765,7 +768,8 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
     observer.observe(host);
     setEpoch((n) => n + 1);
     return () => {
-      wrap?.removeEventListener("wheel", onWheel, { capture: true });
+      wrap?.removeEventListener("wheel", nav.onWheel, { capture: true });
+      nav.dispose();
       wrap?.removeEventListener("mousedown", onPress, { capture: true });
       window.removeEventListener("mousemove", onDrag, { capture: true });
       window.removeEventListener("mouseup", onRelease, { capture: true });
