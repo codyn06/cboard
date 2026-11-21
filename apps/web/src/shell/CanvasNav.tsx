@@ -76,6 +76,8 @@ export function wheelZoomFactor(e: { deltaY: number; deltaMode: number }): numbe
 export type WheelIntent = "zoom" | "pan";
 export type WheelGesture = { intent: WheelIntent; at: number };
 export const WHEEL_QUIET_MS = 150;
+/** Smallest whole-pixel vertical step treated as a mouse notch (zoom); smaller steps pan. */
+export const WHEEL_NOTCH_MIN = 50;
 
 type WheelLike = {
   deltaX: number;
@@ -88,10 +90,11 @@ type WheelLike = {
 /**
  * Decides whether one wheel event zooms or pans. Browsers do not say which device produced it,
  * so this is a heuristic: Ctrl/Cmd (pinch) or line/page units (mouse) zoom; pixel deltas with a
- * horizontal part or a fractional step (trackpad) pan; whole-number steps with no horizontal
- * part (mouse notch) zoom. The first event of a gesture decides, and the choice holds until
- * WHEEL_QUIET_MS pass without events, so a swipe never flips to zoom midway. `gesture` is
- * mutated. Known limit: a purely vertical, whole-pixel trackpad swipe starts as zoom.
+ * horizontal part, a fractional step or a small step (trackpad) pan; large whole-number steps
+ * with no horizontal part (mouse notch, about 100 px in Chromium and Firefox on Windows) zoom.
+ * The first event of a gesture decides, and the choice holds until WHEEL_QUIET_MS pass without
+ * events, so a swipe never flips to zoom midway. `gesture` is mutated.
+ * shortcut: small accelerated mouse steps (some macOS mice) pan; add a user preference if reported.
  */
 export function classifyWheel(e: WheelLike, gesture: WheelGesture, now: number): WheelIntent {
   const quiet = now - gesture.at >= WHEEL_QUIET_MS;
@@ -101,7 +104,11 @@ export function classifyWheel(e: WheelLike, gesture: WheelGesture, now: number):
     gesture.intent = "zoom";
     return "zoom";
   }
-  if (quiet) gesture.intent = e.deltaX !== 0 || !Number.isInteger(e.deltaY) ? "pan" : "zoom";
+  if (quiet)
+    gesture.intent =
+      e.deltaX !== 0 || !Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < WHEEL_NOTCH_MIN
+        ? "pan"
+        : "zoom";
   return gesture.intent;
 }
 

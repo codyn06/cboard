@@ -52,6 +52,11 @@ describe("classifyWheel", () => {
   it("fractional deltaY pans", () => {
     expect(classifyWheel(ev({ deltaY: 7.5 }), fresh(), 1000)).toBe("pan");
   });
+  it("a small whole-pixel vertical step (Windows touchpad swipe) pans", () => {
+    expect(classifyWheel(ev({ deltaY: 4 }), fresh(), 1000)).toBe("pan");
+    expect(classifyWheel(ev({ deltaY: -49 }), fresh(), 1000)).toBe("pan");
+    expect(classifyWheel(ev({ deltaY: -120 }), fresh(), 1000)).toBe("zoom");
+  });
   it("a gesture keeps its mode until 150 ms of quiet", () => {
     const g = fresh();
     expect(classifyWheel(ev({ deltaX: 2, deltaY: 5 }), g, 1000)).toBe("pan");
