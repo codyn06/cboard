@@ -8,6 +8,7 @@
   "references": [
     { "path": "../access" },
     { "path": "../contracts" },
+    { "path": "../graph" },
     { "path": "../postgres" },
     { "path": "../operation-service" },
     { "path": "../authorization" },

@@ -368,6 +368,7 @@ it("keeps extracted nodes private in a public project", async () => {
           {
             type: "claim",
             title: "A public research claim",
+            public: true,
             provenance: [{ kind: "url", ref: "https://example.org/public" }],
           },
         ],

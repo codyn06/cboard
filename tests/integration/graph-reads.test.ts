@@ -6,7 +6,7 @@ import type { AccessService } from "@cboard/access";
 import { GraphReader } from "../../packages/graph/src/read.js";
 import { GraphError } from "../../packages/graph/src/types.js";
 import { renderView } from "../../packages/graph/src/views.js";
-import { setupUrls } from "./harness.js";
+import { createNodePublic, markNodesPublic, setupUrls } from "./harness.js";
 
 // Isolated schema: migration registration and the real access schema are integrated elsewhere.
 // This contract fixture authorizes against live project rows using the reader's transaction client.
@@ -39,6 +39,7 @@ beforeAll(async () => {
       "utf8",
     ),
   );
+  await createNodePublic(owner);
   await owner.query("INSERT INTO projects VALUES($1,$2,$3,$4)", [
     project,
     "Read fixture",
@@ -101,6 +102,7 @@ beforeAll(async () => {
       ]);
     }
     await c.query("COMMIT");
+    await markNodesPublic(c, project, [publicNode, other]);
   } catch (e) {
     await c.query("ROLLBACK");
     throw e;
@@ -303,6 +305,7 @@ describe("bounded production graph reads", () => {
           node,
           { kind: "url", ref: "https://example.com" },
         ]);
+        await markNodesPublic(c, project, [node]);
       }
       await c.query("COMMIT");
     } catch (e) {

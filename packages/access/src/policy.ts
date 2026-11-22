@@ -11,6 +11,11 @@ permit(principal, action == Action::"graph.contribute", resource) when {
  (context.scopes.contains("graph:contribute") || context.scopes.contains("graph:context"))
 };
 forbid(principal, action == Action::"graph.contribute", resource) when { principal.kind != "agent" };
+permit(principal, action == Action::"graph.publish", resource) when {
+ context.member && context.writer &&
+ (principal.kind == "human" ||
+  (principal.kind == "agent" && context.scopes.contains("graph:contribute")))
+};
 permit(principal, action == Action::"board.read", resource) when {
  (principal.kind == "anonymous" && resource.public) ||
  (principal.kind == "human" && (context.member || resource.public)) ||

@@ -24,6 +24,7 @@ export const MIGRATIONS = [
   "018_code_history_compaction_hardening.sql",
   "019_member_role_change.sql",
   "020_journal.sql",
+  "021_node_public.sql",
 ] as const;
 
 const BASELINE = "001_init.sql";
