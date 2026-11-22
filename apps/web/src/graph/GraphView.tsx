@@ -844,10 +844,13 @@ export function GraphView(props: {
   }, [shown, visibleEdges, select]);
 
   // Cytoscape cannot read CSS variables: restyle and redraw the card images on a theme change.
+  // A rebuild (shown changes) already draws with the current theme, so only the theme triggers this.
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
   useEffect(() => {
     const instance = cy.current;
     if (!instance) return;
-    const titles = new Map(shown.map((n) => [n.id, n]));
+    const titles = new Map(shownRef.current.map((n) => [n.id, n]));
     instance.batch(() => {
       instance.style(graphStyle());
       instance.nodes().forEach((n) => {
@@ -858,7 +861,7 @@ export function GraphView(props: {
         e.data("color", edgeColor(String(e.data("relation"))));
       });
     });
-  }, [theme, epoch, shown]);
+  }, [theme]);
 
   const candidateId = candidate === null ? null : (around[candidate]?.id ?? null);
 

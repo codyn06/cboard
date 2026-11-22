@@ -50,7 +50,8 @@ function colors(): typeof LIGHT {
   const fresh = Object.fromEntries(
     (Object.keys(LIGHT) as (keyof typeof LIGHT)[]).map((key) => [key, read(key)]),
   ) as typeof LIGHT;
-  cached = { theme, colors: fresh };
+  // Tokens not applied yet (empty reads): use the fallback without caching it for this theme.
+  if (style.getPropertyValue(TOKEN.ink).trim()) cached = { theme, colors: fresh };
   return fresh;
 }
 export const PALETTE = new Proxy(LIGHT, {
