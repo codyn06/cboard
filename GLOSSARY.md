@@ -22,6 +22,14 @@ _Avoid_: closed, disabled, soft-deleted project.
 data. Only a minimal lifecycle record (who, when, which project) remains.
 _Avoid_: purge, hard delete.
 
+**Project rename.** Changing a project's display name. The owner or an admin does it on an active
+project; the project id, links and tokens stay the same.
+_Avoid_: retitle, move.
+
+**Theme.** The colour scheme of the web app on one device: light, dark or match system (follows the
+operating system). It is not stored on the server and does not change board or graph content.
+_Avoid_: skin, appearance mode.
+
 ## Publishing
 
 **Public node.** A hand-written graph node marked public on a public project. Anonymous readers and
