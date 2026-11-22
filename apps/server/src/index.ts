@@ -15,6 +15,7 @@ import { createStaticHandler } from "./static.js";
 export * from "./config.js";
 export * from "./headers.js";
 export * from "./limits.js";
+export { createPool } from "./pool.js";
 export { createStaticHandler, isReservedPath } from "./static.js";
 
 export interface ServerOptions extends Omit<ApiOptions, "service"> {
