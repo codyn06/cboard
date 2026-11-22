@@ -1,6 +1,10 @@
 import { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { AppShell } from "./shell/AppShell.js";
+import { initTheme } from "./lib/theme.js";
+import "./shell/tokens.css";
+
+initTheme();
 
 // `/legacy` keeps the old evidence workspace. It loads separately, with its own global
 // stylesheet, so those element rules never reach the app shell.
