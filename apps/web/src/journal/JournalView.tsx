@@ -71,6 +71,8 @@ interface Draft {
   title: string;
   body: string;
   tags: string;
+  /** Edit drafts: the entry's updated_at when editing began; a changed entry drops the draft. */
+  updatedAt?: string;
 }
 type Drafts = React.RefObject<Map<string, Draft>>;
 // Entry titles are h3, so Markdown headings in a body start at h4.
@@ -111,10 +113,17 @@ function Editor({
     },
   );
   const { kind, title, body, tags } = values;
+  // The draft is stored from an effect, so it always matches the committed state; it is only
+  // stored once the person has typed, so opening an editor does not create one by itself.
+  const touched = useRef(draft !== undefined);
+  const latest = useRef(values);
+  useEffect(() => {
+    latest.current = values;
+    if (touched.current) onDraft(values);
+  }, [values, onDraft]);
   const change = (patch: Partial<Draft>) => {
-    const next = { ...values, ...patch };
-    setValues(next);
-    onDraft(next);
+    touched.current = true;
+    setValues((v) => ({ ...v, ...patch }));
   };
   const [preview, setPreview] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -134,9 +143,10 @@ function Editor({
     setError(null);
     try {
       await onSubmit({ kind, title: title.trim(), body_md: body, tags: parsed.tags });
-      onDraft(null);
-      if (!initial.title) {
-        setValues({ ...values, title: "", body: "", tags: "" });
+      // New-entry composer only: keep what was typed meanwhile, and the chosen kind either way.
+      const l = latest.current;
+      if (!initial.title && l.title === title && l.body === body && l.tags === tags) {
+        setValues((v) => ({ ...v, title: "", body: "", tags: "" }));
         setPreview(false);
       }
     } catch (err) {
@@ -280,12 +290,12 @@ function Entry({
 }) {
   const draftKey = `edit-${entry.id}`;
   // An edit in progress survives a tab switch: its draft is still stored, so reopen the editor.
-  const [mode, setMode] = useState<"view" | "edit" | "confirm">(
-    drafts.current.has(draftKey) ? "edit" : "view",
-  );
+  const stored = drafts.current.get(draftKey);
+  const liveDraft = stored?.updatedAt === entry.updated_at ? stored : undefined;
+  const [mode, setMode] = useState<"view" | "edit" | "confirm">(liveDraft ? "edit" : "view");
   const [error, setError] = useState<string | null>(null);
   const setDraft = (d: Draft | null) => {
-    if (d) drafts.current.set(draftKey, d);
+    if (d) drafts.current.set(draftKey, { ...d, updatedAt: entry.updated_at });
     else drafts.current.delete(draftKey);
   };
   const editButton = useRef<HTMLButtonElement>(null);
@@ -314,7 +324,7 @@ function Entry({
         <Editor
           projectId={projectId}
           idPrefix={draftKey}
-          draft={drafts.current.get(draftKey)}
+          draft={liveDraft}
           onDraft={setDraft}
           initial={{
             kind: entry.kind,
@@ -712,6 +722,7 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
                   onDelete={() =>
                     mutate(async () => {
                       await api.journalDelete(projectId, e.id);
+                      drafts.current.delete(`edit-${e.id}`);
                       setEntries((old) => old.filter((x) => x.id !== e.id));
                       requestAnimationFrame(() => listHeading.current?.focus());
                     }, "Entry deleted.")

@@ -259,7 +259,7 @@ describe("copy a project to a hosted database (#32)", () => {
     // Journal entries: the editor's now belongs to the owner, the agent's is unchanged, and the
     // source's updated_at is kept (the guard trigger was suspended during the import).
     const journalSql =
-      "SELECT title, author_id, updated_at::text u FROM journal_entries WHERE project_id=$1 ORDER BY title";
+      "SELECT title, author_id, extract(epoch FROM updated_at)::text u FROM journal_entries WHERE project_id=$1 ORDER BY title";
     const srcJournal = (await src.owner.query(journalSql, [s.project])).rows as {
       title: string;
       u: string;

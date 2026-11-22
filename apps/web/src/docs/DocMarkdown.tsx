@@ -53,7 +53,7 @@ function build(
       ? {}
       : Object.fromEntries(
           HEADINGS.map((tag, i) => {
-            const Tag = HEADINGS[Math.min(5, headingLevel - 1 + i)] ?? "h6";
+            const Tag = HEADINGS[Math.min(5, Math.max(2, headingLevel) - 1 + i)] ?? "h6";
             return [tag, ({ children }: { children?: React.ReactNode }) => <Tag>{children}</Tag>];
           }),
         );
