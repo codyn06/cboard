@@ -244,7 +244,7 @@
   padding: var(--space-1);
   border-radius: var(--radius);
   /* Keeps the pills legible when cards pan underneath. */
-  background: rgb(255 255 255 / 92%);
+  background: var(--glass);
 }
 .graph-layer-pill {
   min-height: 32px;
@@ -441,7 +441,7 @@
     padding-top: var(--space-2);
     border-radius: var(--radius-l) var(--radius-l) 0 0;
     border-bottom: 0;
-    box-shadow: 0 -8px 28px rgb(32 37 53 / 14%);
+    box-shadow: var(--shadow-up);
     transition: max-height 200ms ease;
   }
   .graph-detail[data-sheet="peek"] {

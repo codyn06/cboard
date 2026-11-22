@@ -159,8 +159,14 @@ export class BoardInk {
     const detach = this.controller.attach();
     this.store.start();
     this.draw();
+    // The stroke colour is the --ink token, so a theme change needs a redraw.
+    const themeWatch = new MutationObserver(() => {
+      this.draw();
+    });
+    themeWatch.observe(document.documentElement, { attributeFilter: ["data-theme"] });
     return () => {
       this.disposed = true;
+      themeWatch.disconnect();
       detach();
       this.store.close();
       if (this.syncTimer !== null) clearTimeout(this.syncTimer);
@@ -293,7 +299,8 @@ export class BoardInk {
     ctx.lineWidth = 2;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    ctx.strokeStyle = "#1a1a2e";
+    ctx.strokeStyle =
+      getComputedStyle(this.canvas).getPropertyValue("--ink").trim() || "CanvasText";
     const trace = (points: readonly InkPoint[]) => {
       const first = points[0];
       if (!first) return;

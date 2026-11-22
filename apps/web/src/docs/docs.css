@@ -316,7 +316,7 @@
     position: absolute;
     inset: 0;
     border: 0;
-    background: rgb(32 37 53 / 45%);
+    background: var(--scrim-strong);
   }
   .doc-index-wrap[data-open="true"] .doc-index {
     position: relative;
@@ -360,7 +360,7 @@
 @media print {
   body:has(.doc-view) {
     overflow: visible;
-    background: #fff;
+    background: var(--surface);
   }
   body:has(.doc-view) .app {
     position: static;
@@ -408,11 +408,11 @@
     display: block;
     margin-top: var(--space-5);
     padding-top: var(--space-3);
-    border-top: 1px solid #999;
+    border-top: 1px solid var(--muted);
     font-size: var(--text-s);
   }
   .doc-stale {
-    border: 1px solid #999;
+    border: 1px solid var(--muted);
     background: none;
     color: inherit;
   }

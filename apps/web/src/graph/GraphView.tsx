@@ -19,6 +19,7 @@ import {
   typeName,
   typeTone,
 } from "./cards.js";
+import { useTheme } from "../lib/theme.js";
 import { graphGet, message } from "./api.js";
 import type { ApiClient, MemberRole } from "../lib/http.js";
 import { matchNodes, neighbourhood, neighbours } from "./focus.js";
@@ -81,7 +82,7 @@ function fitAll(instance: Core): void {
  * Canvas styles. Cards carry the colour (layer tint, type glyph); ordinary links are quiet
  * grey and unlabelled until they matter (hover, selection, zoomed in).
  */
-const GRAPH_STYLE: cytoscape.StylesheetJson = [
+const graphStyle = (): cytoscape.StylesheetJson => [
   {
     // Cards from the board design: the SVG image carries fill, glyph, type and title.
     selector: "node",
@@ -90,7 +91,7 @@ const GRAPH_STYLE: cytoscape.StylesheetJson = [
       width: CARD.width,
       height: CARD.height,
       // Opaque body so edges pass under the cards, not through them.
-      "background-color": "#ffffff",
+      "background-color": PALETTE.surface,
       "background-opacity": 1,
       "background-image": "data(image)",
       "background-fit": "none",
@@ -125,7 +126,7 @@ const GRAPH_STYLE: cytoscape.StylesheetJson = [
       color: PALETTE.ink,
       "text-valign": "bottom",
       "text-margin-y": 10,
-      "text-background-color": "#ffffff",
+      "text-background-color": PALETTE.surface,
       "text-background-opacity": 0.85,
       "text-background-padding": "4px",
       "min-zoomed-font-size": 8,
@@ -144,7 +145,7 @@ const GRAPH_STYLE: cytoscape.StylesheetJson = [
       "font-size": 10,
       "font-family": FONT,
       color: PALETTE.muted,
-      "text-background-color": "#ffffff",
+      "text-background-color": PALETTE.surface,
       "text-background-opacity": 1,
       "text-background-padding": "2px",
       "text-rotation": "autorotate",
@@ -241,6 +242,7 @@ export function GraphView(props: {
   const [sheet, setSheet] = useState<"peek" | "half">("half");
   const [error, setError] = useState("");
   const [epoch, setEpoch] = useState(0);
+  const { resolved: theme } = useTheme();
   const [zoom, setZoom] = useState<number | null>(null);
   const container = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
@@ -689,7 +691,7 @@ export function GraphView(props: {
           },
         })),
       ],
-      style: GRAPH_STYLE,
+      style: graphStyle(),
       layout: { name: "preset", fit: false },
       minZoom: 0.05,
       maxZoom: 2.5,
@@ -840,6 +842,23 @@ export function GraphView(props: {
       cy.current = null;
     };
   }, [shown, visibleEdges, select]);
+
+  // Cytoscape cannot read CSS variables: restyle and redraw the card images on a theme change.
+  useEffect(() => {
+    const instance = cy.current;
+    if (!instance) return;
+    const titles = new Map(shown.map((n) => [n.id, n]));
+    instance.batch(() => {
+      instance.style(graphStyle());
+      instance.nodes().forEach((n) => {
+        const node = titles.get(n.id());
+        if (node) n.data({ image: cardImage(node), dot: dotImage(node.type, node.layer) });
+      });
+      instance.edges().forEach((e) => {
+        e.data("color", edgeColor(String(e.data("relation"))));
+      });
+    });
+  }, [theme, epoch, shown]);
 
   const candidateId = candidate === null ? null : (around[candidate]?.id ?? null);
 
