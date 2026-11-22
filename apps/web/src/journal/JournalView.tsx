@@ -36,15 +36,17 @@ const WRITERS: MemberRole[] = ["owner", "admin", "editor"];
 const when = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const failure = (e: unknown, fallback: string) =>
-  e instanceof ApiError && e.status === 404
-    ? "Journals are visible to project members only."
-    : e instanceof ApiError && e.status === 403
-      ? "You can only change your own entries."
-      : e instanceof ApiError && e.status === 409
-        ? "This project is archived, so its journals are read-only."
-        : e instanceof ApiError && e.code === "BAD_REQUEST"
-          ? "The entry was not accepted: check the title, text and tags."
-          : fallback;
+  e instanceof ApiError && e.status === 401
+    ? "Your session expired. Sign in again."
+    : e instanceof ApiError && e.status === 404
+      ? "Journals are visible to project members only."
+      : e instanceof ApiError && e.status === 403
+        ? "You can only change your own entries."
+        : e instanceof ApiError && e.status === 409
+          ? "This project is archived, so its journals are read-only."
+          : e instanceof ApiError && e.code === "BAD_REQUEST"
+            ? "The entry was not accepted: check the title, text and tags."
+            : fallback;
 
 /** Comma-separated tags: trimmed, empties dropped; null with a reason when over the limits. */
 function parseTags(raw: string): { tags: string[] } | { error: string } {
@@ -253,11 +255,13 @@ function Entry({
   const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
   const [error, setError] = useState<string | null>(null);
   const editButton = useRef<HTMLButtonElement>(null);
-  const wasView = useRef(true);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const previous = useRef<"view" | "edit" | "confirm">("view");
   // Closing the editor or the confirmation puts focus back on the control that opened it.
   useEffect(() => {
-    if (mode === "view" && !wasView.current) editButton.current?.focus();
-    wasView.current = mode === "view";
+    if (mode === "view" && previous.current === "edit") editButton.current?.focus();
+    if (mode === "view" && previous.current === "confirm") deleteButton.current?.focus();
+    previous.current = mode;
   }, [mode]);
   const own = mine && canWrite;
   const done = entry.done_at !== null;
@@ -385,6 +389,7 @@ function Entry({
               <button
                 type="button"
                 className="app-button app-button-s"
+                ref={deleteButton}
                 aria-label={`Delete ${entry.title}`}
                 onClick={() => {
                   setMode("confirm");
@@ -474,8 +479,10 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
     [api, projectId, side, kind],
   );
   useEffect(() => {
-    void load();
-  }, [load]);
+    // Guests have no journal access: no request, only the sign-in note.
+    if (selfId !== null) void load();
+  }, [load, selfId]);
+  const listHeading = useRef<HTMLHeadingElement>(null);
 
   const canWrite = selfId !== null && role !== null && WRITERS.includes(role) && !archived;
   const mutate = async (work: () => Promise<void>, message: string) => {
@@ -497,6 +504,12 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
         ? "You"
         : (emails[e.author_id] ?? "A project member");
 
+  if (selfId === null)
+    return (
+      <div className="jr-view">
+        <p className="jr-note app-muted">Sign in to read the journal.</p>
+      </div>
+    );
   const onTabKey = (e: React.KeyboardEvent, index: number) => {
     const to =
       e.key === "ArrowRight"
@@ -602,6 +615,9 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
         <p role="status" aria-live="polite" className="sr-only">
           {notice}
         </p>
+        <h2 ref={listHeading} tabIndex={-1} className="sr-only">
+          {side === "ai" ? "AI" : "Human"} journal entries
+        </h2>
         {state === "loading" ? <p className="app-muted">Loading entries…</p> : null}
         {state === "error" ? (
           <p role="alert" className="app-error">
@@ -643,6 +659,7 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
                     mutate(async () => {
                       await api.journalDelete(projectId, e.id);
                       setEntries((old) => old.filter((x) => x.id !== e.id));
+                      requestAnimationFrame(() => listHeading.current?.focus());
                     }, "Entry deleted.")
                   }
                 />

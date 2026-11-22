@@ -274,9 +274,11 @@ test("an editor writes, edits, ticks done and deletes a human entry", async ({ p
   await page.getByRole("button", { name: "Delete Shipped the journal" }).click();
   await edited.getByRole("button", { name: "Keep entry" }).click();
   await expect(edited).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete Shipped the journal" })).toBeFocused();
   await page.getByRole("button", { name: "Delete Shipped the journal" }).click();
   await edited.getByRole("button", { name: "Delete entry" }).click();
   await expect(edited).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Human journal entries" })).toBeFocused();
   await page.reload();
   await expect(entry(page, "Owner plan")).toBeVisible();
   await expect(edited).toHaveCount(0);
