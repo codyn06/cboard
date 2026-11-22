@@ -114,10 +114,11 @@ export function MembersDialog(props: {
   };
   // Owner changes anyone but the owner; an admin only editor/viewer, and never grants admin.
   const canChangeRole = (target: MemberRole, id: string) =>
+    (data?.your_role === "owner" || data?.your_role === "admin") &&
     id !== props.selfId &&
     !props.archived &&
     target !== "owner" &&
-    (target !== "admin" || data?.your_role === "owner");
+    (target !== "admin" || data.your_role === "owner");
   const canRemove = (target: MemberRole) =>
     target !== "owner" && (target !== "admin" || data?.your_role === "owner");
 
