@@ -9,7 +9,8 @@ export interface RateRule {
   windowMs: number;
 }
 
-export type LimitBucket = "auth" | "mcp" | "mcp_public" | "contributions" | "upload";
+export type LimitBucket =
+  "auth" | "mcp" | "mcp_public" | "graph_public" | "contributions" | "upload";
 
 export interface BucketRules {
   /** Per client address. */
@@ -91,6 +92,41 @@ type HeaderBag = Readonly<Record<string, string | string[] | undefined>>;
 export type TrustProxy = "none" | "cloudflare" | number;
 
 const MAX_KEY = 64;
+
+/**
+ * The limiter key for an address: IPv4 as is, IPv4-mapped IPv6 as the IPv4 address, any other IPv6
+ * as its /64 prefix ("2001:db8:1:2::/64"), since one subscriber usually holds a whole /64.
+ */
+export function limiterAddress(address: string): string {
+  const bare = address.split("%")[0] ?? address; // zone id
+  if (isIP(bare) !== 6) return isIP(bare) === 4 ? bare : address;
+  const groups = (part: string) =>
+    part === ""
+      ? []
+      : part
+          .replace(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/, (_, a: string, b: string, c: string, d: string) =>
+            [(Number(a) << 8) | Number(b), (Number(c) << 8) | Number(d)]
+              .map((n) => n.toString(16))
+              .join(":"),
+          )
+          .split(":");
+  const [head = "", tail] = bare.toLowerCase().split("::");
+  const front = groups(head);
+  const back = tail === undefined ? [] : groups(tail);
+  const full =
+    tail === undefined
+      ? front
+      : [...front, ...Array<string>(8 - front.length - back.length).fill("0"), ...back];
+  const hex = full.map((g) => parseInt(g, 16));
+  if (hex.slice(0, 5).every((g) => g === 0) && hex[5] === 0xffff) {
+    const [hi = 0, lo = 0] = hex.slice(6);
+    return [hi >> 8, hi & 255, lo >> 8, lo & 255].join(".");
+  }
+  return `${hex
+    .slice(0, 4)
+    .map((g) => g.toString(16))
+    .join(":")}::/64`;
+}
 
 /**
  * The client address, or the socket address when the trusted header is missing or not an IP.
@@ -235,11 +271,23 @@ export function createRequestLimiter(options: {
     let bucket = limitBucket(req.method ?? "GET", pathname);
     // Tokenless MCP calls (public reads, #193) have their own, stricter per-address bucket.
     if (bucket === "mcp" && req.headers.authorization === undefined) bucket = "mcp_public";
+    // Anonymous graph reads: no bearer token and no session cookie (a signed-in person is not one).
+    if (
+      !bucket &&
+      req.method === "GET" &&
+      pathname.startsWith("/v1/graph/") &&
+      req.headers.authorization === undefined &&
+      principalKey(req.headers, true) === undefined
+    )
+      bucket = "graph_public";
     const rules = bucket ? options.config[bucket] : undefined;
     if (!bucket || !rules) return false;
     // Checked in order; a refused request does not spend the later (shared) allowances.
     if (rules.ip) {
-      const hit = addresses.hit(`${bucket}:ip:${clientIp(req, options.trust)}`, rules.ip);
+      const hit = addresses.hit(
+        `${bucket}:ip:${limiterAddress(clientIp(req, options.trust))}`,
+        rules.ip,
+      );
       if (!hit.allowed) return deny(res, hit.retryAfterSeconds);
     }
     const principal = rules.principal ? principalKey(req.headers, bucket === "upload") : undefined;
@@ -263,6 +311,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   mcp: { ip: { limit: 600, windowMs: MINUTE }, principal: { limit: 300, windowMs: MINUTE } },
   // No token: public reads only, 60 requests per minute per address (owner 2026-11-22, #193).
   mcp_public: { ip: { limit: 60, windowMs: MINUTE } },
+  // No token or session, GET /v1/graph/*: 120 per minute per address.
+  graph_public: { ip: { limit: 120, windowMs: MINUTE } },
   contributions: {
     ip: { limit: 120, windowMs: MINUTE },
     principal: { limit: 60, windowMs: MINUTE },

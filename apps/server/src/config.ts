@@ -46,7 +46,14 @@ export interface ServerConfig {
   rateLimits?: RateLimitConfig;
 }
 
-const LIMIT_BUCKETS = ["auth", "mcp", "mcp_public", "contributions", "upload"] as const;
+const LIMIT_BUCKETS = [
+  "auth",
+  "mcp",
+  "mcp_public",
+  "graph_public",
+  "contributions",
+  "upload",
+] as const;
 
 /** Digits only: "1e3", "-1", "0x10" and " 5 x" are refused. */
 function strictInt(name: string, raw: string): number {
