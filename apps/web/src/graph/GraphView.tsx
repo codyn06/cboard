@@ -20,6 +20,7 @@ import {
   typeTone,
 } from "./cards.js";
 import { graphGet, message } from "./api.js";
+import type { ApiClient, MemberRole } from "../lib/http.js";
 import { matchNodes, neighbourhood, neighbours } from "./focus.js";
 import "./graph.css";
 
@@ -204,8 +205,21 @@ const duration = () => (reducedMotion() ? 0 : 320);
  * the camera moves smoothly, focus mode shows one or two levels around a node, and the canvas
  * can be walked with the keyboard.
  */
-export function GraphView(props: { projectId: string; nodeId: string | null; focus: 0 | 1 | 2 }) {
-  const { projectId, nodeId, focus } = props;
+export function GraphView(props: {
+  projectId: string;
+  nodeId: string | null;
+  focus: 0 | 1 | 2;
+  api: ApiClient;
+  /** The project is public: only then does a node's mark matter (publish gate #192). */
+  isPublic: boolean;
+  selfId: string | null;
+  ownerId: string | null;
+  archived: boolean;
+}) {
+  const { projectId, nodeId, focus, api, isPublic, selfId, ownerId, archived } = props;
+  const [role, setRole] = useState<MemberRole | null>(null);
+  const [visibilityError, setVisibilityError] = useState("");
+  const [visibilityPending, setVisibilityPending] = useState(false);
   const [registry, setRegistry] = useState<Registry>({ nodeTypes: [], relations: [] });
   const [graph, setGraph] = useState<GraphResult>({
     nodes: [],
@@ -277,6 +291,53 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
       live = false;
     };
   }, [projectId]);
+
+  // The role decides whether the visibility toggle shows; the server decides what is allowed.
+  // Unknown role (not a member, or the call failed): only the owner may edit.
+  useEffect(() => {
+    setRole(null);
+    if (!isPublic || selfId === null) return;
+    let live = true;
+    api.accessTokens(projectId).then(
+      (r) => {
+        if (live) setRole(r.your_role);
+      },
+      () => {
+        if (live) setRole(ownerId === selfId ? "owner" : null);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, projectId, isPublic, selfId, ownerId]);
+
+  useEffect(() => {
+    setVisibilityError("");
+  }, [selected?.id]);
+
+  // Optimistic: the node flips at once and goes back, with a message, when the server refuses.
+  const setNodePublic = (node: GraphNode, value: boolean) => {
+    const apply = (v: boolean) => {
+      const patch = (n: GraphNode) => (n.id === node.id ? { ...n, public: v } : n);
+      graphRef.current = { ...graphRef.current, nodes: graphRef.current.nodes.map(patch) };
+      setGraph((g) => ({ ...g, nodes: g.nodes.map(patch) }));
+      setSelected((s) => (s ? patch(s) : s));
+    };
+    // One request at a time, so a failure rolls back to the state before that click.
+    if (visibilityPending) return;
+    setVisibilityPending(true);
+    setVisibilityError("");
+    apply(value);
+    api
+      .setNodePublic(projectId, node.id, value)
+      .catch((e: unknown) => {
+        apply(!value);
+        setVisibilityError(`Could not change visibility: ${message(e)}`);
+      })
+      .finally(() => {
+        setVisibilityPending(false);
+      });
+  };
 
   // A node in the address (`?node=`), e.g. from a document link, opens its details.
   useEffect(() => {
@@ -1002,6 +1063,10 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
   }
 
   const hiddenTypes = registry.nodeTypes.length - types.size;
+  // Repository-derived and project_context nodes can never be public (the server refuses too).
+  const codeNode =
+    selected !== null &&
+    (selected.layer === "project_context" || selected.provenance.some((p) => p.kind === "repo"));
   const focusTitle = focus && selected ? selected.title : null;
 
   return (
@@ -1260,6 +1325,35 @@ export function GraphView(props: { projectId: string; nodeId: string | null; foc
                   Close details
                 </button>
               </div>
+              {isPublic && role ? (
+                <div className="graph-visibility" role="group" aria-label="Visibility">
+                  <span className="app-pill" data-tone={selected.public ? "public" : "private"}>
+                    {selected.public
+                      ? "Public"
+                      : codeNode
+                        ? "Members only (code is never public)"
+                        : "Members only"}
+                  </span>
+                  {!codeNode && !archived && role !== "viewer" ? (
+                    <button
+                      type="button"
+                      className="app-button app-button-s"
+                      aria-pressed={selected.public}
+                      aria-disabled={visibilityPending}
+                      onClick={() => {
+                        setNodePublic(selected, !selected.public);
+                      }}
+                    >
+                      Publish this node
+                    </button>
+                  ) : null}
+                  {visibilityError ? (
+                    <p role="alert" className="app-error">
+                      {visibilityError}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
               {selected.body ? <p className="graph-detail-body">{selected.body}</p> : null}
               {around.length ? (
                 <>

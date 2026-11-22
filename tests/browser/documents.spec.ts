@@ -67,9 +67,15 @@ test.beforeAll(async () => {
   const service = new ContributionService(runtime, access);
   reader = new GraphReader(runtime, access);
   const submit = async (c: Record<string, unknown>) => {
+    // Publish gate (#192): mark every fixture node public so anonymous readers see it.
+    const nodes = (c["nodes"] as Record<string, unknown>[] | undefined)?.map((n) => ({
+      public: true,
+      ...n,
+    }));
     const r = await service.submitContribution(principal, project, {
       contributionId: newId(),
       ...c,
+      nodes,
     });
     expect(r.status).toBe("applied");
     return r;
