@@ -2,7 +2,7 @@
 // #92: owner archives, restores and deletes a project in the web app; members see archived
 // projects read-only; a stale project URL lands on an active project. Same stubbed Supabase
 // issuer as auth.spec.ts (the browser's Supabase calls are answered by page.route).
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
@@ -189,6 +189,15 @@ async function signIn(page: Page, email: string, subject: string) {
   await expect(page.locator(".app-account")).toContainText(email);
 }
 
+// Tab until the control has focus (the dialog now has more controls before the lifecycle rows).
+const tabTo = async (page: Page, target: Locator) => {
+  for (let i = 0; i < 12; i++) {
+    if (await target.evaluate((el) => el === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  await expect(target).toBeFocused();
+};
+
 const open = async (page: Page, id: string) => {
   await page.goto(`/projects/${id}/graph`);
 };
@@ -234,7 +243,7 @@ test("the owner archives a project, sees it read-only under Archived, and restor
 
   await banner.getByRole("button", { name: /Restore project/ }).click();
   await page
-    .getByRole("dialog", { name: "Project settings" })
+    .getByRole("dialog", { name: "Settings" })
     .getByRole("button", { name: "Restore", exact: true })
     .click();
   await expect(banner).toHaveCount(0);
@@ -289,7 +298,8 @@ test("a keyboard alone archives and deletes through the dialogs", async ({ page 
   await page.keyboard.press("Enter");
   const dialog = page.locator("dialog.app-lifecycle");
   // Focus lands inside the dialog, on its first action.
-  await expect(dialog.getByRole("button", { name: "Archive…" })).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Rename project" })).toBeFocused();
+  await tabTo(page, dialog.getByRole("button", { name: "Archive…" }));
   await page.keyboard.press("Enter");
   await expect(dialog.getByRole("button", { name: "Archive project" })).toBeFocused();
   await page.keyboard.press("Enter");
@@ -302,7 +312,7 @@ test("a keyboard alone archives and deletes through the dialogs", async ({ page 
 
   await settings.focus();
   await page.keyboard.press("Enter");
-  await expect(dialog.getByRole("button", { name: "Restore", exact: true })).toBeFocused();
+  await tabTo(page, dialog.getByRole("button", { name: "Restore", exact: true }));
   await page.keyboard.press("Tab");
   await expect(dialog.getByRole("button", { name: "Delete…" })).toBeFocused();
   await page.keyboard.press("Enter");
@@ -318,7 +328,7 @@ test("a keyboard alone archives and deletes through the dialogs", async ({ page 
 
   await settings.focus();
   await page.keyboard.press("Enter");
-  await expect(dialog.getByRole("button", { name: "Restore", exact: true })).toBeFocused();
+  await tabTo(page, dialog.getByRole("button", { name: "Restore", exact: true }));
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await expect(name).toBeFocused();
