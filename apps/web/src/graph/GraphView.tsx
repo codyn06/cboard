@@ -219,6 +219,7 @@ export function GraphView(props: {
   const { projectId, nodeId, focus, api, isPublic, selfId, ownerId, archived } = props;
   const [role, setRole] = useState<MemberRole | null>(null);
   const [visibilityError, setVisibilityError] = useState("");
+  const [visibilityPending, setVisibilityPending] = useState(false);
   const [registry, setRegistry] = useState<Registry>({ nodeTypes: [], relations: [] });
   const [graph, setGraph] = useState<GraphResult>({
     nodes: [],
@@ -322,12 +323,20 @@ export function GraphView(props: {
       setGraph((g) => ({ ...g, nodes: g.nodes.map(patch) }));
       setSelected((s) => (s ? patch(s) : s));
     };
+    // One request at a time, so a failure rolls back to the state before that click.
+    if (visibilityPending) return;
+    setVisibilityPending(true);
     setVisibilityError("");
     apply(value);
-    api.setNodePublic(projectId, node.id, value).catch((e: unknown) => {
-      apply(!value);
-      setVisibilityError(`Could not change visibility: ${message(e)}`);
-    });
+    api
+      .setNodePublic(projectId, node.id, value)
+      .catch((e: unknown) => {
+        apply(!value);
+        setVisibilityError(`Could not change visibility: ${message(e)}`);
+      })
+      .finally(() => {
+        setVisibilityPending(false);
+      });
   };
 
   // A node in the address (`?node=`), e.g. from a document link, opens its details.
@@ -1330,6 +1339,7 @@ export function GraphView(props: {
                       type="button"
                       className="app-button app-button-s"
                       aria-pressed={selected.public}
+                      aria-disabled={visibilityPending}
                       onClick={() => {
                         setNodePublic(selected, !selected.public);
                       }}
