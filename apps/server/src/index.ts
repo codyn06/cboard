@@ -76,6 +76,7 @@ export function createServer(options: ServerOptions) {
     ? createRequestLimiter({
         config: options.rateLimits,
         trust: options.trustProxy ?? "none",
+        sessionSecret: options.sessionSecret,
         ...(clock ? { now: () => clock().getTime() } : {}),
       })
     : undefined;
