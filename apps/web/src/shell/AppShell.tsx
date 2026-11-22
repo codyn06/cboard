@@ -8,6 +8,7 @@ import { TokensDialog } from "./TokensDialog.js";
 import { SignIn } from "./SignIn.js";
 import { DocumentsView } from "../docs/DocumentsView.js";
 import { GraphView } from "../graph/GraphView.js";
+import { JournalView } from "../journal/JournalView.js";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette.js";
 import { Icon, type IconName } from "./Icon.js";
 import { DOC_LABEL, hrefFor, linkClick, navigate, to, useRoute, type Surface } from "./route.js";
@@ -37,6 +38,7 @@ const SURFACES: { surface: Surface; label: string; short: string; icon: IconName
   { surface: "boards", label: "Whiteboards", short: "Boards", icon: "boards" },
   { surface: "graph", label: "Knowledge graph", short: "Graph", icon: "graph" },
   { surface: "docs", label: "Document views", short: "Documents", icon: "doc" },
+  { surface: "journal", label: "Journal", short: "Journal", icon: "journal" },
 ];
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -376,6 +378,7 @@ export function AppShell() {
               type="button"
               className="app-button app-share"
               aria-haspopup="dialog"
+              aria-label="Share project"
               onClick={() => {
                 setMembersOpen(true);
               }}
@@ -403,6 +406,7 @@ export function AppShell() {
               type="button"
               className="app-button app-share"
               aria-haspopup="dialog"
+              aria-label="Project settings"
               onClick={() => {
                 setSettingsOpen(true);
               }}
@@ -472,6 +476,15 @@ export function AppShell() {
             />
           ) : route.surface === "docs" ? (
             <DocumentsView key={viewKey} projectId={projectId} doc={route.doc} />
+          ) : route.surface === "journal" ? (
+            <JournalView
+              key={viewKey}
+              api={api}
+              projectId={projectId}
+              selfId={session?.principal_id ?? null}
+              ownerId={project?.owner_id ?? null}
+              archived={project?.archived ?? false}
+            />
           ) : (
             <Suspense fallback={<p className="app-muted app-pad">Loading whiteboards…</p>}>
               <BoardsView

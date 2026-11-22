@@ -146,6 +146,14 @@ export function CommandPalette(props: PaletteContext & { open: boolean; onClose:
           icon: "doc",
           run: go(to(projectId, "docs")),
         },
+        {
+          id: "v-journal",
+          group: "Go to",
+          label: "Journal",
+          icon: "journal",
+          keywords: "journal log",
+          run: go(to(projectId, "journal")),
+        },
       );
       for (const kind of DOC_KINDS)
         all.push({

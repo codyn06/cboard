@@ -3,6 +3,7 @@ export type IconName =
   | "boards"
   | "graph"
   | "doc"
+  | "journal"
   | "projects"
   | "agents"
   | "settings"
@@ -37,6 +38,12 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <>
       <rect x="3.5" y="1.5" width="11" height="15" rx="1.5" />
       <path d="M6.5 6.5h5M6.5 9.5h5M6.5 12.5h3" />
+    </>
+  ),
+  journal: (
+    <>
+      <path d="M4.5 2h9a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Z" />
+      <path d="M6.5 2v14M9 6h3.5M9 9h3.5" />
     </>
   ),
   projects: (
