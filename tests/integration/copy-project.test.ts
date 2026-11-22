@@ -150,6 +150,15 @@ async function seedSource(db: { owner: pg.Pool; runtime: pg.Pool }) {
     "UPDATE whiteboard_elements SET version=2, data=$3 WHERE board_id=$1 AND element_id=$2",
     [human, "h1", { type: "rectangle", text: "edited" }],
   );
+  const journal = (kind: string, author: string, title: string) =>
+    o.query(
+      `INSERT INTO journal_entries(id, project_id, journal, author_kind, author_id, kind, title, updated_at)
+       VALUES ($1,$2,$3,$4,$5,'note',$6,'2026-01-01T00:00:00Z')`,
+      [newId(), project, kind === "agent" ? "ai" : "human", kind, author, title],
+    );
+  await journal("human", editor, "Editor entry");
+  await journal("human", owner, "Owner entry");
+  await journal("agent", agent, "Agent entry");
   await o.query(
     `INSERT INTO project_invitations(id, project_id, email, role, invited_by, expires_at)
      VALUES ($1,$2,'x@example.org','viewer',$3, now() + interval '1 day')`,
@@ -207,6 +216,7 @@ describe("copy a project to a hosted database (#32)", () => {
     expect(result.summary["graph_nodes"]!.rows).toBe(3);
     expect(result.summary["graph_edges"]!.rows).toBe(1);
     expect(result.summary["whiteboards"]!.rows).toBe(3);
+    expect(result.summary["journal_entries"]!.rows).toBe(3);
 
     expect(
       await verifyCopy({
@@ -246,6 +256,19 @@ describe("copy a project to a hosted database (#32)", () => {
         (r) => r.editor_id,
       ),
     ).toEqual([s.agent, hostedOwner].sort());
+    // Journal entries: the editor's now belongs to the owner, the agent's is unchanged, and the
+    // source's updated_at is kept (the guard trigger was suspended during the import).
+    const journalSql =
+      "SELECT title, author_id, extract(epoch FROM updated_at)::text u FROM journal_entries WHERE project_id=$1 ORDER BY title";
+    const srcJournal = (await src.owner.query(journalSql, [s.project])).rows as {
+      title: string;
+      u: string;
+    }[];
+    expect(await q(journalSql)).toEqual([
+      { title: "Agent entry", author_id: s.agent, u: srcJournal[0]!.u },
+      { title: "Editor entry", author_id: hostedOwner, u: srcJournal[1]!.u },
+      { title: "Owner entry", author_id: hostedOwner, u: srcJournal[2]!.u },
+    ]);
     // Owner-only membership; no grants, tokens, clients, invitations or dev users.
     expect(await q("SELECT user_id, role FROM project_members WHERE project_id=$1")).toEqual([
       { user_id: hostedOwner, role: "owner" },

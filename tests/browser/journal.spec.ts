@@ -374,6 +374,51 @@ test("Markdown with a script tag renders inert", async ({ page }) => {
   expect(await page.evaluate(() => (window as unknown as { xss?: number }).xss)).toBe(0);
 });
 
+test("body headings sit below the entry title level", async ({ page }) => {
+  await openJournal(page, "editor");
+  await addEntry(page, { title: "Heading entry", body: "# Top\n\n## Next\n\n###### Deep" });
+  const e = entry(page, "Heading entry");
+  await expect(e.getByRole("heading", { level: 3, name: "Heading entry" })).toBeVisible();
+  await expect(e.getByRole("heading", { level: 4, name: "Top" })).toBeVisible();
+  await expect(e.getByRole("heading", { level: 5, name: "Next" })).toBeVisible();
+  await expect(e.getByRole("heading", { level: 6, name: "Deep" })).toBeVisible();
+  await expect(e.locator("h1, h2")).toHaveCount(0);
+});
+
+test("unsaved composer and edit text survive a tab switch", async ({ page }) => {
+  await openJournal(page, "editor");
+  const form = composer(page);
+  await form.getByLabel("Title").fill("Half written");
+  await form.getByLabel("Text (Markdown)").fill("draft body");
+  await form.getByLabel("Kind").selectOption("idea");
+  await page.getByRole("tab", { name: "AI" }).click();
+  await expect(composer(page)).toHaveCount(0);
+  await page.getByRole("tab", { name: "Human" }).click();
+  await expect(composer(page).getByLabel("Title")).toHaveValue("Half written");
+  await expect(composer(page).getByLabel("Text (Markdown)")).toHaveValue("draft body");
+  await expect(composer(page).getByLabel("Kind")).toHaveValue("idea");
+  // Saving clears the draft.
+  await composer(page).getByRole("button", { name: "Add entry" }).click();
+  await expect(entry(page, "Half written")).toBeVisible();
+  await page.getByRole("tab", { name: "AI" }).click();
+  await page.getByRole("tab", { name: "Human" }).click();
+  await expect(composer(page).getByLabel("Title")).toHaveValue("");
+
+  // An edit in progress comes back open with its text; cancel discards it.
+  await page.getByRole("button", { name: "Edit Half written" }).click();
+  const edit = page.getByRole("button", { name: "Save changes" }).locator("xpath=ancestor::form");
+  await edit.getByLabel("Title").fill("Half edited");
+  await page.getByRole("tab", { name: "AI" }).click();
+  await page.getByRole("tab", { name: "Human" }).click();
+  const back = page.getByRole("button", { name: "Save changes" }).locator("xpath=ancestor::form");
+  await expect(back.getByLabel("Title")).toHaveValue("Half edited");
+  await back.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("tab", { name: "AI" }).click();
+  await page.getByRole("tab", { name: "Human" }).click();
+  await expect(page.getByRole("button", { name: "Save changes" })).toHaveCount(0);
+  await expect(entry(page, "Half written")).toBeVisible();
+});
+
 test("phone width has no horizontal scroll and no serious axe violations", async ({ page }) => {
   await openJournal(page, "editor");
   await page.setViewportSize({ width: 390, height: 844 });
