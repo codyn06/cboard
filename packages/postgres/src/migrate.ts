@@ -25,6 +25,7 @@ export const MIGRATIONS = [
   "019_member_role_change.sql",
   "020_journal.sql",
   "021_node_public.sql",
+  "022_project_settings.sql",
 ] as const;
 
 const BASELINE = "001_init.sql";
