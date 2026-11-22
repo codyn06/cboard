@@ -166,6 +166,8 @@ export function AppShell() {
     if (project && !project.archived) rememberProject(project.id);
   }, [project]);
 
+  // Share project / Agent tokens opened from Settings return to it (Project section) when closed.
+  const backToSettings = useRef(false);
   const openSettings = (section: SettingsSection) => {
     setSettingsSection(section);
     setSettingsOpen(true);
@@ -625,6 +627,10 @@ export function AppShell() {
           open={membersOpen}
           onClose={() => {
             setMembersOpen(false);
+            if (backToSettings.current) {
+              backToSettings.current = false;
+              openSettings("project");
+            }
           }}
         />
       ) : null}
@@ -642,6 +648,7 @@ export function AppShell() {
         onShare={
           authConfig && session && project
             ? () => {
+                backToSettings.current = true;
                 setSettingsOpen(false);
                 setMembersOpen(true);
               }
@@ -650,6 +657,7 @@ export function AppShell() {
         onTokens={
           session && project
             ? () => {
+                backToSettings.current = true;
                 setSettingsOpen(false);
                 setTokensOpen(true);
               }
@@ -665,6 +673,10 @@ export function AppShell() {
           open={tokensOpen}
           onClose={() => {
             setTokensOpen(false);
+            if (backToSettings.current) {
+              backToSettings.current = false;
+              openSettings("project");
+            }
           }}
         />
       ) : null}

@@ -335,9 +335,9 @@ test("a signed-in person changes their display name and sees it in the shell", a
   await dialog.getByRole("button", { name: "Save", exact: true }).first().click();
   await expect(dialog).toContainText("Display name saved.");
   await expect(page.locator(".app-account")).toContainText("Edie Editor");
+  // Typing past 200 characters is cut off in the field.
   await field.fill("x".repeat(201));
-  await dialog.getByRole("button", { name: "Save", exact: true }).first().click();
-  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(field).toHaveValue("x".repeat(200));
 });
 
 for (const scheme of ["light", "dark"] as const) {
@@ -371,3 +371,53 @@ for (const scheme of ["light", "dark"] as const) {
     },
   );
 }
+
+test("a failed permission lookup says so and Retry restores Rename for an admin", async ({
+  page,
+}) => {
+  await signIn(page, adminEmail, adminSubject);
+  await open(page, projects.readonly.id);
+  const members = /\/v1\/projects\/[^/]+\/members$/;
+  await page.route(members, (route) => route.fulfill({ status: 500, body: "{}" }));
+  await openSettings(page);
+  const dialog = settings(page);
+  await expect(dialog).toContainText("Permissions could not be checked");
+  await expect(dialog).not.toContainText("Only the owner or an admin can rename");
+  await expect(dialog.getByRole("button", { name: "Rename project" })).toHaveCount(0);
+  await page.unroute(members);
+  await dialog.getByRole("button", { name: "Retry" }).click();
+  await expect(dialog.getByRole("button", { name: "Rename project" })).toBeVisible();
+  await expect(dialog).not.toContainText("Permissions could not be checked");
+});
+
+test("name fields stop at 200 characters", async ({ page }) => {
+  await signIn(page, ownerEmail, ownerSubject);
+  await open(page, projects.shots.id);
+  await openSettings(page);
+  const dialog = settings(page);
+  await expect(dialog.getByLabel("Display name")).toHaveAttribute("maxlength", "200");
+  await dialog.getByRole("button", { name: "Rename project" }).click();
+  await expect(dialog.getByRole("textbox", { name: "Name", exact: true })).toHaveAttribute(
+    "maxlength",
+    "200",
+  );
+});
+
+test("closing Share project or Agent tokens opened from Settings returns to Settings", async ({
+  page,
+}) => {
+  await signIn(page, ownerEmail, ownerSubject);
+  await open(page, projects.shots.id);
+  await openSettings(page);
+  for (const [button, name] of [
+    ["Share project", /Share/],
+    ["Agent tokens", /Agent tokens/],
+  ] as const) {
+    await settings(page).getByRole("button", { name: button }).click();
+    const other = page.getByRole("dialog", { name });
+    await expect(other).toBeVisible();
+    await other.getByRole("button", { name: "Close" }).click();
+    await expect(settings(page)).toBeVisible();
+    await expect(settings(page).getByRole("button", { name: "Rename project" })).toBeFocused();
+  }
+});

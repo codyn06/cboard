@@ -19,8 +19,12 @@ function problemOf(e: unknown, op: Op): string {
   if (e instanceof ApiError && e.status === 409) {
     return "The project changed state in the meantime. Close this dialog and try again.";
   }
-  if (e instanceof ApiError && e.status === 400 && op === "lifecycle") {
-    return "The name does not match the project name.";
+  if (e instanceof ApiError && e.status === 400) {
+    return op === "lifecycle"
+      ? "The name does not match the project name."
+      : op === "visibility"
+        ? "That visibility is not allowed."
+        : "Enter a name of 1 to 200 characters.";
   }
   return e instanceof Error ? e.message : String(e);
 }
@@ -121,6 +125,9 @@ export function SettingsDialog(props: {
   const [problem, setProblem] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
   const [role, setRole] = useState<MemberRole | null>(null);
+  // Looking up the viewer's role: "forbidden" (403) means not an admin; "error" is anything else.
+  const [lookup, setLookup] = useState<"loading" | "ok" | "forbidden" | "error">("loading");
+  const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(false);
   const editingRef = useRef(false);
   const [draft, setDraft] = useState("");
@@ -147,21 +154,31 @@ export function SettingsDialog(props: {
     } else if (!open && d.open) d.close();
   }, [open]);
 
-  // Admins can rename; only the members call tells an admin from an editor.
+  // Admins can rename; only the members call tells an admin from an editor. Keyed on the person, not
+  // the session object, so a refresh after a save does not reset the role.
+  const principal = session?.principal_id ?? null;
   useEffect(() => {
     setRole(null);
-    if (!open || !projectId || !session) return;
+    setLookup("loading");
+    if (!open || !projectId || !principal) {
+      setLookup("forbidden");
+      return;
+    }
     let live = true;
     api.members(projectId).then(
       (m) => {
-        if (live) setRole(m.your_role);
+        if (!live) return;
+        setRole(m.your_role);
+        setLookup("ok");
       },
-      () => undefined,
+      (e: unknown) => {
+        if (live) setLookup(e instanceof ApiError && e.status === 403 ? "forbidden" : "error");
+      },
     );
     return () => {
       live = false;
     };
-  }, [api, open, projectId, session]);
+  }, [api, open, projectId, principal, attempt]);
 
   // Move focus into the new step: the checked theme or the first project control for the opening
   // section, else the first control of the step.
@@ -298,6 +315,7 @@ export function SettingsDialog(props: {
             <input
               id="settings-display-name"
               autoComplete="off"
+              maxLength={200}
               disabled={busy}
               value={nameDraft}
               onChange={(e) => {
@@ -348,6 +366,7 @@ export function SettingsDialog(props: {
             <input
               aria-labelledby="settings-name-label"
               autoComplete="off"
+              maxLength={200}
               disabled={busy}
               value={draft}
               onChange={(e) => {
@@ -407,9 +426,24 @@ export function SettingsDialog(props: {
         )}
         {archived ? (
           <span className="app-muted">Archived projects are read-only. Restore it to rename.</span>
-        ) : !canRename ? (
+        ) : canRename || project.isOwner ? null : lookup === "loading" ? (
+          <span className="app-muted">Checking permissions…</span>
+        ) : lookup === "error" ? (
+          <span className="app-muted">
+            Permissions could not be checked.{" "}
+            <button
+              type="button"
+              className="app-button app-button-s"
+              onClick={() => {
+                setAttempt((n) => n + 1);
+              }}
+            >
+              Retry
+            </button>
+          </span>
+        ) : (
           <span className="app-muted">Only the owner or an admin can rename the project.</span>
-        ) : null}
+        )}
       </div>
 
       <div className="app-settings-field">
