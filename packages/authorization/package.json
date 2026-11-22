@@ -11,6 +11,6 @@
   },
   "dependencies": {
     "@cboard/contracts": "0.0.0",
-    "@cedar-policy/cedar-wasm": "4.14.0"
+    "@cedar-policy/cedar-wasm": "4.15.0"
   }
 }
