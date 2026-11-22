@@ -23,6 +23,21 @@ permit(principal, action == Action::"board.write", resource) when {
 forbid(principal, action == Action::"board.write", resource) when {
  principal.kind != "agent" || resource.surface != "ai"
 };
+permit(principal, action == Action::"journal.read", resource) when {
+ (principal.kind == "human" && context.member) ||
+ (principal.kind == "agent" && context.member &&
+  (context.scopes.contains("graph:read") || context.scopes.contains("board:read")))
+};
+permit(principal, action == Action::"journal.write", resource) when {
+ (principal.kind == "human" && context.writer && resource.surface == "human") ||
+ (principal.kind == "agent" && context.member && context.writer &&
+  context.scopes.contains("graph:contribute") && resource.surface == "ai")
+};
+forbid(principal, action == Action::"journal.write", resource) when {
+ (principal.kind == "human" && resource.surface != "human") ||
+ (principal.kind == "agent" && resource.surface != "ai") ||
+ principal.kind == "anonymous"
+};
 `;
 
 export function evaluateGraphPolicy(

@@ -396,6 +396,7 @@ async function readEverything(who: Who, s: Seeded, client: Client): Promise<Read
   call("read_human_board", { board_id: s.human });
   call("read_ai_board", { board_id: s.ai });
   call("render_board_snapshot", { board_id: s.human });
+  call("list_journal_entries");
   call("graph_health");
   call("get_contribution_status", { contribution_id: "canary" });
   reads.push(tool(client, "graph_guide", {}));
@@ -460,7 +461,13 @@ describe("canary: anonymous readers of a public project", () => {
       anon.filter((r) => r.label.startsWith("MCP ")).map((r) => r.label.split(" ")[1]),
     );
     // Write tools are checked below; everything else must be replayed above.
-    const writes = ["create_ai_board", "apply_ai_board_ops", "submit_contribution"];
+    const writes = [
+      "create_ai_board",
+      "apply_ai_board_ops",
+      "submit_contribution",
+      "add_journal_entry",
+      "update_journal_entry",
+    ];
     expect(names.filter((n) => !covered.has(n) && !writes.includes(n))).toEqual([]);
   });
 

@@ -34,6 +34,14 @@ export {
   type IngestRoute,
 } from "./ingest-seam.js";
 export { createIngestHandlers, ingestResultResponse, type IngestPort } from "./ingest-http.js";
+export {
+  JOURNAL_KINDS,
+  JOURNAL_LIMITS,
+  JournalService,
+  type JournalEntry,
+  type JournalKind,
+  type JournalSide,
+} from "./journal.js";
 export { READ_SPECS, type ReadRecord, type ReadSlug } from "./reads.js";
 export {
   memberWorkspaces,

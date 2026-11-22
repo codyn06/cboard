@@ -319,6 +319,14 @@ export class ApiClient {
     await this.postOk(`/v1/projects/${project}/invitations/${invitation}/revoke`);
   }
 
+  async setMemberRole(
+    project: string,
+    user: string,
+    role: Exclude<MemberRole, "owner">,
+  ): Promise<void> {
+    await this.postOk(`/v1/projects/${project}/members/${user}/role`, { role });
+  }
+
   async removeMember(project: string, user: string): Promise<void> {
     await this.postOk(`/v1/projects/${project}/members/${user}/remove`);
   }

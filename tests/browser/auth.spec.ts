@@ -247,6 +247,57 @@ test("the owner invites someone, who is told how to sign in (no link is shown)",
   ).toContainText("Viewer");
 });
 
+test("the owner changes a role in place and copies the invite message (#138)", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await stubSupabase(page, { [ownerEmail]: ownerSubject });
+  await signIn(page, ownerEmail);
+  await expect(page.locator(".app-account")).toContainText(ownerEmail);
+  await page.goto(`/projects/${project}/graph`);
+  await page.getByRole("button", { name: "Share project" }).click();
+  const dialog = page.getByRole("dialog", { name: /Share/ });
+  const email = "role.change@example.com";
+  await dialog.getByLabel("Email", { exact: true }).fill(email);
+  await dialog.getByRole("combobox", { name: /^Role/ }).selectOption("viewer");
+  await dialog.getByRole("button", { name: "Invite" }).click();
+
+  const message = dialog.getByRole("textbox", { name: "Invite message" });
+  await expect(message).toHaveValue(new RegExp(`as Viewer.*${email}`, "s"));
+  await expect(message).toHaveValue(/http:\/\/127\.0\.0\.1:\d+\/projects\//);
+  await dialog.getByRole("button", { name: "Copy" }).click();
+  await expect(dialog.getByRole("status")).toContainText("Invite message copied");
+  // The OS clipboard may turn \n into \r\n.
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied.replace(/\r\n/g, "\n")).toBe(await message.inputValue());
+
+  // The invitee signs in, then the owner changes the role in place (no remove and re-invite).
+  const invitee = await owner.query<{ id: string }>(
+    "INSERT INTO users(id,email) VALUES($1,$2) RETURNING id",
+    [newId(), email],
+  );
+  await owner.query(
+    "INSERT INTO project_members VALUES($1,$2,'viewer',NULL) ON CONFLICT DO NOTHING",
+    [project, invitee.rows[0]?.id],
+  );
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Share project" }).click();
+  const select = dialog.getByRole("combobox", { name: `Change role of ${email}` });
+  await expect(select).toHaveValue("viewer");
+  await expect(dialog.getByRole("combobox", { name: `Change role of ${ownerEmail}` })).toHaveCount(
+    0,
+  );
+  await select.selectOption("editor");
+  await expect(dialog.getByRole("status")).toContainText(`${email} is now Editor`);
+  await expect(select).toHaveValue("editor");
+  const stored = await owner.query<{ role: string }>(
+    "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2",
+    [project, invitee.rows[0]?.id],
+  );
+  expect(stored.rows).toEqual([{ role: "editor" }]);
+});
+
 test("a member creates an agent token, sees it once, and revokes it (#33)", async ({ page }) => {
   await stubSupabase(page, { [ownerEmail]: ownerSubject });
   await signIn(page, ownerEmail);
