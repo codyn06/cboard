@@ -727,6 +727,9 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
             throw new GraphError(400, "INVALID_JSON", "Invalid JSON.");
           }
           if (callsProtectedTool(parsedBody)) throw new AccessError(401, "invalid_token");
+          // One message per tokenless request, so the 60/min limit counts calls, not batches.
+          if (Array.isArray(parsedBody))
+            throw new GraphError(400, "BATCH_NOT_ALLOWED", "Send one message per request.");
         }
         const server = tools(principal);
         const transport = new NodeStreamableHTTPServerTransport({

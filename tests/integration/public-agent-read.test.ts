@@ -1,7 +1,6 @@
 // #193: any agent reads a public project without membership, with exactly the anonymous reader's
 // rights. Canary coverage of every read path lives in canary-leak.test.ts; this file covers the
 // transport (401 only for protected tools), the per-address limit and the denied writes.
-// Journal tools (owner decision 2026-11-22) are not on main yet: their denial is not tested here.
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
@@ -234,5 +233,54 @@ describe("tokenless MCP rate limit (60 per minute per address)", () => {
     expect(withToken.res.status).toBe(200);
     now += 61_000;
     expect((await call("graph_guide", {})).res.status).toBe(200);
+  });
+});
+
+describe("tokenless transport guards (#193 review)", () => {
+  it("every registered tool is either an explicit public read or answers 401 without a token", async () => {
+    now += 120_000; // fresh rate-limit window
+    const listed = await rpc("tools/list", {});
+    const names = (
+      JSON.parse(listed.text) as { result: { tools: { name: string }[] } }
+    ).result.tools.map((t) => t.name);
+    const PUBLIC_READS = new Set([
+      "list_projects",
+      "get_project",
+      "list_boards",
+      "read_human_board",
+      "read_ai_board",
+      "render_board_snapshot",
+      "query_graph",
+      "query_graph_edges",
+      "get_graph_node",
+      "graph_paths",
+      "graph_changed_since",
+      "graph_activity",
+      "graph_health",
+      "graph_guide",
+      "render_view",
+    ]);
+    const unknown = names.filter((n) => !PUBLIC_READS.has(n));
+    for (const name of unknown) {
+      now += 2_000; // stay inside the per-minute allowance
+      const { res } = await call(name, { project_id: publicProject });
+      expect(res.status, name + " must need a token").toBe(401);
+    }
+  });
+
+  it("rejects a JSON-RPC batch from a tokenless caller", async () => {
+    now += 120_000;
+    const res = await fetch(origin + "/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify([
+        { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      ]),
+    });
+    expect(res.status).toBe(400);
   });
 });
