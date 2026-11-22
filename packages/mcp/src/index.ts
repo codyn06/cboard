@@ -394,7 +394,8 @@ export function createGraphHandler(options: GraphHandlerOptions) {
             journal: z.enum(["human", "ai"]).optional(),
             kind: z.enum(JOURNAL_KINDS).optional(),
             since: z.iso.datetime({ offset: true }).optional(),
-            limit: z.number().int().min(1).max(25).optional(),
+            // 10 entries at the 20,000-character body limit stay under the 1 MiB result cap.
+            limit: z.number().int().min(1).max(10).optional(),
             cursor: z.uuid().optional(),
           })
           .strict(),
@@ -407,7 +408,7 @@ export function createGraphHandler(options: GraphHandlerOptions) {
       "add_journal_entry",
       {
         description:
-          "Add an entry to the project's AI journal (agents never write the human journal). kind: did, plan, idea or note. title 1-200 characters, body_md Markdown up to 20,000 characters, up to 10 tags of 1-40 characters. Requires graph:contribute and editor membership. Returns the entry.",
+          "Add a journal entry. An agent writes the project's AI journal (agents never write the human journal); a signed-in person writes the human journal. kind: did, plan, idea or note. title 1-200 characters, body_md Markdown up to 20,000 characters, up to 10 tags of 1-40 characters. Requires graph:contribute and editor membership. Returns the entry.",
         inputSchema: z
           .object({
             ...project,
@@ -426,7 +427,7 @@ export function createGraphHandler(options: GraphHandlerOptions) {
       "update_journal_entry",
       {
         description:
-          "Change one of your own AI journal entries: title, body_md, tags, or done (plans only: true ticks it, false reopens it). You cannot change human entries or other agents' entries. Requires graph:contribute and editor membership. Returns the entry.",
+          "Change one of your own journal entries (agents: AI journal entries only): title, body_md, tags, or done (plans only: true ticks it, false reopens it). You cannot change human entries or other agents' entries. Requires graph:contribute and editor membership. Returns the entry.",
         inputSchema: z
           .object({
             ...project,

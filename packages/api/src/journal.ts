@@ -134,15 +134,15 @@ export class JournalService {
       if (query.cursor !== undefined) {
         if (typeof query.cursor !== "string" || !UUID.test(query.cursor))
           throw bad("INVALID_CURSOR");
-        const at = (
-          await c.query<{ created_at: Date }>(
-            "SELECT created_at FROM journal_entries WHERE id = $1 AND project_id = $2",
-            [query.cursor, projectId],
-          )
-        ).rows[0];
-        if (!at) throw bad("INVALID_CURSOR");
-        params.push(at.created_at, query.cursor);
-        where.push(`(created_at, id) < ($${String(params.length - 1)}, $${String(params.length)})`);
+        const found = await c.query(
+          "SELECT 1 FROM journal_entries WHERE id = $1 AND project_id = $2",
+          [query.cursor, projectId],
+        );
+        if (!found.rowCount) throw bad("INVALID_CURSOR");
+        // Compare in SQL: a JS Date would truncate the microseconds and skip same-millisecond rows.
+        params.push(query.cursor);
+        const p = `$${String(params.length)}`;
+        where.push(`(created_at, id) < (SELECT created_at, id FROM journal_entries WHERE id = ${p} AND project_id = $1)`);
       }
       const limit = query.limit ?? JOURNAL_DEFAULT_PAGE;
       if (
