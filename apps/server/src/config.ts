@@ -16,8 +16,6 @@ export interface McpAccessConfig {
   allowedHosts?: string[];
   /** Hostnames accepted in the Origin header. Absent: loopback only. */
   allowedOriginHostnames?: string[];
-  /** Hosted: /mcp without a bearer token gets 401 instead of an anonymous principal. */
-  requireBearerToken?: boolean;
 }
 
 export interface ServerConfig {
@@ -48,7 +46,7 @@ export interface ServerConfig {
   rateLimits?: RateLimitConfig;
 }
 
-const LIMIT_BUCKETS = ["auth", "mcp", "contributions", "upload"] as const;
+const LIMIT_BUCKETS = ["auth", "mcp", "mcp_public", "contributions", "upload"] as const;
 
 /** Digits only: "1e3", "-1", "0x10" and " 5 x" are refused. */
 function strictInt(name: string, raw: string): number {
@@ -78,7 +76,7 @@ function parseRateLimits(env: Env): RateLimitConfig {
     }
     result[bucket] = rules;
   }
-  return result as RateLimitConfig;
+  return result;
 }
 
 /** Unset: the default. `0`/`off`/`none`: socket only. `cloudflare`. A number: XFF hop count. */
@@ -296,7 +294,6 @@ export function parseConfig(env: Env): ServerConfig {
     mcp: {
       allowedHosts: origins.slice(0, 1).map((url) => url.hostname),
       allowedOriginHostnames: origins.map((url) => url.hostname),
-      requireBearerToken: true,
     },
   };
 }

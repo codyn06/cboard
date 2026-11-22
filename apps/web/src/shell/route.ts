@@ -5,10 +5,11 @@ import { useEffect, useState } from "react";
  *   /projects/{id}/boards[/{boardId}]   whiteboards
  *   /projects/{id}/graph[?node={id}]    knowledge graph, optionally with a node selected
  *   /projects/{id}/docs[/{doc}[/{pageId}]]  documents and their pages (a doc is its slug)
+ *   /projects/{id}/journal              the human and AI journals
  * Anything else (including `/`) is the graph of the first project the visitor can see.
  * `/legacy` is handled before this router (main.tsx).
  */
-export type Surface = "boards" | "graph" | "docs";
+export type Surface = "boards" | "graph" | "docs" | "journal";
 export const DOC_KINDS = ["prd", "research", "plan", "handoff"] as const;
 export type DocKind = (typeof DOC_KINDS)[number];
 /** Labels of the core documents; other documents are labelled by their own title. */
@@ -32,7 +33,7 @@ export interface AppRoute {
   focus: 0 | 1 | 2;
 }
 
-const PATTERN = /^\/projects\/([^/]+)\/(boards|graph|docs)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/;
+const PATTERN = /^\/projects\/([^/]+)\/(boards|graph|docs|journal)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/;
 const isSlug = (v: string | undefined): v is string => !!v && /^[a-z0-9-]+$/.test(v);
 
 export function parseRoute(pathname: string, search: string): AppRoute {

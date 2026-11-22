@@ -71,10 +71,12 @@ export function createServer(options: ServerOptions) {
         ...(options.connectSources ? { connectSources: options.connectSources } : {}),
       })
     : undefined;
+  const clock = options.now;
   const limited = options.rateLimits
     ? createRequestLimiter({
         config: options.rateLimits,
         trust: options.trustProxy ?? "none",
+        ...(clock ? { now: () => clock().getTime() } : {}),
       })
     : undefined;
   const server = httpServer((req, res) => {

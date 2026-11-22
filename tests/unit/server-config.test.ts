@@ -147,7 +147,6 @@ describe("server config, hosted mode", () => {
       mcp: {
         allowedHosts: ["cboard.example.com"],
         allowedOriginHostnames: ["cboard.example.com"],
-        requireBearerToken: true,
       },
     });
     expect(c.devMintToken).toBeUndefined();
@@ -277,6 +276,7 @@ describe("server config, limits and proxy trust (#35)", () => {
     expect(config.rateLimits?.auth?.ip).toEqual({ limit: 20, windowMs: 60_000 });
     expect(config.rateLimits?.auth?.global).toEqual({ limit: 300, windowMs: 60_000 });
     expect(config.rateLimits?.mcp?.principal?.limit).toBeGreaterThan(0);
+    expect(config.rateLimits?.mcp_public?.ip).toEqual({ limit: 60, windowMs: 60_000 });
   });
   it("accepts overrides", () => {
     const config = parseConfig({

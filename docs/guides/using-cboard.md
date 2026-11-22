@@ -109,6 +109,14 @@ Common errors:
 - Read-only token: the agent can read but its contributions are refused. Create a new token with
   `graph:contribute` (viewers cannot, ask a member).
 
+## Journal
+
+Each project has a human journal and an AI journal, like a lab notebook.
+
+- **People:** open **Journal** in the app navigation to note what you did (`did`), what you want to do (`plan`), ideas and other notes. Tick a plan when it is done.
+- **Agents:** read both journals with `list_journal_entries`, and write their own entries with `add_journal_entry` and `update_journal_entry`.
+- **Access:** only project members see journals, even on public projects.
+
 ## Reading results in the web app
 
 Open the project in the web app. The graph view shows nodes and relations, and you can select a node

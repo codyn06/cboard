@@ -15,7 +15,15 @@ describe("graph Cedar policy", () => {
     [{ kind: "human", member: true }, true],
     [{ kind: "human", member: true, writer: true, action: "graph.contribute" }, false],
     [{ kind: "agent", member: true, scopes: ["graph:read"] }, true],
-    [{ kind: "agent", public: true, scopes: ["graph:read"] }, false],
+    [{ kind: "agent", public: true, scopes: ["graph:read"] }, true],
+    [{ kind: "agent", public: true }, true],
+    [{ kind: "agent", public: true, action: "board.read" }, true],
+    [{ kind: "agent", action: "graph.read" }, false],
+    [
+      { kind: "agent", public: true, action: "graph.contribute", scopes: ["graph:contribute"] },
+      false,
+    ],
+    [{ kind: "agent", public: true, action: "board.write", scopes: ["board:write"] }, false],
     [
       {
         kind: "agent",
