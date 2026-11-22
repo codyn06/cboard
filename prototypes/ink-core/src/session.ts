@@ -126,6 +126,9 @@ declare global {
   }
 }
 
+/** Longest the end-of-stroke render waits for the final write; unsaved ink stays on the overlay. */
+const END_RENDER_WAIT_MS = 25;
+
 /** Framework-independent ink session: input -> recorder -> store -> adapter render. */
 export class InkSession {
   readonly cleanup = new CleanupSession();
@@ -145,6 +148,8 @@ export class InkSession {
   });
   private lastStroke: string | null = null;
   private lastRenderedUnsaved = "";
+  /** A stroke ended and its overlay is still up, waiting for `flushEndRender`. */
+  private endRender = false;
 
   constructor(private readonly options: InkSessionOptions) {
     this.overlay = new LiveOverlay(options.overlayCanvas, options.toScreen);
@@ -179,6 +184,7 @@ export class InkSession {
     const recorder = this.recorder;
     const sink: CaptureSink = {
       begin: (pointer) => {
+        this.flushEndRender();
         const ok = recorder.begin(pointer);
         this.lastStroke = ok ? recorder.activeStroke : null;
         return ok;
@@ -189,9 +195,16 @@ export class InkSession {
       },
       end: (state) => {
         recorder.end(state);
-        this.overlay.clear();
-        // Unsaved ink stays visible after pointerup: the adapter now draws it.
-        this.render(null);
+        // Unsaved ink stays visible after pointerup (the overlay, then the adapter). Rendering
+        // the whole board takes tens of ms on a dense board, so it waits for the final write
+        // (bounded) instead of delaying that write's acknowledgement.
+        this.endRender = true;
+        void Promise.race([
+          recorder.idle(),
+          new Promise((r) => setTimeout(r, END_RENDER_WAIT_MS)),
+        ]).then(() => {
+          this.flushEndRender();
+        });
       },
     };
     this.controller = new InputController({
@@ -438,6 +451,13 @@ export class InkSession {
       unsaved: pending,
       changed: changed === null ? null : new Set([...changed, ...pending]),
     };
+  }
+
+  private flushEndRender(): void {
+    if (!this.endRender) return;
+    this.endRender = false;
+    this.overlay.clear();
+    this.render(null);
   }
 
   private statusChanged(): void {

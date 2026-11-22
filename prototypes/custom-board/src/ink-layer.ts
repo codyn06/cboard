@@ -28,6 +28,16 @@ export class InkLayer implements FrameworkAdapter {
   private readonly entries = new Map<string, Entry>();
   private readonly grid = new SpatialGrid(256);
   private readonly listeners = new Set<() => void>();
+  /**
+   * Saved strokes rasterised once, in camera space. Rasterising ~2,000 strokes costs tens of
+   * ms of main-thread time, which delays the save flush timer and its acknowledgement, so a
+   * frame blits this bitmap and strokes only the few not in it. Rebuilt when the camera or
+   * size changes or a stroke already in it changes.
+   */
+  private readonly base = document.createElement("canvas");
+  private baseKey = "";
+  private baseStale = false;
+  private readonly baseIds = new Set<string>();
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -49,6 +59,7 @@ export class InkLayer implements FrameworkAdapter {
       if (entry?.points === s.points && entry.fitted === fitted && entry.unsaved === unsaved) {
         continue;
       }
+      if (this.baseIds.delete(id)) this.baseStale = true;
       this.entries.set(id, this.build(s.points, fitted, unsaved));
       const bounds = this.entries.get(id)?.bounds;
       if (bounds) this.grid.set(id, bounds);
@@ -148,21 +159,41 @@ export class InkLayer implements FrameworkAdapter {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, bw, bh);
     const m = this.camera.matrix();
-    ctx.setTransform(dpr * m[0], 0, 0, dpr * m[3], dpr * m[4], dpr * m[5]);
     const z = this.camera.zoom;
     const c = this.camera.get();
     const visible = this.grid.query({ x: c.x, y: c.y, w: cssW / z, h: cssH / z });
-    ctx.lineWidth = 2 / z;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    for (const unsaved of [false, true]) {
-      ctx.strokeStyle = unsaved ? UNSAVED : INK;
-      for (const id of visible) {
-        const e = this.entries.get(id);
-        if (e?.unsaved !== unsaved) continue;
-        ctx.stroke(e.fitPath ?? e.path);
+    const key = [bw, bh, dpr, ...m].join(",");
+    if (this.baseStale || key !== this.baseKey) {
+      this.baseKey = key;
+      this.baseStale = false;
+      this.baseIds.clear();
+      this.base.width = bw;
+      this.base.height = bh;
+    }
+    const bctx = this.base.getContext("2d");
+    if (!bctx) throw new Error("2d context unavailable");
+    bctx.setTransform(dpr * m[0], 0, 0, dpr * m[3], dpr * m[4], dpr * m[5]);
+    for (const target of [bctx, ctx]) {
+      target.lineWidth = 2 / z;
+      target.lineCap = "round";
+      target.lineJoin = "round";
+    }
+    bctx.strokeStyle = INK;
+    ctx.strokeStyle = UNSAVED;
+    const unsavedPaths: Path2D[] = [];
+    for (const id of visible) {
+      const e = this.entries.get(id);
+      if (!e) continue;
+      const path = e.fitPath ?? e.path;
+      if (e.unsaved) unsavedPaths.push(path);
+      else if (!this.baseIds.has(id)) {
+        bctx.stroke(path);
+        this.baseIds.add(id);
       }
     }
+    ctx.drawImage(this.base, 0, 0);
+    ctx.setTransform(dpr * m[0], 0, 0, dpr * m[3], dpr * m[4], dpr * m[5]);
+    for (const path of unsavedPaths) ctx.stroke(path);
   }
 
   /** Device pixel under a surface-relative CSS position, for tests of the DPR mapping. */
