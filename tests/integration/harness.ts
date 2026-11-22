@@ -89,7 +89,7 @@ export interface DatabaseUrls {
  */
 export async function createNodePublic(owner: pg.Pool): Promise<void> {
   await owner.query(
-    "CREATE TABLE graph_node_public(project_id uuid NOT NULL, node_id uuid NOT NULL, set_by_kind text NOT NULL DEFAULT 'human', set_by uuid NOT NULL DEFAULT gen_random_uuid(), set_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(project_id,node_id))",
+    "CREATE TABLE graph_node_public(project_id uuid NOT NULL, node_id uuid NOT NULL, set_by_kind text NOT NULL DEFAULT 'human', set_by uuid NOT NULL DEFAULT gen_random_uuid(), set_at timestamptz NOT NULL DEFAULT now(), graph_revision bigint NOT NULL DEFAULT 0, PRIMARY KEY(project_id,node_id))",
   );
   await owner.query("GRANT SELECT ON graph_node_public TO cboard_runtime");
 }

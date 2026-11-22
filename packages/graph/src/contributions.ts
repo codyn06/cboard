@@ -669,8 +669,8 @@ export class ContributionService {
         for (const op of publish.ops)
           if (op.value)
             await client.query(
-              "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by) VALUES($1,$2,'agent',$3) ON CONFLICT DO NOTHING",
-              [projectId, op.id, principal.id],
+              "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by,graph_revision) VALUES($1,$2,'agent',$3,$4) ON CONFLICT DO NOTHING",
+              [projectId, op.id, principal.id, next],
             );
           else
             await client.query("DELETE FROM graph_node_public WHERE project_id=$1 AND node_id=$2", [
@@ -776,19 +776,31 @@ export class ContributionService {
           value: node.public,
           handWritten: handWritten(node.type, node.provenance),
         });
+    const ops: { id: string; value: boolean }[] = [];
+    const warnings: ContributionWarning[] = [];
+    const refuse = (field: "nodes" | "revisions", item: number, message: string) =>
+      warnings.push({ code: "PUBLIC_NOT_ALLOWED", message, field, item });
+    const NOT_PUBLISHABLE =
+      "Repository-derived and project_context nodes cannot be marked public; the flag was ignored.";
     for (const [item, r] of input.revisions.entries()) {
       const type = projected.get(r.nodeId)?.type;
-      if (r.public !== undefined && type)
+      if (!type) {
+        if (r.public !== undefined)
+          refuse("revisions", item, "The revision target is unknown; the public flag was ignored.");
+      } else if (!handWritten(type, r.provenance)) {
+        // A revision that makes a node repo-derived or project context removes its mark, so a later
+        // hand-written revision cannot silently republish it.
+        ops.push({ id: r.nodeId, value: false });
+        if (r.public === true) refuse("revisions", item, NOT_PUBLISHABLE);
+      } else if (r.public !== undefined)
         asked.push({
           field: "revisions",
           item,
           id: r.nodeId,
           value: r.public,
-          handWritten: handWritten(type, r.provenance),
+          handWritten: true,
         });
     }
-    const ops: { id: string; value: boolean }[] = [];
-    const warnings: ContributionWarning[] = [];
     if (!asked.length) return { ops, warnings };
     let allowed = false;
     try {
@@ -800,14 +812,13 @@ export class ContributionService {
     for (const a of asked) {
       if (allowed && (a.handWritten || !a.value)) ops.push({ id: a.id, value: a.value });
       else
-        warnings.push({
-          code: "PUBLIC_NOT_ALLOWED",
-          message: allowed
-            ? "Repository-derived and project_context nodes cannot be marked public; the flag was ignored."
+        refuse(
+          a.field,
+          a.item,
+          allowed
+            ? NOT_PUBLISHABLE
             : "Marking nodes public needs an editor-or-higher membership and the graph:contribute scope; the flag was ignored.",
-          field: a.field,
-          item: a.item,
-        });
+        );
     }
     return { ops, warnings };
   }

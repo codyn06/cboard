@@ -261,7 +261,7 @@ describe("reads of a public project", () => {
       expect(res.status).toBe(400);
       // Even a stray row (set outside the API) cannot make the node visible.
       await w.owner.query(
-        "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by) VALUES($1,$2,'human',$3)",
+        "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by,graph_revision) VALUES($1,$2,'human',$3,0)",
         [f.project, id, f.owner],
       );
       for (const who of [anonymous, f.elsewhere])
@@ -325,6 +325,77 @@ describe("PUT /v1/projects/:id/nodes/:nodeId/visibility", () => {
     expect(archived.status).toBe(200);
     expect((await put(f, n.b, f.owner)).status).toBe(409);
     expect((await put(f, n.a, f.owner, { public: false })).status).toBe(409);
+  });
+});
+
+describe("changed_since and later revisions", () => {
+  const changedIds = async (f: Fixture, who: GraphPrincipal, since: number) =>
+    (await reader.changedSince(who, f.project, since, 100)).changes.map((c) => c.id);
+  const revision = async (f: Fixture) =>
+    Number(
+      (
+        await w.owner.query<{ revision: string }>(
+          "SELECT revision::text FROM graph_sequences WHERE project_id=$1",
+          [f.project],
+        )
+      ).rows[0]!.revision,
+    );
+
+  it("reports a newly published node to readers without project context, and advances the revision", async () => {
+    const f = await setup();
+    const n = await notes(f);
+    const before = await revision(f);
+    expect(await changedIds(f, anonymous, before)).toEqual([]);
+    expect((await put(f, n.a, f.editor)).status).toBe(200);
+    expect(await revision(f)).toBe(before + 1);
+    for (const who of [anonymous, f.elsewhere]) {
+      expect(await changedIds(f, who, before)).toEqual([n.a]);
+      expect(await changedIds(f, who, before + 1)).toEqual([]);
+    }
+    // No change, no new revision.
+    expect((await put(f, n.a, f.editor)).status).toBe(200);
+    expect((await put(f, n.b, f.editor, { public: false })).status).toBe(200);
+    expect(await revision(f)).toBe(before + 1);
+    expect((await put(f, n.a, f.editor, { public: false })).status).toBe(200);
+    expect(await revision(f)).toBe(before + 2);
+    // Publishing through a contribution that does not otherwise touch the node.
+    const r = await f.submit(f.writer, {
+      revisions: [{ nodeId: n.b, expectedRevision: 1, public: true, provenance: url }],
+    });
+    expect(r.status, JSON.stringify(r)).toBe("applied");
+    expect(await changedIds(f, anonymous, before + 2)).toEqual([n.b]);
+  });
+
+  it("removes the mark when a revision makes the node repo-derived, so a later revision does not republish it", async () => {
+    const f = await setup();
+    const n = await notes(f);
+    expect((await put(f, n.a, f.editor)).status).toBe(200);
+    const seenBy = async () => (await seen(f, anonymous, n)).a;
+    expect(await seenBy()).toBe(n.a);
+    const toRepo = await f.submit(f.writer, {
+      revisions: [{ nodeId: n.a, expectedRevision: 1, provenance: repo }],
+    });
+    expect(toRepo.status, JSON.stringify(toRepo)).toBe("applied");
+    expect(await seenBy()).toBe(404);
+    const back = await f.submit(f.writer, {
+      revisions: [{ nodeId: n.a, expectedRevision: 2, provenance: url }],
+    });
+    expect(back.status, JSON.stringify(back)).toBe("applied");
+    expect(await seenBy()).toBe(404);
+    const rows = await w.owner.query("SELECT 1 FROM graph_node_public WHERE node_id=$1", [n.a]);
+    expect(rows.rowCount).toBe(0);
+  });
+
+  it("warns, rather than dropping the flag silently, when a revision names an unknown node", async () => {
+    const f = await setup();
+    const r = await f.submit(f.writer, {
+      revisions: [{ nodeId: newId(), expectedRevision: 1, public: true, provenance: url }],
+    });
+    expect(r.status).toBe("returned");
+    expect(r.conflicts.map((c) => c.code)).toEqual(["INVALID_TARGET"]);
+    expect(r.warnings).toEqual([
+      expect.objectContaining({ code: "PUBLIC_NOT_ALLOWED", field: "revisions", item: 0 }),
+    ]);
   });
 });
 

@@ -107,7 +107,14 @@ async function seedSource(db: { owner: pg.Pool; runtime: pg.Pool }) {
         provenance: source,
         clientKey: "decision:copy",
       },
-      { ref: "b", type: "task", title: "Run the import", body: "", provenance: source },
+      {
+        ref: "b",
+        type: "task",
+        title: "Run the import",
+        body: "",
+        provenance: source,
+        public: true,
+      },
     ],
     edges: [{ type: "implements", from: "b", to: "a", provenance: source }],
   });
@@ -206,6 +213,7 @@ describe("copy a project to a hosted database (#32)", () => {
     expect(result.droppedUsers.sort()).toEqual([s.editor, s.viewer].sort());
     expect(result.summary["graph_nodes"]!.rows).toBe(3);
     expect(result.summary["graph_edges"]!.rows).toBe(1);
+    expect(result.summary["graph_node_public"]!.rows).toBe(1);
     expect(result.summary["whiteboards"]!.rows).toBe(3);
 
     expect(

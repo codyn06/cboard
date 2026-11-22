@@ -12,13 +12,16 @@ CREATE TABLE graph_node_public (
  set_by_kind text NOT NULL CHECK (set_by_kind IN ('human','agent')),
  set_by uuid NOT NULL,
  set_at timestamptz NOT NULL DEFAULT now(),
+ -- Graph revision at which the mark was set (as for a contribution), so changed_since reports a newly
+ -- published node to readers without project context. Backfilled marks are 0: nothing changed for them.
+ graph_revision bigint NOT NULL,
  PRIMARY KEY (project_id, node_id)
 );
 
 -- Current public projects keep showing what they show today: every existing head node that is neither
 -- repo-derived nor project context is marked public, on behalf of the project owner.
-INSERT INTO graph_node_public(project_id, node_id, set_by_kind, set_by)
-SELECT g.project_id, g.id, 'human', p.owner_id
+INSERT INTO graph_node_public(project_id, node_id, set_by_kind, set_by, graph_revision)
+SELECT g.project_id, g.id, 'human', p.owner_id, 0
  FROM graph_nodes g
  JOIN graph_node_heads h USING (project_id, id, revision)
  JOIN graph_node_types t USING (type)

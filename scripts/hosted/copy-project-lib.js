@@ -20,6 +20,7 @@ export const TABLES = [
   { name: "graph_node_provenance", scope: BY_PROJECT, key: "id, revision, ordinal" },
   { name: "graph_edge_provenance", scope: BY_PROJECT, key: "id, revision, ordinal" },
   { name: "graph_identities", scope: BY_PROJECT, key: "namespace, client_key" },
+  { name: "graph_node_public", scope: BY_PROJECT, key: "node_id" },
   // Compaction boundary and audit receipts (ADR 0003): the copy must keep the retention gap.
   { name: "graph_code_retention", scope: BY_PROJECT, key: "project_id" },
   { name: "graph_code_compactions", scope: BY_PROJECT, key: "id" },
@@ -118,6 +119,7 @@ export function remapProject(exported, ownerId) {
     graph_node_provenance: rows("graph_node_provenance", (r) => r),
     graph_edge_provenance: rows("graph_edge_provenance", (r) => r),
     graph_identities: rows("graph_identities", (r) => r),
+    graph_node_public: rows("graph_node_public", (r) => ({ ...r, set_by: maybe(r.set_by) })),
     graph_code_retention: rows("graph_code_retention", (r) => ({
       ...r,
       actor_id: maybe(r.actor_id),
