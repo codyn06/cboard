@@ -1,4 +1,3 @@
-import pg from "pg";
 import { access } from "node:fs/promises";
 import type { Server } from "node:http";
 import { join, resolve } from "node:path";
@@ -12,8 +11,9 @@ import {
   supabaseIssuer,
   type AuthOptions,
 } from "@cboard/api";
-import { parseConfig, poolConfigFor, type ServerConfig, type SupabaseConfig } from "./config.js";
+import { parseConfig, type ServerConfig, type SupabaseConfig } from "./config.js";
 import { createServer } from "./index.js";
+import { createPool } from "./pool.js";
 
 /** Supabase sign-in: JWKS verification, public config, and invitee accounts (server key only). */
 function authOptions(supabase: SupabaseConfig): AuthOptions {
@@ -45,22 +45,7 @@ async function main() {
       throw new Error("CBOARD_WEB_DIST has no index.html; build the web app first");
     });
   }
-  const pool = new pg.Pool({
-    ...poolConfigFor(config),
-    connectionTimeoutMillis: 5000,
-    query_timeout: 5000,
-  });
-  // query_timeout only abandons a statement client-side; Postgres keeps running it, holding
-  // its locks. Cancel server-side first (statement_timeout < query_timeout) so ROLLBACK
-  // works, and end any session left idle mid-transaction. SET rather than startup parameters,
-  // which hosted poolers may reject. Queued before the first query on each new connection.
-  pool.on("connect", (client) => {
-    client
-      .query("SET statement_timeout = 4500; SET idle_in_transaction_session_timeout = 30000")
-      .catch((error: unknown) => {
-        console.error("cboard: could not set session timeouts:", (error as Error).message);
-      });
-  });
+  const pool = createPool(config);
   const db = new Db(pool);
   let server: Server | undefined;
   try {
