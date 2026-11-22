@@ -29,6 +29,7 @@ export const TABLES = [
   { name: "whiteboard_elements", scope: BY_BOARD, key: "board_id, element_id" },
   { name: "whiteboard_element_log", scope: BY_BOARD, key: "board_id, seq" },
   { name: "whiteboard_files", scope: BY_BOARD, key: "board_id, sha256" },
+  { name: "journal_entries", scope: BY_PROJECT, key: "id" },
 ];
 
 // Insert triggers that would add default boards, start sequences at 0, or rewrite and re-log
@@ -38,6 +39,9 @@ export const SUSPENDED_TRIGGERS = [
   ["whiteboards", "seq_init"],
   ["whiteboard_elements", "guard"],
   ["whiteboard_elements", "log"],
+  // Would stamp updated_at with the import time and reject rows of an archived project.
+  ["journal_entries", "guard"],
+  ["journal_entries", "archived_guard"],
 ];
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -144,6 +148,9 @@ export function remapProject(exported, ownerId) {
     ),
     whiteboard_files: rows("whiteboard_files", (r) =>
       r.author_kind === "human" ? { ...r, created_by: human(r.created_by, "whiteboard_files") } : r,
+    ),
+    journal_entries: rows("journal_entries", (r) =>
+      r.author_kind === "human" ? { ...r, author_id: human(r.author_id, "journal_entries") } : r,
     ),
   };
   const dropped = [...humans].filter((id) => id !== ownerId);

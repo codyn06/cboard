@@ -65,9 +65,22 @@ function parseTags(raw: string): { tags: string[] } | { error: string } {
   return { tags };
 }
 
+/** Unsaved form values, kept by JournalView so a tab switch does not lose them. */
+interface Draft {
+  kind: JournalKind;
+  title: string;
+  body: string;
+  tags: string;
+}
+type Drafts = React.RefObject<Map<string, Draft>>;
+// Entry titles are h3, so Markdown headings in a body start at h4.
+const BODY_HEADING = 4;
+
 function Editor({
   projectId,
   initial,
+  draft,
+  onDraft,
   submitLabel,
   busy,
   onSubmit,
@@ -76,6 +89,8 @@ function Editor({
 }: {
   projectId: string;
   initial: { kind?: JournalKind; title: string; body: string; tags: string };
+  draft: Draft | undefined;
+  onDraft: (d: Draft | null) => void;
   submitLabel: string;
   busy: boolean;
   onSubmit: (v: {
@@ -87,10 +102,20 @@ function Editor({
   onCancel?: () => void;
   idPrefix: string;
 }) {
-  const [kind, setKind] = useState<JournalKind>(initial.kind ?? "note");
-  const [title, setTitle] = useState(initial.title);
-  const [body, setBody] = useState(initial.body);
-  const [tags, setTags] = useState(initial.tags);
+  const [values, setValues] = useState<Draft>(
+    draft ?? {
+      kind: initial.kind ?? "note",
+      title: initial.title,
+      body: initial.body,
+      tags: initial.tags,
+    },
+  );
+  const { kind, title, body, tags } = values;
+  const change = (patch: Partial<Draft>) => {
+    const next = { ...values, ...patch };
+    setValues(next);
+    onDraft(next);
+  };
   const [preview, setPreview] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const id = (name: string) => `${idPrefix}-${name}`;
@@ -109,10 +134,9 @@ function Editor({
     setError(null);
     try {
       await onSubmit({ kind, title: title.trim(), body_md: body, tags: parsed.tags });
+      onDraft(null);
       if (!initial.title) {
-        setTitle("");
-        setBody("");
-        setTags("");
+        setValues({ ...values, title: "", body: "", tags: "" });
         setPreview(false);
       }
     } catch (err) {
@@ -132,7 +156,7 @@ function Editor({
             maxLength={JOURNAL_LIMITS.title}
             required
             onChange={(e) => {
-              setTitle(e.target.value);
+              change({ title: e.target.value });
             }}
           />
         </label>
@@ -144,7 +168,7 @@ function Editor({
               className="app-select"
               value={kind}
               onChange={(e) => {
-                setKind(e.target.value as JournalKind);
+                change({ kind: e.target.value as JournalKind });
               }}
             >
               {JOURNAL_KINDS.map((k) => (
@@ -184,7 +208,7 @@ function Editor({
       {preview ? (
         <div className="jr-preview" aria-label="Preview of the text">
           {body.trim() ? (
-            <DocMarkdown markdown={body} projectId={projectId} />
+            <DocMarkdown markdown={body} projectId={projectId} headingLevel={BODY_HEADING} />
           ) : (
             <p className="app-muted">Nothing to preview yet.</p>
           )}
@@ -197,7 +221,7 @@ function Editor({
           value={body}
           maxLength={JOURNAL_LIMITS.body}
           onChange={(e) => {
-            setBody(e.target.value);
+            change({ body: e.target.value });
           }}
         />
       )}
@@ -208,7 +232,7 @@ function Editor({
           className="app-input"
           value={tags}
           onChange={(e) => {
-            setTags(e.target.value);
+            change({ tags: e.target.value });
           }}
         />
       </label>
@@ -238,10 +262,12 @@ function Entry({
   canWrite,
   author,
   busy,
+  drafts,
   onSave,
   onDone,
   onDelete,
 }: {
+  drafts: Drafts;
   entry: JournalEntry;
   projectId: string;
   mine: boolean;
@@ -252,8 +278,16 @@ function Entry({
   onDone: (done: boolean) => Promise<void>;
   onDelete: () => Promise<void>;
 }) {
-  const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
+  const draftKey = `edit-${entry.id}`;
+  // An edit in progress survives a tab switch: its draft is still stored, so reopen the editor.
+  const [mode, setMode] = useState<"view" | "edit" | "confirm">(
+    drafts.current.has(draftKey) ? "edit" : "view",
+  );
   const [error, setError] = useState<string | null>(null);
+  const setDraft = (d: Draft | null) => {
+    if (d) drafts.current.set(draftKey, d);
+    else drafts.current.delete(draftKey);
+  };
   const editButton = useRef<HTMLButtonElement>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
   const previous = useRef<"view" | "edit" | "confirm">("view");
@@ -279,7 +313,9 @@ function Entry({
       <li className="jr-entry">
         <Editor
           projectId={projectId}
-          idPrefix={`edit-${entry.id}`}
+          idPrefix={draftKey}
+          draft={drafts.current.get(draftKey)}
+          onDraft={setDraft}
           initial={{
             kind: entry.kind,
             title: entry.title,
@@ -290,9 +326,11 @@ function Entry({
           busy={busy}
           onSubmit={async (v) => {
             await onSave({ title: v.title, body_md: v.body_md, tags: v.tags });
+            setDraft(null);
             setMode("view");
           }}
           onCancel={() => {
+            setDraft(null);
             setMode("view");
           }}
         />
@@ -317,7 +355,11 @@ function Entry({
         </header>
         {entry.body_md ? (
           <div className="jr-md">
-            <DocMarkdown markdown={entry.body_md} projectId={projectId} />
+            <DocMarkdown
+              markdown={entry.body_md}
+              projectId={projectId}
+              headingLevel={BODY_HEADING}
+            />
           </div>
         ) : null}
         {entry.tags.length ? (
@@ -381,6 +423,12 @@ function Entry({
                 className="app-button app-button-s"
                 aria-label={`Edit ${entry.title}`}
                 onClick={() => {
+                  setDraft({
+                    kind: entry.kind,
+                    title: entry.title,
+                    body: entry.body_md,
+                    tags: entry.tags.join(", "),
+                  });
                   setMode("edit");
                 }}
               >
@@ -424,6 +472,8 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
   const [emails, setEmails] = useState<Record<string, string>>({});
   const request = useRef(0);
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  // Unsaved composer and edit text, kept above the tab switch (not persisted across reloads).
+  const drafts = useRef(new Map<string, Draft>());
 
   // The role decides whether the composer shows; the server decides what is allowed. Unknown role
   // (the role call failed): only the owner writes.
@@ -585,6 +635,11 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
               <Editor
                 projectId={projectId}
                 idPrefix="new"
+                draft={drafts.current.get("new")}
+                onDraft={(d) => {
+                  if (d) drafts.current.set("new", d);
+                  else drafts.current.delete("new");
+                }}
                 initial={{ title: "", body: "", tags: "" }}
                 submitLabel="Add entry"
                 busy={busy}
@@ -640,6 +695,7 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
                   canWrite={canWrite}
                   author={authorOf(e)}
                   busy={busy}
+                  drafts={drafts}
                   onSave={(v) =>
                     mutate(async () => {
                       replace(await api.journalUpdate(projectId, e.id, v));
