@@ -229,6 +229,8 @@ export function fitList<R extends object>(
           notice: joinNotice(prior, o.notice),
         };
   // Binary search the longest prefix that fits (at least one item).
+  // shortcut: one item is always kept, so a single item over budget (rare: a huge edge) still
+  // exceeds it; jsonResult's 90000-byte backstop catches the extreme. Add a per-item shrink if seen.
   let lo = Math.min(1, items.length),
     hi = items.length;
   while (lo < hi) {
@@ -731,7 +733,8 @@ export function createGraphHandler(options: GraphHandlerOptions) {
                 edges: [] as typeof r.edges,
                 revision: r.revision,
                 truncated: true,
-                notice: "Path too large to show inline; try a smaller max_depth.",
+                notice:
+                  "A path was found but is too large to show inline; try a smaller max_depth.",
               };
         }),
     );
