@@ -170,14 +170,15 @@ describe("reading", () => {
     expect(errorCode(out)).toBe("NOT_FOUND");
     const missing = await api.request("GET", base({ ...f, project: newId() }), as(f.outsider));
     expect(missing.status).toBe(404);
-    // Anonymous: no session on the HTTP API; an anonymous MCP caller gets not_found.
+    // Anonymous: no session on the HTTP API; a tokenless MCP call to a journal tool gets the
+    // 401 Bearer challenge (#193: journals are members-only, so they are protected tools).
     expect((await api.request("GET", base(f))).status).toBe(401);
     const anon = new Client({ name: "journal-anon", version: "1" });
     clients.push(anon);
     await anon.connect(new StreamableHTTPClientTransport(mcpUrl));
-    const seen = await call(anon, "list_journal_entries", { project_id: f.project });
-    expect(seen.isError).toBe(true);
-    expect(seen.json?.code).toBe("not_found");
+    await expect(call(anon, "list_journal_entries", { project_id: f.project })).rejects.toThrow(
+      /invalid_token|401/,
+    );
     expect(mine.author_id).toBe(f.editor);
     expect(mine.author_kind).toBe("human");
   });

@@ -225,6 +225,10 @@ const PROTECTED_TOOLS = new Set([
   "get_contribution_status",
   "create_ai_board",
   "apply_ai_board_ops",
+  // Journals are members-only (section 5A), so a tokenless call can never succeed.
+  "list_journal_entries",
+  "add_journal_entry",
+  "update_journal_entry",
 ]);
 /** Largest tokenless /mcp body read here (the SDK transport is given the parsed body). */
 const ANONYMOUS_BODY_LIMIT = 1024 * 1024;
