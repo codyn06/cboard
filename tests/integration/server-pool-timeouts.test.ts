@@ -2,8 +2,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import { createPool, parseConfig } from "../../apps/server/dist/index.js";
 import { setupUrls } from "./harness.js";
 
-// #42: session timeouts are set before a connection is handed out, with no deprecated
-// "client.query() while already executing a query" warning (removed in pg@9).
+// #42: session timeouts are set before a connection is handed out, so no query queues behind
+// them ("client.query() while already executing a query" is deprecated and removed in pg@9).
 describe("API pool session timeouts", () => {
   const { runtime } = setupUrls();
   const pool = createPool(
@@ -14,26 +14,21 @@ describe("API pool session timeouts", () => {
   );
   afterAll(() => pool.end());
 
-  it("applies the timeouts to every pooled connection without a pg deprecation warning", async () => {
-    const warnings: Error[] = [];
-    const onWarning = (w: Error) => warnings.push(w);
-    process.on("warning", onWarning);
-    try {
-      const [a, b] = await Promise.all([pool.connect(), pool.connect()]);
-      for (const client of [a, b]) {
-        const { rows } = await client.query(
-          "SELECT current_setting('statement_timeout') AS s, current_setting('idle_in_transaction_session_timeout') AS i",
-        );
-        expect(rows[0]).toEqual({ s: "4500ms", i: "30s" });
-        client.release();
-      }
-      const first = await pool.query<{ statement_timeout: string }>("SHOW statement_timeout");
-      expect(first.rows[0]?.statement_timeout).toBe("4500ms");
-      await new Promise((r) => setTimeout(r, 50));
-    } finally {
-      process.off("warning", onWarning);
+  it("applies the timeouts to every pooled connection before handing it out", async () => {
+    const [a, b] = await Promise.all([pool.connect(), pool.connect()]);
+    for (const client of [a, b]) {
+      // The old on-connect SET was still running here, so the next query queued behind it.
+      const internals = client as unknown as { activeQuery: unknown; queryQueue: unknown[] };
+      expect(internals.activeQuery ?? null).toBeNull();
+      expect(internals.queryQueue).toEqual([]);
+      const { rows } = await client.query(
+        "SELECT current_setting('statement_timeout') AS s, current_setting('idle_in_transaction_session_timeout') AS i",
+      );
+      expect(rows[0]).toEqual({ s: "4500ms", i: "30s" });
+      client.release();
     }
-    expect(warnings.map((w) => w.message)).toEqual([]);
+    const first = await pool.query<{ statement_timeout: string }>("SHOW statement_timeout");
+    expect(first.rows[0]?.statement_timeout).toBe("4500ms");
   });
 
   it("cancels a long statement server-side before the client-side query_timeout", async () => {
