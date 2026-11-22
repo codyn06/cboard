@@ -23,7 +23,14 @@ import {
 import { AccessError, type GraphPrincipal } from "@cboard/access";
 import { JournalService } from "./journal.js";
 import { NodeVisibilityService } from "./node-visibility.js";
-import { Projects, parseDeleteRequest, parseProjectRequest } from "./projects.js";
+import {
+  Projects,
+  parseDeleteRequest,
+  parseDisplayNameRequest,
+  parseProjectRequest,
+  parseRenameRequest,
+  parseVisibilityRequest,
+} from "./projects.js";
 import { AccessTokens, parseTokenRequest } from "./tokens.js";
 import {
   Devices,
@@ -972,6 +979,39 @@ export function createApiServer(options: ApiOptions): Server {
         sendJson(res, 200, { ok: true });
         return;
       }
+    }
+    // Settings (2026-11-22): session + CSRF only (no bearer path); the database checks roles and state.
+    if (method === "POST" && s[1] === "account" && s[2] === "display-name" && s.length === 3) {
+      if (!isJsonContentType(req)) throw unsupportedType();
+      const name = parseDisplayNameRequest(
+        parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)),
+      );
+      sendJson(res, 200, {
+        display_name: await projects.setDisplayName(claims.principal_id, name),
+      });
+      return;
+    }
+    if (
+      method === "POST" &&
+      s[1] === "projects" &&
+      s.length === 4 &&
+      (s[3] === "rename" || s[3] === "visibility")
+    ) {
+      const project = uuidSegment(s[2], "project id");
+      if (!isJsonContentType(req)) throw unsupportedType();
+      const body = parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES));
+      if (s[3] === "rename") {
+        const title = await projects.rename(claims.principal_id, project, parseRenameRequest(body));
+        sendJson(res, 200, { title });
+      } else {
+        const visibility = await projects.setVisibility(
+          claims.principal_id,
+          project,
+          parseVisibilityRequest(body),
+        );
+        sendJson(res, 200, { visibility });
+      }
+      return;
     }
     if (visibilityRoute && method === "PUT") {
       if (!isJsonContentType(req)) throw unsupportedType();

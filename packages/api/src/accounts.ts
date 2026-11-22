@@ -77,8 +77,9 @@ export class Accounts {
       user_id: Uuid;
       role: MemberRole;
       email: string | null;
+      display_name: string | null;
     }>(
-      `SELECT m.user_id, m.role, u.email FROM project_members m LEFT JOIN users u ON u.id = m.user_id
+      `SELECT m.user_id, m.role, u.email, u.display_name FROM project_members m LEFT JOIN users u ON u.id = m.user_id
         WHERE m.project_id = $1 AND m.removed_at IS NULL
         ORDER BY array_position(ARRAY['owner','admin','editor','viewer'], m.role), u.email`,
       [project],
