@@ -85,7 +85,8 @@ Direct pushes to `production` are refused by `.githooks/pre-push`.
 
 `/mcp` and `/v1/graph/*` check the `Host` header against the public host and the `Origin` header
 against the allowed origins' hosts (port-agnostic). A request with no `Origin` passes, because
-non-browser MCP clients send none; those requests still need a bearer token.
+non-browser MCP clients send none. Tokenless MCP requests may read public projects only, limited to
+60 per minute per IP (#193); every other request needs a bearer token.
 
 In hosted mode static responses also carry `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
 `Content-Security-Policy: frame-ancestors 'none'` and `Strict-Transport-Security: max-age=31536000`

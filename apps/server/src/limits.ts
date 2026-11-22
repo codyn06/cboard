@@ -9,7 +9,7 @@ export interface RateRule {
   windowMs: number;
 }
 
-export type LimitBucket = "auth" | "mcp" | "contributions" | "upload";
+export type LimitBucket = "auth" | "mcp" | "mcp_public" | "contributions" | "upload";
 
 export interface BucketRules {
   /** Per client address. */
@@ -19,7 +19,7 @@ export interface BucketRules {
   /** All clients together: a ceiling that rotating addresses cannot get around. */
   global?: RateRule;
 }
-export type RateLimitConfig = Readonly<Record<LimitBucket, BucketRules | undefined>>;
+export type RateLimitConfig = Readonly<{ [K in LimitBucket]?: BucketRules | undefined }>;
 
 interface Window {
   start: number;
@@ -232,7 +232,9 @@ export function createRequestLimiter(options: {
     } catch {
       return false;
     }
-    const bucket = limitBucket(req.method ?? "GET", pathname);
+    let bucket = limitBucket(req.method ?? "GET", pathname);
+    // Tokenless MCP calls (public reads, #193) have their own, stricter per-address bucket.
+    if (bucket === "mcp" && req.headers.authorization === undefined) bucket = "mcp_public";
     const rules = bucket ? options.config[bucket] : undefined;
     if (!bucket || !rules) return false;
     // Checked in order; a refused request does not spend the later (shared) allowances.
@@ -259,6 +261,8 @@ const MINUTE = 60_000;
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   auth: { ip: { limit: 20, windowMs: MINUTE }, global: { limit: 300, windowMs: MINUTE } },
   mcp: { ip: { limit: 600, windowMs: MINUTE }, principal: { limit: 300, windowMs: MINUTE } },
+  // No token: public reads only, 60 requests per minute per address (owner 2026-11-22, #193).
+  mcp_public: { ip: { limit: 60, windowMs: MINUTE } },
   contributions: {
     ip: { limit: 120, windowMs: MINUTE },
     principal: { limit: 60, windowMs: MINUTE },
