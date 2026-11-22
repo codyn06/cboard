@@ -35,11 +35,9 @@ running until the new deploy is live.
 1. CI is green on `main`, and the performance budgets pass on a quiet machine:
    `npm run test:browser -- --grep PERF_` (CI skips `PERF_` tests, because shared runners are too
    noisy for them). Close other heavy work first. The budgets stay as they are (owner decision,
-   2026-11-13). `PERF_dense_2000_objects` (`durable_save_ms` max, 100 ms) fails on the owner's
-   development laptop on unchanged production code too (107-159 ms). If it fails there and the
-   release changes no board, save or web code (`git diff --name-only origin/production...main`),
-   record the numbers in the release PR and go on. If the release touches that code, rerun on a
-   quieter machine before releasing.
+   2026-11-13). Since PR #201 (2026-11-22), `PERF_dense_2000_objects` (`durable_save_ms` max,
+   100 ms) passes on the owner's development laptop, at 56-81 ms. Excalidraw has the least
+   headroom (about 80 ms). If it fails, rerun on a quieter machine before releasing.
 2. Open a PR `main → production`: `gh pr create --base production --head main`.
 3. The PR runs the full tests. Merge it with **Create a merge commit**. GitHub's rebase and
    squash options rewrite commits, which makes `production` diverge from `main`.
