@@ -138,6 +138,19 @@ export class Accounts {
     }
   }
 
+  /** Changes an active member's role in place; false when the user is not an active member. */
+  async setRole(actor: Uuid, project: Uuid, user: Uuid, role: InviteRole): Promise<boolean> {
+    try {
+      const { rows } = await this.db.pool.query<{ ok: boolean }>(
+        "SELECT cboard_set_member_role($1, $2, $3, $4) AS ok",
+        [actor, project, user, role],
+      );
+      return rows[0]?.ok === true;
+    } catch (error) {
+      mapDbError(error);
+    }
+  }
+
   async remove(actor: Uuid, project: Uuid, user: Uuid): Promise<boolean> {
     try {
       const { rows } = await this.db.pool.query<{ ok: boolean }>(
@@ -167,6 +180,16 @@ export function parseInvite(body: unknown): { email: string; role: InviteRole; d
     throw new HttpError(400, "BAD_REQUEST", "days must be 1..30");
   }
   return { email, role: role as InviteRole, days };
+}
+
+/** Validates `{role}` for a role change. */
+export function parseRoleChange(body: unknown): InviteRole {
+  const role =
+    typeof body === "object" && body !== null ? (body as Record<string, unknown>)["role"] : null;
+  if (!ROLES.includes(role as InviteRole)) {
+    throw new HttpError(400, "BAD_REQUEST", "role must be admin, editor or viewer");
+  }
+  return role as InviteRole;
 }
 
 export function uuidSegment(value: string | undefined, name: string): Uuid {

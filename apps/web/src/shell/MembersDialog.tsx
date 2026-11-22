@@ -42,7 +42,8 @@ export function MembersDialog(props: {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<InviteRole>("editor");
   const [busy, setBusy] = useState(false);
-  const [invited, setInvited] = useState<string | null>(null);
+  const [invited, setInvited] = useState<{ email: string; role: InviteRole } | null>(null);
+  const message = useRef<HTMLTextAreaElement>(null);
   const [status, setStatus] = useState("");
 
   const load = useCallback(() => {
@@ -87,12 +88,36 @@ export function MembersDialog(props: {
     void act(async () => {
       const result = await api.invite(projectId, email.trim(), role);
       setEmail("");
-      setInvited(result.account === "unmanaged" ? null : result.invitation.email);
+      setInvited({ email: result.invitation.email, role });
       setStatus(`Invitation for ${result.invitation.email} created.`);
     });
   };
 
   const canInviteAdmin = data?.your_role === "owner";
+  const inviteMessage = invited
+    ? `You are invited to "${props.projectTitle}" on cboard as ${ROLE_LABEL[invited.role]}.\nOpen ${window.location.origin}/projects/${projectId}/graph and choose Continue with GitHub or Continue with Google using ${invited.email}. Your access starts when you first sign in.`
+    : "";
+  const copyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteMessage);
+    } catch {
+      // Clipboard API unavailable (insecure origin or denied): copy the selected text instead.
+      const area = message.current;
+      area?.select();
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- only fallback without the Clipboard API
+      if (!area || !document.execCommand("copy")) {
+        setStatus("Copy failed. Select the message and copy it manually.");
+        return;
+      }
+    }
+    setStatus("Invite message copied.");
+  };
+  // Owner changes anyone but the owner; an admin only editor/viewer, and never grants admin.
+  const canChangeRole = (target: MemberRole, id: string) =>
+    id !== props.selfId &&
+    !props.archived &&
+    target !== "owner" &&
+    (target !== "admin" || data?.your_role === "owner");
   const canRemove = (target: MemberRole) =>
     target !== "owner" && (target !== "admin" || data?.your_role === "owner");
 
@@ -165,10 +190,31 @@ export function MembersDialog(props: {
           {invited ? (
             <div className="app-invite-link">
               <p className="note">
-                Tell {invited} to open cboard and choose <strong>Continue with GitHub</strong> or{" "}
-                <strong>Continue with Google</strong> using this email address. Their access starts
-                when they first sign in.
+                Tell {invited.email} to open cboard and choose <strong>Continue with GitHub</strong>{" "}
+                or <strong>Continue with Google</strong> using this email address. Their access
+                starts when they first sign in. No email is sent; copy this message and send it
+                yourself.
               </p>
+              <label htmlFor="invite-message">Invite message</label>
+              <textarea
+                id="invite-message"
+                ref={message}
+                readOnly
+                rows={4}
+                value={inviteMessage}
+                onFocus={(e) => {
+                  e.currentTarget.select();
+                }}
+              />
+              <button
+                type="button"
+                className="app-button app-button-s"
+                onClick={() => {
+                  void copyMessage();
+                }}
+              >
+                Copy
+              </button>
             </div>
           ) : null}
           <p role="status" className="app-muted app-members-status">
@@ -183,7 +229,28 @@ export function MembersDialog(props: {
                   {m.email ?? `${m.user_id.slice(0, 8)}…`}
                   {m.user_id === props.selfId ? <span className="app-muted"> (you)</span> : null}
                 </span>
-                <span className="app-pill">{ROLE_LABEL[m.role]}</span>
+                {canChangeRole(m.role, m.user_id) ? (
+                  <select
+                    className="app-select"
+                    aria-label={`Change role of ${m.email ?? "this member"}`}
+                    value={m.role}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const next = e.target.value as InviteRole;
+                      const who = m.email ?? "this member";
+                      void act(async () => {
+                        await api.setMemberRole(projectId, m.user_id, next);
+                        setStatus(`${who} is now ${ROLE_LABEL[next]}.`);
+                      });
+                    }}
+                  >
+                    <option value="viewer">Viewer</option>
+                    <option value="editor">Editor</option>
+                    {canInviteAdmin ? <option value="admin">Admin</option> : null}
+                  </select>
+                ) : (
+                  <span className="app-pill">{ROLE_LABEL[m.role]}</span>
+                )}
                 {canRemove(m.role) && m.user_id !== props.selfId ? (
                   <button
                     type="button"

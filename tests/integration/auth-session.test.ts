@@ -302,6 +302,126 @@ describe("members API", () => {
   });
 });
 
+describe("change a member's role (#138)", () => {
+  const setRole = (project: string, user: string, login: Login | undefined, role: unknown) =>
+    api.request("POST", `/v1/projects/${project}/members/${user}/role`, {
+      ...(login ? { login } : {}),
+      body: { role },
+    });
+  const roleNow = async (project: string, user: string) =>
+    (
+      await w.owner.query<{ role: string }>(
+        "SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2 AND removed_at IS NULL",
+        [project, user],
+      )
+    ).rows[0]?.role;
+  const seed = () =>
+    seedProject(w, "private", {
+      owner: "owner",
+      admin: "admin",
+      editor: "editor",
+      viewer: "viewer",
+    });
+
+  it("the owner changes any non-owner role in place, effective on the next request", async () => {
+    const f = await seed();
+    const owner = api.login(f.users["owner"] as never);
+    const editor = f.users["editor"] ?? "";
+    const editorLogin = api.login(editor as never);
+    const board = `/v1/projects/${f.projectId}/members`;
+    expect((await api.request("GET", board, { login: editorLogin })).status).toBe(403);
+    for (const role of ["viewer", "admin", "editor"] as const) {
+      const r = await setRole(f.projectId, editor, owner, role);
+      expect(r.status).toBe(200);
+      expect(r.json).toEqual({ ok: true, role });
+      expect(await roleNow(f.projectId, editor)).toBe(role);
+      // Still one active membership row: no remove and re-invite.
+      const rows = await w.owner.query(
+        "SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [f.projectId, editor],
+      );
+      expect(rows.rowCount).toBe(1);
+      expect((await api.request("GET", board, { login: editorLogin })).status).toBe(
+        role === "admin" ? 200 : 403,
+      );
+    }
+    expect((await setRole(f.projectId, f.users["admin"] ?? "", owner, "viewer")).status).toBe(200);
+    expect(await roleNow(f.projectId, f.users["admin"] ?? "")).toBe("viewer");
+  });
+
+  it("an admin changes editor and viewer roles, but never grants or touches admin", async () => {
+    const f = await seed();
+    const admin = api.login(f.users["admin"] as never);
+    const editor = f.users["editor"] ?? "";
+    expect((await setRole(f.projectId, editor, admin, "viewer")).status).toBe(200);
+    expect(await roleNow(f.projectId, editor)).toBe("viewer");
+    expect((await setRole(f.projectId, editor, admin, "editor")).status).toBe(200);
+    // No escalation above the admin's own role.
+    expect((await setRole(f.projectId, editor, admin, "admin")).status).toBe(403);
+    expect(await roleNow(f.projectId, editor)).toBe("editor");
+    // Nor demoting an admin, itself included.
+    expect((await setRole(f.projectId, f.users["admin"] ?? "", admin, "viewer")).status).toBe(403);
+    expect(await roleNow(f.projectId, f.users["admin"] ?? "")).toBe("admin");
+  });
+
+  it("the owner is never demoted or reassigned, and ownership is not grantable", async () => {
+    const f = await seed();
+    const ownerId = f.users["owner"] ?? "";
+    for (const login of [api.login(ownerId as never), api.login(f.users["admin"] as never)]) {
+      expect((await setRole(f.projectId, ownerId, login, "viewer")).status).toBe(403);
+      expect((await setRole(f.projectId, ownerId, login, "admin")).status).toBe(403);
+    }
+    expect(await roleNow(f.projectId, ownerId)).toBe("owner");
+    const owner = api.login(ownerId as never);
+    expect((await setRole(f.projectId, f.users["editor"] ?? "", owner, "owner")).status).toBe(400);
+    expect(await roleNow(f.projectId, f.users["editor"] ?? "")).toBe("editor");
+  });
+
+  it("editors, viewers and anonymous callers cannot change roles", async () => {
+    const f = await seed();
+    const viewer = f.users["viewer"] ?? "";
+    for (const name of ["editor", "viewer"]) {
+      const login = api.login(f.users[name] as never);
+      expect((await setRole(f.projectId, viewer, login, "editor")).status).toBe(403);
+    }
+    expect((await setRole(f.projectId, viewer, undefined, "editor")).status).toBe(401);
+    expect(await roleNow(f.projectId, viewer)).toBe("viewer");
+    // A member of another project has no say here.
+    const other = await seedProject(w, "private", { owner: "owner" });
+    const outsider = api.login(other.users["owner"] as never);
+    expect((await setRole(f.projectId, viewer, outsider, "editor")).status).toBe(403);
+    expect(await roleNow(f.projectId, viewer)).toBe("viewer");
+  });
+
+  it("validates the role and the target", async () => {
+    const f = await seed();
+    const owner = api.login(f.users["owner"] as never);
+    const editor = f.users["editor"] ?? "";
+    for (const role of ["superuser", "", null, 7]) {
+      expect((await setRole(f.projectId, editor, owner, role)).status).toBe(400);
+    }
+    expect((await setRole(f.projectId, "not-a-uuid", owner, "viewer")).status).toBe(400);
+    expect((await setRole(f.projectId, newId(), owner, "viewer")).status).toBe(404);
+    await api.request("POST", `/v1/projects/${f.projectId}/members/${editor}/remove`, {
+      login: owner,
+    });
+    expect((await setRole(f.projectId, editor, owner, "viewer")).status).toBe(404);
+  });
+
+  it("is refused on an archived project", async () => {
+    const f = await seed();
+    const owner = api.login(f.users["owner"] as never);
+    await w.owner.query(
+      "UPDATE projects SET archived_at = now(), archived_visibility = visibility WHERE id=$1",
+      [f.projectId],
+    );
+    const r = await setRole(f.projectId, f.users["editor"] ?? "", owner, "viewer");
+    expect(r.status).toBe(409);
+    expect(r.json).toMatchObject({ error: { code: "PROJECT_ARCHIVED" } });
+    expect(await roleNow(f.projectId, f.users["editor"] ?? "")).toBe("editor");
+  });
+});
+
 describe("without auth configured", () => {
   it("answers 404 for the auth routes", async () => {
     const plain = await startApi(w);
