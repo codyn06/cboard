@@ -222,7 +222,10 @@ project with exactly the anonymous reader's rights. A tokenless call to a protec
 (`whoami`, contributions, AI board writes, journal tools) gets 401 with a Bearer challenge. An
 invalid or expired token always gets 401 and is never treated as anonymous. Tokenless `POST /mcp`
 requests are limited to 60 per minute per IP (`CBOARD_RATE_LIMIT_MCP_PUBLIC_IP`); a limited
-request gets 429 with `Retry-After`.
+request gets 429 with `Retry-After`. A tokenless body must arrive within 10 s, else 408
+`REQUEST_TIMEOUT`. Tokenless `GET /v1/graph/*` requests (no `Authorization` header and no session
+cookie) are limited to 120 per minute per IP (`CBOARD_RATE_LIMIT_GRAPH_PUBLIC_IP`). IPv6 clients are
+counted per /64 prefix; IPv4-mapped IPv6 counts as the IPv4 address.
 
 After exporting `CBOARD_PAT` from the seed output, import committed repository
 documentation and code (the checkout roots must be clean for code sync):
