@@ -114,7 +114,10 @@ export function ProjectSettingsDialog(props: {
       ref={dialog}
       className="app-dialog app-lifecycle"
       aria-labelledby="lifecycle-title"
-      onClose={props.onClose}
+      // A late close event after a reopen must not close it again.
+      onClose={() => {
+        if (!dialog.current?.open) props.onClose();
+      }}
       onCancel={(e) => {
         if (busy) e.preventDefault();
         else props.onClose();
