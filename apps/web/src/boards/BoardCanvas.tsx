@@ -8,6 +8,7 @@ import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useEffect, useRef, useState } from "react";
 import { wheelNavigator } from "../shell/CanvasNav.js";
+import { useTheme } from "../lib/theme.js";
 import { useCommand } from "../shell/commands.js";
 import { checkImage, sha256Hex } from "./files.js";
 import { BoardSync, type ElementAuthor, type SyncStatus } from "./sync.js";
@@ -196,6 +197,7 @@ export default function BoardCanvas(props: {
   }, [api, boardId, initialMode]);
 
   const host = useRef<HTMLDivElement>(null);
+  const { resolved: theme } = useTheme();
   // Shared wheel rule (shell/CanvasNav.tsx): the mouse wheel and pinch zoom at the pointer, a
   // trackpad swipe pans; applied once per animation frame. Captured on our wrapper, before
   // Excalidraw's own wheel listeners; menus and side panels keep normal scrolling.
@@ -263,6 +265,7 @@ export default function BoardCanvas(props: {
     <div className="board-canvas" data-mode={mode} data-testid="board-canvas" ref={host}>
       <Excalidraw
         excalidrawAPI={setApi}
+        theme={theme}
         viewModeEnabled={mode === "read"}
         isCollaborating
         UIOptions={UI_OPTIONS}

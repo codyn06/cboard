@@ -459,7 +459,7 @@ body:has(.app) {
   flex-direction: column;
 }
 .app-palette::backdrop {
-  background: rgb(32 37 53 / 35%);
+  background: var(--scrim);
 }
 .app-palette-search {
   display: flex;
@@ -585,7 +585,7 @@ body:has(.app) {
   font-family: var(--font);
 }
 .app-dialog::backdrop {
-  background: rgb(32 37 53 / 35%);
+  background: var(--scrim);
 }
 .app-dialog-close {
   float: right;
@@ -652,7 +652,7 @@ body:has(.app) {
     inset: 0;
     z-index: 50;
     border: 0;
-    background: rgb(32 37 53 / 35%);
+    background: var(--scrim);
   }
   .app-menu-open,
   .app-menu-close {
