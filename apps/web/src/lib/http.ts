@@ -8,6 +8,8 @@ export interface Session {
   csrf_token: string;
   /** Present for Supabase accounts (#29); null for development sessions. */
   email?: string | null;
+  /** The person's chosen name; null until they set one. */
+  display_name?: string | null;
 }
 
 /** Public sign-in settings (GET /v1/auth/config); null when Supabase sign-in is off. */
@@ -32,7 +34,12 @@ export interface AccessToken {
 }
 export interface Members {
   your_role: MemberRole;
-  members: { user_id: string; role: MemberRole; email: string | null }[];
+  members: {
+    user_id: string;
+    role: MemberRole;
+    email: string | null;
+    display_name?: string | null;
+  }[];
   invitations: {
     id: string;
     email: string;
@@ -286,6 +293,36 @@ export class ApiClient {
 
   members(project: string): Promise<Members> {
     return this.getOk(`/v1/projects/${encodeURIComponent(project)}/members`);
+  }
+
+  /** Renames a project; owner or admin, not while archived. Returns the stored title. */
+  async renameProject(project: string, title: string): Promise<string> {
+    const { title: stored } = await this.postOk<{ title: string }>(
+      `/v1/projects/${encodeURIComponent(project)}/rename`,
+      { title },
+    );
+    return stored;
+  }
+
+  /** Switches a project between private and public; owner only, not while archived. */
+  async setProjectVisibility(
+    project: string,
+    visibility: ProjectVisibility,
+  ): Promise<ProjectVisibility> {
+    const { visibility: stored } = await this.postOk<{ visibility: ProjectVisibility }>(
+      `/v1/projects/${encodeURIComponent(project)}/visibility`,
+      { visibility },
+    );
+    return stored;
+  }
+
+  /** Changes the signed-in person's own display name. Returns the stored name. */
+  async setDisplayName(displayName: string): Promise<string> {
+    const { display_name: stored } = await this.postOk<{ display_name: string }>(
+      "/v1/account/display-name",
+      { display_name: displayName },
+    );
+    return stored;
   }
 
   /** Archives a project the signed-in person owns: it becomes read-only (#92). */

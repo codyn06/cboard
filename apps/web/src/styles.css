@@ -1,10 +1,10 @@
 body {
   font-family: system-ui, sans-serif;
   margin: 1rem 2rem;
-  color: #1a1a2e;
+  color: var(--ink);
 }
 section {
-  border-top: 1px solid #ccd;
+  border-top: 1px solid var(--line-strong);
   margin-top: 1rem;
   padding-top: 0.5rem;
 }
@@ -19,34 +19,34 @@ input {
 }
 .snapshot-text {
   white-space: pre-wrap;
-  background: #f6f6fa;
+  background: var(--bg);
   padding: 0.5rem;
   user-select: text;
 }
 .excerpted {
-  background: #fff1a8;
+  background: var(--amber-bg);
 }
 .ink-surface {
-  border: 1px solid #99a;
-  background: #fff;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
   touch-action: none;
 }
 .problem {
-  color: #8a1c1c;
+  color: var(--red);
 }
 .ok {
-  color: #1c6b2a;
+  color: var(--green);
 }
 .flag.problem {
   font-weight: 700;
-  border: 2px solid #8a1c1c;
-  background: #fde8e8;
+  border: 2px solid var(--red);
+  background: var(--red-bg);
   padding: 0.4rem;
 }
 .note {
-  color: #445;
+  color: var(--muted);
 }
 .number {
   font-size: 0.85em;
-  color: #445;
+  color: var(--muted);
 }

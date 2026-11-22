@@ -1,10 +1,14 @@
 /*
  * Design tokens from the owner-reviewed board design ("cboard / UI concept", 2026-11-04).
- * Light theme only for now; components use these variables, never raw hex, so a dark theme
- * can be added later by redefining them. Corrections to the design: `--muted` is darker than
- * the drawing's #687183 so small text keeps 4.5:1 on `--bg`; no text is smaller than 12px.
+ * Light is the default; [data-theme="dark"] redefines the same tokens (owner decision 2026-11-22; set by
+ * src/lib/theme.ts and public/theme-init.js). Components use these variables, never raw colours.
+ * Corrections to the design: `--muted` is darker than the drawing's #687183 so small text keeps 4.5:1
+ * on `--bg`; no text is smaller than 12px. Every text pair meets WCAG AA in both themes (axe in
+ * tests/browser/theme.spec.ts).
  */
 :root {
+  color-scheme: light;
+  background: var(--bg);
   --ink: #202535;
   --muted: #5b6375;
   --line: #dfe3eb;
@@ -23,6 +27,10 @@
   --blue-bg: #ebf3ff;
   --red: #aa3c50;
   --red-bg: #fff0f1;
+  --edge: #8a93a5;
+  --scrim: rgb(32 37 53 / 35%);
+  --scrim-strong: rgb(32 37 53 / 45%);
+  --glass: rgb(255 255 255 / 92%);
 
   --radius-s: 6px;
   --radius: 8px;
@@ -35,6 +43,7 @@
   --space-6: 32px;
   --touch: 44px;
   --shadow: 0 8px 28px rgb(32 37 53 / 12%);
+  --shadow-up: 0 -8px 28px rgb(32 37 53 / 14%);
   --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --text-xs: 12px;
   --text-s: 13px;
@@ -45,4 +54,35 @@
   --sidebar: 248px;
   --topbar: 60px;
   --bottom-nav: 64px;
+}
+
+/* Screen only: print stays on the light tokens whatever the theme. */
+@media screen {
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --ink: #e8ebf4;
+    --muted: #a4adc2;
+    --line: #2d3448;
+    --line-strong: #434c66;
+    --bg: #10131c;
+    --surface: #191e2c;
+    --accent: #a29cff;
+    --accent-ink: #10131c;
+    --accent-hover: #bab5ff;
+    --tint: #2a2766;
+    --green: #6fd4ac;
+    --green-bg: #12322a;
+    --amber: #efbb5c;
+    --amber-bg: #3b2d0f;
+    --blue: #93bdff;
+    --blue-bg: #17294a;
+    --red: #ff93a5;
+    --red-bg: #431c27;
+    --edge: #7d879d;
+    --scrim: rgb(0 0 0 / 55%);
+    --scrim-strong: rgb(0 0 0 / 65%);
+    --glass: rgb(25 30 44 / 92%);
+    --shadow: 0 8px 28px rgb(0 0 0 / 45%);
+    --shadow-up: 0 -8px 28px rgb(0 0 0 / 50%);
+  }
 }

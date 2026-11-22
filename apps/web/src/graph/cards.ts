@@ -4,35 +4,73 @@
  * and labelled relationship arrows. Cytoscape cannot style two text sizes in one label, so each
  * card is drawn as an SVG image; the legend reuses the same glyphs.
  */
-export const PALETTE = {
+/** Light values; the live ones come from the CSS tokens (Cytoscape and SVG images cannot use var()). */
+const LIGHT = {
   ink: "#202535",
-  muted: "#687183",
-  line: "#DFE3EB",
-  bg: "#F5F6FA",
-  accent: "#5046D8",
-  tint: "#EEECFF",
-  green: "#176E54",
-  greenBg: "#EAF6EF",
-  amber: "#8A590B",
-  amberBg: "#FFF4D9",
-  blue: "#28579D",
-  blueBg: "#EBF3FF",
-  red: "#AA3C50",
-} as const;
+  muted: "#5b6375",
+  line: "#dfe3eb",
+  bg: "#f5f6fa",
+  surface: "#ffffff",
+  accent: "#5046d8",
+  tint: "#eeecff",
+  green: "#176e54",
+  greenBg: "#eaf6ef",
+  amber: "#8a590b",
+  amberBg: "#fff4d9",
+  blue: "#28579d",
+  blueBg: "#ebf3ff",
+  red: "#aa3c50",
+  edge: "#8a93a5",
+};
+const TOKEN: Record<keyof typeof LIGHT, string> = {
+  ink: "--ink",
+  muted: "--muted",
+  line: "--line",
+  bg: "--bg",
+  surface: "--surface",
+  accent: "--accent",
+  tint: "--tint",
+  green: "--green",
+  greenBg: "--green-bg",
+  amber: "--amber",
+  amberBg: "--amber-bg",
+  blue: "--blue",
+  blueBg: "--blue-bg",
+  red: "--red",
+  edge: "--edge",
+};
+let cached: { theme: string | undefined; colors: typeof LIGHT } | null = null;
+/** The token colours of the current theme, read once per theme change. */
+function colors(): typeof LIGHT {
+  if (typeof document === "undefined") return LIGHT;
+  const theme = document.documentElement.dataset["theme"];
+  if (cached && cached.theme === theme) return cached.colors;
+  const style = getComputedStyle(document.documentElement);
+  const read = (key: keyof typeof LIGHT) => style.getPropertyValue(TOKEN[key]).trim() || LIGHT[key];
+  const fresh = Object.fromEntries(
+    (Object.keys(LIGHT) as (keyof typeof LIGHT)[]).map((key) => [key, read(key)]),
+  ) as typeof LIGHT;
+  // Tokens not applied yet (empty reads): use the fallback without caching it for this theme.
+  if (style.getPropertyValue(TOKEN.ink).trim()) cached = { theme, colors: fresh };
+  return fresh;
+}
+export const PALETTE = new Proxy(LIGHT, {
+  get: (_target, key: keyof typeof LIGHT) => colors()[key],
+});
 
 export interface Tone {
   fill: string;
   text: string;
 }
-const LAYER_TONES: Record<string, Tone> = {
+const layerTones = (): Record<string, Tone> => ({
   research: { fill: PALETTE.amberBg, text: PALETTE.amber },
   planning: { fill: PALETTE.tint, text: PALETTE.accent },
   project_context: { fill: PALETTE.blueBg, text: PALETTE.blue },
   handoff: { fill: PALETTE.greenBg, text: PALETTE.green },
   whiteboard: { fill: PALETTE.bg, text: PALETTE.muted },
-};
+});
 export function layerTone(layer: string): Tone {
-  return LAYER_TONES[layer] ?? { fill: PALETTE.bg, text: PALETTE.muted };
+  return layerTones()[layer] ?? { fill: PALETTE.bg, text: PALETTE.muted };
 }
 export function typeTone(type: string, layer: string): Tone {
   return type === "acceptance_criterion"
@@ -156,9 +194,6 @@ export function dotImage(type: string, layer: string): string {
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
 }
 
-/** A neutral grey for ordinary links; at least 3:1 against white. */
-export const EDGE_NEUTRAL = "#8a93a5";
-
 /**
  * Relationship colours. Most links are neutral grey so the cards carry the colour; only links
  * that change meaning stand out: tests green, contradicts red (and dashed), supersedes amber.
@@ -170,5 +205,5 @@ export function edgeColor(type: string): string {
       ? PALETTE.red
       : type === "supersedes"
         ? PALETTE.amber
-        : EDGE_NEUTRAL;
+        : PALETTE.edge;
 }

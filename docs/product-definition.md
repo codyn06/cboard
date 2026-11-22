@@ -318,6 +318,12 @@ Rules:
    `submit_contribution`, which is honored when the token's user is an editor or above. Marking a
    node public is not a graph write (D-17 holds). Repository-derived and Project context nodes can
    never be marked public. Members always see every node.
+10. Settings (owner 2026-11-22): the owner and admins rename a project (1 to 200 characters,
+   names need not be unique); only the owner switches a project between public and private, and
+   making it public is confirmed first. Neither works on an archived project. Each rename and
+   visibility change is added to the lifecycle record with the old and new value. Each signed-in
+   person changes their own display name. Agents do none of these. The colour theme (light, dark
+   or match the system) is a per-device preference stored in the browser, not on the server.
 
 ## 9. Sharing [Req]
 

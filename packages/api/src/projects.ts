@@ -32,6 +32,7 @@ function mapLifecycleError(error: unknown): never {
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
   const text = typeof message === "string" ? message : "invalid request";
   if (code === "CB403") throw new HttpError(403, "FORBIDDEN", "not allowed");
+  if (code === "CB404") throw new HttpError(404, "NOT_FOUND", "not found");
   if (code === "CB400") throw new HttpError(400, "BAD_REQUEST", text);
   if (code === "CB409") throw new HttpError(409, "CONFLICT", text);
   throw error;
@@ -78,6 +79,42 @@ export class Projects {
     await this.lifecycle("SELECT cboard_delete_project($1, $2, $3)", [actor, project, confirmName]);
   }
 
+  /** Owner or admin; refused while archived. Returns the stored (trimmed) title. */
+  async rename(actor: Uuid, project: Uuid, title: string): Promise<string> {
+    return this.setting<string>("SELECT cboard_rename_project($1, $2, $3) AS v", [
+      actor,
+      project,
+      title,
+    ]);
+  }
+
+  /** Owner only; refused while archived. Setting the current value is a no-op. */
+  async setVisibility(
+    actor: Uuid,
+    project: Uuid,
+    visibility: ProjectVisibility,
+  ): Promise<ProjectVisibility> {
+    return this.setting<ProjectVisibility>(
+      "SELECT cboard_set_project_visibility($1, $2, $3) AS v",
+      [actor, project, visibility],
+    );
+  }
+
+  /** A person changes their own display name. Returns the stored (trimmed) name. */
+  async setDisplayName(actor: Uuid, name: string): Promise<string> {
+    return this.setting<string>("SELECT cboard_set_display_name($1, $2) AS v", [actor, name]);
+  }
+
+  private async setting<T>(sql: string, params: unknown[]): Promise<T> {
+    try {
+      const { rows } = await this.db.pool.query<{ v: T }>(sql, params);
+      if (!rows[0]) throw new HttpError(500, "INTERNAL", "internal error");
+      return rows[0].v;
+    } catch (error) {
+      return mapLifecycleError(error);
+    }
+  }
+
   private async lifecycle(sql: string, params: unknown[]): Promise<void> {
     try {
       await this.db.pool.query(sql, params);
@@ -102,6 +139,39 @@ export function parseProjectRequest(body: unknown): {
     throw new HttpError(400, "BAD_REQUEST", "visibility must be private or public");
   }
   return { title, visibility };
+}
+
+/** Validates `{title}` for renaming a project; the database applies the same rule. */
+export function parseRenameRequest(body: unknown): string {
+  const title = asRecord(body)["title"];
+  const trimmed = typeof title === "string" ? title.trim() : "";
+  if (trimmed.length < 1 || trimmed.length > 200) {
+    throw new HttpError(400, "BAD_REQUEST", "title must be 1 to 200 characters");
+  }
+  return trimmed;
+}
+
+/** Validates `{visibility}`: required, "private" or "public". */
+export function parseVisibilityRequest(body: unknown): ProjectVisibility {
+  const visibility = asRecord(body)["visibility"];
+  if (visibility !== "private" && visibility !== "public") {
+    throw new HttpError(400, "BAD_REQUEST", "visibility must be private or public");
+  }
+  return visibility;
+}
+
+/** Validates `{display_name}`: trimmed, 1 to 200 characters. */
+export function parseDisplayNameRequest(body: unknown): string {
+  const name = asRecord(body)["display_name"];
+  const trimmed = typeof name === "string" ? name.trim() : "";
+  if (trimmed.length < 1 || trimmed.length > 200) {
+    throw new HttpError(400, "BAD_REQUEST", "display name must be 1 to 200 characters");
+  }
+  return trimmed;
+}
+
+function asRecord(body: unknown): Record<string, unknown> {
+  return typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
 }
 
 /** Validates `{confirmName}` for deleting a project. */
