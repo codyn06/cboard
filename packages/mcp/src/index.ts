@@ -212,6 +212,8 @@ export interface GraphHandlerOptions {
    * public host. IPv6 hostnames carry brackets.
    */
   allowedHosts?: string[];
+  /** How long a tokenless /mcp body may take to arrive (default 10 s); then 408. */
+  anonymousBodyTimeoutMs?: number;
   /**
    * Hostnames accepted in the Origin header (no scheme or port). Absent: loopback only. A request
    * without an Origin header passes (non-browser MCP clients send none); a foreign one gets 403.
@@ -232,6 +234,8 @@ const PROTECTED_TOOLS = new Set([
 ]);
 /** Largest tokenless /mcp body read here (the SDK transport is given the parsed body). */
 const ANONYMOUS_BODY_LIMIT = 1024 * 1024;
+/** Longest a tokenless /mcp body may take to arrive. */
+const ANONYMOUS_BODY_TIMEOUT_MS = 10_000;
 function callsProtectedTool(body: unknown): boolean {
   return (Array.isArray(body) ? body : [body]).some(
     (m: unknown) =>
@@ -715,11 +719,27 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
         if (principal.kind === "anonymous") {
           const chunks: Buffer[] = [];
           let size = 0;
-          for await (const chunk of req) {
-            const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-            size += buffer.length;
-            if (size > ANONYMOUS_BODY_LIMIT) throw new GraphError(413, "SIZE_LIMIT", "Too large.");
-            chunks.push(buffer);
+          let timer: NodeJS.Timeout | undefined;
+          // A slow sender holds the connection open; give up at the deadline and stop reading.
+          const expired = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              res.once("finish", () => req.destroy());
+              reject(new GraphError(408, "REQUEST_TIMEOUT", "Request body took too long."));
+            }, options.anonymousBodyTimeoutMs ?? ANONYMOUS_BODY_TIMEOUT_MS);
+          });
+          const read = async () => {
+            for await (const chunk of req) {
+              const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+              size += buffer.length;
+              if (size > ANONYMOUS_BODY_LIMIT)
+                throw new GraphError(413, "SIZE_LIMIT", "Too large.");
+              chunks.push(buffer);
+            }
+          };
+          try {
+            await Promise.race([read(), expired]);
+          } finally {
+            clearTimeout(timer);
           }
           try {
             parsedBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));

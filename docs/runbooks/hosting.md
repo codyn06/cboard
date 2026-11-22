@@ -24,6 +24,7 @@ One process on one port serves the web app (`apps/web/dist/site`, SPA fallback),
 | `CBOARD_SUPABASE_PUBLISHABLE_KEY` | Publishable (or legacy anon) key; sent to the browser to start sign-in. Required in hosted mode. |
 | `CBOARD_SUPABASE_SECRET_KEY` | Server-only secret (or service_role) key, used only to create invitees' accounts. Required in hosted mode. |
 | `CBOARD_AUTH_EMAIL_SIGNIN`  | `1` shows email + password and emailed-link sign-in (needs SMTP); unset or `0` hides them (default); any other value is refused. |
+| `CBOARD_RATE_LIMIT_GRAPH_PUBLIC_IP` | Requests per minute per client IP for tokenless `GET /v1/graph/*` (no `Authorization`, no valid session cookie; a forged cookie counts); default 120, `0` removes the rule. Same pattern for the other buckets: `CBOARD_RATE_LIMIT_<AUTH\|MCP\|MCP_PUBLIC\|CONTRIBUTIONS\|UPLOAD>_<IP\|PRINCIPAL\|GLOBAL>`. IPv6 clients count per /64. |
 
 `secureCookies` is always on in hosted mode. The server refuses to start (clear message, non-zero
 exit, no secret or database URL in the message) when: `CBOARD_API_DEV_MINT_TOKEN` is set to any
