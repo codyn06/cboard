@@ -105,8 +105,12 @@ describe("graph access foundation", () => {
     expect(await service.authorize(agent, project, "graph.read")).toMatchObject({
       readContext: true,
     });
-    await expect(service.authorize(agent, other, "graph.read")).rejects.toMatchObject({
-      status: 404,
+    // A token for another project reads a public project with the anonymous rights only (#193).
+    expect(await service.authorize(agent, other, "graph.read")).toMatchObject({
+      readContext: false,
+    });
+    await expect(service.authorize(agent, other, "graph.contribute")).rejects.toMatchObject({
+      status: 403,
     });
     await owner.query("UPDATE agent_grants SET scopes=ARRAY['graph:context'] WHERE id=$1", [grant]);
     const tx = await runtime.connect();

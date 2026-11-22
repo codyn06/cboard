@@ -217,11 +217,29 @@ export interface GraphHandlerOptions {
    * without an Origin header passes (non-browser MCP clients send none); a foreign one gets 403.
    */
   allowedOriginHostnames?: string[];
-  /**
-   * Hosted mode: /mcp answers 401 with a Bearer challenge when no token is sent, instead of
-   * serving an anonymous principal. Locally absent, so anonymous reads keep working.
-   */
-  requireBearerToken?: boolean;
+}
+/** Tools that need a valid token: a tokenless call gets 401 with a Bearer challenge (#193). */
+const PROTECTED_TOOLS = new Set([
+  "whoami",
+  "submit_contribution",
+  "get_contribution_status",
+  "create_ai_board",
+  "apply_ai_board_ops",
+  // Journals are members-only (section 5A), so a tokenless call can never succeed.
+  "list_journal_entries",
+  "add_journal_entry",
+  "update_journal_entry",
+]);
+/** Largest tokenless /mcp body read here (the SDK transport is given the parsed body). */
+const ANONYMOUS_BODY_LIMIT = 1024 * 1024;
+function callsProtectedTool(body: unknown): boolean {
+  return (Array.isArray(body) ? body : [body]).some(
+    (m: unknown) =>
+      typeof m === "object" &&
+      m !== null &&
+      (m as { method?: unknown }).method === "tools/call" &&
+      PROTECTED_TOOLS.has(String((m as { params?: { name?: unknown } }).params?.name)),
+  );
 }
 const INSTRUCTIONS = [
   "cboard graph: shared project memory. Humans cannot write it; agents contribute with provenance.",
@@ -687,11 +705,31 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
       if (Array.isArray(req.headers.authorization)) throw new AccessError(401, "invalid_token");
       let principal = await access.authenticate(req.headers.authorization);
       if (url.pathname === "/mcp") {
-        if (options.requireBearerToken && principal.kind === "anonymous")
-          throw new AccessError(401, "invalid_token");
         if (req.method !== "POST") {
           send(res, 405, { code: "METHOD_NOT_ALLOWED" });
           return true;
+        }
+        // Tokenless callers read public projects through the public read tools; a protected tool
+        // needs a token. The body is read here only for them (an invalid token already got 401).
+        let parsedBody: unknown;
+        if (principal.kind === "anonymous") {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const chunk of req) {
+            const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+            size += buffer.length;
+            if (size > ANONYMOUS_BODY_LIMIT) throw new GraphError(413, "SIZE_LIMIT", "Too large.");
+            chunks.push(buffer);
+          }
+          try {
+            parsedBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            throw new GraphError(400, "INVALID_JSON", "Invalid JSON.");
+          }
+          if (callsProtectedTool(parsedBody)) throw new AccessError(401, "invalid_token");
+          // One message per tokenless request, so the 60/min limit counts calls, not batches.
+          if (Array.isArray(parsedBody))
+            throw new GraphError(400, "BATCH_NOT_ALLOWED", "Send one message per request.");
         }
         const server = tools(principal);
         const transport = new NodeStreamableHTTPServerTransport({
@@ -703,7 +741,7 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
           void server.close();
         });
         await server.connect(transport);
-        await transport.handleRequest(req, res);
+        await transport.handleRequest(req, res, parsedBody);
         return true;
       }
       // Browser identity is accepted for reads only. MCP and contribution writes ignore cookies.

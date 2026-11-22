@@ -300,15 +300,21 @@ async function connect(who: Who) {
   return client;
 }
 async function tool(client: Client, name: string, args: Record<string, unknown>): Promise<Read> {
-  const res = await client.callTool({ name, arguments: args });
-  const content = res.content as { type: string; text?: string }[];
-  const text = content.map((c) => c.text ?? "").join("\n");
-  return {
-    label: "MCP " + name + " " + JSON.stringify(args),
-    status: 0,
-    isError: res.isError === true,
-    text,
-  };
+  const label = "MCP " + name + " " + JSON.stringify(args);
+  try {
+    const res = await client.callTool({ name, arguments: args });
+    const content = res.content as { type: string; text?: string }[];
+    const text = content.map((c) => c.text ?? "").join("\n");
+    return { label, status: 0, isError: res.isError === true, text };
+  } catch (error) {
+    // A protected tool without a token is refused at the transport (HTTP 401), not as a tool result.
+    return {
+      label,
+      status: 0,
+      isError: true,
+      text: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 /** Every anonymous-capable read path of the HTTP API and the MCP server, against one project. */
@@ -589,30 +595,32 @@ describe("canary: a token for one project against another", () => {
     ["private project B", () => b, () => OTHER + "b"],
     ["public project C", () => c, () => OTHER + "c"],
   ] as const) {
-    it("denies every read of " + name + " and leaks nothing", async () => {
-      const t = target();
-      const client = await connect({ token: a.token });
-      try {
-        const reads = await readEverything({ token: a.token }, t, client);
-        // Project-agnostic reads (registry, guide, own listing) legitimately succeed.
-        const scoped = reads.filter(
-          (r) =>
-            r.label.includes(t.project) ||
-            r.label.includes(t.ids.note) ||
-            r.label.includes("/projects/" + t.project),
-        );
-        expect(scoped.length).toBeGreaterThan(30);
-        for (const r of scoped)
-          expect(denied(r), r.label + " -> " + String(r.status) + " " + r.text.slice(0, 120)).toBe(
-            true,
+    if (name === "private project B")
+      it("denies every read of " + name + " and leaks nothing", async () => {
+        const t = target();
+        const client = await connect({ token: a.token });
+        try {
+          const reads = await readEverything({ token: a.token }, t, client);
+          // Project-agnostic reads (registry, guide, own listing) legitimately succeed.
+          const scoped = reads.filter(
+            (r) =>
+              r.label.includes(t.project) ||
+              r.label.includes(t.ids.note) ||
+              r.label.includes("/projects/" + t.project),
           );
-        expect(leaks(reads, canary())).toEqual([]);
-        for (const id of Object.values(t.ids))
-          expect(reads.filter((r) => r.text.includes(id)).map((r) => r.label)).toEqual([]);
-      } finally {
-        await client.close();
-      }
-    });
+          expect(scoped.length).toBeGreaterThan(30);
+          for (const r of scoped)
+            expect(
+              denied(r),
+              r.label + " -> " + String(r.status) + " " + r.text.slice(0, 120),
+            ).toBe(true);
+          expect(leaks(reads, canary())).toEqual([]);
+          for (const id of Object.values(t.ids))
+            expect(reads.filter((r) => r.text.includes(id)).map((r) => r.label)).toEqual([]);
+        } finally {
+          await client.close();
+        }
+      });
 
     it("denies every write to " + name + " and stores nothing", async () => {
       const t = target();
@@ -673,17 +681,40 @@ describe("canary: a token for one project against another", () => {
     }
   });
 
-  it("a token for project B cannot read project A either", async () => {
-    const client = await connect({ token: b.token });
-    try {
-      const reads = await readEverything({ token: b.token }, a, client);
-      const scoped = reads.filter((r) => r.label.includes(a.project));
-      for (const r of scoped) expect(denied(r), r.label).toBe(true);
-      expect(leaks(reads, NOTE)).toEqual([]);
-    } finally {
-      await client.close();
-    }
-  });
+  // #193: a token for another project reads a public project with exactly the anonymous rights.
+  for (const [name, who, target, code] of [
+    ["B's token on public A", () => b, () => a, CODE],
+    ["A's token on public C", () => a, () => c, OTHER + "c"],
+  ] as const) {
+    it(name + " sees what an anonymous reader sees, and no code context", async () => {
+      const t = target();
+      const hiddenIds = [t.ids.file, t.ids.symbol, t.ids.unsourced, t.ids.superseded, t.ids.docs];
+      const client = await connect({ token: who().token });
+      const anonymous = await connect({});
+      try {
+        const reads = await readEverything({ token: who().token }, t, client);
+        const baseline = await readEverything({}, t, anonymous);
+        const scoped = (rs: Read[]) => rs.filter((r) => r.label.includes(t.project));
+        expect(scoped(reads).length).toBeGreaterThan(30);
+        expect(scoped(reads).map((r) => [r.label, r.status, r.isError])).toEqual(
+          scoped(baseline).map((r) => [r.label, r.status, r.isError]),
+        );
+        expect(scoped(reads).some((r) => !r.isError && r.status !== 403 && r.status !== 404)).toBe(
+          true,
+        );
+        // Same leaks as the anonymous reader (none for the code and docs canaries of A).
+        expect(leaks(reads, code)).toEqual(leaks(baseline, code));
+        if (t === a) expect(leaks(reads, code).concat(leaks(reads, DOCS))).toEqual([]);
+        for (const id of hiddenIds)
+          expect(
+            reads.filter((r) => r.text.includes(id) && !r.label.includes(id)).map((r) => r.label),
+          ).toEqual([]);
+      } finally {
+        await client.close();
+        await anonymous.close();
+      }
+    });
+  }
 });
 
 describe("canary: code-sync payloads", () => {

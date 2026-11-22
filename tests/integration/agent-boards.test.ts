@@ -254,10 +254,19 @@ it("denies human boards in the service and trigger and never changes human-creat
 
 it("denies cross-project, wrong surface, archived boards, and invalid sources", async () => {
   const { f, service, principal } = await fixture();
-  const other = await seedProject(w, "public", { owner: "owner" });
+  const other = await seedProject(w, "private", { owner: "owner" });
   await expect(service.listBoards(principal, other.projectId)).rejects.toMatchObject({
     status: 404,
   });
+  // A public project of someone else reads like an anonymous reader's, and never writes (#193).
+  const shared = await seedProject(w, "public", { owner: "owner" });
+  expect((await service.listBoards(principal, shared.projectId)).boards.length).toBeGreaterThan(0);
+  await expect(service.createAiBoard(principal, shared.projectId, "nope")).rejects.toMatchObject({
+    status: 403,
+  });
+  await expect(
+    service.applyAiBoardOps(principal, shared.projectId, shared.ai, [create]),
+  ).rejects.toMatchObject({ status: 403 });
   await expect(service.readBoard(principal, f.projectId, other.ai, "ai")).rejects.toMatchObject({
     status: 404,
   });
@@ -409,14 +418,13 @@ it("exposes board schemas through real PAT MCP and permits anonymous public read
         (JSON.parse(content.text) as { data: { elements: unknown[] } }).data.elements,
       ).toHaveLength(1);
     }
-    expect(
-      (
-        await anonymous.callTool({
-          name: "apply_ai_board_ops",
-          arguments: { project_id: f.projectId, board_id: f.ai, ops: [create] },
-        })
-      ).isError,
-    ).toBe(true);
+    // A protected tool without a token is refused at the transport (HTTP 401, #193).
+    await expect(
+      anonymous.callTool({
+        name: "apply_ai_board_ops",
+        arguments: { project_id: f.projectId, board_id: f.ai, ops: [create] },
+      }),
+    ).rejects.toThrow(/invalid_token/);
     expect(
       (
         await agent.callTool({

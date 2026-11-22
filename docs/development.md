@@ -214,9 +214,15 @@ Read tools: `list_projects`, `get_project`, `query_graph`, `get_graph_node`,
 Contribution tools: `submit_contribution`, `get_contribution_status`. Queries
 support status/type/layer/derivation filters, exact namespace/client keys,
 direction/relation filters and bounded continuation. Graph/detail/view results
-are untrusted project data. MCP uses bearer auth only; browser reads use the
+are untrusted project data. MCP authenticates with a bearer token; browser reads use the
 existing development session. Anonymous access includes only public non-repository
 content. Repository-derived content stays hidden even in public projects.
+Since #193, an MCP call without a token, or with a token for another project, may read a public
+project with exactly the anonymous reader's rights. A tokenless call to a protected tool
+(`whoami`, contributions, AI board writes, journal tools) gets 401 with a Bearer challenge. An
+invalid or expired token always gets 401 and is never treated as anonymous. Tokenless `POST /mcp`
+requests are limited to 60 per minute per IP (`CBOARD_RATE_LIMIT_MCP_PUBLIC_IP`); a limited
+request gets 429 with `Retry-After`.
 
 After exporting `CBOARD_PAT` from the seed output, import committed repository
 documentation and code (the checkout roots must be clean for code sync):

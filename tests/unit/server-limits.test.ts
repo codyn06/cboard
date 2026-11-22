@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { RateLimiter, clientIp, limitBucket, principalKey, proxyShape } from "@cboard/server";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  DEFAULT_RATE_LIMITS,
+  RateLimiter,
+  clientIp,
+  createRequestLimiter,
+  limitBucket,
+  principalKey,
+  proxyShape,
+} from "@cboard/server";
 
 const req = (headers: Record<string, string | string[]>, remoteAddress: string | undefined) => ({
   headers,
@@ -137,5 +146,64 @@ describe("route credential consistency", () => {
     expect(
       principalKey({ cookie: "cboard_session=valid-session", authorization: "Bearer real-token" }),
     ).toBe(principalKey({ authorization: "Bearer real-token" }));
+  });
+});
+
+describe("tokenless MCP limit (#193)", () => {
+  function call(
+    limiter: ReturnType<typeof createRequestLimiter>,
+    headers: Record<string, string>,
+    ip = "1.1.1.1",
+  ) {
+    let status = 0;
+    let retryAfter: string | undefined;
+    const res = {
+      writeHead(code: number, h: Record<string, string>) {
+        status = code;
+        retryAfter = h["retry-after"];
+        return this;
+      },
+      end() {
+        return this;
+      },
+    } as unknown as ServerResponse;
+    const req = {
+      method: "POST",
+      url: "/mcp",
+      headers,
+      socket: { remoteAddress: ip },
+    } as unknown as IncomingMessage;
+    const limited = limiter(req, res);
+    return { limited, status, retryAfter };
+  }
+
+  it("allows 60 tokenless calls a minute per address, then 429 with Retry-After, then resets", () => {
+    let t = 0;
+    const limiter = createRequestLimiter({
+      config: DEFAULT_RATE_LIMITS,
+      trust: "none",
+      now: () => t,
+      log: () => undefined,
+    });
+    for (let i = 0; i < 60; i++) expect(call(limiter, {}).limited).toBe(false);
+    const over = call(limiter, {});
+    expect(over).toMatchObject({ limited: true, status: 429 });
+    expect(Number(over.retryAfter)).toBeGreaterThan(0);
+    // Another address has its own allowance.
+    expect(call(limiter, {}, "2.2.2.2").limited).toBe(false);
+    t = 60_001;
+    expect(call(limiter, {}).limited).toBe(false);
+  });
+
+  it("does not spend the tokenless allowance on calls that present a token", () => {
+    const limiter = createRequestLimiter({
+      config: DEFAULT_RATE_LIMITS,
+      trust: "none",
+      now: () => 0,
+      log: () => undefined,
+    });
+    for (let i = 0; i < 100; i++)
+      expect(call(limiter, { authorization: "Bearer cbp_x" }).limited).toBe(false);
+    expect(call(limiter, {}).limited).toBe(false);
   });
 });
