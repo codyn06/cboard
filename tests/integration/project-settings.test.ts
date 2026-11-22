@@ -126,6 +126,23 @@ describe("rename", () => {
     ]);
   });
 
+  it("keeps the new title through archive and restore, and delete confirms by it", async () => {
+    const owner = await newUser();
+    const project = await newProject(owner, "Old name");
+    expect((await rename(owner, project, { title: "New name" })).status).toBe(200);
+    expect((await archive(owner, project)).status).toBe(200);
+    expect((await restore(owner, project)).status).toBe(200);
+    expect((await row(project)).title).toBe("New name");
+    expect((await archive(owner, project)).status).toBe(200);
+    const del = (confirmName: string) =>
+      api.request("DELETE", `/v1/projects/${project}`, {
+        login: api.login(owner),
+        body: { confirmName },
+      });
+    expect((await del("Old name")).status).toBe(400);
+    expect((await del("New name")).status).toBe(200);
+  });
+
   it("is idempotent for the same title and allows duplicate titles", async () => {
     const owner = await newUser();
     const project = await newProject(owner, "Same");
