@@ -20,6 +20,8 @@ import {
   uuidSegment,
   type AuthOptions,
 } from "./accounts.js";
+import { AccessError, type GraphPrincipal } from "@cboard/access";
+import { JournalService } from "./journal.js";
 import { Projects, parseDeleteRequest, parseProjectRequest } from "./projects.js";
 import { AccessTokens, parseTokenRequest } from "./tokens.js";
 import {
@@ -116,6 +118,32 @@ const DEVICE_LIMITS: DeviceLimits = {
   lockoutSeconds: 900,
 };
 
+/** A journal entry body is at most 20,000 characters; this leaves room for JSON escaping. */
+const JOURNAL_BODY_MAX_BYTES = 256 * 1024;
+
+function jsonObject(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new HttpError(400, "BAD_REQUEST", "body must be a JSON object");
+  }
+  return raw as Record<string, unknown>;
+}
+
+/** AccessError codes are stable lower-case or upper-case tokens; map them to the API's error shape. */
+function journalError(error: AccessError): HttpError {
+  switch (error.status) {
+    case 400:
+      return new HttpError(400, "BAD_REQUEST", error.code);
+    case 401:
+      return new HttpError(401, "UNAUTHENTICATED", "a valid session is required");
+    case 403:
+      return new HttpError(403, "FORBIDDEN", "not allowed");
+    case 409:
+      return new HttpError(409, error.code, "project is archived");
+    default:
+      return new HttpError(404, "NOT_FOUND", "not found");
+  }
+}
+
 /** A delete confirmation carries one project title (at most 200 characters). */
 const DELETE_CONFIRM_BODY_MAX_BYTES = 4096;
 
@@ -211,6 +239,7 @@ export function createApiServer(options: ApiOptions): Server {
   const accounts = new Accounts(options.db);
   const tokens = new AccessTokens(options.db);
   const projects = new Projects(options.db);
+  const journal = new JournalService(options.db.pool);
   const devices = new Devices(options.db);
   const limits = { ...DEVICE_LIMITS, ...options.deviceLimits };
   const limiter = new RateLimiter(now);
@@ -652,6 +681,81 @@ export function createApiServer(options: ApiOptions): Server {
     throw notFound();
   }
 
+  /**
+   * Project journals. `s` is the path after /v1/projects/:projectId/journal. Session principals
+   * only (people write the human journal); the service decides access, outsiders get 404.
+   */
+  async function projectJournal(
+    project: Uuid,
+    s: string[],
+    method: string,
+    url: URL,
+    req: IncomingMessage,
+    res: ServerResponse,
+    claims: SessionClaims,
+  ) {
+    const principal: GraphPrincipal = { kind: "human", id: claims.principal_id };
+    const body = async (): Promise<Record<string, unknown>> => {
+      if (!isJsonContentType(req)) throw unsupportedType();
+      return jsonObject(parseJson(await readBody(req, JOURNAL_BODY_MAX_BYTES)));
+    };
+    try {
+      if (method === "GET" && s.length === 0) {
+        const q = url.searchParams;
+        for (const name of q.keys()) {
+          if (!["journal", "kind", "since", "limit", "cursor"].includes(name)) {
+            throw new HttpError(400, "BAD_REQUEST", `unknown query parameter ${name}`);
+          }
+        }
+        const rawLimit = q.get("limit");
+        sendJson(
+          res,
+          200,
+          await journal.list(principal, project, {
+            ...(q.has("journal") ? { journal: q.get("journal") } : {}),
+            ...(q.has("kind") ? { kind: q.get("kind") } : {}),
+            ...(q.has("since") ? { since: q.get("since") } : {}),
+            ...(q.has("cursor") ? { cursor: q.get("cursor") } : {}),
+            ...(rawLimit === null ? {} : { limit: Number(rawLimit) }),
+          }),
+          { "cache-control": "no-store" },
+        );
+        return;
+      }
+      if (method === "POST" && s.length === 0) {
+        sendJson(res, 201, await journal.create(principal, project, await body()));
+        return;
+      }
+      const entry = s[0];
+      if (entry !== undefined && method === "PATCH" && s.length === 1) {
+        const { title, body_md, tags } = await body();
+        sendJson(
+          res,
+          200,
+          await journal.update(principal, project, entry, { title, body_md, tags }),
+        );
+        return;
+      }
+      if (entry !== undefined && method === "DELETE" && s.length === 1) {
+        await journal.remove(principal, project, entry);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (entry !== undefined && method === "POST" && s[1] === "done" && s.length === 2) {
+        // An empty body toggles; {"done": true|false} sets.
+        const raw = await readBody(req, JOURNAL_BODY_MAX_BYTES);
+        if (raw.length > 0 && !isJsonContentType(req)) throw unsupportedType();
+        const done = raw.length === 0 ? undefined : jsonObject(parseJson(raw))["done"];
+        sendJson(res, 200, await journal.setDone(principal, project, entry, done));
+        return;
+      }
+    } catch (error) {
+      if (error instanceof AccessError) throw journalError(error);
+      throw error;
+    }
+    throw notFound();
+  }
+
   /** `s` is the path after /v1/workspaces/:workspaceId. */
   async function getWorkspaceRead(
     workspace: Uuid,
@@ -758,14 +862,22 @@ export function createApiServer(options: ApiOptions): Server {
 
   async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method ?? "";
-    if (method !== "GET" && method !== "POST" && method !== "DELETE") {
+    if (method !== "GET" && method !== "POST" && method !== "DELETE" && method !== "PATCH") {
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     }
     const mutating = method !== "GET";
     const url = new URL(req.url ?? "/", "http://localhost");
     const s = url.pathname.split("/").filter((part) => part !== "");
-    // DELETE exists for one route only: DELETE /v1/projects/:id.
-    if (method === "DELETE" && !(s[0] === "v1" && s[1] === "projects" && s.length === 3)) {
+    const journalRoute = s[0] === "v1" && s[1] === "projects" && s[3] === "journal";
+    // DELETE exists for two routes only: DELETE /v1/projects/:id and a journal entry. PATCH: a journal entry.
+    if (
+      (method === "DELETE" &&
+        !(
+          (s[0] === "v1" && s[1] === "projects" && s.length === 3) ||
+          (journalRoute && s.length === 5)
+        )) ||
+      (method === "PATCH" && !(journalRoute && s.length === 5))
+    ) {
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     }
     // The two device calls come from a CLI (no Origin) and carry no cookie, so cross-site
@@ -842,6 +954,17 @@ export function createApiServer(options: ApiOptions): Server {
         sendJson(res, 200, { ok: true });
         return;
       }
+    }
+    if (journalRoute) {
+      return projectJournal(
+        uuidSegment(s[2], "project id"),
+        s.slice(4),
+        method,
+        url,
+        req,
+        res,
+        claims,
+      );
     }
     if (s[1] === "device") return deviceSession(s.slice(2), req, res, claims, mutating);
     if (s[1] === "projects" && s[3] === "tokens") {

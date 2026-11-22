@@ -13,7 +13,13 @@ export type GraphPrincipal =
       grantId: string;
       scopes: string[];
     };
-export type GraphAction = "graph.read" | "graph.contribute" | "board.read" | "board.write";
+export type GraphAction =
+  | "graph.read"
+  | "graph.contribute"
+  | "board.read"
+  | "board.write"
+  | "journal.read"
+  | "journal.write";
 export type ProjectAccess = {
   id: string;
   title: string;
@@ -147,7 +153,11 @@ export class AccessService {
     if (!allowed) {
       const visible = evaluateGraphPolicy({
         kind: principal.kind,
-        action: action.startsWith("board.") ? "board.read" : "graph.read",
+        action: action.startsWith("board.")
+          ? "board.read"
+          : action.startsWith("journal.")
+            ? "journal.read"
+            : "graph.read",
         public: row.visibility === "public",
         member,
         writer: false,
@@ -158,7 +168,7 @@ export class AccessService {
     // After the policy check, so outsiders still see 404 and read-only members 403.
     if (
       row.archived_at instanceof Date &&
-      (action === "graph.contribute" || action === "board.write")
+      (action === "graph.contribute" || action === "board.write" || action === "journal.write")
     )
       throw new AccessError(409, "PROJECT_ARCHIVED");
     return {
