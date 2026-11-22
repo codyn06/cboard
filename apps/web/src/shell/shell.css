@@ -802,6 +802,20 @@ body:has(.app) {
   margin: 0;
   color: var(--green);
 }
+.app-invite-link label {
+  flex-basis: 100%;
+  font-size: var(--text-s);
+}
+.app-invite-link textarea {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: inherit;
+}
 .app-invite-link input {
   flex: 1;
   min-width: 0;

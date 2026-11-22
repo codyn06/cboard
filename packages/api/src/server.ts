@@ -13,7 +13,13 @@ import {
 } from "@cboard/contracts";
 import type { OperationService } from "@cboard/operation-service";
 import { isProjectArchived, type Db } from "@cboard/postgres";
-import { Accounts, parseInvite, uuidSegment, type AuthOptions } from "./accounts.js";
+import {
+  Accounts,
+  parseInvite,
+  parseRoleChange,
+  uuidSegment,
+  type AuthOptions,
+} from "./accounts.js";
 import { AccessError, type GraphPrincipal } from "@cboard/access";
 import { JournalService } from "./journal.js";
 import { Projects, parseDeleteRequest, parseProjectRequest } from "./projects.js";
@@ -616,6 +622,16 @@ export function createApiServer(options: ApiOptions): Server {
         throw new HttpError(404, "NOT_FOUND", "no open invitation");
       }
       sendJson(res, 200, { ok: true });
+      return;
+    }
+    if (mutating && s[0] === "members" && s[2] === "role" && s.length === 3) {
+      const user = uuidSegment(s[1], "user id");
+      if (!isJsonContentType(req)) throw unsupportedType();
+      const role = parseRoleChange(parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)));
+      if (!(await accounts.setRole(actor, project, user, role))) {
+        throw new HttpError(404, "NOT_FOUND", "not a member");
+      }
+      sendJson(res, 200, { ok: true, role });
       return;
     }
     if (mutating && s[0] === "members" && s[2] === "remove" && s.length === 3) {
