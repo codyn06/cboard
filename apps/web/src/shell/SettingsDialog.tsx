@@ -323,7 +323,7 @@ export function SettingsDialog(props: {
 
   const projectSection = project ? (
     <section data-section="project" aria-labelledby="settings-project">
-      <h3 id="settings-project">Project</h3>
+      <h3 id="settings-project">This project</h3>
       <div className="app-settings-field">
         <span className="app-settings-label" id="settings-name-label">
           Name

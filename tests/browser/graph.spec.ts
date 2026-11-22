@@ -774,8 +774,10 @@ test("shell: addresses, back button, node deep links and disabled placeholders",
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   await expect(page).toHaveURL(new RegExp(`/projects/${project}/graph$`));
-  for (const name of ["Share project", "Connected agents", "Projects", "Settings"])
+  for (const name of ["Share project", "Connected agents", "Projects"])
     await expect(page.getByRole("button", { name: new RegExp(`^${name}`) })).toBeDisabled();
+  // Settings is a real control now.
+  await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeEnabled();
   const views = page.getByRole("navigation", { name: "Views" });
   await expect(views.getByRole("link", { name: "Knowledge graph" })).toHaveAttribute(
     "aria-current",
