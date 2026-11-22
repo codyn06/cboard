@@ -32,6 +32,12 @@ export class NodeVisibilityService {
       await this.access.authorize(principal, projectId, "graph.publish", c);
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(nodeId))
         throw new AccessError(404, "not_found");
+      // Same lock and sequence as a contribution, taken before the node check so a concurrent
+      // revision cannot make the node unpublishable in between; a change advances the graph
+      // revision, so changed_since readers without project context see a newly published node.
+      await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text,0))", [
+        projectId,
+      ]);
       const node = await c.query<{ hand_written: boolean }>(
         `SELECT ${handWrittenSql("n", "t.layer")} AS hand_written
          FROM graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision) JOIN graph_node_types t USING(type)
@@ -41,11 +47,6 @@ export class NodeVisibilityService {
       const row = node.rows[0];
       if (!row) throw new AccessError(404, "not_found");
       if (value && !row.hand_written) throw new AccessError(400, "NOT_PUBLISHABLE");
-      // Same lock and sequence as a contribution: a change advances the graph revision, so
-      // changed_since readers without project context see a newly published node.
-      await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text,0))", [
-        projectId,
-      ]);
       const next =
         Number(
           (
