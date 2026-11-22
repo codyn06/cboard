@@ -129,9 +129,13 @@ export async function searchGraph(
  * comes back empty.
  */
 function fitBudget(result: GraphResult, query: GraphQuery): GraphResult {
-  const NOTE =
-    " Result trimmed to fit the size budget; continue with nextCursor or narrow the query.";
-  const slack = 200; // truncated flag, nextCursor and the appended notice
+  const NOTE_NODES =
+    "Result trimmed to fit the size budget; continue with nextCursor or narrow the query.";
+  const NOTE_EDGES =
+    "Edges omitted to fit the size budget; get_graph_node (nextEdgeCursor) pages a node's edges.";
+  const NOTE_BODY = "A body was cut to fit the size budget; get_graph_node returns the full text.";
+  // Room for truncated, a nextCursor (uuid) and every notice that can be appended.
+  const slack = bytes([NOTE_NODES, NOTE_EDGES, NOTE_BODY]) + 100;
   const fixed =
     bytes({ untrusted: true, notice: WRAPPER_NOTICE, data: { ...result, nodes: [], edges: [] } }) +
     slack;
@@ -147,27 +151,43 @@ function fitBudget(result: GraphResult, query: GraphQuery): GraphResult {
     fixed +
     nodes.reduce((sum, n) => sum + (nodeSize.get(n.id) ?? 0), 0) +
     edges.reduce((sum, e) => sum + (edgeSize.get(e) ?? 0), 0);
-  let nodes = result.nodes;
-  let edges = result.edges;
-  if (total(nodes, edges) <= QUERY_RESULT_BUDGET) return result;
-  // Drop the largest tail at once: binary search the longest prefix that fits.
+  if (total(result.nodes, result.edges) <= QUERY_RESULT_BUDGET) return result;
+  // Drop the largest tail at once: binary search the longest prefix that fits (at least one node).
   let lo = 1,
-    hi = nodes.length;
+    hi = result.nodes.length;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    const prefix = nodes.slice(0, mid);
+    const prefix = result.nodes.slice(0, mid);
     if (total(prefix, keep(prefix)) <= QUERY_RESULT_BUDGET) lo = mid;
     else hi = mid - 1;
   }
-  nodes = nodes.slice(0, lo);
-  edges = keep(nodes);
+  const nodes = result.nodes.slice(0, lo);
+  const droppedNodes = lo < result.nodes.length;
+  const allEdges = keep(nodes);
+  const edges = allEdges.slice();
+  // A single hub node can still be over budget: drop edges, then cut the body.
+  while (edges.length && total(nodes, edges) > QUERY_RESULT_BUDGET) edges.pop();
+  const notes = [droppedNodes ? NOTE_NODES : ""];
+  if (edges.length < allEdges.length) notes.push(NOTE_EDGES);
+  const only = nodes[0];
+  if (only && total(nodes, edges) > QUERY_RESULT_BUDGET) {
+    let body = only.body;
+    let cut = only;
+    while (body.length && total(nodes, edges) > QUERY_RESULT_BUDGET) {
+      body = cutText(body, Math.floor(body.length * 0.8));
+      cut = { ...only, body, bodyTruncated: true } as typeof only;
+      nodeSize.set(only.id, bytes(cut) + 1);
+    }
+    nodes[0] = cut;
+    notes.push(NOTE_BODY);
+  }
   return {
     ...result,
     nodes,
     edges,
     truncated: true,
-    nextCursor: nodes[nodes.length - 1]?.id ?? "",
-    notice: (result.notice ?? "").concat(NOTE).trim(),
+    ...(droppedNodes ? { nextCursor: nodes[nodes.length - 1]?.id ?? "" } : {}),
+    notice: [result.notice, ...notes].filter(Boolean).join(" "),
   };
 }
 /** A caller-supplied phrase made safe to embed in a prompt: one line, bounded, no quotes. */

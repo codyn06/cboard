@@ -101,6 +101,48 @@ describe("searchGraph (MCP result budget)", () => {
     expect(out.edges.map((e) => e.id)).toEqual(["e0-1", "e1-2"]);
     expect(out.notice).toMatch(/nextCursor/);
   });
+  it("trims a hub node's edges and a huge body, with no cursor when no node was dropped", async () => {
+    const hub = big(0);
+    const edges = Array.from({ length: 400 }, (_, i) => ({
+      ...edge(0, i + 1),
+      id: "e" + String(i),
+    }));
+    const q = { node_id: hub.id, incident_edges: true };
+    const size = (out: GraphResult) =>
+      Buffer.byteLength(JSON.stringify({ untrusted: true, notice: "x".repeat(80), data: out }));
+    const huge = await searchGraph(
+      () =>
+        Promise.resolve({
+          nodes: [{ ...hub, body: "z".repeat(40000) }],
+          edges,
+          revision: 1,
+          truncated: false,
+        } as GraphResult),
+      q,
+    );
+    expect(size(huge)).toBeLessThanOrEqual(24000);
+    expect(huge.nodes).toHaveLength(1);
+    expect(huge.nodes[0]).toMatchObject({ bodyTruncated: true });
+    expect(huge.truncated).toBe(true);
+    expect(huge.nextCursor).toBeUndefined();
+    expect(huge.notice).toMatch(/get_graph_node/);
+    const hubOnly = await searchGraph(
+      () =>
+        Promise.resolve({
+          nodes: [{ ...hub, body: "short" }],
+          edges,
+          revision: 1,
+          truncated: false,
+        } as GraphResult),
+      q,
+    );
+    expect(size(hubOnly)).toBeLessThanOrEqual(24000);
+    expect(hubOnly.edges.length).toBeGreaterThan(0);
+    expect(hubOnly.edges.length).toBeLessThan(400);
+    expect(hubOnly.nodes[0]?.body).toBe("short");
+    expect(hubOnly.nextCursor).toBeUndefined();
+    expect(hubOnly.notice).toMatch(/nextEdgeCursor/);
+  });
   it("leaves a small result untouched", async () => {
     const out = await searchGraph(() => Promise.resolve(result(["a", "b"])), { types: ["task"] });
     expect(out.truncated).toBe(false);
