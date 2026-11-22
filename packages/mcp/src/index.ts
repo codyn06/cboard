@@ -190,6 +190,84 @@ function fitBudget(result: GraphResult, query: GraphQuery): GraphResult {
     notice: [result.notice, ...notes].filter(Boolean).join(" "),
   };
 }
+const NOTE_BODY_CUT =
+  "A body was cut to fit the size budget; get_graph_node returns the full text.";
+const fitsBudget = (data: unknown, budget = QUERY_RESULT_BUDGET) =>
+  bytes({ untrusted: true, notice: WRAPPER_NOTICE, data }) <= budget;
+const joinNotice = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" ");
+/**
+ * Generalised fitBudget for the other graph reads: keeps the serialized MCP result (wrapper
+ * included) under `budget` by dropping trailing items of the array field `key`. `cursorAt(n)` must
+ * return the reader's own continuation for a page that ends after its first n items (same order
+ * as the reader); without it the page has no continuation. One item is always kept; if that is
+ * still too big `shrink` cuts an oversized body last (return undefined when nothing is left).
+ */
+export function fitList<R extends object>(
+  result: R,
+  o: {
+    key: keyof R & string;
+    notice: string;
+    cursorField?: string;
+    cursorAt?: (n: number) => string;
+    shrink?: (r: R) => R | undefined;
+    budget?: number;
+  },
+): R {
+  const budget = o.budget ?? QUERY_RESULT_BUDGET;
+  const items = result[o.key] as unknown as unknown[];
+  const fits = (r: R) => fitsBudget(r, budget);
+  if (fits(result)) return result;
+  const prior = (result as { notice?: string }).notice;
+  const page = (n: number): R =>
+    n >= items.length
+      ? result
+      : {
+          ...result,
+          [o.key]: items.slice(0, n),
+          truncated: true,
+          ...(o.cursorAt && o.cursorField && n > 0 ? { [o.cursorField]: o.cursorAt(n) } : {}),
+          notice: joinNotice(prior, o.notice),
+        };
+  // Binary search the longest prefix that fits (at least one item).
+  // shortcut: one item is always kept, so a single item over budget (rare: a huge edge) still
+  // exceeds it; jsonResult's 90000-byte backstop catches the extreme. Add a per-item shrink if seen.
+  let lo = Math.min(1, items.length),
+    hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (fits(page(mid))) lo = mid;
+    else hi = mid - 1;
+  }
+  const kept = page(lo);
+  let out = kept;
+  while (!fits(out) && o.shrink) {
+    const next = o.shrink(out);
+    if (!next) break;
+    out = next;
+  }
+  return out === kept
+    ? kept
+    : {
+        ...out,
+        truncated: true,
+        notice: joinNotice((out as { notice?: string }).notice, NOTE_BODY_CUT),
+      };
+}
+/** Cuts the body of the object at `pick` by a fifth per call (for fitList's shrink). */
+function shrinkBody<R extends object>(
+  pick: (r: R) => { body: string },
+  put: (r: R, node: { body: string; bodyTruncated: true }) => R,
+): (r: R) => R | undefined {
+  return (r) => {
+    const node = pick(r);
+    if (!node.body) return undefined;
+    return put(r, {
+      ...node,
+      body: cutText(node.body, Math.floor(node.body.length * 0.8)),
+      bodyTruncated: true,
+    });
+  };
+}
 /** A caller-supplied phrase made safe to embed in a prompt: one line, bounded, no quotes. */
 export function promptPhrase(text: string, max = 200): string {
   return cutText(
@@ -564,6 +642,8 @@ export function createGraphHandler(options: GraphHandlerOptions) {
     server.registerTool(
       "get_graph_node",
       {
+        description:
+          "One node with its edges. Continue with nextEdgeCursor (as edge_cursor) when truncated. The result is kept under about 24 KB so it shows inline: trailing edges are dropped (truncated: true) and, as a last resort, a very long body is cut (bodyTruncated: true).",
         inputSchema: z.object({
           ...project,
           node_id: z.uuid(),
@@ -573,15 +653,32 @@ export function createGraphHandler(options: GraphHandlerOptions) {
         annotations: READ,
       },
       ({ project_id, node_id, edge_cursor, include_inactive }) =>
-        guarded(() =>
-          reader.getNode(principal, project_id, node_id, edge_cursor, include_inactive),
-        ),
+        guarded(async () => {
+          const r = await reader.getNode(
+            principal,
+            project_id,
+            node_id,
+            edge_cursor,
+            include_inactive,
+          );
+          return fitList(r, {
+            key: "edges",
+            notice:
+              "Edges trimmed to fit the size budget; continue with nextEdgeCursor as edge_cursor.",
+            cursorField: "nextEdgeCursor",
+            cursorAt: (n) => r.edges[n - 1]?.id ?? "",
+            shrink: shrinkBody(
+              (x) => x.node,
+              (x, node) => ({ ...x, node: { ...x.node, ...node } }),
+            ),
+          });
+        }),
     );
     server.registerTool(
       "query_graph_edges",
       {
         description:
-          "Bounded visibility-filtered relationships, optionally scoped to an importer namespace.",
+          "Bounded visibility-filtered relationships, optionally scoped to an importer namespace. The result is kept under about 24 KB so it shows inline: trailing edges are dropped (truncated: true) and nextCursor continues after the last edge returned.",
         inputSchema: z.object({
           ...project,
           namespace: z.string().max(200).optional(),
@@ -594,8 +691,8 @@ export function createGraphHandler(options: GraphHandlerOptions) {
         annotations: READ,
       },
       ({ project_id, namespace, cursor, limit, include_inactive, since, layers }) =>
-        guarded(() =>
-          reader.queryEdges(
+        guarded(async () => {
+          const r = await reader.queryEdges(
             principal,
             project_id,
             namespace,
@@ -604,8 +701,15 @@ export function createGraphHandler(options: GraphHandlerOptions) {
             include_inactive,
             since,
             layers,
-          ),
-        ),
+          );
+          return fitList(r, {
+            key: "edges",
+            notice:
+              "Edges trimmed to fit the size budget; continue with nextCursor or lower limit.",
+            cursorField: "nextCursor",
+            cursorAt: (n) => r.edges[n - 1]?.id ?? "",
+          });
+        }),
     );
     server.registerTool(
       "graph_paths",
@@ -619,13 +723,26 @@ export function createGraphHandler(options: GraphHandlerOptions) {
         annotations: READ,
       },
       ({ project_id, from, to, max_depth }) =>
-        guarded(() => reader.paths(principal, project_id, from, to, max_depth)),
+        guarded(async () => {
+          const r = await reader.paths(principal, project_id, from, to, max_depth);
+          // A prefix of a path is not a path: over budget, answer with an empty one.
+          return fitsBudget(r)
+            ? r
+            : {
+                path: [] as string[],
+                edges: [] as typeof r.edges,
+                revision: r.revision,
+                truncated: true,
+                notice:
+                  "A path was found but is too large to show inline; try a smaller max_depth.",
+              };
+        }),
     );
     server.registerTool(
       "graph_changed_since",
       {
         description:
-          "Node and edge revisions changed after a graph revision. A `retentionGap` in the result means code history up to that revision was compacted: the list may miss code changes, so do a full query_graph read of the current head instead of trusting the delta.",
+          "Node and edge revisions changed after a graph revision. The result is kept under about 24 KB so it shows inline: trailing changes are dropped (truncated: true) and nextCursor continues after the last change returned. A `retentionGap` in the result means code history up to that revision was compacted: the list may miss code changes, so do a full query_graph read of the current head instead of trusting the delta.",
         inputSchema: z.object({
           ...project,
           revision: z.number().int().nonnegative(),
@@ -645,22 +762,30 @@ export function createGraphHandler(options: GraphHandlerOptions) {
             cursor,
             layers,
           );
-          if (!result.retentionGap) return result;
+          const offset = cursor ? Number(cursor.split(":")[1]) : 0;
+          const fit = <T extends { head: number; changes: unknown[] }>(r: T) =>
+            fitList(r, {
+              key: "changes",
+              notice: "Changes trimmed to fit the size budget; continue with nextCursor.",
+              cursorField: "nextCursor",
+              cursorAt: (n) => `${String(r.head)}:${String(offset + n)}`,
+            });
+          if (!result.retentionGap) return fit(result);
           const { boundaryRevision } = result.retentionGap;
-          return {
+          return fit({
             ...result,
             retentionGap: {
               ...result.retentionGap,
               message: `Code history before revision ${String(boundaryRevision)} was compacted; do a full query_graph read.`,
             },
-          };
+          });
         }),
     );
     server.registerTool(
       "graph_activity",
       {
         description:
-          "Recent contributions with visible ids capped at 25 per kind per item; truncated indicates more candidate heads exist.",
+          "Recent contributions with visible ids capped at 25 per kind per item; truncated indicates more candidate heads exist. The result is kept under about 24 KB so it shows inline: trailing (older) items are dropped (truncated: true, no continuation), so use a lower limit or layers.",
         inputSchema: z.object({
           ...project,
           limit: z.number().int().min(1).max(100).default(30),
@@ -669,7 +794,12 @@ export function createGraphHandler(options: GraphHandlerOptions) {
         annotations: READ,
       },
       ({ project_id, limit, layers }) =>
-        guarded(() => reader.activity(principal, project_id, limit, layers)),
+        guarded(async () =>
+          fitList(await reader.activity(principal, project_id, limit, layers), {
+            key: "items",
+            notice: "Older items dropped to fit the size budget; use a lower limit or layers.",
+          }),
+        ),
     );
     server.registerTool(
       "submit_contribution",
