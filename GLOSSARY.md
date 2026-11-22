@@ -22,6 +22,18 @@ _Avoid_: closed, disabled, soft-deleted project.
 data. Only a minimal lifecycle record (who, when, which project) remains.
 _Avoid_: purge, hard delete.
 
+## Journal
+
+**Journal.** A project's dated research log, kept outside the graph. Each project has a human
+journal and an AI journal. _Avoid_: diary, notes (as a feature name).
+
+**Human journal.** The journal people write in the web app. Agents read it and never write it.
+
+**AI journal.** The journal agents write through MCP. People read it and never edit it.
+
+**Journal entry.** One dated entry: title, Markdown body, kind (`did`, `plan`, `idea`, `note`),
+tags and author. A `plan` entry can be marked done.
+
 ## Documents
 
 **Document.** A named, ordered set of document pages written for people to read (for example the

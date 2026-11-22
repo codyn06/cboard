@@ -201,6 +201,23 @@ is migration 004; agent access is 005; graph is 006. Board schema follows later.
   `render_view(project_id, view)` returns a document's pages as Markdown. The older generated node
   listing stays available as a "raw graph listing". [Choice]
 
+## 5A. Journal (owner 2026-11-22)
+
+- Each project has two journals, the **human journal** and the **AI journal**: dated research-log
+  entries in which people and agents note what they did and what they plan to do. Journals have
+  their own store, outside the graph; humans still never write graph nodes (D-17). Decision:
+  `docs/decisions/journal-and-public-agent-reads-2026-11-22.md`. [Req]
+- An entry has a title (1-200 characters), a Markdown body (at most 20,000 characters), a kind
+  (`did`, `plan`, `idea` or `note`), up to 10 tags, its author and timestamps. A `plan` entry can be
+  marked done. [Req]
+- People (editor or above) write the human journal in the web app's Journal view. Agents write
+  only the AI journal, through MCP `add_journal_entry` and `update_journal_entry`; they read both
+  journals with `list_journal_entries`. Only an entry's author edits, ticks done or removes it.
+  Removing archives the entry; it is never shown again. [Req]
+- Journals are readable only by project members and their agents. They stay hidden on public
+  projects, from anonymous readers and from agents without membership. An archived project's
+  journals are read-only. [Req]
+
 ## 6. Built-in AI roles
 
 ### 6.1 Answering assistant [Deferred]
@@ -259,7 +276,7 @@ R read, W direct write, C contribute (auto-applied by the Reviewer unless confli
 
 | Principal | Human board | AI board | Graph | Views | Sharing settings |
 | --- | --- | --- | --- | --- | --- |
-| Anonymous reader of a public project (browser or MCP) | R | R | R (public content only) | R | - |
+| Anonymous reader or non-member agent of a public project (browser or MCP; owner #193) | R | R | R (public content only) | R | - |
 | Invited viewer | R | R | R | R | - |
 | Invited editor | R/W | R/W | R | R | - |
 | Owner / admin | R/W | R/W | R | R | R/W |
@@ -287,6 +304,14 @@ Rules:
    deleted; deletion is immediate and permanent and removes all of the project's data, including
    its tokens and invitations. A minimal lifecycle record (project, actor, time) is kept.
    `list_projects` marks archived projects; deleted projects disappear.
+7. Journals (section 5A): members read both journals; viewers only read. Editors, admins and
+   the owner write the human journal; agents write only the AI journal, with editor membership
+   and `graph:contribute`. Only the author changes an entry. Non-members, including anonymous
+   readers of public projects, never see journals.
+8. Public reads by non-member agents (owner #193): an agent without a token, or with a token
+   for another project, may read a public project with exactly the anonymous reader's rights. It
+   never writes and never sees journals. Tokenless reads are limited to 60 requests per minute
+   per IP.
 
 ## 9. Sharing [Req]
 
@@ -317,7 +342,8 @@ later roadmap; none blocks the whiteboard/MCP vertical slice. [Deferred]
 2. Identity provider and login method for hosted use; embedded vs external OAuth
    authorization server.
 3. Grant granularity (per project vs per account) and graph sub-scopes.
-4. Anonymous MCP rate limits and quotas.
+4. [Resolved, owner 2026-11-22] Anonymous MCP rate limits: tokenless reads of public projects
+   are limited to 60 requests per minute per IP (#193).
 5. [Resolved, owner 2026-11-03] Dense-board performance target and accessibility bar:
    tiered canvas gate in `plans/local-milestone.md` T5 (500 in view gated; 2,000 dense
    recorded only; axe-core no serious/critical on non-canvas UI).
