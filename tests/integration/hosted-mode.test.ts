@@ -28,6 +28,7 @@ function call(
   path: string,
   headers: Record<string, string>,
   method = "POST",
+  body = "{}",
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, path, method, headers }, (res) => {
@@ -37,7 +38,7 @@ function call(
       });
     });
     req.on("error", reject);
-    req.end(method === "POST" ? "{}" : undefined);
+    req.end(method === "POST" ? body : undefined);
   });
 }
 
@@ -98,14 +99,22 @@ describe("hosted MCP host and origin allow-list", () => {
       expect(await call(port, path, { host: host + ":443", origin: publicOrigin })).not.toBe(403);
     },
   );
-  it("hosted /mcp refuses a request without a bearer token (401)", async () => {
+  it("hosted /mcp refuses a protected tool without a bearer token (401) but serves public reads", async () => {
     const port = await hostedServer();
-    const status = await call(port, "/mcp", {
+    const headers = {
       host,
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
-    });
-    expect(status).toBe(401);
+    };
+    const tool = (name: string) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: {} },
+      });
+    expect(await call(port, "/mcp", headers, "POST", tool("submit_contribution"))).toBe(401);
+    expect(await call(port, "/mcp", headers, "POST", tool("graph_guide"))).toBe(200);
   });
   it("a request with no Origin header passes (non-browser MCP clients send none)", async () => {
     const port = await hostedServer();

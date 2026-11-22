@@ -115,11 +115,14 @@ export class AccessService {
         )
       ).rows[0];
       if (!grant) throw new AccessError(401, "invalid_token");
-      if (grant.project_id !== projectId) throw new AccessError(404, "not_found");
-      scopes = grant.scopes;
-      userId = grant.userId;
-      // Refresh in place so the contribution layer sees the transaction's current scopes.
-      principal.scopes = [...scopes];
+      // A token for another project carries no rights here: only the anonymous reader's rights
+      // on a public project (no membership, no scopes, so no code context and no writes).
+      if (grant.project_id === projectId) {
+        scopes = grant.scopes;
+        userId = grant.userId;
+        // Refresh in place so the contribution layer sees the transaction's current scopes.
+        principal.scopes = [...scopes];
+      } else userId = null;
     }
     if (userId !== null && !uuid.test(userId)) throw new AccessError(404, "not_found");
     const row = (
@@ -202,7 +205,14 @@ export class AccessService {
     };
   }
   async listProjects(principal: GraphPrincipal): Promise<ProjectAccess[]> {
-    const rows = await this.pool.query<{ id: string }>("SELECT id FROM projects ORDER BY id");
+    // A token lists its own project only; public projects of others are read by id (#193).
+    const rows =
+      principal.kind === "agent"
+        ? await this.pool.query<{ id: string }>(
+            "SELECT project_id AS id FROM agent_grants WHERE id=$1",
+            [principal.grantId],
+          )
+        : await this.pool.query<{ id: string }>("SELECT id FROM projects ORDER BY id");
     const projects: ProjectAccess[] = [];
     for (const row of rows.rows) {
       try {

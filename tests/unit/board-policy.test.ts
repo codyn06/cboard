@@ -30,7 +30,9 @@ it.each([
   ["anonymous", false, false, false, [], "board.read", "ai", false],
   ["human", false, true, true, [], "board.read", "human", true],
   ["human", false, true, true, ["board:write"], "board.write", "ai", false],
-  ["agent", true, true, true, [], "board.read", "ai", false],
+  // A public project's boards read like an anonymous reader's, scope or not (#193).
+  ["agent", true, true, true, [], "board.read", "ai", true],
+  ["agent", false, true, true, [], "board.read", "ai", false],
   ["agent", false, true, true, ["board:write"], "board.read", "ai", false],
   ["agent", false, true, true, ["board:read"], "board.write", "ai", false],
   ["agent", false, false, true, ["board:write"], "board.write", "ai", false],
