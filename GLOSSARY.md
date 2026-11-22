@@ -22,6 +22,12 @@ _Avoid_: closed, disabled, soft-deleted project.
 data. Only a minimal lifecycle record (who, when, which project) remains.
 _Avoid_: purge, hard delete.
 
+## Publishing
+
+**Public node.** A hand-written graph node marked public on a public project. Anonymous readers and
+agents without membership see only public nodes; members see all nodes. Repository-derived nodes are
+never public. _Avoid_: published node, shared node.
+
 ## Journal
 
 **Journal.** A project's dated research log, kept outside the graph. Each project has a human
