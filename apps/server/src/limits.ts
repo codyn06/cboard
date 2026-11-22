@@ -1,4 +1,4 @@
-import { readCookie, SESSION_COOKIE_NAME } from "@cboard/api";
+import { readCookie, SESSION_COOKIE_NAME, sessionKeyFrom, verifySession } from "@cboard/api";
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
@@ -116,7 +116,11 @@ export function limiterAddress(address: string): string {
   const full =
     tail === undefined
       ? front
-      : [...front, ...Array<string>(8 - front.length - back.length).fill("0"), ...back];
+      : [
+          ...front,
+          ...Array<string>(Math.max(0, 8 - front.length - back.length)).fill("0"),
+          ...back,
+        ];
   const hex = full.map((g) => parseInt(g, 16));
   if (hex.slice(0, 5).every((g) => g === 0) && hex[5] === 0xffff) {
     const [hi = 0, lo = 0] = hex.slice(6);
@@ -227,8 +231,22 @@ export function createRequestLimiter(options: {
   trust: TrustProxy;
   now?: () => number;
   log?: (line: string) => void;
+  /** Verifies session cookies so a forged one cannot skip graph_public. Absent: no cookie counts. */
+  sessionSecret?: string | Uint8Array;
 }): (req: IncomingMessage, res: ServerResponse) => boolean {
   const clock = options.now ? { now: options.now } : {};
+  const sessionKey = options.sessionSecret ? sessionKeyFrom(options.sessionSecret) : undefined;
+  const signedIn = (req: IncomingMessage) => {
+    const cookie = readCookie(
+      typeof req.headers.cookie === "string" ? req.headers.cookie : "",
+      SESSION_COOKIE_NAME,
+    );
+    return (
+      sessionKey !== undefined &&
+      cookie !== null &&
+      verifySession(sessionKey, cookie, new Date(options.now?.() ?? Date.now())) !== null
+    );
+  };
   // Credentials are attacker-chosen, so their keys live apart: garbage values cannot evict
   // address buckets.
   const addresses = new RateLimiter(clock);
@@ -271,13 +289,13 @@ export function createRequestLimiter(options: {
     let bucket = limitBucket(req.method ?? "GET", pathname);
     // Tokenless MCP calls (public reads, #193) have their own, stricter per-address bucket.
     if (bucket === "mcp" && req.headers.authorization === undefined) bucket = "mcp_public";
-    // Anonymous graph reads: no bearer token and no session cookie (a signed-in person is not one).
+    // Anonymous graph reads: no bearer token and no valid session (a signed-in person is not one).
     if (
       !bucket &&
       req.method === "GET" &&
       pathname.startsWith("/v1/graph/") &&
       req.headers.authorization === undefined &&
-      principalKey(req.headers, true) === undefined
+      !signedIn(req)
     )
       bucket = "graph_public";
     const rules = bucket ? options.config[bucket] : undefined;

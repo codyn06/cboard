@@ -10,6 +10,7 @@ import {
   principalKey,
   proxyShape,
 } from "@cboard/server";
+import { mintSession, sessionKeyFrom } from "@cboard/api";
 
 const req = (headers: Record<string, string | string[]>, remoteAddress: string | undefined) => ({
   headers,
@@ -217,13 +218,37 @@ describe("tokenless graph read limit (#193)", () => {
     expect(get(limiter, {}, "2.2.2.2").limited).toBe(false);
   });
 
-  it("does not limit requests with a bearer token or a session cookie", () => {
-    const limiter = make();
+  const SECRET = "x".repeat(32);
+  const withSessions = () =>
+    createRequestLimiter({
+      config: DEFAULT_RATE_LIMITS,
+      trust: "none",
+      now: () => Date.UTC(2026, 10, 22),
+      log: () => undefined,
+      sessionSecret: SECRET,
+    });
+
+  it("does not limit requests with a bearer token or a valid session", () => {
+    const limiter = withSessions();
+    const session = mintSession(
+      sessionKeyFrom(SECRET),
+      "01a203cc-cca3-708a-8246-6237182742fa" as Parameters<typeof mintSession>[1],
+      {
+        now: new Date(Date.UTC(2026, 10, 22)),
+      },
+    ).cookieValue;
     for (let i = 0; i < 130; i++) {
       expect(get(limiter, { authorization: "Bearer cbp_x" }).limited).toBe(false);
-      expect(get(limiter, { cookie: "cboard_session=abc" }).limited).toBe(false);
+      expect(get(limiter, { cookie: "cboard_session=" + session }).limited).toBe(false);
     }
     expect(get(limiter, {}).limited).toBe(false);
+  });
+
+  it("counts a forged session cookie as anonymous", () => {
+    const limiter = withSessions();
+    for (let i = 0; i < 120; i++)
+      expect(get(limiter, { cookie: "cboard_session=abc" }).limited).toBe(false);
+    expect(get(limiter, { cookie: "cboard_session=abc" }).limited).toBe(true);
   });
 
   it("only covers /v1/graph/ reads", () => {
