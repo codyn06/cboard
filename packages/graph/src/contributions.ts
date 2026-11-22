@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AccessService, type GraphPrincipal } from "@cboard/access";
+import { AccessError, AccessService, type GraphPrincipal } from "@cboard/access";
 import { newId } from "@cboard/contracts";
 import { pgCode } from "@cboard/postgres";
 import type pg from "pg";
@@ -20,7 +20,9 @@ import {
 } from "./types.js";
 
 // Contribution validation reads the stored node, without the visibility CTE additions.
-const currentNodeColumns = NODE_COLUMNS.filter((c) => c !== "layer" && c !== "provenance")
+const currentNodeColumns = NODE_COLUMNS.filter(
+  (c) => c !== "layer" && c !== "provenance" && c !== "is_public",
+)
   .map((c) => `n.${c}`)
   .join(",");
 
@@ -587,11 +589,23 @@ export class ContributionService {
         resolve,
         conflicts,
       );
+      const publish = await this.publishRules(
+        client,
+        principal,
+        projectId,
+        input,
+        newNodes,
+        projected,
+      );
       const receipt: ContributionReceipt = {
         contributionId: input.contributionId,
         status: conflicts.length ? "returned" : "applied",
         conflicts,
-        warnings: [...this.warnings(input, newNodes, projected, resolve), ...pageWarnings],
+        warnings: [
+          ...this.warnings(input, newNodes, projected, resolve),
+          ...pageWarnings,
+          ...publish.warnings,
+        ],
         nodeIds: [],
         edgeIds: [],
         graphRevision: conflicts.length ? head : head + 1,
@@ -652,6 +666,17 @@ export class ContributionService {
           );
           receipt.nodeIds.push(before.id);
         }
+        for (const op of publish.ops)
+          if (op.value)
+            await client.query(
+              "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by,graph_revision) VALUES($1,$2,'agent',$3,$4) ON CONFLICT DO NOTHING",
+              [projectId, op.id, principal.id, next],
+            );
+          else
+            await client.query("DELETE FROM graph_node_public WHERE project_id=$1 AND node_id=$2", [
+              projectId,
+              op.id,
+            ]);
         for (const edge of input.edges) {
           const id = newId();
           await client.query(
@@ -718,6 +743,84 @@ export class ContributionService {
       );
       return receipt;
     });
+  }
+
+  /**
+   * Publish gate (#192): the optional `public` flag on new nodes and revisions. Applied with the
+   * contribution when the caller holds graph.publish and the node is hand-written; otherwise the rest
+   * of the contribution still applies and a PUBLIC_NOT_ALLOWED warning says why the flag was ignored.
+   */
+  private async publishRules(
+    client: pg.PoolClient,
+    principal: GraphPrincipal,
+    projectId: string,
+    input: Contribution,
+    newNodes: { node: NodeInput; id: string }[],
+    projected: Map<string, CurrentNode>,
+  ): Promise<{ ops: { id: string; value: boolean }[]; warnings: ContributionWarning[] }> {
+    const asked: {
+      field: "nodes" | "revisions";
+      item: number;
+      id: string;
+      value: boolean;
+      handWritten: boolean;
+    }[] = [];
+    const handWritten = (type: keyof typeof NODE_LAYERS, provenance: { kind: string }[]) =>
+      NODE_LAYERS[type] !== "project_context" && !provenance.some((p) => p.kind === "repo");
+    for (const [item, { node, id }] of newNodes.entries())
+      if (node.public !== undefined)
+        asked.push({
+          field: "nodes",
+          item,
+          id,
+          value: node.public,
+          handWritten: handWritten(node.type, node.provenance),
+        });
+    const ops: { id: string; value: boolean }[] = [];
+    const warnings: ContributionWarning[] = [];
+    const refuse = (field: "nodes" | "revisions", item: number, message: string) =>
+      warnings.push({ code: "PUBLIC_NOT_ALLOWED", message, field, item });
+    const NOT_PUBLISHABLE =
+      "Repository-derived and project_context nodes cannot be marked public; the flag was ignored.";
+    for (const [item, r] of input.revisions.entries()) {
+      const type = projected.get(r.nodeId)?.type;
+      if (!type) {
+        if (r.public !== undefined)
+          refuse("revisions", item, "The revision target is unknown; the public flag was ignored.");
+      } else if (!handWritten(type, r.provenance)) {
+        // A revision that makes a node repo-derived or project context removes its mark, so a later
+        // hand-written revision cannot silently republish it.
+        ops.push({ id: r.nodeId, value: false });
+        if (r.public === true) refuse("revisions", item, NOT_PUBLISHABLE);
+      } else if (r.public !== undefined)
+        asked.push({
+          field: "revisions",
+          item,
+          id: r.nodeId,
+          value: r.public,
+          handWritten: true,
+        });
+    }
+    if (!asked.length) return { ops, warnings };
+    let allowed = false;
+    try {
+      await this.access.authorize(principal, projectId, "graph.publish", client);
+      allowed = true;
+    } catch (error) {
+      if (!(error instanceof AccessError)) throw error;
+    }
+    for (const a of asked) {
+      if (allowed && (a.handWritten || !a.value)) ops.push({ id: a.id, value: a.value });
+      else
+        refuse(
+          a.field,
+          a.item,
+          allowed
+            ? NOT_PUBLISHABLE
+            : "Marking nodes public needs an editor-or-higher membership and the graph:contribute scope; the flag was ignored.",
+        );
+    }
+    return { ops, warnings };
   }
 
   /**

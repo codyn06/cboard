@@ -39,6 +39,8 @@ const propertiesSchema = z.record(z.string(), z.unknown());
 /** Body byte limits (ADR 0002): document pages are prose, everything else is a short record. */
 export const BODY_LIMIT = 8192;
 export const DOCUMENT_PAGE_BODY_LIMIT = 32768;
+/** Publish gate (#192): true marks the node public, false removes the mark. Needs graph.publish. */
+const publicFlag = z.boolean().optional();
 const fields = {
   title: z.string().min(1).max(300),
   body: z.string().max(DOCUMENT_PAGE_BODY_LIMIT).default(""),
@@ -55,6 +57,7 @@ export const nodeInputSchema = z
     namespace: z.string().min(1).max(200).default("default"),
     type: nodeType,
     ...fields,
+    public: publicFlag,
   })
   .strict()
   .refine((n) => n.type === "document_page" || n.body.length <= BODY_LIMIT);
@@ -72,6 +75,7 @@ export const revisionSchema = z
     mergedInto: z.uuid().optional(),
     provenance,
     derivation: derivation.optional(),
+    public: publicFlag,
   })
   .strict();
 export const edgeInputSchema = z
@@ -136,6 +140,8 @@ export interface GraphNode {
   contributionId: string;
   createdAt: string;
   graphRevision: number;
+  /** Marked public (publish gate #192): readers without project context see only marked nodes. */
+  public: boolean;
   reason?: string;
   mergedInto?: string;
 }

@@ -61,9 +61,9 @@ async function fixture() {
     service.submitContribution(principal, project, { contributionId: newId(), ...c });
   const k = await submit({
     nodes: [
-      { type: "claim", title: "Pelicans migrate", body: "k1", provenance: url },
+      { type: "claim", title: "Pelicans migrate", body: "k1", provenance: url, public: true },
       { type: "claim", title: "Quartz needs calibration", body: "k2", provenance: repo },
-      { type: "claim", title: "Tides follow the moon", body: "k3", provenance: url },
+      { type: "claim", title: "Tides follow the moon", body: "k3", provenance: url, public: true },
     ],
   });
   return {
@@ -89,7 +89,9 @@ async function write(
   parent?: string,
 ) {
   const r = await f.submit({
-    nodes: [{ ref: "p", type: "document_page", title, body, properties, provenance: url }],
+    nodes: [
+      { ref: "p", type: "document_page", title, body, properties, provenance: url, public: true },
+    ],
     edges: [
       ...cited.map((to) => ({ type: "derived_from", from: "p", to, provenance: url })),
       ...(parent ? [{ type: "part_of", from: "p", to: parent, provenance: url }] : []),

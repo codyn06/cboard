@@ -20,6 +20,7 @@ export const TABLES = [
   { name: "graph_node_provenance", scope: BY_PROJECT, key: "id, revision, ordinal" },
   { name: "graph_edge_provenance", scope: BY_PROJECT, key: "id, revision, ordinal" },
   { name: "graph_identities", scope: BY_PROJECT, key: "namespace, client_key" },
+  { name: "graph_node_public", scope: BY_PROJECT, key: "node_id" },
   // Compaction boundary and audit receipts (ADR 0003): the copy must keep the retention gap.
   { name: "graph_code_retention", scope: BY_PROJECT, key: "project_id" },
   { name: "graph_code_compactions", scope: BY_PROJECT, key: "id" },
@@ -29,6 +30,7 @@ export const TABLES = [
   { name: "whiteboard_elements", scope: BY_BOARD, key: "board_id, element_id" },
   { name: "whiteboard_element_log", scope: BY_BOARD, key: "board_id, seq" },
   { name: "whiteboard_files", scope: BY_BOARD, key: "board_id, sha256" },
+  { name: "journal_entries", scope: BY_PROJECT, key: "id" },
 ];
 
 // Insert triggers that would add default boards, start sequences at 0, or rewrite and re-log
@@ -38,6 +40,9 @@ export const SUSPENDED_TRIGGERS = [
   ["whiteboards", "seq_init"],
   ["whiteboard_elements", "guard"],
   ["whiteboard_elements", "log"],
+  // Would stamp updated_at with the import time and reject rows of an archived project.
+  ["journal_entries", "guard"],
+  ["journal_entries", "archived_guard"],
 ];
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -118,6 +123,7 @@ export function remapProject(exported, ownerId) {
     graph_node_provenance: rows("graph_node_provenance", (r) => r),
     graph_edge_provenance: rows("graph_edge_provenance", (r) => r),
     graph_identities: rows("graph_identities", (r) => r),
+    graph_node_public: rows("graph_node_public", (r) => ({ ...r, set_by: maybe(r.set_by) })),
     graph_code_retention: rows("graph_code_retention", (r) => ({
       ...r,
       actor_id: maybe(r.actor_id),
@@ -144,6 +150,9 @@ export function remapProject(exported, ownerId) {
     ),
     whiteboard_files: rows("whiteboard_files", (r) =>
       r.author_kind === "human" ? { ...r, created_by: human(r.created_by, "whiteboard_files") } : r,
+    ),
+    journal_entries: rows("journal_entries", (r) =>
+      r.author_kind === "human" ? { ...r, author_id: human(r.author_id, "journal_entries") } : r,
     ),
   };
   const dropped = [...humans].filter((id) => id !== ownerId);

@@ -215,14 +215,21 @@ Contribution tools: `submit_contribution`, `get_contribution_status`. Queries
 support status/type/layer/derivation filters, exact namespace/client keys,
 direction/relation filters and bounded continuation. Graph/detail/view results
 are untrusted project data. MCP authenticates with a bearer token; browser reads use the
-existing development session. Anonymous access includes only public non-repository
-content. Repository-derived content stays hidden even in public projects.
+existing development session. Anonymous access includes only hand-written nodes marked public
+(#192): a member with editor rights or above marks them with
+`PUT /v1/projects/:id/nodes/:nodeId/visibility` (`{"public": true}`, session and CSRF), and an
+agent with `public: true` on a node or revision in `submit_contribution` (warning
+`PUBLIC_NOT_ALLOWED` when not allowed). Repository-derived content stays hidden even in public
+projects and can never be marked public.
 Since #193, an MCP call without a token, or with a token for another project, may read a public
 project with exactly the anonymous reader's rights. A tokenless call to a protected tool
 (`whoami`, contributions, AI board writes, journal tools) gets 401 with a Bearer challenge. An
 invalid or expired token always gets 401 and is never treated as anonymous. Tokenless `POST /mcp`
 requests are limited to 60 per minute per IP (`CBOARD_RATE_LIMIT_MCP_PUBLIC_IP`); a limited
-request gets 429 with `Retry-After`.
+request gets 429 with `Retry-After`. A tokenless body must arrive within 10 s, else 408
+`REQUEST_TIMEOUT`. Tokenless `GET /v1/graph/*` requests (no `Authorization` header and no session
+cookie) are limited to 120 per minute per IP (`CBOARD_RATE_LIMIT_GRAPH_PUBLIC_IP`). IPv6 clients are
+counted per /64 prefix; IPv4-mapped IPv6 counts as the IPv4 address.
 
 After exporting `CBOARD_PAT` from the seed output, import committed repository
 documentation and code (the checkout roots must be clean for code sync):

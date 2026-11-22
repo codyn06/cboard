@@ -10,7 +10,7 @@
     }
   },
   "dependencies": {
-    "@cedar-policy/cedar-wasm": "4.14.0",
+    "@cedar-policy/cedar-wasm": "4.15.0",
     "pg": "8.23.1"
   }
 }

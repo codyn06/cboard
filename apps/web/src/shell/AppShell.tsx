@@ -473,6 +473,11 @@ export function AppShell() {
               projectId={projectId}
               nodeId={route.nodeId}
               focus={route.focus}
+              api={api}
+              isPublic={project?.visibility === "public"}
+              selfId={session?.principal_id ?? null}
+              ownerId={project?.owner_id ?? null}
+              archived={project?.archived ?? false}
             />
           ) : route.surface === "docs" ? (
             <DocumentsView key={viewKey} projectId={projectId} doc={route.doc} />

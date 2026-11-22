@@ -8,7 +8,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AccessService } from "@cboard/access";
 import { GraphReader } from "../../packages/graph/src/read.js";
-import { setupUrls } from "./harness.js";
+import { createNodePublic, markVisibleNodesPublic, setupUrls } from "./harness.js";
 
 const schema = "graph_budget_" + randomUUID().replaceAll("-", "");
 const project = "019a6000-0000-7000-8000-000000000001";
@@ -33,6 +33,7 @@ beforeAll(async () => {
     "CREATE TABLE projects(id uuid PRIMARY KEY,title text NOT NULL,visibility text NOT NULL,owner_id uuid NOT NULL)",
   );
   await owner.query("GRANT SELECT ON projects TO cboard_runtime");
+  await createNodePublic(owner);
   await owner.query(
     await readFile(
       new URL("../../packages/postgres/migrations/006_typed_graph.sql", import.meta.url),
@@ -97,6 +98,7 @@ beforeAll(async () => {
       [project, edges.map(([i]) => edgeId(i)), url],
     );
     await c.query("COMMIT");
+    await markVisibleNodesPublic(c);
   } catch (e) {
     await c.query("ROLLBACK");
     throw e;

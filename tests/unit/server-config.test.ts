@@ -277,6 +277,7 @@ describe("server config, limits and proxy trust (#35)", () => {
     expect(config.rateLimits?.auth?.global).toEqual({ limit: 300, windowMs: 60_000 });
     expect(config.rateLimits?.mcp?.principal?.limit).toBeGreaterThan(0);
     expect(config.rateLimits?.mcp_public?.ip).toEqual({ limit: 60, windowMs: 60_000 });
+    expect(config.rateLimits?.graph_public?.ip).toEqual({ limit: 120, windowMs: 60_000 });
   });
   it("accepts overrides", () => {
     const config = parseConfig({
@@ -284,7 +285,9 @@ describe("server config, limits and proxy trust (#35)", () => {
       CBOARD_RATE_LIMIT_AUTH_IP: " 5 ",
       CBOARD_RATE_LIMIT_AUTH_GLOBAL: "50",
       CBOARD_RATE_LIMIT_UPLOAD_PRINCIPAL: "0",
+      CBOARD_RATE_LIMIT_GRAPH_PUBLIC_IP: "7",
     });
+    expect(config.rateLimits?.graph_public?.ip?.limit).toBe(7);
     expect(config.rateLimits?.auth?.ip?.limit).toBe(5);
     expect(config.rateLimits?.auth?.global?.limit).toBe(50);
     expect(config.rateLimits?.upload?.principal).toBeUndefined();

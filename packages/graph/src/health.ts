@@ -3,6 +3,7 @@ import type pg from "pg";
 import { OPEN_STATUSES, STALE_OPEN_TYPES, STATUS_VOCABULARY, knowledgeTypes } from "./guide.js";
 import { loadDocuments } from "./documents-read.js";
 import { GraphError } from "./types.js";
+import { handWrittenSql, markedPublicSql } from "./visibility.js";
 
 export interface HealthExample {
   id: string;
@@ -63,14 +64,15 @@ export class GraphHealthService {
         "SELECT revision::text FROM graph_sequences WHERE project_id=$1",
         [projectId],
       );
-      // Non-members never see nodes backed by repository provenance (same rule as query_graph).
+      // Non-members never see nodes backed by repository provenance, nor hand-written nodes that are
+      // not marked public (same rule as query_graph).
       const sql = `
         WITH k AS MATERIALIZED (
           SELECT n.id, n.type, n.title, n.status, n.created_at FROM graph_node_heads h
           JOIN graph_nodes n USING(project_id,id,revision)
           WHERE n.project_id=$1 AND n.lifecycle='active' AND n.type=ANY($2::text[])
-            AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM graph_node_provenance p
-              WHERE (p.project_id,p.id,p.revision)=(n.project_id,n.id,n.revision) AND p.locator->>'kind'='repo'))
+            AND ($3::boolean OR (${handWrittenSql("n", "(SELECT layer FROM graph_node_types WHERE type=n.type)")}
+              AND ${markedPublicSql("n")}))
         ), linked AS MATERIALIZED (
           SELECT e.from_id id FROM graph_edge_heads h JOIN graph_edges e USING(project_id,id,revision)
           WHERE e.project_id=$1 AND e.lifecycle='active'

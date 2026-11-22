@@ -31,6 +31,7 @@ export interface Row {
   contribution_status: string;
   reason: string | null;
   merged_into: string | null;
+  is_public: boolean;
 }
 export function safeInteger(value: unknown): number {
   const n = Number(value);
@@ -60,6 +61,7 @@ export function nodeFrom(r: Row, provenance: Provenance[]): GraphNode {
     contributionId: r.contribution_id,
     createdAt: date(r.created_at),
     graphRevision: safeInteger(r.graph_revision),
+    public: r.is_public,
     ...(r.reason ? { reason: r.reason } : {}),
     ...(r.merged_into ? { mergedInto: r.merged_into } : {}),
   };

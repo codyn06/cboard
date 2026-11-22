@@ -294,6 +294,11 @@ test("a keyboard alone archives and deletes through the dialogs", async ({ page 
   await expect(dialog.getByRole("button", { name: "Archive project" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog).toBeHidden();
+  // Reopen only once the refreshed project state (archived) has landed: until then the settings
+  // state is still open and the dialog would show the stale "Archive…" menu or swallow the key.
+  await expect(
+    page.getByRole("status").filter({ hasText: "This project is archived" }),
+  ).toBeVisible();
 
   await settings.focus();
   await page.keyboard.press("Enter");

@@ -604,12 +604,21 @@ export class GraphReader {
         graphVisibility(
           layers?.includes("documents") ?? false,
           "g.graph_revision>$4",
-          edgeCandidates("g.graph_revision>$4", "g.graph_revision>$4", false),
+          // A newly marked public node counts as changed at its mark revision (publish gate).
+          edgeCandidates(
+            "g.graph_revision>$4",
+            "g.graph_revision>$4 OR EXISTS (SELECT 1 FROM graph_node_public mk WHERE mk.project_id=g.project_id AND mk.node_id=g.id AND mk.graph_revision>$4)",
+            false,
+          ),
         ) +
           `SELECT 'node' kind,g.id,g.revision,g.graph_revision,g.lifecycle FROM graph_nodes g JOIN n ON n.id=g.id
         WHERE g.project_id=$1 AND g.graph_revision>$4 AND
         ($2::boolean OR NOT EXISTS(SELECT 1 FROM graph_node_provenance p WHERE
           (p.project_id,p.id,p.revision)=(g.project_id,g.id,g.revision) AND p.locator->>'kind'='repo'))
+        UNION ALL SELECT 'node',g.id,g.revision,mk.graph_revision,g.lifecycle
+        FROM graph_nodes g JOIN graph_node_heads h USING(project_id,id,revision) JOIN n ON n.id=g.id
+        JOIN graph_node_public mk ON mk.project_id=g.project_id AND mk.node_id=g.id
+        WHERE g.project_id=$1 AND NOT $2::boolean AND mk.graph_revision>$4 AND g.graph_revision<=$4
         UNION ALL SELECT 'edge',g.id,g.revision,g.graph_revision,g.lifecycle FROM graph_edges g
         JOIN n a ON a.id=g.from_id JOIN n b ON b.id=g.to_id JOIN e ON e.id=g.id
         WHERE g.project_id=$1 AND g.graph_revision>$4 AND

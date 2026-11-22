@@ -141,6 +141,11 @@ Viewers can read boards, the graph and generated documents but cannot change any
 can also create tokens for agents. Public projects are readable without signing in. Removing a
 member takes effect on their next request.
 
+On a public project, people without membership see only the graph nodes marked **public**.
+Hand-written nodes start as members-only; an editor, admin or owner marks a node public from its
+details panel, and an agent can ask for it with `public: true` in `submit_contribution`. Code
+nodes are never public.
+
 ## Renewing tokens
 
 When a token expires or is revoked, the server rejects it and `cboard check` fails. Run

@@ -6,9 +6,11 @@ import {
   clientIp,
   createRequestLimiter,
   limitBucket,
+  limiterAddress,
   principalKey,
   proxyShape,
 } from "@cboard/server";
+import { mintSession, sessionKeyFrom } from "@cboard/api";
 
 const req = (headers: Record<string, string | string[]>, remoteAddress: string | undefined) => ({
   headers,
@@ -146,6 +148,120 @@ describe("route credential consistency", () => {
     expect(
       principalKey({ cookie: "cboard_session=valid-session", authorization: "Bearer real-token" }),
     ).toBe(principalKey({ authorization: "Bearer real-token" }));
+  });
+});
+
+describe("limiterAddress (IPv6 /64 grouping)", () => {
+  it.each([
+    ["1.2.3.4", "1.2.3.4"],
+    ["::ffff:1.2.3.4", "1.2.3.4"],
+    ["::FFFF:102:304", "1.2.3.4"],
+    ["::1", "0:0:0:0::/64"],
+    ["2001:db8::1", "2001:db8:0:0::/64"],
+    ["2001:db8:1:2::9", "2001:db8:1:2::/64"],
+    ["2001:0db8:0001:0002:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64"],
+    ["2001:DB8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"],
+    ["fe80::1%eth0", "fe80:0:0:0::/64"],
+    ["unknown", "unknown"],
+  ])("%s -> %s", (input, expected) => {
+    expect(limiterAddress(input)).toBe(expected);
+  });
+  it("puts addresses of one /64 in the same bucket and others apart", () => {
+    expect(limiterAddress("2001:db8:1:2::1")).toBe(limiterAddress("2001:db8:1:2:1:2:3:4"));
+    expect(limiterAddress("2001:db8:1:2::1")).not.toBe(limiterAddress("2001:db8:1:3::1"));
+  });
+});
+
+describe("tokenless graph read limit (#193)", () => {
+  function get(
+    limiter: ReturnType<typeof createRequestLimiter>,
+    headers: Record<string, string>,
+    ip = "1.1.1.1",
+    url = "/v1/graph/projects",
+  ) {
+    let status = 0;
+    let body = "";
+    const res = {
+      writeHead(code: number) {
+        status = code;
+        return this;
+      },
+      end(text: string) {
+        body = text;
+        return this;
+      },
+    } as unknown as ServerResponse;
+    const req = {
+      method: "GET",
+      url,
+      headers,
+      socket: { remoteAddress: ip },
+    } as unknown as IncomingMessage;
+    return { limited: limiter(req, res), status, body };
+  }
+  const make = () =>
+    createRequestLimiter({
+      config: DEFAULT_RATE_LIMITS,
+      trust: "none",
+      now: () => 0,
+      log: () => undefined,
+    });
+
+  it("allows 120 a minute per address, then 429 RATE_LIMITED", () => {
+    const limiter = make();
+    for (let i = 0; i < 120; i++) expect(get(limiter, {}).limited).toBe(false);
+    expect(get(limiter, {})).toMatchObject({
+      limited: true,
+      status: 429,
+      body: '{"error":"RATE_LIMITED"}',
+    });
+    expect(get(limiter, {}, "2.2.2.2").limited).toBe(false);
+  });
+
+  const SECRET = "x".repeat(32);
+  const withSessions = () =>
+    createRequestLimiter({
+      config: DEFAULT_RATE_LIMITS,
+      trust: "none",
+      now: () => Date.UTC(2026, 10, 22),
+      log: () => undefined,
+      sessionSecret: SECRET,
+    });
+
+  it("does not limit requests with a bearer token or a valid session", () => {
+    const limiter = withSessions();
+    const session = mintSession(
+      sessionKeyFrom(SECRET),
+      "01a203cc-cca3-708a-8246-6237182742fa" as Parameters<typeof mintSession>[1],
+      {
+        now: new Date(Date.UTC(2026, 10, 22)),
+      },
+    ).cookieValue;
+    for (let i = 0; i < 130; i++) {
+      expect(get(limiter, { authorization: "Bearer cbp_x" }).limited).toBe(false);
+      expect(get(limiter, { cookie: "cboard_session=" + session }).limited).toBe(false);
+    }
+    expect(get(limiter, {}).limited).toBe(false);
+  });
+
+  it("counts a forged session cookie as anonymous", () => {
+    const limiter = withSessions();
+    for (let i = 0; i < 120; i++)
+      expect(get(limiter, { cookie: "cboard_session=abc" }).limited).toBe(false);
+    expect(get(limiter, { cookie: "cboard_session=abc" }).limited).toBe(true);
+  });
+
+  it("only covers /v1/graph/ reads", () => {
+    const limiter = make();
+    for (let i = 0; i < 130; i++)
+      expect(get(limiter, {}, "1.1.1.1", "/v1/boards").limited).toBe(false);
+  });
+
+  it("groups one IPv6 /64 into one allowance", () => {
+    const limiter = make();
+    for (let i = 0; i < 120; i++) get(limiter, {}, `2001:db8:1:2::${i.toString(16)}`);
+    expect(get(limiter, {}, "2001:db8:1:2:9::1").limited).toBe(true);
+    expect(get(limiter, {}, "2001:db8:1:3::1").limited).toBe(false);
   });
 });
 

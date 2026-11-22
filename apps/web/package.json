@@ -12,7 +12,7 @@
     "@cboard/contracts": "0.0.0",
     "@cboard/ink": "0.0.0",
     "@excalidraw/excalidraw": "0.18.1",
-    "@supabase/supabase-js": "2.119.0",
+    "@supabase/supabase-js": "2.119.2",
     "cytoscape": "3.35.0",
     "cytoscape-fcose": "2.2.0",
     "react": "19.3.1",

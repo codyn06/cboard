@@ -1,4 +1,5 @@
 export * from "./types.js";
+export { handWrittenSql, markedPublicSql } from "./visibility.js";
 export * from "./registry.js";
 export * from "./contributions.js";
 export { GraphReader, looseQuery } from "./read.js";

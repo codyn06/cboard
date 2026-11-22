@@ -59,6 +59,20 @@ test.beforeAll(async () => {
   const access = new AccessService(runtime);
   principal = await access.authenticate(`Bearer ${token.token}`);
   service = new ContributionService(runtime, access);
+  // Publish gate (#192): anonymous readers see only nodes marked public, so every hand-written
+  // fixture node is marked; repo-derived ones cannot be and stay members-only.
+  const submit = service.submitContribution.bind(service);
+  service.submitContribution = (
+    p: Parameters<typeof submit>[0],
+    id: string,
+    c: { nodes?: { provenance: { kind: string }[] }[] },
+  ) =>
+    submit(p, id, {
+      ...c,
+      nodes: c.nodes?.map((n) =>
+        n.provenance.some((x) => x.kind === "repo") ? n : { public: true, ...n },
+      ),
+    });
   reader = new GraphReader(runtime, access);
   const receipt = await service.submitContribution(principal, project, {
     contributionId: newId(),

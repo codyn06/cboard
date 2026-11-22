@@ -310,8 +310,14 @@ Rules:
    readers of public projects, never see journals.
 8. Public reads by non-member agents (owner #193): an agent without a token, or with a token
    for another project, may read a public project with exactly the anonymous reader's rights. It
-   never writes and never sees journals. Tokenless reads are limited to 60 requests per minute
-   per IP.
+   never writes and never sees journals. Tokenless MCP reads are limited to 60 requests per
+   minute per IP, and tokenless `GET /v1/graph/*` reads to 120 per minute per IP.
+9. Public nodes (owner 2026-11-22, #192): on a public project, a hand-written graph node is shown
+   to anonymous readers and non-member agents only when it is marked public. Editors, admins and
+   the owner mark or unmark nodes in the web app; an agent may ask for a node to be public in
+   `submit_contribution`, which is honored when the token's user is an editor or above. Marking a
+   node public is not a graph write (D-17 holds). Repository-derived and Project context nodes can
+   never be marked public. Members always see every node.
 
 ## 9. Sharing [Req]
 
@@ -324,6 +330,11 @@ Rules:
   public. **Repo-derived (Project context) nodes are private by default even in public
   projects**, and views omit them accordingly. [Choice: allow-list publication,
   repository-derived content excluded by default]
+- **Hand-written nodes are members-only by default** and are published one by one by marking them
+  public (section 8 rule 9; owner 2026-11-22, #192). Nodes that existed on a project that was
+  already public on 2026-11-22 were marked public when the rule shipped, so those projects did
+  not change. Code sync keeps its bounded source excerpts in symbol bodies; they are
+  repository-derived and members-only. Decision: `docs/decisions/publish-gate-2026-11-22.md`.
 - Forks, stars and comments: desired, scheduled after the milestone. [Deferred]
 - User-facing version history and pull requests: out of scope. [Deferred]
 
