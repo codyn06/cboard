@@ -601,9 +601,7 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
             <p className="jr-note app-muted">
               {archived
                 ? "This project is archived, so the journal is read-only."
-                : selfId === null
-                  ? "Sign in to read the journal."
-                  : "You have read-only access to the journal. Editors, admins and the owner can write."}
+                : "You have read-only access to the journal. Editors, admins and the owner can write."}
             </p>
           )
         ) : (
