@@ -407,12 +407,29 @@ export class ApiClient {
     return this.postOk(`${this.journalPath(project, entry)}/done`, { done });
   }
 
+  /** Publish gate (#192): marks one hand-written node public or members-only. */
+  setNodePublic(
+    project: string,
+    node: string,
+    value: boolean,
+  ): Promise<{ id: string; public: boolean }> {
+    return this.sendOk(
+      "PUT",
+      `/v1/projects/${encodeURIComponent(project)}/nodes/${encodeURIComponent(node)}/visibility`,
+      { public: value },
+    );
+  }
+
   private journalPath(project: string, entry: string): string {
     return `/v1/projects/${encodeURIComponent(project)}/journal/${encodeURIComponent(entry)}`;
   }
 
   /** PATCH and DELETE with the session cookie and the CSRF token, like every other write. */
-  private async sendOk<T>(method: "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
+  private async sendOk<T>(
+    method: "PATCH" | "PUT" | "DELETE",
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
     const response = await this.doFetch(`${this.baseUrl}${path}`, {
       method,
       credentials: "same-origin",
