@@ -15,6 +15,7 @@ export interface PaletteContext {
   onSignIn: () => void;
   onSignOut: () => void;
   onShortcuts: () => void;
+  onSettings: () => void;
 }
 
 interface Item {
@@ -203,6 +204,14 @@ export function CommandPalette(props: PaletteContext & { open: boolean; onClose:
         hint: "?",
         icon: "keyboard",
         run: props.onShortcuts,
+      },
+      {
+        id: "a-settings",
+        group: "Account",
+        label: "Settings",
+        icon: "settings",
+        keywords: "theme dark rename visibility display name",
+        run: props.onSettings,
       },
       props.signedIn
         ? { id: "a-out", group: "Account", label: "Sign out", icon: "close", run: props.onSignOut }

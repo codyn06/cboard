@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ApiClient, type AuthConfig, type Session } from "../lib/http.js";
 import { MembersDialog } from "./MembersDialog.js";
 import { NewProjectDialog } from "./NewProjectDialog.js";
-import { ProjectSettingsDialog, type LifecycleChange } from "./ProjectSettingsDialog.js";
+import { SettingsDialog, type LifecycleChange, type SettingsSection } from "./SettingsDialog.js";
 import { landingProject, partition, readLastProject, rememberProject } from "./lifecycle.js";
 import { TokensDialog } from "./TokensDialog.js";
 import { SignIn } from "./SignIn.js";
@@ -67,6 +67,7 @@ export function AppShell() {
   const [tokensOpen, setTokensOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("account");
   const [authConfig, setAuthConfig] = useState<AuthConfig | null | undefined>(undefined);
   const loginDialog = useRef<HTMLDialogElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -165,6 +166,12 @@ export function AppShell() {
     if (project && !project.archived) rememberProject(project.id);
   }, [project]);
 
+  // Share project / Agent tokens opened from Settings return to it (Project section) when closed.
+  const backToSettings = useRef(false);
+  const openSettings = (section: SettingsSection) => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  };
   const onLifecycle = (change: LifecycleChange) => {
     if (change !== "delete") {
       refresh();
@@ -284,17 +291,31 @@ export function AppShell() {
         </div>
 
         <div className="app-sidebar-foot">
-          <Soon icon="settings" label="Settings" />
+          <button
+            type="button"
+            className="app-nav-item"
+            aria-haspopup="dialog"
+            onClick={() => {
+              openSettings("account");
+            }}
+          >
+            <Icon name="settings" />
+            <span className="app-nav-label">Settings</span>
+          </button>
           <div className="app-account">
             {session ? (
               <>
                 <span className="app-avatar" aria-hidden="true">
-                  {(session.email ?? session.principal_id).slice(0, 2).toUpperCase()}
+                  {(session.display_name ?? session.email ?? session.principal_id)
+                    .slice(0, 2)
+                    .toUpperCase()}
                 </span>
                 <span className="app-account-text">
                   <span>Signed in</span>
                   <span className="app-muted" title={session.email ?? session.principal_id}>
-                    {session.email ?? `${session.principal_id.slice(0, 8)}…`}
+                    {session.display_name ??
+                      session.email ??
+                      `${session.principal_id.slice(0, 8)}…`}
                   </span>
                 </span>
                 <button type="button" className="app-button app-button-s" onClick={signOut}>
@@ -408,7 +429,7 @@ export function AppShell() {
               aria-haspopup="dialog"
               aria-label="Project settings"
               onClick={() => {
-                setSettingsOpen(true);
+                openSettings("project");
               }}
             >
               <Icon name="settings" />
@@ -442,7 +463,7 @@ export function AppShell() {
                 type="button"
                 className="app-button app-touch"
                 onClick={() => {
-                  setSettingsOpen(true);
+                  openSettings("project");
                 }}
               >
                 Restore project…
@@ -535,6 +556,9 @@ export function AppShell() {
         onShortcuts={() => {
           setShortcutsOpen(true);
         }}
+        onSettings={() => {
+          openSettings("account");
+        }}
       />
       <ShortcutsDialog
         open={shortcutsOpen}
@@ -603,22 +627,43 @@ export function AppShell() {
           open={membersOpen}
           onClose={() => {
             setMembersOpen(false);
+            if (backToSettings.current) {
+              backToSettings.current = false;
+              openSettings("project");
+            }
           }}
         />
       ) : null}
-      {project && isOwner ? (
-        <ProjectSettingsDialog
-          api={api}
-          projectId={project.id}
-          projectTitle={project.title}
-          archived={project.archived}
-          open={settingsOpen}
-          onClose={() => {
-            setSettingsOpen(false);
-          }}
-          onChanged={onLifecycle}
-        />
-      ) : null}
+      <SettingsDialog
+        api={api}
+        session={session}
+        project={project ? { ...project, isOwner } : null}
+        section={settingsSection}
+        open={settingsOpen}
+        onClose={() => {
+          setSettingsOpen(false);
+        }}
+        onChanged={onLifecycle}
+        onRefresh={refresh}
+        onShare={
+          authConfig && session && project
+            ? () => {
+                backToSettings.current = true;
+                setSettingsOpen(false);
+                setMembersOpen(true);
+              }
+            : null
+        }
+        onTokens={
+          session && project
+            ? () => {
+                backToSettings.current = true;
+                setSettingsOpen(false);
+                setTokensOpen(true);
+              }
+            : null
+        }
+      />
       {project && session ? (
         <TokensDialog
           api={api}
@@ -628,6 +673,10 @@ export function AppShell() {
           open={tokensOpen}
           onClose={() => {
             setTokensOpen(false);
+            if (backToSettings.current) {
+              backToSettings.current = false;
+              openSettings("project");
+            }
           }}
         />
       ) : null}
