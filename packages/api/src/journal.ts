@@ -142,7 +142,9 @@ export class JournalService {
         // Compare in SQL: a JS Date would truncate the microseconds and skip same-millisecond rows.
         params.push(query.cursor);
         const p = `$${String(params.length)}`;
-        where.push(`(created_at, id) < (SELECT created_at, id FROM journal_entries WHERE id = ${p} AND project_id = $1)`);
+        where.push(
+          `(created_at, id) < (SELECT created_at, id FROM journal_entries WHERE id = ${p} AND project_id = $1)`,
+        );
       }
       const limit = query.limit ?? JOURNAL_DEFAULT_PAGE;
       if (
