@@ -61,6 +61,13 @@ export function ProjectSettingsDialog(props: {
     body.current?.querySelector<HTMLElement>("input, button")?.focus();
   }, [open, view]);
 
+  // Tell the owner it is closed now, not when the async `close` event arrives: a reopen in between
+  // (keyboard Enter on the opener) would otherwise be undone by that late event.
+  const close = () => {
+    dialog.current?.close();
+    props.onClose();
+  };
+
   const run = (work: () => Promise<void>, change: LifecycleChange) => {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -71,7 +78,7 @@ export function ProjectSettingsDialog(props: {
         inFlight.current = false;
         setBusy(false);
         props.onChanged(change);
-        dialog.current?.close();
+        close();
       },
       (err: unknown) => {
         inFlight.current = false;
@@ -110,9 +117,10 @@ export function ProjectSettingsDialog(props: {
       onClose={props.onClose}
       onCancel={(e) => {
         if (busy) e.preventDefault();
+        else props.onClose();
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) e.currentTarget.close();
+        if (e.target === e.currentTarget && !busy) close();
       }}
     >
       <button
@@ -120,7 +128,7 @@ export function ProjectSettingsDialog(props: {
         className="app-icon-button app-dialog-close"
         aria-label="Close"
         disabled={busy}
-        onClick={() => dialog.current?.close()}
+        onClick={close}
       >
         <Icon name="close" />
       </button>
