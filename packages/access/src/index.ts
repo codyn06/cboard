@@ -16,6 +16,7 @@ export type GraphPrincipal =
 export type GraphAction =
   | "graph.read"
   | "graph.contribute"
+  | "graph.publish"
   | "board.read"
   | "board.write"
   | "journal.read"
@@ -171,7 +172,10 @@ export class AccessService {
     // After the policy check, so outsiders still see 404 and read-only members 403.
     if (
       row.archived_at instanceof Date &&
-      (action === "graph.contribute" || action === "board.write" || action === "journal.write")
+      (action === "graph.contribute" ||
+        action === "graph.publish" ||
+        action === "board.write" ||
+        action === "journal.write")
     )
       throw new AccessError(409, "PROJECT_ARCHIVED");
     return {

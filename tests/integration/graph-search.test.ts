@@ -4,7 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AccessService } from "@cboard/access";
 import { GraphReader } from "../../packages/graph/src/read.js";
-import { setupUrls } from "./harness.js";
+import { createNodePublic, markNodesPublic, setupUrls } from "./harness.js";
 
 const schema = "graph_search_" + randomUUID().replaceAll("-", "");
 const project = randomUUID(),
@@ -39,6 +39,7 @@ beforeAll(async () => {
       "utf8",
     ),
   );
+  await createNodePublic(owner);
   await owner.query("INSERT INTO projects VALUES($1,'Search','public',$2)", [project, human]);
   await owner.query("INSERT INTO graph_sequences VALUES($1,50)", [project]);
   const c = await owner.connect();
@@ -65,6 +66,7 @@ beforeAll(async () => {
       ]);
     }
     await c.query("COMMIT");
+    await markNodesPublic(c, project, Object.values(ids));
   } catch (e) {
     await c.query("ROLLBACK");
     throw e;

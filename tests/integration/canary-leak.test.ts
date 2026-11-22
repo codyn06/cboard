@@ -1,8 +1,11 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- IDs come from asserted fixture contributions. */
-// #192 step 1: canary leak tests. A unique canary string per content source is seeded into a project,
-// the project is made public, and every read path an anonymous client has is replayed. The canaries
-// must appear only where the product allows. Hand-written nodes carry no repository provenance, so
-// today they are shown to anonymous readers: that known gap has its own named test.fails below.
+// #192 canary leak tests. A unique canary string per content source is seeded into a project, the
+// project is made public, and every read path an anonymous client has is replayed. The canaries must
+// appear only where the product allows. Publish gate (owner decision 2026-11-22, "opt-in notes"): a
+// hand-written node is visible to readers without project context only when marked public, so the
+// note canary (not marked) stays hidden and the PUBLISHED canary (marked) shows. Repo-derived and
+// project_context nodes are never visible to them. Bounded source excerpts in the code-sync payload
+// stay, members-only: the one remaining named test.fails below records that.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -25,6 +28,7 @@ const tag = randomBytes(6).toString("hex");
 const CODE = "canarycode" + tag;
 const DOCS = "canarydocs" + tag;
 const NOTE = "canarynote" + tag;
+const PUBLISHED = "canarypublished" + tag; // a hand-written node marked public
 const OTHER = "canaryother" + tag;
 // At most five layers per filter (queryFields).
 const LAYERS = ["research", "planning", "handoff", "project_context", "documents"];
@@ -81,6 +85,7 @@ interface Seeded {
     | "superseded"
     | "docs"
     | "note"
+    | "published"
     | "handoff"
     | "pageHidden"
     | "pageVisible",
@@ -92,7 +97,7 @@ interface Seeded {
 /** One project with a full-scope agent token and canary content of every origin. */
 async function seed(
   visibility: "public" | "private",
-  canary: { code: string; docs: string; note: string },
+  canary: { code: string; docs: string; note: string; published: string },
 ) {
   const project = newId(),
     user = newId(),
@@ -208,6 +213,15 @@ async function seed(
         body: "We keep " + canary.note + " in the cache.",
         provenance: url,
       },
+      // The one hand-written node the owner marks public (opt-in notes): the note above stays hidden.
+      {
+        ref: "pub",
+        type: "decision",
+        title: "Published decision",
+        body: "We publish " + canary.published + " openly.",
+        provenance: url,
+        public: true,
+      },
       {
         ref: "h",
         type: "handoff_note",
@@ -222,9 +236,11 @@ async function seed(
       { type: "references", from: "n", to: code.nodeIds[1], provenance: url },
       { type: "references", from: "n", to: docs.nodeIds[0], provenance: url },
       { type: "mentions", from: "h", to: "n", provenance: url },
+      { type: "mentions", from: "pub", to: "n", provenance: url },
     ],
   });
-  // Document pages: one cites the hidden docs node, one cites only the hand-written node.
+  // Document pages: one cites the hidden docs node, one cites only the published node. Both are public
+  // pages, so the first is hidden by what it cites and the second shows.
   const cite = (id: string) => "[[cite:" + id + "]]";
   const pages = await submit({
     nodes: [
@@ -235,19 +251,21 @@ async function seed(
         body: "Prose about the spec. " + cite(docs.nodeIds[0]!),
         properties: { document: "prd", order: 1, overview: true },
         provenance: url,
+        public: true,
       },
       {
         ref: "p2",
         type: "document_page",
         title: "Caching",
-        body: "Prose about caching. " + cite(hand.nodeIds[0]!),
+        body: "Prose about caching. " + cite(hand.nodeIds[1]!),
         properties: { document: "prd", order: 2 },
         provenance: url,
+        public: true,
       },
     ],
     edges: [
       { type: "derived_from", from: "p1", to: docs.nodeIds[0], provenance: url },
-      { type: "derived_from", from: "p2", to: hand.nodeIds[0], provenance: url },
+      { type: "derived_from", from: "p2", to: hand.nodeIds[1], provenance: url },
     ],
   });
   const boards = await w.owner.query<{ id: string; surface: string }>(
@@ -261,7 +279,8 @@ async function seed(
     superseded: code.nodeIds[3]!,
     docs: docs.nodeIds[0]!,
     note: hand.nodeIds[0]!,
-    handoff: hand.nodeIds[1]!,
+    published: hand.nodeIds[1]!,
+    handoff: hand.nodeIds[2]!,
     pageHidden: pages.nodeIds[0]!,
     pageVisible: pages.nodeIds[1]!,
   };
@@ -333,6 +352,7 @@ async function readEverything(who: Who, s: Seeded, client: Client): Promise<Read
     "?text=" + CODE,
     "?text=" + DOCS,
     "?text=" + NOTE,
+    "?text=" + PUBLISHED,
     "?layers=" + LAYERS.join(",") + "&include_inactive=true",
     "?layers=project_context&include_inactive=true",
     "?types=symbol,file,requirement,decision&include_inactive=true",
@@ -366,6 +386,7 @@ async function readEverything(who: Who, s: Seeded, client: Client): Promise<Read
     { text: CODE },
     { text: DOCS },
     { text: NOTE },
+    { text: PUBLISHED },
     { text: CODE, layers: ["project_context"] },
     { text: CODE, layers: LAYERS, include_inactive: true },
     { layers: LAYERS, include_inactive: true },
@@ -416,9 +437,19 @@ let member: Read[];
 let anonClient: Client;
 let memberClient: Client;
 beforeAll(async () => {
-  a = await seed("public", { code: CODE, docs: DOCS, note: NOTE });
-  b = await seed("private", { code: OTHER + "b", docs: OTHER + "b", note: OTHER + "b" });
-  c = await seed("public", { code: OTHER + "c", docs: OTHER + "c", note: OTHER + "c" });
+  a = await seed("public", { code: CODE, docs: DOCS, note: NOTE, published: PUBLISHED });
+  b = await seed("private", {
+    code: OTHER + "b",
+    docs: OTHER + "b",
+    note: OTHER + "b",
+    published: OTHER + "b",
+  });
+  c = await seed("public", {
+    code: OTHER + "c",
+    docs: OTHER + "c",
+    note: OTHER + "c",
+    published: OTHER + "c",
+  });
   anonClient = await connect({});
   memberClient = await connect({ token: a.token });
   anon = await readEverything({}, a, anonClient);
@@ -564,28 +595,22 @@ describe("canary: anonymous readers of a public project", () => {
     expect(pageVisible.status).toBe(200);
   });
 
-  // Documented current behaviour (docs/development.md, visibility.ts): the rule is provenance-based.
-  it("shows hand-written nodes without repository provenance (current rule)", () => {
-    const hits = leaks(anon, NOTE);
-    expect(hits.length).toBeGreaterThan(0);
-    expect(anon.find((r) => r.label === "GET query?text=" + NOTE)!.text).toContain(a.ids.note);
-    // ...but not the edges they hold into hidden nodes.
-    for (const r of anon.filter(
-      (x) => x.label.startsWith("GET node") && x.label.endsWith(" note"),
-    )) {
-      expect(r.text).not.toContain(a.ids.symbol);
-      expect(r.text).not.toContain(a.ids.docs);
-    }
+  // Publish gate (visibility.ts): a hand-written node shows only when marked public.
+  it("shows a hand-written node marked public, but not the edges it holds into hidden nodes", () => {
+    expect(leaks(anon, PUBLISHED).length).toBeGreaterThan(0);
+    expect(anon.find((r) => r.label === "GET query?text=" + PUBLISHED)!.text).toContain(
+      a.ids.published,
+    );
+    // The marked node links to the unmarked note: that edge is hidden with the note.
+    expect(leaks(anon, a.ids.note)).toEqual([]);
+    expect(leaks(anon, a.ids.handoff)).toEqual([]);
+    expect(leaks(anon, a.ids.symbol)).toEqual([]);
+    expect(leaks(anon, a.ids.docs)).toEqual([]);
   });
 
-  // KNOWN GAP (#192): a hand-written note that quotes code, paths or secrets is public. When the
-  // publish gate / content check lands, this starts passing and test.fails must become it().
-  it.fails(
-    "GAP #192: hand-written notes quoting repo content stay hidden from anonymous readers",
-    () => {
-      expect(leaks(anon, NOTE)).toEqual([]);
-    },
-  );
+  it("hides hand-written notes quoting repo content from anonymous readers (not marked public)", () => {
+    expect(leaks(anon, NOTE)).toEqual([]);
+  });
 });
 
 describe("canary: a token for one project against another", () => {
@@ -784,7 +809,12 @@ describe("canary: code-sync payloads", () => {
   });
 
   it("everything stored by a real sync that holds source text is repo-derived (hidden from anonymous readers)", async () => {
-    const f = await seed("public", { code: "x" + tag, docs: "y" + tag, note: "z" + tag });
+    const f = await seed("public", {
+      code: "x" + tag,
+      docs: "y" + tag,
+      note: "z" + tag,
+      published: "w" + tag,
+    });
     const api = new ContextApi(origin, f.project, f.token);
     const snap = await extract(root);
     await reconcile(api, snap, snap.namespace);
@@ -814,8 +844,10 @@ describe("canary: code-sync payloads", () => {
     expect(edges.text).not.toContain(BODY);
   });
 
-  // KNOWN GAP versus #192 principle 1 ("sync structure, never source text"): symbol bodies carry
-  // bounded source excerpts today (packages/code-context/README.md). Dropping them is a product change.
+  // Owner decision 2026-11-22: bounded source excerpts stay in the sync payload (symbol bodies,
+  // packages/code-context/README.md) and are members-only: repo-derived nodes are never shown to
+  // readers without project context. Dropping them from the payload would be a product change, so
+  // this stays an expected failure against #192 principle 1 ("sync structure, never source text").
   it.fails("GAP #192: the sync payload carries no source text at all", async () => {
     const snap = await extract(root);
     expect(JSON.stringify(snap)).not.toContain(BODY);

@@ -82,6 +82,40 @@ export interface DatabaseUrls {
   runtime: string;
 }
 
+/**
+ * Contract fixtures load only migration 006 into a scratch schema, while the read predicate also joins
+ * the publish-gate table of migration 021. Create it (owner connection with the schema on its path),
+ * then mark the nodes an anonymous reader may see.
+ */
+export async function createNodePublic(owner: pg.Pool): Promise<void> {
+  await owner.query(
+    "CREATE TABLE graph_node_public(project_id uuid NOT NULL, node_id uuid NOT NULL, set_by_kind text NOT NULL DEFAULT 'human', set_by uuid NOT NULL DEFAULT gen_random_uuid(), set_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(project_id,node_id))",
+  );
+  await owner.query("GRANT SELECT ON graph_node_public TO cboard_runtime");
+}
+export async function markNodesPublic(
+  owner: pg.Pool | pg.PoolClient,
+  project: string,
+  nodes: string[],
+): Promise<void> {
+  await owner.query(
+    "INSERT INTO graph_node_public(project_id,node_id) SELECT $1,unnest($2::uuid[])",
+    [project, nodes],
+  );
+}
+
+/** The migration 021 backfill: every head node of a public project that is neither repo-derived nor project context. */
+export async function markVisibleNodesPublic(owner: pg.Pool | pg.PoolClient): Promise<void> {
+  await owner.query(`INSERT INTO graph_node_public(project_id, node_id, set_by_kind, set_by)
+    SELECT g.project_id, g.id, 'human', p.owner_id
+    FROM graph_nodes g JOIN graph_node_heads h USING (project_id, id, revision)
+    JOIN graph_node_types t USING (type) JOIN projects p ON p.id = g.project_id
+    WHERE p.visibility = 'public' AND t.layer <> 'project_context'
+    AND NOT EXISTS (SELECT 1 FROM graph_node_provenance pr
+      WHERE (pr.project_id, pr.id, pr.revision) = (g.project_id, g.id, g.revision)
+      AND pr.locator->>'kind' = 'repo')`);
+}
+
 export function setupUrls(): DatabaseUrls {
   return { owner: required("CBOARD_PG_OWNER_URL"), runtime: required("CBOARD_PG_RUNTIME_URL") };
 }

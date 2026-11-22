@@ -63,7 +63,8 @@ export class GraphHealthService {
         "SELECT revision::text FROM graph_sequences WHERE project_id=$1",
         [projectId],
       );
-      // Non-members never see nodes backed by repository provenance (same rule as query_graph).
+      // Non-members never see nodes backed by repository provenance, nor hand-written nodes that are
+      // not marked public (same rule as query_graph).
       const sql = `
         WITH k AS MATERIALIZED (
           SELECT n.id, n.type, n.title, n.status, n.created_at FROM graph_node_heads h
@@ -71,6 +72,7 @@ export class GraphHealthService {
           WHERE n.project_id=$1 AND n.lifecycle='active' AND n.type=ANY($2::text[])
             AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM graph_node_provenance p
               WHERE (p.project_id,p.id,p.revision)=(n.project_id,n.id,n.revision) AND p.locator->>'kind'='repo'))
+            AND ($3::boolean OR EXISTS (SELECT 1 FROM graph_node_public np WHERE np.project_id=n.project_id AND np.node_id=n.id))
         ), linked AS MATERIALIZED (
           SELECT e.from_id id FROM graph_edge_heads h JOIN graph_edges e USING(project_id,id,revision)
           WHERE e.project_id=$1 AND e.lifecycle='active'

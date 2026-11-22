@@ -4,7 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AccessService } from "@cboard/access";
 import { GraphReader, type GraphPrincipal } from "../../packages/graph/src/read.js";
-import { setupUrls } from "./harness.js";
+import { createNodePublic, markVisibleNodesPublic, setupUrls } from "./harness.js";
 
 const schema = "graph_candidates_" + randomUUID().replaceAll("-", "");
 const project = randomUUID(),
@@ -30,6 +30,7 @@ beforeAll(async () => {
     "CREATE TABLE projects(id uuid PRIMARY KEY,title text NOT NULL,visibility text NOT NULL,owner_id uuid NOT NULL)",
   );
   await owner.query("GRANT SELECT ON projects TO cboard_runtime");
+  await createNodePublic(owner);
   for (const migration of ["006_typed_graph.sql", "014_document_pages.sql"]) {
     await owner.query(
       await readFile(
@@ -167,6 +168,7 @@ beforeAll(async () => {
       [activityProject, [edge(10007), edge(11507)]],
     );
     await c.query("COMMIT");
+    await markVisibleNodesPublic(c);
   } catch (error) {
     await c.query("ROLLBACK");
     throw error;

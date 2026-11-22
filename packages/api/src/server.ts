@@ -22,6 +22,7 @@ import {
 } from "./accounts.js";
 import { AccessError, type GraphPrincipal } from "@cboard/access";
 import { JournalService } from "./journal.js";
+import { NodeVisibilityService } from "./node-visibility.js";
 import { Projects, parseDeleteRequest, parseProjectRequest } from "./projects.js";
 import { AccessTokens, parseTokenRequest } from "./tokens.js";
 import {
@@ -240,6 +241,7 @@ export function createApiServer(options: ApiOptions): Server {
   const tokens = new AccessTokens(options.db);
   const projects = new Projects(options.db);
   const journal = new JournalService(options.db.pool);
+  const nodeVisibility = new NodeVisibilityService(options.db.pool);
   const devices = new Devices(options.db);
   const limits = { ...DEVICE_LIMITS, ...options.deviceLimits };
   const limiter = new RateLimiter(now);
@@ -862,12 +864,28 @@ export function createApiServer(options: ApiOptions): Server {
 
   async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method ?? "";
-    if (method !== "GET" && method !== "POST" && method !== "DELETE" && method !== "PATCH") {
+    if (
+      method !== "GET" &&
+      method !== "POST" &&
+      method !== "DELETE" &&
+      method !== "PATCH" &&
+      method !== "PUT"
+    ) {
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     }
     const mutating = method !== "GET";
     const url = new URL(req.url ?? "/", "http://localhost");
     const s = url.pathname.split("/").filter((part) => part !== "");
+    // PUT exists for one route only: a node's visibility (publish gate, #192).
+    const visibilityRoute =
+      s[0] === "v1" &&
+      s[1] === "projects" &&
+      s[3] === "nodes" &&
+      s[5] === "visibility" &&
+      s.length === 6;
+    if (method === "PUT" && !visibilityRoute) {
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
     const journalRoute = s[0] === "v1" && s[1] === "projects" && s[3] === "journal";
     // DELETE exists for two routes only: DELETE /v1/projects/:id and a journal entry. PATCH: a journal entry.
     if (
@@ -954,6 +972,27 @@ export function createApiServer(options: ApiOptions): Server {
         sendJson(res, 200, { ok: true });
         return;
       }
+    }
+    if (visibilityRoute && method === "PUT") {
+      if (!isJsonContentType(req)) throw unsupportedType();
+      const input = jsonObject(parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)));
+      try {
+        sendJson(
+          res,
+          200,
+          await nodeVisibility.set(
+            { kind: "human", id: claims.principal_id },
+            uuidSegment(s[2], "project id"),
+            s[4] ?? "",
+            input["public"],
+          ),
+          { "cache-control": "no-store" },
+        );
+      } catch (error) {
+        if (error instanceof AccessError) throw journalError(error);
+        throw error;
+      }
+      return;
     }
     if (journalRoute) {
       return projectJournal(

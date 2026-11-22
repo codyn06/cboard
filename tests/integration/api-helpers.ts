@@ -42,7 +42,7 @@ export interface RunningApi {
   /** A valid session cookie and CSRF token for a principal (test-side dev minting). */
   login(principal: Uuid, options?: { now?: Date; ttlSeconds?: number }): Login;
   request(
-    method: "GET" | "POST" | "DELETE" | "PATCH",
+    method: "GET" | "POST" | "DELETE" | "PATCH" | "PUT",
     path: string,
     options?: RequestOptions,
   ): Promise<ApiResponse>;

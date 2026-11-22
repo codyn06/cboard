@@ -312,6 +312,10 @@ async function seed(owner: Uuid, title: string): Promise<string> {
      VALUES ($1,$2,'human','human',$3,'note','journal entry')`,
     [newId(), project, owner],
   );
+  await o.query(
+    "INSERT INTO graph_node_public(project_id, node_id, set_by_kind, set_by) VALUES($1,$2,'human',$3)",
+    [project, newId(), owner],
+  );
   // Code history compaction records (migration 017) go with the project through their foreign keys.
   await o.query(
     "INSERT INTO graph_code_retention(project_id, boundary_revision, actor_id) VALUES($1,1,$2)",
