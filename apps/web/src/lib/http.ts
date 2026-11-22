@@ -53,6 +53,27 @@ export interface DeviceLookup {
   expires_at: string;
 }
 
+export type JournalSide = "human" | "ai";
+export const JOURNAL_KINDS = ["did", "plan", "idea", "note"] as const;
+export type JournalKind = (typeof JOURNAL_KINDS)[number];
+/** Mirrors packages/api journal limits (title, body, tags). */
+export const JOURNAL_LIMITS = { title: 200, body: 20000, tags: 10, tag: 40 } as const;
+export interface JournalEntry {
+  id: string;
+  project_id: string;
+  journal: JournalSide;
+  /** User id for people, agent client id for agents. */
+  author_id: string;
+  author_kind: "human" | "agent";
+  kind: JournalKind;
+  title: string;
+  body_md: string;
+  tags: string[];
+  done_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export const CSRF_HEADER = "x-cboard-csrf";
 
 export type ProjectVisibility = "private" | "public";
@@ -348,6 +369,62 @@ export class ApiClient {
     await this.postOk(
       `/v1/projects/${encodeURIComponent(project)}/tokens/${encodeURIComponent(token)}/revoke`,
     );
+  }
+
+  /** One page of a project's journal, newest first; `next_cursor` is null on the last page. */
+  journalList(
+    project: string,
+    query: { journal: JournalSide; kind?: JournalKind; cursor?: string; limit?: number },
+  ): Promise<{ entries: JournalEntry[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ journal: query.journal });
+    if (query.kind) params.set("kind", query.kind);
+    if (query.cursor) params.set("cursor", query.cursor);
+    if (query.limit) params.set("limit", String(query.limit));
+    return this.getOk(`/v1/projects/${encodeURIComponent(project)}/journal?${params.toString()}`);
+  }
+
+  journalCreate(
+    project: string,
+    input: { kind: JournalKind; title: string; body_md: string; tags: string[] },
+  ): Promise<JournalEntry> {
+    return this.postOk(`/v1/projects/${encodeURIComponent(project)}/journal`, input);
+  }
+
+  journalUpdate(
+    project: string,
+    entry: string,
+    patch: { title: string; body_md: string; tags: string[] },
+  ): Promise<JournalEntry> {
+    return this.sendOk("PATCH", this.journalPath(project, entry), patch);
+  }
+
+  /** "Deletes" by archiving: the entry is hidden from every list afterwards. */
+  async journalDelete(project: string, entry: string): Promise<void> {
+    await this.sendOk("DELETE", this.journalPath(project, entry));
+  }
+
+  journalSetDone(project: string, entry: string, done: boolean): Promise<JournalEntry> {
+    return this.postOk(`${this.journalPath(project, entry)}/done`, { done });
+  }
+
+  private journalPath(project: string, entry: string): string {
+    return `/v1/projects/${encodeURIComponent(project)}/journal/${encodeURIComponent(entry)}`;
+  }
+
+  /** PATCH and DELETE with the session cookie and the CSRF token, like every other write. */
+  private async sendOk<T>(method: "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
+    const response = await this.doFetch(`${this.baseUrl}${path}`, {
+      method,
+      credentials: "same-origin",
+      headers: {
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(this.csrf === null ? {} : { [CSRF_HEADER]: this.csrf }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const parsed = await json(response);
+    if (response.status !== 200) throw errorOf(response.status, parsed);
+    return parsed as T;
   }
 
   async logout(): Promise<void> {
