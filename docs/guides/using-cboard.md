@@ -146,6 +146,17 @@ Hand-written nodes start as members-only; an editor, admin or owner marks a node
 details panel, and an agent can ask for it with `public: true` in `submit_contribution`. Code
 nodes are never public.
 
+## Settings
+
+Open **Settings** at the bottom of the sidebar (or from the command palette).
+
+- **Theme:** Light, Dark or Match system. The choice is saved in this browser only.
+- **Display name:** the name other members see. Signed-in people only.
+- **This project:** the owner or an admin can rename it. The owner can switch it between private
+  and public; making it public asks for confirmation, and outsiders still see only nodes marked
+  public. Archive, restore and permanent delete stay owner-only. Links open **Share project** and
+  **Agent tokens**. An archived project's name and visibility are locked until it is restored.
+
 ## Renewing tokens
 
 When a token expires or is revoked, the server rejects it and `cboard check` fails. Run
