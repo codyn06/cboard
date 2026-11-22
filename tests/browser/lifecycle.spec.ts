@@ -343,23 +343,23 @@ test("a member who is not the owner sees no lifecycle controls", async ({ page }
   ).toHaveCount(1);
 });
 
+// Seed before the next document loads: the open page rewrites LAST_KEY as projects refresh after
+// sign-in, so a plain evaluate can be overwritten before the goto (flaky). Init scripts run in order.
+const seedLastProject = (page: Page, id: string) =>
+  page.addInitScript(
+    ([key, value]) => {
+      localStorage.setItem(key as string, value as string);
+    },
+    [LAST_KEY, id],
+  );
+
 test("a missing project URL lands on the last-used active project", async ({ page }) => {
   await signIn(page, ownerEmail, ownerSubject);
-  await page.evaluate(
-    ([key, id]) => {
-      localStorage.setItem(key as string, id as string);
-    },
-    [LAST_KEY, projects.other.id],
-  );
+  await seedLastProject(page, projects.other.id);
   await page.goto(`/projects/${newId()}/graph`);
   await expect(page).toHaveURL(new RegExp(`/projects/${projects.other.id}/graph`));
   // An archived last-used project is skipped.
-  await page.evaluate(
-    ([key, id]) => {
-      localStorage.setItem(key as string, id as string);
-    },
-    [LAST_KEY, projects.frozen.id],
-  );
+  await seedLastProject(page, projects.frozen.id);
   await page.goto(`/projects/${newId()}/graph`);
   await expect(page).not.toHaveURL(new RegExp(projects.frozen.id));
   await expect(page).toHaveURL(/\/projects\/[^/]+\/graph/);
