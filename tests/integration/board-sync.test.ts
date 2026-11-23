@@ -18,12 +18,12 @@ const clients: Client[] = [];
 function connect(
   boardId: string,
   user: string | null,
-  options: { origin?: string | null; server?: BoardServer; ttlSeconds?: number } = {},
+  options: { origin?: string | null; server?: BoardServer } = {},
 ) {
   const server = options.server ?? s;
   const origin = options.origin === undefined ? server.origin : options.origin;
   const client = Client.connect(server.socketUrl(boardId), {
-    ...(user ? { cookie: server.login(user, options.ttlSeconds).cookie } : {}),
+    ...(user ? { cookie: server.login(user).cookie } : {}),
     ...(origin === null ? {} : { origin }),
   });
   clients.push(client);
@@ -348,9 +348,22 @@ describe("board sync: authentication, frames and anonymous access", () => {
   });
 
   it("closes a socket whose session expires", async () => {
-    const c = connect(f.human, f.users["owner"] ?? null, { ttlSeconds: 1 });
-    await c.hello();
-    expect(await c.closed).toEqual({ code: CLOSE.unauthenticated, reason: "session_expired" });
+    // Session expiry is whole seconds from the mint time, so a 1 s session may already be dead at
+    // the handshake on a slow runner. Mint a normal session and move the server's clock instead.
+    let skewMs = 0;
+    const clocked = await startBoardServer(w, {
+      helloTimeoutMs: 300,
+      permissionPollMs: 100,
+      now: () => new Date(Date.now() + skewMs),
+    });
+    try {
+      const c = connect(f.human, f.users["owner"] ?? null, { server: clocked });
+      await c.hello();
+      skewMs = 400 * 24 * 3600 * 1000;
+      expect(await c.closed).toEqual({ code: CLOSE.unauthenticated, reason: "session_expired" });
+    } finally {
+      await clocked.close();
+    }
   });
 });
 

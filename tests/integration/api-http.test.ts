@@ -15,6 +15,7 @@ import {
   type Uuid,
 } from "@cboard/contracts";
 import { OperationService, chunkDigest } from "@cboard/operation-service";
+import { request as httpRequest } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startApi, type RunningApi } from "./api-helpers.js";
 import { World, creating, mutating } from "./harness.js";
@@ -418,13 +419,34 @@ describe("receipts and batches", () => {
 
   it("API_oversized_body_is_413", async () => {
     const login = api.login(w.human.id);
-    const huge = JSON.stringify({ pad: "x".repeat(1_048_576 + 10) });
-    expect((await api.request("POST", "/v1/operations", { login, rawBody: huge })).status).toBe(
-      413,
-    );
-    expect(
-      (await api.request("POST", "/v1/operations/batch", { login, rawBody: huge })).status,
-    ).toBe(413);
+    // The server answers 413 from the declared Content-Length and closes. Uploading the megabyte
+    // anyway races that close: a reset can discard the unread 413 (fetch then throws). So send the
+    // headers only, read the status, and hang up; the response is then the only traffic.
+    const declaredStatus = (path: string) =>
+      new Promise<number | undefined>((resolve, reject) => {
+        const req = httpRequest(
+          api.origin + path,
+          {
+            method: "POST",
+            headers: {
+              origin: api.origin,
+              cookie: login.cookie,
+              "x-cboard-csrf": login.csrf,
+              "content-type": "application/json",
+              "content-length": String(1_048_576 + 10),
+            },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode);
+            req.destroy();
+          },
+        );
+        req.on("error", reject);
+        req.flushHeaders();
+      });
+    expect(await declaredStatus("/v1/operations")).toBe(413);
+    expect(await declaredStatus("/v1/operations/batch")).toBe(413);
   });
 
   it("API_mixed_result_batch_stops_at_first_failure", async () => {

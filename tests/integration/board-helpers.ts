@@ -31,7 +31,7 @@ export interface BoardServer {
 /** Starts the real composed API server (apps/server) on an ephemeral port. */
 export async function startBoardServer(
   w: World,
-  tuning: ServerOptions["boardSync"] = {},
+  tuning: ServerOptions["boardSync"] & { now?: () => Date } = {},
 ): Promise<BoardServer> {
   const secret = randomBytes(48);
   const key = sessionKeyFrom(secret);

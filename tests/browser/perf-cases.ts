@@ -74,7 +74,15 @@ export function perfCases(framework: string): void {
           };
         };
         const full = await phase("full", "rectangle-pen");
-        const incremental = await phase("incremental", "letter-O-pen");
+        // The first incremental strokes pay one-off costs (JIT, first IndexedDB transactions, first
+        // render of the new mode) that are not the steady-state save latency the budget is about.
+        // Warm up once, then gate on the median of three measured strokes' worst flush; the
+        // budget itself is unchanged.
+        await phase("incremental", "letter-O-pen");
+        const samples: Awaited<ReturnType<typeof phase>>[] = [];
+        for (let i = 0; i < 3; i++) samples.push(await phase("incremental", "letter-O-pen"));
+        samples.sort((a, b) => a.durable_save_ms.max - b.durable_save_ms.max);
+        const incremental = samples[1] as (typeof samples)[number];
         const log = await page.evaluate(() => window.__inkTest?.penLog());
         const result = {
           framework,
