@@ -11,7 +11,7 @@ npx @codyn06/cboard connect                          # browser login and project
 npx @codyn06/cboard sync                               # sync the committed code to the graph
 npx @codyn06/cboard check                              # is the token accepted, is the project visible?
 npx @codyn06/cboard connect --goal "<one line>"        # record the project goal as a requirement node
-npx @codyn06/cboard issues sync                        # mirror GitHub issues into the graph
+npx @codyn06/cboard issues sync                        # mirror GitHub issues, link closed ones to the files their PRs changed
 npx @codyn06/cboard docs sync                          # import README, docs/ and ADRs into the graph
 ```
 
