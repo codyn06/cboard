@@ -240,9 +240,37 @@ export class ContextApi {
 
 // Leave room for defaults filled by the server before it checks the 200,000-byte limit.
 const BATCH_BYTES = 180_000;
-// Node writes run pairwise similarity checks (#43); relationship-only writes skip those checks.
-export const BATCH_ITEMS = 50;
+// The server accepts at most 200 items and 200,000 bytes per contribution; the byte budget above
+// usually binds first for nodes with long bodies.
+export const BATCH_ITEMS = 200;
 const EDGE_BATCH_ITEMS = 200;
+const WRITE_CONCURRENCY = 3;
+/**
+ * Runs tasks with at most `limit` in flight, starting them in order. After a failure no new task
+ * starts; in-flight ones finish and the first error is thrown. Results keep input order.
+ */
+export async function pool<T, R>(
+  items: T[],
+  run: (item: T) => Promise<R>,
+  limit = WRITE_CONCURRENCY,
+): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0;
+  let failure: { error: unknown } | undefined;
+  const worker = async () => {
+    while (!failure && next < items.length) {
+      const i = next++;
+      try {
+        results[i] = await run(items[i] as T);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failure) throw failure.error;
+  return results;
+}
 export function chunks<T>(
   items: T[],
   make: (items: T[]) => Contribution,
@@ -426,23 +454,26 @@ export async function reconcile(
     revisions: [],
     edgeRevisions: [],
   });
-  for (const batch of chunks(fresh, (nodes) => ({ ...empty(), nodes })))
-    for (const { items: group, receipt } of await submitBatch(api, batch, (nodes) => ({
-      ...empty(),
-      nodes,
-    }))) {
-      contributions++;
-      if (receipt.nodeIds.length !== group.length)
-        throw new Error("Receipt node mapping incomplete");
-      group.forEach((n, i) => {
-        const id = receipt.nodeIds[i];
-        if (!id) throw new Error("Missing node receipt id");
-        ids.set(n.clientKey, id);
-      });
-    }
-  for (const batch of chunks(revisions, (revisions) => ({ ...empty(), revisions })))
-    contributions += (await submitBatch(api, batch, (revisions) => ({ ...empty(), revisions })))
-      .length;
+  // Each phase finishes before the next starts; batches inside a phase are independent.
+  const nodeBatches = await pool(
+    chunks(fresh, (nodes) => ({ ...empty(), nodes })),
+    (batch) => submitBatch(api, batch, (nodes) => ({ ...empty(), nodes })),
+  );
+  for (const { items: group, receipt } of nodeBatches.flat()) {
+    contributions++;
+    if (receipt.nodeIds.length !== group.length) throw new Error("Receipt node mapping incomplete");
+    group.forEach((n, i) => {
+      const id = receipt.nodeIds[i];
+      if (!id) throw new Error("Missing node receipt id");
+      ids.set(n.clientKey, id);
+    });
+  }
+  contributions += (
+    await pool(
+      chunks(revisions, (revisions) => ({ ...empty(), revisions })),
+      (batch) => submitBatch(api, batch, (revisions) => ({ ...empty(), revisions })),
+    )
+  ).flat().length;
   // A revived node (here or elsewhere) can bring back edges no delta reports: read them in full.
   const revived =
     !steady ||
@@ -490,9 +521,12 @@ export async function reconcile(
   );
   const wanted = new Set(edges.map(edgeKey));
   const missing = edges.filter((e) => !active.has(edgeKey(e)));
-  // The server serializes contributions for a project. Keep dependent writes and retries ordered.
-  for (const batch of chunks(missing, (edges) => ({ ...empty(), edges }), EDGE_BATCH_ITEMS))
-    contributions += (await submitBatch(api, batch, (edges) => ({ ...empty(), edges }))).length;
+  contributions += (
+    await pool(
+      chunks(missing, (edges) => ({ ...empty(), edges }), EDGE_BATCH_ITEMS),
+      (batch) => submitBatch(api, batch, (edges) => ({ ...empty(), edges })),
+    )
+  ).flat().length;
   const activeByKey = new Map<string, Result["edges"][number]>();
   const duplicateIds = new Set<string>();
   for (const edge of [...currentEdges.values()]
@@ -537,14 +571,12 @@ export async function reconcile(
         : "Absent from repository snapshot",
     }))
     .concat(updated);
-  for (const batch of chunks(
-    edgeRevisions,
-    (edgeRevisions) => ({ ...empty(), edgeRevisions }),
-    EDGE_BATCH_ITEMS,
-  ))
-    contributions += (
-      await submitBatch(api, batch, (edgeRevisions) => ({ ...empty(), edgeRevisions }))
-    ).length;
+  contributions += (
+    await pool(
+      chunks(edgeRevisions, (edgeRevisions) => ({ ...empty(), edgeRevisions }), EDGE_BATCH_ITEMS),
+      (batch) => submitBatch(api, batch, (edgeRevisions) => ({ ...empty(), edgeRevisions })),
+    )
+  ).flat().length;
   return {
     contributions,
     digest: createHash("sha256").update(JSON.stringify(snapshot)).digest("hex"),

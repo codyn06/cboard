@@ -101,9 +101,9 @@ describe("sync scale", () => {
   it("still finds nodes that exist outside the namespace, without per-node lookups", async () => {
     const outside = Array.from({ length: 5 }, (_, i) => node(`k${String(i)}`, "other"));
     const { api, counts } = countingApi({ ns: [], other: outside });
-    await reconcile(api, snapshot(60), "ns");
+    await reconcile(api, snapshot(BATCH_ITEMS + 10), "ns");
     expect(counts.byKeyLookups).toBe(0);
-    // 5 found (untouched), 55 fresh
+    // 5 found (untouched), BATCH_ITEMS + 5 fresh
     expect(counts.submits).toBe(2);
   });
   it("adopts a legacy node outside the namespace through a per-key lookup", async () => {
