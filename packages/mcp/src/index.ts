@@ -678,7 +678,7 @@ export function createGraphHandler(options: GraphHandlerOptions) {
       "query_graph_edges",
       {
         description:
-          "Bounded visibility-filtered relationships, optionally scoped to an importer namespace. The result is kept under about 24 KB so it shows inline: trailing edges are dropped (truncated: true) and nextCursor continues after the last edge returned.",
+          "Bounded visibility-filtered relationships, optionally scoped to an importer namespace. The result is kept under about 24 KB so it shows inline: trailing edges are dropped (truncated: true) and nextCursor continues after the last edge returned. A page can be empty with truncated: true and a nextCursor when a long run of edges is not visible to the caller: keep paging with nextCursor until truncated is false.",
         inputSchema: z.object({
           ...project,
           namespace: z.string().max(200).optional(),
