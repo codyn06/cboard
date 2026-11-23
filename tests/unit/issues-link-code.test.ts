@@ -221,6 +221,31 @@ describe("issues sync links issues to code", () => {
     expect(g.links()).toHaveLength(1);
   });
 
+  it("keeps existing links when every lookup fails on a cold cache", async () => {
+    const { g, run } = setup(["a.ts"], { 1: [pr(["a.ts"])] });
+    await run([closed(1)]);
+    const before = g.edges.length;
+    const failing = await runIssuesSync(
+      g.api,
+      identity,
+      async () => [closed(1)],
+      { state: "all" },
+      {
+        source: async () => {
+          throw new Error("no auth");
+        },
+      },
+    );
+    expect(failing).toMatchObject({
+      linkFailures: 1,
+      links: 1,
+      linkContributions: 0,
+      contributions: 0,
+    });
+    expect(g.links()).toHaveLength(1);
+    expect(g.edges).toHaveLength(before);
+  });
+
   it("survives a failing lookup and can be switched off", async () => {
     const g = fakeGraph(["a.ts"]);
     const result = await runIssuesSync(

@@ -301,7 +301,9 @@ async function linkIssuesToCode(
   };
   let fetched = 0;
   let failed = 0;
-  for (const i of issues.filter((x) => x.state === "closed")) {
+  const lostKeys = new Set<string>();
+  const closed = issues.filter((x) => x.state === "closed");
+  for (const i of closed) {
     const key = String(i.number);
     const stamp = i.updated_at ?? i.closed_at ?? "";
     const hit = cache.issues[key];
@@ -309,6 +311,10 @@ async function linkIssuesToCode(
       next.issues[key] = hit;
       continue;
     }
+    if ((fetched + failed) % 50 === 49)
+      console.error(
+        `linking issues to code: ${String(fetched + failed + 1)} lookups (${String(closed.length)} closed issues)`,
+      );
     try {
       const prs = await source({ owner, name, issue: i.number, fileLimit: LINK_FILE_CAP });
       fetched++;
@@ -319,6 +325,7 @@ async function linkIssuesToCode(
     } catch {
       failed++;
       if (hit) next.issues[key] = hit;
+      else lostKeys.add(key);
     }
   }
   try {
@@ -356,6 +363,29 @@ async function linkIssuesToCode(
         to,
         provenance: [{ kind: "repo", repo: identity.repo, commit, path, startLine: 1, endLine: 1 }],
         derivation: "inferred",
+        properties: {},
+      });
+    }
+  }
+  // A failed lookup with nothing cached must not look like "no files": keep its current edges.
+  if (lostKeys.size) {
+    const fileKeys = new Map([...fileIds].map(([key, id]) => [id, key] as const));
+    const issueKeys = new Map([...issueIds].map(([key, id]) => [id, key] as const));
+    const linksNs = issueLinksNamespace(identity.repo);
+    for (const e of await api.edgeHeads(linksNs)) {
+      const from = issueKeys.get(e.from);
+      const to = fileKeys.get(e.to);
+      if (e.type !== "implements" || e.properties.contextNamespace !== linksNs || !from || !to)
+        continue;
+      if (!lostKeys.has(from.slice(from.lastIndexOf("#") + 1))) continue;
+      anchors.set(from, e.from);
+      anchors.set(to, e.to);
+      edges.push({
+        type: "implements",
+        from,
+        to,
+        provenance: e.provenance,
+        derivation: e.derivation,
         properties: {},
       });
     }
