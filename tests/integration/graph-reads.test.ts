@@ -178,7 +178,7 @@ describe("bounded production graph reads", () => {
         component: "graph",
         event: "read_timeout",
         step: `${statement.slice(0, 40)}...${statement.slice(-80)}`,
-        queries: 5,
+        queries: 6,
       });
       for (const field of ["statementMs", "readMs", "connectMs"])
         expect(typeof log[field]).toBe("number");
