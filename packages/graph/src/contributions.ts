@@ -60,6 +60,25 @@ const normalize = (text: string) =>
 const MAX_BYTES = 200_000;
 const MAX_ITEMS = 200;
 const PROBABLE_DUPLICATE = 0.88;
+/**
+ * One set-based statement for all same-type pairs (i < j) whose titles are probable duplicates,
+ * instead of one round trip per pair. Returns "i,j" keys; titles are already normalized.
+ */
+async function similarPairs(
+  client: pg.PoolClient,
+  items: { type: string; title: string }[],
+): Promise<Set<string>> {
+  if (items.length < 2) return new Set();
+  const rows = await client.query<{ i: number; j: number }>(
+    `SELECT (a.ord-1)::int AS i, (b.ord-1)::int AS j
+     FROM unnest($1::text[],$2::text[]) WITH ORDINALITY AS a(type,title,ord)
+     JOIN unnest($1::text[],$2::text[]) WITH ORDINALITY AS b(type,title,ord)
+       ON a.type=b.type AND a.ord<b.ord
+     WHERE similarity(a.title,b.title)>=$3`,
+    [items.map((x) => x.type), items.map((x) => x.title), PROBABLE_DUPLICATE],
+  );
+  return new Set(rows.rows.map((r) => `${String(r.i)},${String(r.j)}`));
+}
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function digest(value: unknown): string {
   function sorted(v: unknown): unknown {
@@ -350,10 +369,46 @@ export class ContributionService {
           }
         }
       }
-      const validateNode = async (
+      // One probe for every node against existing heads (was one query per node).
+      const probes = [
+        ...newNodes.map(({ node, id }, i) => ({ key: `n${String(i)}`, node, id })),
+        ...[...revisions.values()].flatMap(({ revision }, i) => {
+          const after = projected.get(revision.nodeId);
+          return after ? [{ key: `r${String(i)}`, node: after, id: after.id }] : [];
+        }),
+      ];
+      const duplicated = new Set<string>();
+      if (probes.length) {
+        // Parallel text arrays (not JSON): node-pg text parameters tolerate lone surrogates.
+        const names = probes.flatMap(({ key, node }) =>
+          [node.title, ...node.aliases].map((n) => [key, normalize(n)] as const),
+        );
+        const found = await client.query<{ k: string }>(
+          `SELECT DISTINCT q.k
+          FROM unnest($2::text[],$3::text[],$4::text[],$5::text[]) AS q(k,id,type,title)
+          JOIN (graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision)) ON n.project_id=$1
+          WHERE n.id::text<>q.id AND n.type=q.type AND (
+            EXISTS(SELECT 1 FROM unnest($6::text[],$7::text[]) AS nm(k,name) WHERE nm.k=q.k AND (
+              lower(regexp_replace(trim(normalize(n.title,NFKC)),'\\s+',' ','g'))=nm.name
+              OR EXISTS(SELECT 1 FROM unnest(n.aliases) a WHERE lower(regexp_replace(trim(normalize(a,NFKC)),'\\s+',' ','g'))=nm.name)))
+            OR similarity(lower(normalize(n.title,NFKC)),q.title)>=$8)`,
+          [
+            projectId,
+            probes.map((p) => p.key),
+            probes.map((p) => p.id),
+            probes.map((p) => p.node.type),
+            probes.map((p) => normalize(p.node.title)),
+            names.map(([k]) => k),
+            names.map(([, n]) => n),
+            PROBABLE_DUPLICATE,
+          ],
+        );
+        for (const r of found.rows) duplicated.add(r.k);
+      }
+      const validateNode = (
         node: NodeInput | (CurrentNode & { provenance?: unknown }),
-        id: string,
         item: number,
+        probe: string,
       ) => {
         const layer = NODE_LAYERS[node.type];
         const page = node.type === "document_page";
@@ -371,16 +426,7 @@ export class ContributionService {
           Buffer.byteLength(JSON.stringify(node.properties)) > 8192
         )
           conflicts.push(conflict("SIZE_LIMIT", "Node content exceeds its byte limit.", item));
-        const names = [node.title, ...node.aliases].map(normalize);
-        const dup = await client.query(
-          `SELECT 1 FROM graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision)
-          WHERE n.project_id=$1 AND n.id<>$2 AND n.type=$3 AND (
-            lower(regexp_replace(trim(normalize(n.title,NFKC)),'\\s+',' ','g'))=ANY($4::text[])
-            OR EXISTS(SELECT 1 FROM unnest(n.aliases) a WHERE lower(regexp_replace(trim(normalize(a,NFKC)),'\\s+',' ','g'))=ANY($4::text[]))
-            OR similarity(lower(normalize(n.title,NFKC)),$5)>=$6) LIMIT 1`,
-          [projectId, id, node.type, names, normalize(node.title), PROBABLE_DUPLICATE],
-        );
-        if (dup.rowCount)
+        if (duplicated.has(probe))
           conflicts.push(
             conflict(
               "DUPLICATE_ENTITY",
@@ -389,8 +435,12 @@ export class ContributionService {
             ),
           );
       };
+      const newPairs = await similarPairs(
+        client,
+        newNodes.map(({ node }) => ({ type: node.type, title: normalize(node.title) })),
+      );
       for (const [i, { node, id }] of newNodes.entries()) {
-        await validateNode(node, id, i);
+        validateNode(node, i, `n${String(i)}`);
         if (node.clientKey) {
           const identity = await client.query(
             "SELECT 1 FROM graph_identities WHERE project_id=$1 AND namespace=$2 AND client_key=$3",
@@ -399,7 +449,7 @@ export class ContributionService {
           if (identity.rowCount)
             conflicts.push(conflict("DUPLICATE_ENTITY", "Client key already exists.", i));
         }
-        for (const { node: other, id: otherId } of newNodes.slice(0, i)) {
+        for (const [j, { node: other, id: otherId }] of newNodes.slice(0, i).entries()) {
           const sameKey =
             node.clientKey &&
             node.namespace === other.namespace &&
@@ -409,15 +459,7 @@ export class ContributionService {
             [other.title, ...other.aliases]
               .map(normalize)
               .some((s) => [node.title, ...node.aliases].map(normalize).includes(s));
-          const similarity =
-            node.type === other.type
-              ? await client.query<{ same: boolean }>("SELECT similarity($1,$2)>=$3 AS same", [
-                  normalize(node.title),
-                  normalize(other.title),
-                  PROBABLE_DUPLICATE,
-                ])
-              : undefined;
-          if (otherId !== id && (sameKey || overlap || similarity?.rows[0]?.same))
+          if (otherId !== id && (sameKey || overlap || newPairs.has(`${String(j)},${String(i)}`)))
             conflicts.push(
               conflict("DUPLICATE_ENTITY", "Contribution contains duplicate entities.", i),
             );
@@ -425,24 +467,24 @@ export class ContributionService {
       }
       for (const [i, { revision }] of [...revisions.values()].entries()) {
         const after = projected.get(revision.nodeId);
-        if (after) await validateNode({ ...after, provenance: revision.provenance }, after.id, i);
+        if (after) validateNode({ ...after, provenance: revision.provenance }, i, `r${String(i)}`);
       }
       const changedNodes = [...newNodes.map((n) => n.id), ...revisions.keys()]
         .map((id) => projected.get(id))
         .filter((n): n is CurrentNode => !!n);
+      const changedPairs = await similarPairs(
+        client,
+        changedNodes.map((n) => ({ type: n.type, title: normalize(n.title) })),
+      );
       for (let i = 0; i < changedNodes.length; i++)
-        for (const other of changedNodes.slice(0, i)) {
+        for (const [j, other] of changedNodes.slice(0, i).entries()) {
           const current = changedNodes[i];
           if (!current || current.type !== other.type) continue;
           const names = [current.title, ...current.aliases].map(normalize);
           const overlap = [other.title, ...other.aliases]
             .map(normalize)
             .some((n) => names.includes(n));
-          const similar = await client.query<{ same: boolean }>(
-            "SELECT similarity($1,$2)>=$3 AS same",
-            [normalize(current.title), normalize(other.title), PROBABLE_DUPLICATE],
-          );
-          if (overlap || similar.rows[0]?.same)
+          if (overlap || changedPairs.has(`${String(j)},${String(i)}`))
             conflicts.push(
               conflict(
                 "DUPLICATE_ENTITY",
