@@ -379,24 +379,27 @@ export class ContributionService {
       ];
       const duplicated = new Set<string>();
       if (probes.length) {
+        // Parallel text arrays (not JSON): node-pg text parameters tolerate lone surrogates.
+        const names = probes.flatMap(({ key, node }) =>
+          [node.title, ...node.aliases].map((n) => [key, normalize(n)] as const),
+        );
         const found = await client.query<{ k: string }>(
-          `SELECT DISTINCT q.k FROM jsonb_to_recordset($2::jsonb) AS q(k text,id text,type text,names text[],title text)
+          `SELECT DISTINCT q.k
+          FROM unnest($2::text[],$3::text[],$4::text[],$5::text[]) AS q(k,id,type,title)
           JOIN (graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision)) ON n.project_id=$1
           WHERE n.id::text<>q.id AND n.type=q.type AND (
-            lower(regexp_replace(trim(normalize(n.title,NFKC)),'\\s+',' ','g'))=ANY(q.names)
-            OR EXISTS(SELECT 1 FROM unnest(n.aliases) a WHERE lower(regexp_replace(trim(normalize(a,NFKC)),'\\s+',' ','g'))=ANY(q.names))
-            OR similarity(lower(normalize(n.title,NFKC)),q.title)>=$3)`,
+            EXISTS(SELECT 1 FROM unnest($6::text[],$7::text[]) AS nm(k,name) WHERE nm.k=q.k AND (
+              lower(regexp_replace(trim(normalize(n.title,NFKC)),'\\s+',' ','g'))=nm.name
+              OR EXISTS(SELECT 1 FROM unnest(n.aliases) a WHERE lower(regexp_replace(trim(normalize(a,NFKC)),'\\s+',' ','g'))=nm.name)))
+            OR similarity(lower(normalize(n.title,NFKC)),q.title)>=$8)`,
           [
             projectId,
-            JSON.stringify(
-              probes.map(({ key, node, id }) => ({
-                k: key,
-                id,
-                type: node.type,
-                names: [node.title, ...node.aliases].map(normalize),
-                title: normalize(node.title),
-              })),
-            ),
+            probes.map((p) => p.key),
+            probes.map((p) => p.id),
+            probes.map((p) => p.node.type),
+            probes.map((p) => normalize(p.node.title)),
+            names.map(([k]) => k),
+            names.map(([, n]) => n),
             PROBABLE_DUPLICATE,
           ],
         );

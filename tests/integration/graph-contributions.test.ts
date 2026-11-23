@@ -1085,6 +1085,96 @@ describe("duplicate detection is set-based and unchanged", () => {
     expect(r.status).toBe("applied");
     // probe + new-node pairs + changed-node pairs; was ~50 + 1225 + 1225
     expect(statements.length).toBeLessThanOrEqual(3);
-    expect(statements.length).toBeGreaterThan(0);
+    expect(statements.length).toBeGreaterThanOrEqual(1);
+  });
+  it("handles a lone UTF-16 surrogate exactly as before (fails later at the jsonb record, not in the probe)", async () => {
+    const f = await fixture();
+    const title = `Lone surrogate title ${String.fromCharCode(0xd800)} probe`;
+    const queries: string[] = [];
+    const spy = Object.create(w.runtimePool) as typeof w.runtimePool;
+    spy.connect = (async () => {
+      const client = await w.runtimePool.connect();
+      const query = client.query.bind(client) as (...a: unknown[]) => unknown;
+      client.query = ((text: unknown, ...rest: unknown[]) => {
+        if (typeof text === "string" && text.includes("similarity(")) queries.push(text);
+        return query(text, ...rest);
+      }) as typeof client.query;
+      return client;
+    }) as typeof w.runtimePool.connect;
+    // Same outcome on the pre-change code: the stored jsonb record rejects the lone surrogate.
+    await expect(
+      new ContributionService(spy, f.access).submitContribution(f.principal, f.project, {
+        contributionId: newId(),
+        nodes: [node(title)],
+      }),
+    ).rejects.toThrow("invalid input syntax for type json");
+    // The probe itself ran (text arrays accept the surrogate) and did not raise.
+    expect(queries.length).toBeGreaterThan(0);
+  });
+  it("matches an alias against an existing title or alias", async () => {
+    const f = await fixture();
+    await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [{ ...node("Canonical routing decision"), aliases: ["Routing alias handle"] }],
+    });
+    const byTitle = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [
+        { ...node("Completely different words here"), aliases: ["canonical ROUTING decision"] },
+      ],
+    });
+    expect(dup(byTitle).map((c) => c.item)).toEqual([0]);
+    const byAlias = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [node("  routing alias handle ")],
+    });
+    expect(dup(byAlias).map((c) => c.item)).toEqual([0]);
+  });
+  it("does not flag a revision against its own head", async () => {
+    const f = await fixture();
+    const first = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [{ ...node("Self comparison subject"), aliases: ["self alias"] }],
+    });
+    const r = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      revisions: [
+        {
+          nodeId: first.nodeIds[0]!,
+          expectedRevision: 1,
+          title: "Self comparison subject",
+          body: "edited body",
+          provenance: source,
+        },
+      ],
+    });
+    expect(dup(r)).toEqual([]);
+    expect(r.status).toBe("applied");
+  });
+  it("flags identical titles inside one contribution through the overlap path", async () => {
+    const f = await fixture();
+    const r = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [node("Same exact title"), node("Same exact title")],
+    });
+    expect(dup(r).map((c) => [c.message, c.item])).toEqual([
+      ["Contribution contains duplicate entities.", 1],
+      ["Final contribution state contains duplicate identities.", 1],
+    ]);
+  });
+  it("reports an item's other conflicts before its duplicate conflict", async () => {
+    const f = await fixture();
+    await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [node("Ordering target title")],
+    });
+    const r = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [{ ...node("Ordering target title"), properties: { x: "y".repeat(9000) } }],
+    });
+    expect(r.conflicts.filter((c) => c.item === 0).map((c) => c.code)).toEqual([
+      "SIZE_LIMIT",
+      "DUPLICATE_ENTITY",
+    ]);
   });
 });
