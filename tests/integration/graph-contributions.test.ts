@@ -987,3 +987,104 @@ describe("revisions that omit properties and aliases (#58)", () => {
     },
   );
 });
+
+describe("duplicate detection is set-based and unchanged", () => {
+  const dup = (r: { conflicts: { code: string; message: string; item?: number }[] }) =>
+    r.conflicts.filter((c) => c.code === "DUPLICATE_ENTITY");
+  it("flags near-duplicate pairs inside one contribution at the later item", async () => {
+    const f = await fixture();
+    const r = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [
+        node("Quarterly planning review of the ingestion pipeline"),
+        node("Unrelated storage engine benchmark"),
+        node("Quarterly planning review of the ingestion pipelines"),
+      ],
+    });
+    expect(r.status).toBe("returned");
+    expect(dup(r).map((c) => [c.message, c.item])).toEqual([
+      ["Contribution contains duplicate entities.", 2],
+      ["Final contribution state contains duplicate identities.", 2],
+    ]);
+  });
+  it("ignores similar titles of different types", async () => {
+    const f = await fixture();
+    const r = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [
+        node("Quarterly planning review of the ingestion pipeline"),
+        { ...node("Quarterly planning review of the ingestion pipeline"), type: "question" },
+      ],
+    });
+    expect(dup(r)).toEqual([]);
+    expect(r.status).toBe("applied");
+  });
+  it("detects duplicates created by revisions (changed nodes)", async () => {
+    const f = await fixture();
+    const first = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: [node("Alpha ingestion retention policy"), node("Zeta rendering latency budget")],
+    });
+    const [a, b] = first.nodeIds as [string, string];
+    // Against an existing head outside the contribution.
+    const outside = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      revisions: [
+        {
+          nodeId: b,
+          expectedRevision: 1,
+          title: "Alpha ingestion retention policy",
+          provenance: source,
+        },
+      ],
+    });
+    expect(dup(outside).length).toBeGreaterThan(0);
+    // Two revised nodes that collide with each other.
+    const inside = await f.service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      revisions: [
+        {
+          nodeId: a,
+          expectedRevision: 1,
+          title: "Shared merged title for both",
+          provenance: source,
+        },
+        {
+          nodeId: b,
+          expectedRevision: 1,
+          title: "Shared merged title for both",
+          provenance: source,
+        },
+      ],
+    });
+    expect(dup(inside).map((c) => c.message)).toContain(
+      "Final contribution state contains duplicate identities.",
+    );
+  });
+  it("issues a constant number of similarity statements for a 50-node contribution", async () => {
+    const f = await fixture();
+    const statements: string[] = [];
+    const counting = Object.create(w.runtimePool) as typeof w.runtimePool;
+    counting.connect = (async () => {
+      const client = await w.runtimePool.connect();
+      const query = client.query.bind(client) as (...a: unknown[]) => unknown;
+      client.query = ((text: unknown, ...rest: unknown[]) => {
+        const sql = typeof text === "string" ? text : ((text as { text?: string }).text ?? "");
+        if (sql.includes("similarity(")) statements.push(sql);
+        return query(text, ...rest);
+      }) as typeof client.query;
+      return client;
+    }) as typeof w.runtimePool.connect;
+    const service = new ContributionService(counting, f.access);
+    const r = await service.submitContribution(f.principal, f.project, {
+      contributionId: newId(),
+      nodes: Array.from({ length: 50 }, (_, i) =>
+        node(`Distinct topic ${String(i)} ${randomBytes(6).toString("hex")}`),
+      ),
+    });
+    expect(r.status).toBe("applied");
+    // probe + new-node pairs + changed-node pairs; was ~50 + 1225 + 1225
+    expect(statements.length).toBeLessThanOrEqual(3);
+    expect(statements.length).toBeGreaterThan(0);
+  });
+});
