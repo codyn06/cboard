@@ -52,6 +52,7 @@ export function perfCases(framework: string): void {
 
         const phase = async (mode: "full" | "incremental", fixture: string) => {
           const before = await page.evaluate(() => ({
+            strokes: window.__inkTest?.penLog().strokes.length ?? 0,
             flushes: window.__ink?.flushes().length ?? 0,
             refresh: window.__ink?.refreshTimings().length ?? 0,
           }));
@@ -63,8 +64,12 @@ export function perfCases(framework: string): void {
           const refresh = (await page.evaluate(() => window.__ink?.refreshTimings() ?? [])).slice(
             before.refresh,
           );
+          const strokes = (
+            await page.evaluate(() => window.__inkTest?.penLog().strokes ?? [])
+          ).slice(before.strokes);
           return {
             mode,
+            input_to_frame_ms: strokes.map((s) => s.input_to_frame_ms),
             durable_save_ms: stats(flushes.map((f) => f.committed_at - f.captured_at)),
             // Diagnosis split of the same latency: wait for the flush timer vs the store write.
             buffer_wait_ms: stats(flushes.map((f) => f.cut_at - f.captured_at)),
@@ -83,7 +88,6 @@ export function perfCases(framework: string): void {
         for (let i = 0; i < 3; i++) samples.push(await phase("incremental", "letter-O-pen"));
         samples.sort((a, b) => a.durable_save_ms.max - b.durable_save_ms.max);
         const incremental = samples[1] as (typeof samples)[number];
-        const log = await page.evaluate(() => window.__inkTest?.penLog());
         const result = {
           framework,
           scenario,
@@ -99,7 +103,7 @@ export function perfCases(framework: string): void {
           },
           camera_frame_interval_ms: frames,
           refresh: [full, incremental],
-          input_to_frame_proxy_ms: log?.strokes.slice(-2).map((s) => s.input_to_frame_ms) ?? [],
+          input_to_frame_proxy_ms: incremental.input_to_frame_ms.slice(-2),
         };
         mkdirSync("test-results/perf", { recursive: true });
         writeFileSync(

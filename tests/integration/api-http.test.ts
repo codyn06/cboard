@@ -419,10 +419,11 @@ describe("receipts and batches", () => {
 
   it("API_oversized_body_is_413", async () => {
     const login = api.login(w.human.id);
-    // The server answers 413 from the declared Content-Length and closes. Uploading the megabyte
-    // anyway races that close: a reset can discard the unread 413 (fetch then throws). So send the
-    // headers only, read the status, and hang up; the response is then the only traffic.
-    const declaredStatus = (path: string) =>
+    // The server answers 413 and closes. Uploading the whole body anyway races that close: a reset
+    // can discard the unread 413 (fetch then throws). So send no more than the server needs to
+    // decide, read the status, and hang up; the response is then the only traffic.
+    const limit = 1_048_576;
+    const oversizedStatus = (path: string, how: "declared" | "streamed") =>
       new Promise<number | undefined>((resolve, reject) => {
         const req = httpRequest(
           api.origin + path,
@@ -433,7 +434,9 @@ describe("receipts and batches", () => {
               cookie: login.cookie,
               "x-cboard-csrf": login.csrf,
               "content-type": "application/json",
-              "content-length": String(1_048_576 + 10),
+              // Declared: the length alone is refused up front. Streamed: no length (chunked), so
+              // the server counts bytes and refuses at limit + 1; the request is never ended.
+              ...(how === "declared" ? { "content-length": String(limit + 10) } : {}),
             },
           },
           (res) => {
@@ -442,11 +445,16 @@ describe("receipts and batches", () => {
             req.destroy();
           },
         );
+        req.setTimeout(5000, () => {
+          req.destroy(new Error("timeout"));
+        });
         req.on("error", reject);
-        req.flushHeaders();
+        if (how === "streamed") req.write(Buffer.alloc(limit + 10, 120));
+        else req.flushHeaders();
       });
-    expect(await declaredStatus("/v1/operations")).toBe(413);
-    expect(await declaredStatus("/v1/operations/batch")).toBe(413);
+    for (const path of ["/v1/operations", "/v1/operations/batch"])
+      for (const how of ["declared", "streamed"] as const)
+        expect(await oversizedStatus(path, how), `${how} ${path}`).toBe(413);
   });
 
   it("API_mixed_result_batch_stops_at_first_failure", async () => {
