@@ -56,7 +56,13 @@
   --bottom-nav: 64px;
 }
 
-/* Screen only: print stays on the light tokens whatever the theme. */
+/* Screen only: print stays on the light tokens whatever the theme. theme.ts and theme-init.js also set
+   color-scheme inline, so printing needs !important to keep default text and form colours light. */
+@media print {
+  :root {
+    color-scheme: light !important;
+  }
+}
 @media screen {
   [data-theme="dark"] {
     color-scheme: dark;

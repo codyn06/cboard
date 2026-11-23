@@ -191,6 +191,12 @@
   flex: 1;
   min-height: 0;
 }
+/* Excalidraw draws its dark theme by inverting the canvas with this filter; printed boards stay light. */
+@media print {
+  .board-canvas .excalidraw.theme--dark {
+    --theme-filter: none;
+  }
+}
 .board-canvas .excalidraw {
   position: absolute;
   inset: 0;

@@ -251,6 +251,35 @@ test("screenshots: shell and graph, light and dark", async ({ page }) => {
   }
 });
 
+// The page canvas takes the html background, else the body's; both pages must follow the theme token.
+const canvas = (page: Page) =>
+  page.evaluate(() => {
+    const own = (el: Element) => getComputedStyle(el).backgroundColor;
+    const html = own(document.documentElement);
+    return html !== "rgba(0, 0, 0, 0)" ? html : own(document.body);
+  });
+for (const path of ["/legacy", "/device"])
+  test(`${path} uses the theme background in dark mode`, async ({ page }) => {
+    await prefer(page, "dark");
+    await page.goto(path);
+    await expect(page.locator("#root > *").first()).toBeVisible();
+    expect(await canvas(page)).toBe("rgb(16, 19, 28)");
+    const bodyBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(["rgba(0, 0, 0, 0)", "rgb(16, 19, 28)"]).toContain(bodyBg);
+  });
+
+test("printing in dark mode keeps the light palette", async ({ page }) => {
+  await prefer(page, "dark");
+  await page.goto("/");
+  await expect.poll(() => theme(page)).toBe("dark");
+  await page.emulateMedia({ media: "print" });
+  expect(await token(page, "--bg")).toBe("#f5f6fa");
+  expect(await token(page, "--ink")).toBe("#202535");
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(
+    "light",
+  );
+});
+
 for (const scheme of ["light", "dark"] as const) {
   const views: [string, () => string][] = [
     ["graph", () => "/"],
