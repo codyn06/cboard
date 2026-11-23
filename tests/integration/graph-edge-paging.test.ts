@@ -39,6 +39,7 @@ const expected = (visitor: boolean, namespace = false) =>
     )
     .map(([i]) => edge(i))
     .sort();
+const bigProject = randomUUID();
 const member = { kind: "human", id: human } as const;
 const visitor = { kind: "anonymous" } as const;
 let owner: pg.Pool, runtime: pg.Pool, reader: GraphReader;
@@ -125,6 +126,30 @@ beforeAll(async () => {
       `INSERT INTO graph_edge_provenance SELECT $1,id,1,0,'{"kind":"repo"}'::jsonb FROM unnest($2::uuid[]) id`,
       [project, specs.filter((s) => s[4]).map(([i]) => edge(i))],
     );
+    // A second project holds one edge larger than the read budget.
+    await c.query("INSERT INTO projects VALUES($1,'Big edge','public',$2)", [bigProject, human]);
+    await c.query("INSERT INTO graph_sequences VALUES($1,10)", [bigProject]);
+    await c.query(
+      `INSERT INTO graph_contributions(project_id,id,actor_id,digest,receipt,graph_revision)
+      VALUES($1,'seed',$2,'fixture','{"status":"applied"}',10)`,
+      [bigProject, actor],
+    );
+    await c.query("INSERT INTO graph_node_heads SELECT $1,id,1 FROM unnest($2::uuid[]) id", [
+      bigProject,
+      [node(0), node(1)],
+    ]);
+    await c.query(
+      `INSERT INTO graph_nodes(project_id,id,revision,type,title,body,aliases,namespace,properties,derivation,lifecycle,created_by,contribution_id,graph_revision)
+      SELECT $1,id,1,'requirement','Big ' || id,'','{}','default','{}','extracted','active',$2,'seed',10
+      FROM unnest($3::uuid[]) id`,
+      [bigProject, actor, [node(0), node(1)]],
+    );
+    await c.query("INSERT INTO graph_edge_heads VALUES($1,$2,1)", [bigProject, edge(1)]);
+    await c.query(
+      `INSERT INTO graph_edges(project_id,id,revision,type,from_id,to_id,properties,derivation,lifecycle,created_by,contribution_id,graph_revision)
+      VALUES($1,$2,1,'supports',$3,$4,jsonb_build_object('note',repeat('x',80000)),'extracted','active',$5,'seed',10)`,
+      [bigProject, edge(1), node(0), node(1), actor],
+    );
     await c.query("COMMIT");
   } catch (error) {
     await c.query("ROLLBACK");
@@ -157,6 +182,7 @@ async function readAll(
   limit: number,
   namespace?: string,
   since?: number,
+  inactive = false,
 ) {
   const ids: string[] = [];
   let cursor: string | undefined,
@@ -169,7 +195,7 @@ async function readAll(
       namespace,
       cursor,
       limit,
-      false,
+      inactive,
       since,
     );
     ids.push(...page.edges.map((e) => e.id));
@@ -224,6 +250,20 @@ describe("edge reads page heads before visibility (#228)", () => {
       expect(set.has(edge(i))).toBe(false);
     for (const i of [1, tail(0)]) expect(set.has(edge(i))).toBe(true);
     expect(ids.length).toBeLessThan((await readAll(member, 300)).ids.length);
+  });
+
+  it("member: include_inactive paging returns inactive edges across pages", async () => {
+    const all = specs.map(([i]) => edge(i)).sort();
+    const got = await readAll(member, 50, undefined, undefined, true);
+    expect(got.ids).toEqual(all);
+    expect(got.ids.length).toBeGreaterThan(expected(false).length);
+  });
+
+  it("an edge larger than the read budget still returns 413", async () => {
+    await expect(reader.queryEdges(member, bigProject)).rejects.toMatchObject({
+      status: 413,
+      code: "edge_too_large",
+    });
   });
 
   it("visitor: a hidden run longer than the scan budget continues through nextCursor", async () => {
