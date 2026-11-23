@@ -6,6 +6,7 @@ import { createGraphHandler } from "@cboard/mcp";
 import { createBoardSync } from "@cboard/board-sync";
 import { createSnapshotRenderer } from "@cboard/board-snapshot";
 import {
+  createOAuthTokenVerifier,
   createSupabaseAccountProvisioner,
   createSupabaseVerifier,
   supabaseIssuer,
@@ -71,6 +72,19 @@ async function main() {
         notifyBoardChanged: (boardId) => boards.notifyChanged(boardId),
         ...(snapshots ? { snapshots } : {}),
         ...config.mcp,
+        // Present only with CBOARD_MCP_OAUTH=1 (parseConfig guarantees Supabase is configured then).
+        ...(config.mcpOAuth && config.supabase
+          ? {
+              oauth: {
+                resource: config.mcpOAuth.resource,
+                issuer: supabaseIssuer(config.supabase.url),
+                verifier: createOAuthTokenVerifier({
+                  issuer: supabaseIssuer(config.supabase.url),
+                  audience: config.mcpOAuth.resource,
+                }),
+              },
+            }
+          : {}),
       }),
       allowedOrigins,
       ...(config.devMintToken ? { devMintToken: config.devMintToken } : {}),
@@ -81,6 +95,7 @@ async function main() {
       ...(config.rateLimits ? { rateLimits: config.rateLimits } : {}),
       trustProxy: config.trustProxy,
       ...(config.supabase ? { auth: authOptions(config.supabase) } : {}),
+      ...(config.mcpOAuth ? { oauth: true } : {}),
     });
     const activeServer = server;
     let closing = false;

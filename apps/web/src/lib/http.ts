@@ -49,6 +49,20 @@ export interface Members {
   }[];
 }
 
+/** An MCP client connected through OAuth (#34). */
+export interface OAuthConnection {
+  id: string;
+  client_id: string;
+  client_name: string;
+  project_id: string;
+  project_title: string;
+  scopes: TokenScope[];
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+  status: "active" | "expired" | "revoked";
+}
+
 export interface DeviceProject {
   id: string;
   title: string;
@@ -289,6 +303,27 @@ export class ApiClient {
 
   async deviceDeny(userCode: string): Promise<void> {
     await this.postOk("/v1/device/deny", { user_code: userCode });
+  }
+
+  /** The person's OAuth connections, or null when the server has MCP OAuth off (404). */
+  async oauthConnections(): Promise<OAuthConnection[] | null> {
+    const { status, body } = await this.get("/v1/oauth/grants");
+    if (status === 404) return null;
+    if (status !== 200) throw errorOf(status, body);
+    return (body as { grants: OAuthConnection[] }).grants;
+  }
+
+  createOAuthConnection(input: {
+    client_id: string;
+    client_name: string;
+    project_id: string;
+    scopes: TokenScope[];
+  }): Promise<{ id: string; expires_at: string }> {
+    return this.postOk("/v1/oauth/grants", input);
+  }
+
+  async revokeOAuthConnection(id: string): Promise<void> {
+    await this.postOk(`/v1/oauth/grants/${encodeURIComponent(id)}/revoke`);
   }
 
   members(project: string): Promise<Members> {

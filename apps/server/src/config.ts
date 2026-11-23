@@ -37,6 +37,8 @@ export interface ServerConfig {
   tlsMode?: "verify-full" | "verify-ca";
   /** Supabase Auth (#29). Required in hosted mode; optional locally. */
   supabase?: SupabaseConfig;
+  /** MCP OAuth (#34, CBOARD_MCP_OAUTH=1); absent when off. */
+  mcpOAuth?: McpOAuthConfig;
   /**
    * How the client address is found (CBOARD_TRUST_PROXY): `none` (socket only; local default),
    * `cloudflare` (CF-Connecting-IP; hosted default) or a number of X-Forwarded-For proxies.
@@ -44,6 +46,51 @@ export interface ServerConfig {
   trustProxy: TrustProxy;
   /** Hosted only: rate limits. Local mode has none, so tests and development are unaffected. */
   rateLimits?: RateLimitConfig;
+}
+
+export interface McpOAuthConfig {
+  /** The MCP resource URL: `<public origin>/mcp`. Tokens must carry exactly this audience. */
+  resource: string;
+}
+
+/**
+ * CBOARD_MCP_OAUTH=1 turns on OAuth for /mcp through the Supabase OAuth server (#34). It needs the
+ * Supabase settings (the issuer comes from CBOARD_SUPABASE_URL). CBOARD_MCP_RESOURCE defaults to
+ * the public origin plus /mcp; an override must still be `/mcp` on one of the allowed origins.
+ */
+function parseMcpOAuth(
+  env: Env,
+  supabase: SupabaseConfig | undefined,
+  allowedOrigins: readonly string[],
+): McpOAuthConfig | undefined {
+  const flag = env["CBOARD_MCP_OAUTH"];
+  if (flag !== undefined && flag !== "0" && flag !== "1") {
+    throw new ConfigError("CBOARD_MCP_OAUTH must be unset, 0 or 1");
+  }
+  if (flag !== "1") return undefined;
+  if (!supabase) {
+    throw new ConfigError("CBOARD_MCP_OAUTH=1 needs CBOARD_SUPABASE_URL and the publishable key");
+  }
+  const raw = env["CBOARD_MCP_RESOURCE"] || `${allowedOrigins[0] ?? ""}/mcp`;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError(
+      "CBOARD_MCP_RESOURCE must be a URL such as https://cboard.example.com/mcp",
+    );
+  }
+  if (
+    !allowedOrigins.includes(url.origin) ||
+    raw !== `${url.origin}/mcp` ||
+    url.username !== "" ||
+    url.password !== ""
+  ) {
+    throw new ConfigError(
+      "CBOARD_MCP_RESOURCE must be <an allowed web origin>/mcp, with no other path, query or fragment",
+    );
+  }
+  return { resource: raw };
 }
 
 const LIMIT_BUCKETS = [
@@ -249,14 +296,16 @@ export function parseConfig(env: Env): ServerConfig {
 
   if (!hosted) {
     const webDist = env["CBOARD_WEB_DIST"];
+    // CBOARD_WEB_EXTRA_ORIGINS adds origins such as the HTTPS LAN address of `npm run dev:lan`.
+    const allowedOrigins = [env["CBOARD_WEB_ORIGIN"] ?? "http://127.0.0.1:5393", ...extra];
+    const mcpOAuth = parseMcpOAuth(env, supabase, allowedOrigins);
     return {
       hosted,
       connectionString,
       sessionSecret,
       host: "127.0.0.1",
       port: parsePort(env["CBOARD_API_PORT"] ?? "5394"),
-      // CBOARD_WEB_EXTRA_ORIGINS adds origins such as the HTTPS LAN address of `npm run dev:lan`.
-      allowedOrigins: [env["CBOARD_WEB_ORIGIN"] ?? "http://127.0.0.1:5393", ...extra],
+      allowedOrigins,
       ...(devMintToken ? { devMintToken } : {}),
       snapshots: env["CBOARD_SNAPSHOTS"] !== "off",
       secureCookies: false,
@@ -264,6 +313,7 @@ export function parseConfig(env: Env): ServerConfig {
       mcp: {},
       trustProxy: parseTrustProxy(env["CBOARD_TRUST_PROXY"], "none"),
       ...(supabase ? { supabase } : {}),
+      ...(mcpOAuth ? { mcpOAuth } : {}),
     };
   }
 
@@ -282,13 +332,15 @@ export function parseConfig(env: Env): ServerConfig {
   }
   const origins = [httpsOrigin("CBOARD_WEB_ORIGIN", webOrigin)];
   for (const value of extra) origins.push(httpsOrigin("CBOARD_WEB_EXTRA_ORIGINS", value));
+  const allowedOrigins = origins.map((url) => url.origin);
+  const mcpOAuth = parseMcpOAuth(env, supabase, allowedOrigins);
   return {
     hosted,
     connectionString,
     sessionSecret,
     host: "0.0.0.0",
     port: parsePort(env["PORT"] ?? env["CBOARD_API_PORT"] ?? "10000"),
-    allowedOrigins: origins.map((url) => url.origin),
+    allowedOrigins,
     snapshots: env["CBOARD_SNAPSHOTS"] === "on",
     secureCookies: true,
     tlsMode,
@@ -297,6 +349,7 @@ export function parseConfig(env: Env): ServerConfig {
     trustProxy: parseTrustProxy(env["CBOARD_TRUST_PROXY"], "cloudflare"),
     rateLimits: parseRateLimits(env),
     ...(supabase ? { supabase } : {}),
+    ...(mcpOAuth ? { mcpOAuth } : {}),
     // Host: the public host only. Origin: every allowed origin's host.
     mcp: {
       allowedHosts: origins.slice(0, 1).map((url) => url.hostname),

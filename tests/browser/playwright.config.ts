@@ -78,6 +78,8 @@ export default defineConfig({
     // Publish gate (#192): node visibility toggle in the graph details panel.
     { name: "node-public", testMatch: "node-public.spec.ts" },
     { name: "device", testMatch: "device.spec.ts" },
+    // #34 OAuth consent page with a stubbed Supabase OAuth server (needs the database).
+    { name: "oauth-consent", testMatch: "oauth-consent.spec.ts" },
     // #92 project archive, restore and delete in the web app (needs the database, like auth).
     { name: "lifecycle", testMatch: "lifecycle.spec.ts" },
     // Settings dialog: theme, display name, project rename and visibility (needs the database).

@@ -31,6 +31,7 @@ import {
   parseRenameRequest,
   parseVisibilityRequest,
 } from "./projects.js";
+import { OAuthGrants, parseOAuthGrantRequest } from "./oauth.js";
 import { AccessTokens, parseTokenRequest } from "./tokens.js";
 import {
   Devices,
@@ -92,6 +93,8 @@ export interface ApiOptions {
   devMintToken?: string;
   /** Supabase sign-in, invitations and members. Absent: those routes answer 404. */
   auth?: AuthOptions;
+  /** MCP OAuth connections (#34, CBOARD_MCP_OAUTH=1). Absent: the /v1/oauth routes answer 404. */
+  oauth?: boolean;
   ingest?: IngestHandlers;
   now?: () => Date;
   /** Origin shown in the device-flow verification URL. Default: the first allowed origin, else the request's. */
@@ -246,6 +249,7 @@ export function createApiServer(options: ApiOptions): Server {
   const reads = new Reads(options.db);
   const accounts = new Accounts(options.db);
   const tokens = new AccessTokens(options.db);
+  const oauthGrants = new OAuthGrants(options.db);
   const projects = new Projects(options.db);
   const journal = new JournalService(options.db.pool);
   const nodeVisibility = new NodeVisibilityService(options.db.pool);
@@ -655,6 +659,46 @@ export function createApiServer(options: ApiOptions): Server {
   }
 
   /**
+   * OAuth connections of MCP clients (#34). `s` is the path after /v1/oauth; the caller is a session
+   * principal (CSRF-checked when mutating), so a bearer token can never grant itself access.
+   */
+  async function oauthSession(
+    s: string[],
+    req: IncomingMessage,
+    res: ServerResponse,
+    claims: SessionClaims,
+    mutating: boolean,
+  ) {
+    if (!options.oauth || s[0] !== "grants") throw notFound();
+    const actor = claims.principal_id;
+    if (!mutating && s.length === 1) {
+      sendJson(
+        res,
+        200,
+        { grants: await oauthGrants.list(actor) },
+        { "cache-control": "no-store" },
+      );
+      return;
+    }
+    if (mutating && s.length === 1) {
+      if (!isJsonContentType(req)) throw unsupportedType();
+      const input = parseOAuthGrantRequest(
+        parseJson(await readBody(req, INGEST_URL_BODY_MAX_BYTES)),
+      );
+      sendJson(res, 201, await oauthGrants.create(actor, input), { "cache-control": "no-store" });
+      return;
+    }
+    if (mutating && s[2] === "revoke" && s.length === 3) {
+      if (!(await oauthGrants.revoke(actor, uuidSegment(s[1], "grant id")))) {
+        throw new HttpError(404, "NOT_FOUND", "no active connection");
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    throw notFound();
+  }
+
+  /**
    * Personal access tokens (#33). `s` is the path after /v1/projects/:projectId/tokens; the caller
    * is a session principal (and CSRF-checked when mutating). Bearer tokens never reach here, so a
    * token cannot issue more tokens.
@@ -1046,6 +1090,7 @@ export function createApiServer(options: ApiOptions): Server {
       );
     }
     if (s[1] === "device") return deviceSession(s.slice(2), req, res, claims, mutating);
+    if (s[1] === "oauth") return oauthSession(s.slice(2), req, res, claims, mutating);
     if (s[1] === "projects" && s[3] === "tokens") {
       return projectTokens(uuidSegment(s[2], "project id"), s.slice(4), req, res, claims, mutating);
     }

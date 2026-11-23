@@ -19,6 +19,7 @@ export {
 } from "./accounts.js";
 export {
   SupabaseTokenError,
+  createOAuthTokenVerifier,
   createSupabaseVerifier,
   supabaseIssuer,
   type SupabaseIdentity,
