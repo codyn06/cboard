@@ -19,7 +19,8 @@ Requires Node 20 or newer and a Git repository. Run these commands from that rep
 4. Open Claude Code in the repository, approve the `cboard` MCP server and headers helper, then check `/mcp`.
 
 The device login saves a token to the ignored `.cboard/token` file. Reconnect or restart Claude Code
-if its server remains pending approval.
+if its server remains pending approval. To renew a token before it expires, see
+[Renewing tokens](docs/guides/using-cboard.md#renewing-tokens).
 
 ![Example project graph with typed nodes and relationships](docs/images/project-graph.png)
 
@@ -49,6 +50,8 @@ See the user guide for token setup and Codex configuration.
 
 Personal access tokens are the default way an agent signs in to `/mcp`. With `CBOARD_MCP_OAUTH=1`
 an MCP client can instead connect with only the `/mcp` URL, through the Supabase OAuth 2.1 server.
+It is on for the hosted service; see
+[Connecting without a token](docs/guides/using-cboard.md#connecting-without-a-token-oauth).
 Off by default; when off nothing changes. Environment (see `.env.example`):
 
 - `CBOARD_MCP_OAUTH`: `1` to enable. Needs `CBOARD_SUPABASE_URL` (the token issuer is

@@ -252,6 +252,14 @@ contradiction highlighting, provenance details, neighbour expansion and polling.
 Requirements, Research, Plan and Handoff views are read-only and export Markdown.
 The separate Claude Code client/model-service test is deferred by the owner.
 
+### Running the published CLI inside this repository
+
+Inside this checkout, `npx @codyn06/cboard@<version>` runs the workspace package
+(`packages/code-context`) whenever its version matches, not the copy on npm. If
+`packages/code-context/dist` was built before your last pull, old code runs. Rebuild it with
+`npx tsc -b packages/code-context`, or run the npm copy from outside the workspace:
+`npx --prefix "$TMPDIR" @codyn06/cboard@latest <command>` (PowerShell: `--prefix "$env:TEMP"`).
+
 ## Packages
 
 | Package                      | Purpose                                                          |
