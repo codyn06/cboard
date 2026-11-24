@@ -93,7 +93,7 @@ Supabase SQL editor with your `/mcp` URL filled in, and register
 `public.cboard_oauth_access_token_hook` as the Custom Access Token Hook. Supabase runs hooks only from its
 `postgres` database, not from the `cboard` database the migrations write, so this is a separate step.
 Then store the same URL in the cboard database with the `INSERT` shown in `.env.example`; the server
-compares it with `CBOARD_MCP_RESOURCE` at boot. The consent page lets the person choose one project and graph scopes; the grant is
+compares it with `CBOARD_MCP_RESOURCE` at boot. The consent page lets the person choose one project and scopes (graph and boards); the grant is
 stored in cboard, so effective rights are the smaller of the grant and the person's membership.
 Connected apps are listed and revoked beside Agent tokens; revoking applies on the next request.
 

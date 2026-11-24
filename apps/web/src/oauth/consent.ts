@@ -45,11 +45,13 @@ export function forgetConsent(): void {
   }
 }
 
-/** Graph scopes an OAuth connection can carry; viewers get read only (the server enforces it too). */
+/** Scopes an OAuth connection can carry (labels as in the token dialog); viewers get read only (the server enforces it too). */
 export const CONSENT_SCOPES: { scope: TokenScope; label: string; write: boolean }[] = [
   { scope: "graph:read", label: "Read the project graph", write: false },
   { scope: "graph:contribute", label: "Submit graph contributions", write: true },
   { scope: "graph:context", label: "Sync code context", write: true },
+  { scope: "board:read", label: "Read boards", write: false },
+  { scope: "board:write", label: "Edit the AI board", write: true },
 ];
 
 export const canWrite = (role: MemberRole) => role !== "viewer";

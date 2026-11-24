@@ -109,7 +109,7 @@ describe("OAuth grants and the /mcp token check", () => {
     await expect(
       access.authorize(principal, f.projectId, "graph.contribute"),
     ).resolves.toBeTruthy();
-    // graph:context was not granted, and board scopes cannot be granted at all.
+    // graph:context and the board scopes were not granted.
     await expect(access.authorize(principal, f.projectId, "board.read")).rejects.toMatchObject({
       status: 404,
     });
@@ -124,6 +124,67 @@ describe("OAuth grants and the /mcp token check", () => {
     await expect(access.authorize(principal, other.projectId, "graph.read")).rejects.toMatchObject({
       status: 404,
     });
+  });
+
+  it("board scopes can be granted and open the boards as for a personal token (#248)", async () => {
+    const f = await project({ owner: "owner", viewer: "viewer" });
+    const owner = f.people["owner"] as Person;
+    const viewer = f.people["viewer"] as Person;
+
+    // board:read reads boards of both surfaces but writes none.
+    expect(
+      (await consent(owner.id, grantBody(f.projectId, ["graph:read", "board:read"]))).status,
+    ).toBe(201);
+    const reader = await access.authenticate(bearer(await jwt(owner.subject)));
+    for (const surface of ["human", "ai"] as const) {
+      await expect(
+        access.authorize(reader, f.projectId, "board.read", undefined, surface),
+      ).resolves.toBeTruthy();
+    }
+    await expect(
+      access.authorize(reader, f.projectId, "board.write", undefined, "ai"),
+    ).rejects.toMatchObject({ status: 403 });
+    const listed = (
+      await api.request("GET", "/v1/oauth/grants", { login: api.login(owner.id as never) })
+    ).json as { grants: { scopes: string[] }[] };
+    expect(listed.grants[0]?.scopes).toEqual(["graph:read", "board:read"]);
+
+    // board:write edits the AI board only, never the human one.
+    expect(
+      (await consent(owner.id, grantBody(f.projectId, ["graph:read", "board:read", "board:write"])))
+        .status,
+    ).toBe(201);
+    const writer = await access.authenticate(bearer(await jwt(owner.subject)));
+    await expect(
+      access.authorize(writer, f.projectId, "board.write", undefined, "ai"),
+    ).resolves.toBeTruthy();
+    await expect(
+      access.authorize(writer, f.projectId, "board.write", undefined, "human"),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Without the scope the boards stay hidden.
+    await consent(owner.id, grantBody(f.projectId, ["graph:read"]));
+    const none = await access.authenticate(bearer(await jwt(owner.subject)));
+    await expect(
+      access.authorize(none, f.projectId, "board.read", undefined, "ai"),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // A viewer may ask for board:read but never board:write.
+    expect((await consent(viewer.id, grantBody(f.projectId, ["board:read"]))).status).toBe(201);
+    expect(
+      (await consent(viewer.id, grantBody(f.projectId, ["board:read", "board:write"]))).status,
+    ).toBe(403);
+
+    // Revoking the grant ends board access on the next request.
+    await consent(owner.id, grantBody(f.projectId, ["graph:read", "board:write"]));
+    const token = bearer(await jwt(owner.subject));
+    const grants = (
+      await api.request("GET", "/v1/oauth/grants", { login: api.login(owner.id as never) })
+    ).json as { grants: { id: string }[] };
+    await api.request("POST", `/v1/oauth/grants/${grants.grants[0]?.id ?? ""}/revoke`, {
+      login: api.login(owner.id as never),
+    });
+    expect(await status(token)).toBe(401);
   });
 
   it("is refused without a grant, for another client, another user or an unknown user", async () => {
@@ -406,8 +467,7 @@ describe("OAuth consent API guards", () => {
     const outsider = await project({ owner: "owner" });
     const bad: Record<string, unknown>[] = [
       grantBody(f.projectId, []),
-      grantBody(f.projectId, ["board:read"]),
-      grantBody(f.projectId, ["board:write"]),
+      grantBody(f.projectId, ["board:admin"]),
       grantBody(f.projectId, ["graph:read", "graph:read"]),
       grantBody(f.projectId, ["graph:read"], { client_id: "has space" }),
       grantBody(f.projectId, ["graph:read"], { client_id: "" }),
