@@ -47,7 +47,8 @@ Create a token in the cboard web app (the "Agent tokens" button in the project h
 `graph:read`, `graph:contribute` and `graph:context`, viewers are read-only) and save it to `.cboard/token` in the repository
 (`connect` adds it to `.gitignore`), or export it as `CBOARD_PAT`. The repository's token file takes
 precedence over `CBOARD_PAT`. The token is only ever sent to the default cboard server or to a server you
-list in `CBOARD_TRUSTED_SERVERS`.
+list in `CBOARD_TRUSTED_SERVERS`. `connect` logs in only when neither holds a usable token; to renew a
+working token early, clear `CBOARD_PAT` and move the token file aside first (user guide, "Renewing tokens").
 
 ---
 

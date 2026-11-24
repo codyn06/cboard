@@ -36,6 +36,21 @@ file named in `.cboard.json` (default `.cboard/token`) or export `CBOARD_PAT`. T
 file takes precedence over `CBOARD_PAT`. Never commit a token. It is sent only to the default cboard
 server or to a server you list in `CBOARD_TRUSTED_SERVERS`.
 
+### Connecting without a token (OAuth)
+
+The hosted service also accepts MCP clients that sign in with OAuth, so a client needs only the
+`/mcp` URL. In Claude Code:
+
+```sh
+claude mcp add --transport http cboard https://cboard-fij7.onrender.com/mcp
+```
+
+Then run `/mcp`, pick `cboard` and choose **Authenticate**. The browser opens the cboard consent
+page, where you pick one project and the graph scopes. Your rights are the smaller of what you
+grant there and your role in the project. A connection lasts 90 days. Connected apps are listed
+beside **Agent tokens**, where you can revoke them. The session hooks and `cboard sync` still use
+the token file; OAuth only replaces the token for the MCP client.
+
 ## Fill the graph
 
 After `connect` and `sync`, three optional commands make a new project useful straight away. Each can
@@ -163,6 +178,22 @@ When a token expires or is revoked, the server rejects it and `cboard check` fai
 `npx @codyn06/cboard connect` without `--project` to log in again. For manual setup, create a new
 token with **Agent tokens**, overwrite `.cboard/token` (or update `CBOARD_PAT`) and run
 `npx @codyn06/cboard check`.
+
+To renew a token that still works (for example when the session brief warns that it expires
+soon), `connect` alone is not enough: it logs in only when it finds no usable token, and it
+keeps the current one without saying so. It looks in the token file and in `CBOARD_PAT`. To get
+a new token through the browser:
+
+1. Clear `CBOARD_PAT` in the shell you use (`unset CBOARD_PAT`, or in PowerShell
+   `Remove-Item Env:CBOARD_PAT`). Removing it from the system settings does not change terminals
+   that are already open.
+2. Move the token file aside: `mv .cboard/token .cboard/token.old`.
+3. Run `npx @codyn06/cboard connect` and approve in the browser.
+4. Run `npx @codyn06/cboard check`, then delete `.cboard/token.old`.
+
+Rerunning `connect` also adds its SessionStart hooks to `.claude/settings.json` again (`--no-hooks`
+leaves that file alone) and rewrites a `headersHelper` in `.mcp.json` that looks generated. If your
+repository replaced either on purpose, restore it afterwards. Issue #245 tracks a simpler renewal.
 
 ## Troubleshooting
 
