@@ -2,8 +2,14 @@ import { newId, type Uuid } from "@cboard/contracts";
 import type { Db } from "@cboard/postgres";
 import { HttpError } from "./http.js";
 
-/** Scopes an OAuth connection can carry: graph scopes only (board scopes stay personal-token only). */
-export const OAUTH_SCOPES = ["graph:read", "graph:contribute", "graph:context"] as const;
+/** Scopes an OAuth connection can carry: the same five as a personal token (#248). */
+export const OAUTH_SCOPES = [
+  "graph:read",
+  "graph:contribute",
+  "graph:context",
+  "board:read",
+  "board:write",
+] as const;
 export type OAuthScope = (typeof OAUTH_SCOPES)[number];
 const DEFAULT_OAUTH_DAYS = 90;
 

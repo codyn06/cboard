@@ -34,7 +34,7 @@ type Stage =
 /**
  * /oauth/consent: where the Supabase OAuth server sends a person to approve an MCP client (#34).
  * The page needs two sessions: cboard's (to store the grant) and Supabase's (to answer the OAuth
- * server). Rights are chosen here, in cboard: one project and graph scopes. The client's token
+ * server). Rights are chosen here, in cboard: one project and scopes. The client's token
  * only says who the person is; the grant stored here limits what it can do.
  */
 export function ConsentPage() {
