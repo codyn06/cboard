@@ -1061,7 +1061,7 @@ describe("duplicate detection is set-based and unchanged", () => {
       "Final contribution state contains duplicate identities.",
     );
   });
-  it("issues a constant number of similarity statements for a 50-node contribution", async () => {
+  it("checks pairs inside a 50-node contribution in constant statements and probes each node once", async () => {
     const f = await fixture();
     const statements: string[] = [];
     const counting = Object.create(w.runtimePool) as typeof w.runtimePool;
@@ -1083,9 +1083,13 @@ describe("duplicate detection is set-based and unchanged", () => {
       ),
     });
     expect(r.status).toBe("applied");
-    // probe + new-node pairs + changed-node pairs; was ~50 + 1225 + 1225
-    expect(statements.length).toBeLessThanOrEqual(3);
-    expect(statements.length).toBeGreaterThanOrEqual(1);
+    // Pair checks: new-node pairs + changed-node pairs (was 1225 + 1225 round trips).
+    const pairs = statements.filter((s) => s.includes("WITH ORDINALITY"));
+    expect(pairs.length).toBeGreaterThanOrEqual(1);
+    expect(pairs.length).toBeLessThanOrEqual(2);
+    // Existing-head probes stay one indexed LIMIT 1 query per node: a single set-based probe
+    // exceeded the hosted statement timeout.
+    expect(statements.length - pairs.length).toBe(50);
   });
   it("handles a lone UTF-16 surrogate exactly as before (fails later at the jsonb record, not in the probe)", async () => {
     const f = await fixture();
