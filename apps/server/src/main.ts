@@ -37,8 +37,9 @@ function authOptions(supabase: SupabaseConfig): AuthOptions {
 }
 
 /**
- * The access token hook (migration 023) reads the resource URL from the database, the server from
- * its configuration; when they differ every OAuth token is refused. Say so at boot. The runtime
+ * The resource URL is stored in the database next to the access token hook's copy (Supabase
+ * postgres database); when it differs from the server's configuration, OAuth tokens are likely
+ * refused. Say so at boot. The runtime
  * role cannot read the table, so this uses a SECURITY DEFINER function.
  */
 async function warnOnResourceMismatch(pool: ReturnType<typeof createPool>, resource: string) {
@@ -50,8 +51,8 @@ async function warnOnResourceMismatch(pool: ReturnType<typeof createPool>, resou
     if (stored !== resource) {
       console.warn(
         stored === null
-          ? "MCP OAuth is on but oauth_resource_config has no row: the access token hook will not set the audience, so OAuth tokens are refused. See README (MCP OAuth)."
-          : "MCP OAuth: oauth_resource_config.resource differs from CBOARD_MCP_RESOURCE, so OAuth tokens are refused. Update oauth_resource_config (README, MCP OAuth).",
+          ? "MCP OAuth is on but oauth_resource_config has no row. Store the /mcp URL there (docs/runbooks/hosting.md, MCP OAuth)."
+          : "MCP OAuth: oauth_resource_config.resource differs from CBOARD_MCP_RESOURCE. If the access token hook uses the old URL too, OAuth tokens are refused (docs/runbooks/hosting.md, MCP OAuth).",
       );
     }
   } catch {

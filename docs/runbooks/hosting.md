@@ -75,6 +75,38 @@ on. Afterwards the script compares row counts and content digests with the sourc
 query as the owner. Running it again against an identical copy does nothing. If the hosted copy
 differs from local, the script reports the differences and writes nothing.
 
+### MCP OAuth (#34)
+
+Personal access tokens are the default way an agent signs in to `/mcp`. With `CBOARD_MCP_OAUTH=1`
+an MCP client can instead connect with only the `/mcp` URL, through the Supabase OAuth 2.1 server.
+Off by default; when off nothing changes. Environment (see `.env.example`):
+
+- `CBOARD_MCP_OAUTH`: `1` to enable. Needs `CBOARD_SUPABASE_URL` (the token issuer is
+  `<url>/auth/v1`).
+- `CBOARD_MCP_RESOURCE`: the MCP URL, default `CBOARD_WEB_ORIGIN` + `/mcp`. Tokens are accepted only
+  when their audience is exactly this URL.
+
+Supabase side (owner, once): enable the OAuth server and dynamic client registration, set the
+authorization path to `/oauth/consent`. Run
+[`packages/postgres/supabase/mcp-oauth-hook.sql`](../../packages/postgres/supabase/mcp-oauth-hook.sql) in the
+Supabase SQL editor with your `/mcp` URL filled in, and register
+`public.cboard_oauth_access_token_hook` as the Custom Access Token Hook. Supabase runs hooks only from its
+`postgres` database, not from the `cboard` database the migrations write, so this is a separate step.
+Then store the same URL in the cboard database with the `INSERT` shown in `.env.example`; the server
+compares it with `CBOARD_MCP_RESOURCE` at boot. The consent page lets the person choose one project and graph scopes; the grant is
+stored in cboard, so effective rights are the smaller of the grant and the person's membership.
+Connected apps are listed and revoked beside Agent tokens; revoking applies on the next request.
+
+A connection lasts 90 days. After that the app gets 401 from `/mcp`; the person reconnects, which opens
+the consent page again. If the OAuth server still remembers the old approval, the page offers
+"Remove earlier approval": use it, then start the connection again from the app. If the public URL
+changes, update `CBOARD_MCP_RESOURCE`, the URL in the access token hook (rerun the SQL file) and the
+`oauth_resource_config` row together; until they match, OAuth tokens are refused. The server logs a
+warning at boot when the row and `CBOARD_MCP_RESOURCE` differ.
+
+Users connect as described in
+[Connecting without a token](../guides/using-cboard.md#connecting-without-a-token-oauth).
+
 ### Deploying (#30)
 
 The `production` branch is what runs on the hosted site. A push to it runs
