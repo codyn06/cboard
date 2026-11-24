@@ -3,6 +3,7 @@
   "projectId": "019a4000-0000-7000-8000-000000000011",
   "tokenFile": ".local/cboard-hosted.pat",
   "tokenEnv": "CBOARD_PAT",
+  "repoId": "37a02d5aab954bf76ff4ed677e07c3687636b852",
   "releaseBranch": "production",
   "statusNodeFile": ".local/graph-status-node"
 }

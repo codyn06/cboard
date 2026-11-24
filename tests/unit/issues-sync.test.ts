@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- Fixture nodes are known to exist. */
 /* eslint-disable @typescript-eslint/require-await -- Async mocks implement the API contract. */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { ContextApi } from "../../packages/code-context/src/api.js";
 import {
+  issuesNamespace,
   issuesSyncOptions,
   parseGithubRemote,
   runIssuesSync,
@@ -46,6 +47,7 @@ function fakeGraph() {
       const list = nodes.filter(
         (n) =>
           (!filters.namespace || n.namespace === filters.namespace) &&
+          (!filters.client_key || n.clientKey === filters.client_key) &&
           (!types || types.includes(n.type)),
       );
       return { nodes: list, edges: [], revision: 1, truncated: false };
@@ -65,6 +67,7 @@ function fakeGraph() {
         if (r.body !== undefined) n.body = r.body;
         if (r.status !== undefined) n.status = r.status;
         if (r.properties) n.properties = r.properties;
+        n.provenance = r.provenance;
         if (r.lifecycle) n.lifecycle = r.lifecycle;
         n.revision++;
       }
@@ -199,5 +202,178 @@ describe("issues helpers", () => {
     expect(issuesSyncOptions([])).toMatchObject({ state: "all" });
     expect(() => issuesSyncOptions(["--state", "closed"])).toThrow(/all\|open/);
     expect(() => issuesSyncOptions(["--limit", "0"])).toThrow(/limit/);
+  });
+});
+
+const hand = (
+  g: ReturnType<typeof fakeGraph>,
+  id: string,
+  title: string,
+  extra: Partial<RemoteNode> = {},
+): RemoteNode => {
+  const n: RemoteNode = {
+    id,
+    revision: 1,
+    lifecycle: "active",
+    clientKey: "",
+    namespace: "default",
+    type: "open_issue",
+    title,
+    body: "hand-written",
+    status: "open",
+    properties: {},
+    provenance: [],
+    derivation: "extracted",
+    ...extra,
+  };
+  g.nodes.push(n);
+  return n;
+};
+const issueUrl = (n: number) => ({
+  kind: "url",
+  ref: `https://github.com/acme/widgets/issues/${String(n)}`,
+});
+
+describe("issues sync adopts hand-written nodes", () => {
+  it("revises a node whose title carries the issue number instead of creating one", async () => {
+    const g = fakeGraph();
+    const mine = hand(g, "h1", "#1 Hand title", {
+      provenance: [{ kind: "url", ref: "https://github.com/acme/widgets/pull/9" } as never],
+    });
+    await run(g, [issue(1, { state: "closed" })]);
+    expect(g.nodes.filter((n) => n.type === "open_issue")).toHaveLength(1);
+    expect(mine.title).toBe("#1 Issue 1");
+    expect(mine.body).toBe("body 1");
+    expect(mine.status).toBe("resolved");
+    expect(mine.namespace).toBe("default");
+    expect(mine.revision).toBe(2);
+    // its own evidence is kept and the issue URL is added
+    expect(mine.provenance.map((p) => (p as unknown as { ref: string }).ref)).toEqual([
+      "https://github.com/acme/widgets/pull/9",
+      "https://github.com/acme/widgets/issues/1",
+    ]);
+    const part = g.edges.filter((e) => e.type === "part_of");
+    expect(part.map((e) => [e.from, e.to])).toEqual([["h1", "repo-node"]]);
+  });
+
+  it("matches on the issue URL when the title has no number", async () => {
+    const g = fakeGraph();
+    const mine = hand(g, "h1", "Some note", { provenance: [issueUrl(1) as never] });
+    await run(g, [issue(1)]);
+    expect(g.nodes.filter((n) => n.type === "open_issue")).toHaveLength(1);
+    expect(mine.title).toBe("#1 Issue 1");
+  });
+
+  it("updates the adopted node on the next sync, with no duplicate and no new submit when unchanged", async () => {
+    const g = fakeGraph();
+    const mine = hand(g, "h1", "#1 Hand title");
+    await run(g, [issue(1)]);
+    const before = g.submits();
+    expect((await run(g, [issue(1)])).contributions).toBe(0);
+    expect(g.submits()).toBe(before);
+    await run(g, [issue(1, { state: "closed", title: "Renamed" })]);
+    expect(g.nodes.filter((n) => n.type === "open_issue")).toHaveLength(1);
+    expect(mine.status).toBe("resolved");
+    expect(mine.title).toBe("#1 Renamed");
+    expect(g.edges.filter((e) => e.type === "part_of" && e.lifecycle === "active")).toHaveLength(1);
+  });
+
+  it("skips an ambiguous match with a warning and leaves the nodes alone", async () => {
+    const g = fakeGraph();
+    const a = hand(g, "h1", "#1 One");
+    const b = hand(g, "h2", "#1 Two");
+    const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await run(g, [issue(1), issue(2)]);
+    expect(warn.mock.calls.flat().join("\n")).toMatch(/#1.*(ambiguous|2 )/i);
+    warn.mockRestore();
+    expect([a.revision, b.revision, a.title, b.title]).toEqual([1, 1, "#1 One", "#1 Two"]);
+    expect(
+      g.nodes
+        .filter((n) => n.type === "open_issue" && n.namespace.startsWith("issues:"))
+        .map((n) => n.title),
+    ).toEqual(["#2 Issue 2"]);
+  });
+
+  it("leaves non-matching hand-written nodes untouched", async () => {
+    const g = fakeGraph();
+    const other = hand(g, "h1", "#10 Different issue");
+    const prefix = hand(g, "h2", "#11 Not #1");
+    const wrongType = hand(g, "h3", "#1 A decision", { type: "decision" });
+    const wrongRepo = hand(g, "h4", "Elsewhere", {
+      provenance: [{ kind: "url", ref: "https://github.com/other/repo/issues/1" } as never],
+    });
+    const gone = hand(g, "h5", "#1 Gone", { lifecycle: "superseded" });
+    await run(g, [issue(1)]);
+    for (const n of [other, prefix, wrongType, wrongRepo, gone]) expect(n.revision).toBe(1);
+    expect(g.nodes.filter((n) => n.namespace.startsWith("issues:")).map((n) => n.title)).toEqual([
+      "#1 Issue 1",
+    ]);
+  });
+
+  it("prefers the node it already adopted over a later hand-written duplicate", async () => {
+    const g = fakeGraph();
+    const mine = hand(g, "h1", "#1 One");
+    await run(g, [issue(1)]);
+    const late = hand(g, "h2", "#1 Late duplicate");
+    await run(g, [issue(1, { state: "closed" })]);
+    expect(mine.status).toBe("resolved");
+    expect(late.revision).toBe(1);
+  });
+
+  it("leaves a node another repository's mirror took over", async () => {
+    const g = fakeGraph();
+    const theirs = hand(g, "h1", "#1 One", {
+      properties: { issueMirror: "issues:other:#1" },
+    });
+    await run(g, [issue(1)]);
+    expect(theirs.revision).toBe(1);
+    expect(g.nodes.filter((n) => n.namespace.startsWith("issues:"))).toHaveLength(1);
+  });
+
+  it("keeps hand-written properties, overwritten only by the mirror's own", async () => {
+    const g = fakeGraph();
+    const mine = hand(g, "h1", "#1 One", { properties: { owner: "me", url: "old" } });
+    await run(g, [issue(1)]);
+    expect(mine.properties).toMatchObject({
+      owner: "me",
+      url: "https://github.com/acme/widgets/issues/1",
+      labels: ["bug", "triage"],
+    });
+    const before = g.submits();
+    expect((await run(g, [issue(1)])).contributions).toBe(0);
+    expect(g.submits()).toBe(before);
+  });
+
+  it("skips adopting an issue whose mirror key has an inactive head, with a warning", async () => {
+    const g = fakeGraph();
+    const ns = issuesNamespace(REPO);
+    const mine = hand(g, "h1", "#1 One");
+    hand(g, "old", "#1 Issue 1", {
+      namespace: ns,
+      clientKey: `${ns}:#1`,
+      lifecycle: "superseded",
+    });
+    const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await run(g, [issue(1)]);
+    expect(warn.mock.calls.flat().join("\n")).toMatch(/#1.*inactive/i);
+    warn.mockRestore();
+    expect(mine.revision).toBe(1);
+  });
+
+  it("lets the title prefix win over a foreign issue URL", async () => {
+    const g = fakeGraph();
+    const mine = hand(g, "h1", "#1 One", {
+      provenance: [{ kind: "url", ref: "https://github.com/other/repo/issues/9" } as never],
+    });
+    await run(g, [issue(1)]);
+    expect(mine.revision).toBe(2);
+  });
+
+  it("never supersedes an adopted node when its issue is not in a complete list", async () => {
+    const g = fakeGraph();
+    const mine = hand(g, "h1", "#1 One");
+    await run(g, [issue(1)]);
+    await run(g, [issue(2)]);
+    expect(mine.lifecycle).toBe("active");
   });
 });

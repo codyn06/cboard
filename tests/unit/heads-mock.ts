@@ -8,7 +8,9 @@ export function withHeads<
   return {
     ...api,
     nodeHeads: async (namespace: string) => ({
-      rows: (await api.all({ namespace })).nodes,
+      rows: (await api.all({ namespace })).nodes.filter(
+        (n) => (n as { lifecycle?: string }).lifecycle !== "superseded",
+      ),
       steady: false,
     }),
     edgeHeads: (namespace: string) => api.allEdges(namespace),

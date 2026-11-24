@@ -19,7 +19,8 @@ Requires Node 20 or newer and a Git repository. Run these commands from that rep
 4. Open Claude Code in the repository, approve the `cboard` MCP server and headers helper, then check `/mcp`.
 
 The device login saves a token to the ignored `.cboard/token` file. Reconnect or restart Claude Code
-if its server remains pending approval.
+if its server remains pending approval. To renew a token before it expires, see
+[Renewing tokens](docs/guides/using-cboard.md#renewing-tokens).
 
 ![Example project graph with typed nodes and relationships](docs/images/project-graph.png)
 
@@ -45,35 +46,16 @@ Use `connect --reference <project-id> --name platform` and a separate token with
 Claude Code calls that server `cboard-ref-platform`. The repository's writable server is `cboard`.
 See the user guide for token setup and Codex configuration.
 
-## MCP OAuth (optional)
+## Connect without a token
 
-Personal access tokens are the default way an agent signs in to `/mcp`. With `CBOARD_MCP_OAUTH=1`
-an MCP client can instead connect with only the `/mcp` URL, through the Supabase OAuth 2.1 server.
-Off by default; when off nothing changes. Environment (see `.env.example`):
-
-- `CBOARD_MCP_OAUTH`: `1` to enable. Needs `CBOARD_SUPABASE_URL` (the token issuer is
-  `<url>/auth/v1`).
-- `CBOARD_MCP_RESOURCE`: the MCP URL, default `CBOARD_WEB_ORIGIN` + `/mcp`. Tokens are accepted only
-  when their audience is exactly this URL.
-
-Supabase side (owner, once): enable the OAuth server and dynamic client registration, set the
-authorization path to `/oauth/consent`, register the `cboard_oauth_access_token_hook` function as the
-Custom Access Token Hook, and store the resource URL for it with the `INSERT` shown in
-`.env.example`. The consent page lets the person choose one project and graph scopes; the grant is
-stored in cboard, so effective rights are the smaller of the grant and the person's membership.
-Connected apps are listed and revoked beside Agent tokens; revoking applies on the next request.
-
-A connection lasts 90 days. After that the app gets 401 from `/mcp`; the person reconnects, which opens
-the consent page again. If the OAuth server still remembers the old approval, the page offers
-"Remove earlier approval": use it, then start the connection again from the app. If the public URL
-changes, update `CBOARD_MCP_RESOURCE` and the `oauth_resource_config` row together; the server logs a
-warning at boot when they differ, and until they match every OAuth token is refused.
+MCP clients that support OAuth can connect with only the hosted `/mcp` URL and sign in through the
+browser. See [Connecting without a token](docs/guides/using-cboard.md#connecting-without-a-token-oauth).
 
 ## Documentation
 
 - [Using cboard](docs/guides/using-cboard.md): connect, sync, check, tokens, Codex, inviting teammates, troubleshooting.
 - [Developing cboard](docs/development.md): setup, `npm start`, mobile testing, tests, local graph.
-- [Hosting runbook](docs/runbooks/hosting.md): hosted mode, sign-in and invitations, deploying
+- [Hosting runbook](docs/runbooks/hosting.md): hosted mode, sign-in and invitations, MCP OAuth, deploying
   ([release](docs/runbooks/release.md), [backup](docs/runbooks/backup.md)).
 - [`@codyn06/cboard` package](packages/code-context/README.md): commands, flags, languages, adding a language.
 - Requirements: [product definition](docs/product-definition.md), [plan](docs/plans/local-milestone.md),

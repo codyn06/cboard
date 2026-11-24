@@ -141,6 +141,22 @@ const pairs = (g: ReturnType<typeof fakeGraph>) =>
     .sort();
 
 describe("issues sync links issues to code", () => {
+  it("attaches links to a hand-written node the sync adopted, on this and the next run", async () => {
+    const { g, run } = setup(["a.ts"], { 1: [pr(["a.ts"])] });
+    g.nodes.push({
+      ...node("h1", "", "default", "open_issue"),
+      title: "#1 Hand title",
+      clientKey: "",
+    });
+    await run([closed(1)]);
+    expect(g.links().map((e) => e.from)).toEqual(["h1"]);
+    expect(g.nodes.filter((n) => n.type === "open_issue")).toHaveLength(1);
+    const edges = g.edges.length;
+    await run([closed(1)]);
+    expect(g.edges).toHaveLength(edges);
+    expect(g.links().map((e) => e.from)).toEqual(["h1"]);
+  });
+
   it("links a closed issue to the files its merged PR changed, skipping files not in the snapshot", async () => {
     const { g, run } = setup(["a.ts", "b.ts"], { 1: [pr(["a.ts", "gone.ts"])] });
     const result = await run([closed(1)]);

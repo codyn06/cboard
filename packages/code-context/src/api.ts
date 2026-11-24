@@ -350,10 +350,13 @@ export async function reconcile(
   supersede = true,
   /** Nodes outside the snapshot (other namespaces) that edges may point to, by client key. */
   anchors = new Map<string, string>(),
+  /** Nodes outside the namespace (hand-written) the snapshot takes over, by client key; revised in place, never superseded. */
+  adopted = new Map<string, Result["nodes"][number]>(),
 ) {
   // Active heads only: history is not re-downloaded on every sync (#145).
   const { rows: existing, steady } = await api.nodeHeads(namespace);
   const byKey = new Map(existing.map((n) => [n.clientKey, n]));
+  for (const [key, n] of adopted) if (!byKey.has(key)) byKey.set(key, n);
   // Absent keys are new, superseded/withdrawn in this namespace (revived below), or legacy nodes
   // outside the namespace with the same client key. A few are looked up by key; many use one
   // project-wide scan of the snapshot's node types, so a first sync costs pages, not N requests.

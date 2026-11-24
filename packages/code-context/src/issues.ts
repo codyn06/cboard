@@ -6,7 +6,7 @@ import { ContextApi, reconcile } from "./api.js";
 import { fileHeadStore, type HeadStore } from "./cache.js";
 import { resolveSync } from "./cli.js";
 import { repository } from "./extract.js";
-import type { Location, NodeInput, Snapshot } from "./model.js";
+import type { Location, NodeInput, RemoteNode, Snapshot } from "./model.js";
 
 const run = promisify(execFile);
 const BODY_MAX = 4000;
@@ -226,13 +226,109 @@ export function issueStatus(i: GithubIssue): string {
   return "resolved";
 }
 
-function snapshotOf(issues: GithubIssue[], namespace: string, repoKey: string): Snapshot {
+const ISSUE_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)\/?$/i;
+/** Property that marks a hand-written node as taken over by the mirror (its own client key cannot change). */
+const MIRROR_MARK = "issueMirror";
+
+/**
+ * The issue number a hand-written open_issue node stands for: its "#N " title prefix (every
+ * hand-written issue node has one; most cite a pull request, not the issue, so the URL alone
+ * would miss them), else the URL of one of this repository's issues in its provenance. A node that
+ * cites another repository's issue is nobody's match.
+ */
+function handWrittenNumber(n: RemoteNode, owner: string, name: string): number | undefined {
+  const prefix = /^#(\d+) /.exec(n.title);
+  if (prefix) return Number(prefix[1]);
+  let fromUrl: number | undefined;
+  for (const p of n.provenance as unknown as { kind?: string; ref?: string }[]) {
+    const m = p.kind === "url" ? ISSUE_URL.exec(p.ref ?? "") : null;
+    if (!m) continue;
+    const same =
+      m[1]?.toLowerCase() === owner.toLowerCase() && m[2]?.toLowerCase() === name.toLowerCase();
+    if (!same) return undefined;
+    fromUrl = Number(m[3]);
+  }
+  return fromUrl;
+}
+
+/**
+ * Hand-written active open_issue nodes (namespace "default") the mirror takes over, by its client
+ * key. A node it already took over (marked) wins over later look-alikes. Two candidates for one
+ * issue are ambiguous: that issue is returned in `skipped`, with a warning, and nothing is guessed.
+ */
+async function findAdoptable(
+  api: ContextApi,
+  issues: GithubIssue[],
+  namespace: string,
+  repo: { owner: string; name: string },
+) {
+  const adopted = new Map<string, RemoteNode>();
+  const skipped = new Set<number>();
+  const present = new Set((await api.nodeHeads(namespace)).rows.map((n) => n.clientKey));
+  const missing = issues.filter((i) => !present.has(`${namespace}:#${String(i.number)}`));
+  if (!missing.length) return { adopted, skipped };
+  const candidates = (await api.all({ types: "open_issue" })).nodes.filter(
+    (n) => n.type === "open_issue" && n.lifecycle === "active" && n.namespace === "default",
+  );
+  for (const i of missing) {
+    const key = `${namespace}:#${String(i.number)}`;
+    // A node another mirror (another repository in this project) took over is not ours to take back.
+    const matches = candidates.filter(
+      (n) =>
+        handWrittenNumber(n, repo.owner, repo.name) === i.number &&
+        (n.properties[MIRROR_MARK] ?? key) === key,
+    );
+    const owned = matches.filter((n) => n.properties[MIRROR_MARK] === key);
+    const pool = owned.length ? owned : matches;
+    if (pool.length > 1) {
+      skipped.add(i.number);
+      console.error(
+        `#${String(i.number)}: ambiguous, ${String(pool.length)} hand-written open_issue nodes match (${pool.map((n) => n.id).join(", ")}); skipped`,
+      );
+    } else if (pool[0]) {
+      // The server's duplicate probe also reads inactive heads: a retired mirror node with this
+      // title would reject the revision and fail the batch.
+      const retired = (await api.all({ client_key: key, include_inactive: "true" })).nodes.some(
+        (n) => n.namespace === namespace && n.lifecycle !== "active",
+      );
+      if (retired) {
+        skipped.add(i.number);
+        console.error(
+          `#${String(i.number)}: the mirror's earlier node for this issue is inactive (superseded or withdrawn); not adopting ${pool[0].id}, skipped`,
+        );
+      } else adopted.set(key, pool[0]);
+    }
+  }
+  return { adopted, skipped };
+}
+
+/** A taken-over node keeps its own properties; the mirror's overwrite theirs (a stale truncation flag goes). */
+const handProperties = (old: RemoteNode | undefined) => {
+  const rest = { ...old?.properties };
+  delete rest.bodyTruncated;
+  return rest;
+};
+
+function snapshotOf(
+  issues: GithubIssue[],
+  namespace: string,
+  repoKey: string,
+  adopted: Map<string, RemoteNode>,
+): Snapshot {
   const nodes: NodeInput[] = [];
   const edges: Snapshot["edges"] = [];
   for (const i of issues) {
     const clientKey = `${namespace}:#${String(i.number)}`;
     // Issue nodes cite the issue URL (the graph's url provenance), not a repository commit.
-    const provenance = [{ kind: "url", ref: i.html_url }] as unknown as Location[];
+    const url = { kind: "url", ref: i.html_url };
+    const old = adopted.get(clientKey);
+    // A taken-over node keeps its own evidence and gains the issue URL.
+    const own = (old?.provenance ?? []) as unknown as { kind?: string; ref?: string }[];
+    const provenance = (old
+      ? own.some((p) => p.kind === "url" && p.ref === url.ref)
+        ? own
+        : [...own, url]
+      : [url]) as unknown as Location[];
     const full = (i.body ?? "").trim();
     nodes.push({
       clientKey,
@@ -242,8 +338,10 @@ function snapshotOf(issues: GithubIssue[], namespace: string, repoKey: string): 
       body: full.slice(0, BODY_MAX),
       status: issueStatus(i),
       properties: {
+        ...handProperties(old),
         url: i.html_url,
         labels: labelNames(i),
+        ...(old ? { [MIRROR_MARK]: clientKey } : {}),
         ...(full.length > BODY_MAX ? { bodyTruncated: true } : {}),
       },
       provenance,
@@ -253,7 +351,7 @@ function snapshotOf(issues: GithubIssue[], namespace: string, repoKey: string): 
       type: "part_of",
       from: clientKey,
       to: repoKey,
-      provenance,
+      provenance: [url] as unknown as Location[],
       derivation: "extracted",
       properties: {},
     });
@@ -280,6 +378,7 @@ async function linkIssuesToCode(
   source: ClosingPrSource,
   store: HeadStore | undefined,
   repoNode: { provenance: Location[] },
+  adopted: Map<string, RemoteNode>,
 ) {
   const { owner, name } = parseGithubRemote(identity.repo);
   const issuesNs = issuesNamespace(identity.repo);
@@ -343,6 +442,7 @@ async function linkIssuesToCode(
       .filter((n) => n.type === "open_issue" && n.lifecycle === "active")
       .map((n) => [n.clientKey, n.id] as const),
   );
+  for (const [key, n] of adopted) issueIds.set(key, n.id);
   const commit = repoNode.provenance[0]?.commit ?? "";
   const anchors = new Map<string, string>();
   const edges: Snapshot["edges"] = [];
@@ -425,11 +525,13 @@ export async function runIssuesSync(
     throw new Error("The repository node is missing from the graph; run `cboard sync` first");
   const namespace = issuesNamespace(identity.repo);
   const fetched = await source({ owner, name, state: options.state, limit: options.limit });
-  const issues = fetched
+  const listed = fetched
     .filter((i) => !i.pull_request)
     .sort((a, b) => a.number - b.number)
     .slice(0, options.limit);
-  const snapshot = snapshotOf(issues, namespace, repoKey);
+  const { adopted, skipped } = await findAdoptable(api, listed, namespace, { owner, name });
+  const issues = listed.filter((i) => !skipped.has(i.number));
+  const snapshot = snapshotOf(issues, namespace, repoKey, adopted);
   const complete = options.state === "all" && options.limit === undefined;
   const result = await reconcile(
     api,
@@ -437,10 +539,20 @@ export async function runIssuesSync(
     namespace,
     complete,
     new Map([[repoKey, repoNode.id]]),
+    adopted,
   );
   const linked =
     links && options.linkCode !== false
-      ? await linkIssuesToCode(api, identity, issues, complete, links.source, links.store, repoNode)
+      ? await linkIssuesToCode(
+          api,
+          identity,
+          issues,
+          complete,
+          links.source,
+          links.store,
+          repoNode,
+          adopted,
+        )
       : {};
   return { issues: issues.length, contributions: result.contributions, ...linked };
 }

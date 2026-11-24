@@ -29,12 +29,32 @@ run `npx @codyn06/cboard check`. An existing usable token also lets you connect 
 ## The token
 
 Create a token with the **Agent tokens** button in the project header. A project member picks the
-scopes: `graph:read`, `graph:contribute` and `graph:context` (code sync needs `graph:read` and
-`graph:context`). Viewers are read-only: they can only create a `graph:read` token. A token lasts
+scopes: `graph:read`, `graph:contribute` and `graph:context` for the graph (code sync needs
+`graph:read` and `graph:context`), and `board:read` and `board:write` for the whiteboards.
+`board:read` lets the agent list, read and render boards; `board:write` lets it create AI boards
+and edit them. No scope lets an agent change the human board or elements a person created. Viewers
+are read-only: they can only create a token with `graph:read` and `board:read`. A token lasts
 at most 90 days; the owner creates a new one when it expires or is revoked. Save it to the token
 file named in `.cboard.json` (default `.cboard/token`) or export `CBOARD_PAT`. The repository's token
 file takes precedence over `CBOARD_PAT`. Never commit a token. It is sent only to the default cboard
 server or to a server you list in `CBOARD_TRUSTED_SERVERS`.
+
+### Connecting without a token (OAuth)
+
+The hosted service also accepts MCP clients that sign in with OAuth, so a client needs only the
+`/mcp` URL. In Claude Code:
+
+```sh
+claude mcp add --transport http cboard https://cboard-fij7.onrender.com/mcp
+```
+
+Then run `/mcp`, pick `cboard` and choose **Authenticate**. The browser opens the cboard consent
+page, where you pick one project and the scopes. It offers the same five scopes as a token
+(`graph:read` is always included), with the same rules: viewers get read-only scopes, and your
+rights are the smaller of what you grant there and your role in the project. A connection lasts
+90 days. Connected apps and their scopes are listed beside **Agent tokens**, where you can revoke
+them. The session hooks and `cboard sync` still use
+the token file; OAuth only replaces the token for the MCP client.
 
 ## Fill the graph
 
@@ -163,6 +183,22 @@ When a token expires or is revoked, the server rejects it and `cboard check` fai
 `npx @codyn06/cboard connect` without `--project` to log in again. For manual setup, create a new
 token with **Agent tokens**, overwrite `.cboard/token` (or update `CBOARD_PAT`) and run
 `npx @codyn06/cboard check`.
+
+To renew a token that still works (for example when the session brief warns that it expires
+soon), `connect` alone is not enough: it logs in only when it finds no usable token, and it
+keeps the current one without saying so. It looks in the token file and in `CBOARD_PAT`. To get
+a new token through the browser:
+
+1. Clear `CBOARD_PAT` in the shell you use (`unset CBOARD_PAT`, or in PowerShell
+   `Remove-Item Env:CBOARD_PAT`). Removing it from the system settings does not change terminals
+   that are already open.
+2. Move the token file aside: `mv .cboard/token .cboard/token.old`.
+3. Run `npx @codyn06/cboard connect` and approve in the browser.
+4. Run `npx @codyn06/cboard check`, then delete `.cboard/token.old`.
+
+Rerunning `connect` also adds its SessionStart hooks to `.claude/settings.json` again (`--no-hooks`
+leaves that file alone) and rewrites a `headersHelper` in `.mcp.json` that looks generated. If your
+repository replaced either on purpose, restore it afterwards. Issue #245 tracks a simpler renewal.
 
 ## Troubleshooting
 
