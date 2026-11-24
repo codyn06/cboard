@@ -3,6 +3,7 @@
 import { describe, it, expect, vi } from "vitest";
 import type { ContextApi } from "../../packages/code-context/src/api.js";
 import {
+  issuesNamespace,
   issuesSyncOptions,
   parseGithubRemote,
   runIssuesSync,
@@ -46,6 +47,7 @@ function fakeGraph() {
       const list = nodes.filter(
         (n) =>
           (!filters.namespace || n.namespace === filters.namespace) &&
+          (!filters.client_key || n.clientKey === filters.client_key) &&
           (!types || types.includes(n.type)),
       );
       return { nodes: list, edges: [], revision: 1, truncated: false };
@@ -297,7 +299,7 @@ describe("issues sync adopts hand-written nodes", () => {
     const other = hand(g, "h1", "#10 Different issue");
     const prefix = hand(g, "h2", "#11 Not #1");
     const wrongType = hand(g, "h3", "#1 A decision", { type: "decision" });
-    const wrongRepo = hand(g, "h4", "#1 Elsewhere", {
+    const wrongRepo = hand(g, "h4", "Elsewhere", {
       provenance: [{ kind: "url", ref: "https://github.com/other/repo/issues/1" } as never],
     });
     const gone = hand(g, "h5", "#1 Gone", { lifecycle: "superseded" });
@@ -316,6 +318,55 @@ describe("issues sync adopts hand-written nodes", () => {
     await run(g, [issue(1, { state: "closed" })]);
     expect(mine.status).toBe("resolved");
     expect(late.revision).toBe(1);
+  });
+
+  it("leaves a node another repository's mirror took over", async () => {
+    const g = fakeGraph();
+    const theirs = hand(g, "h1", "#1 One", {
+      properties: { issueMirror: "issues:other:#1" },
+    });
+    await run(g, [issue(1)]);
+    expect(theirs.revision).toBe(1);
+    expect(g.nodes.filter((n) => n.namespace.startsWith("issues:"))).toHaveLength(1);
+  });
+
+  it("keeps hand-written properties, overwritten only by the mirror's own", async () => {
+    const g = fakeGraph();
+    const mine = hand(g, "h1", "#1 One", { properties: { owner: "me", url: "old" } });
+    await run(g, [issue(1)]);
+    expect(mine.properties).toMatchObject({
+      owner: "me",
+      url: "https://github.com/acme/widgets/issues/1",
+      labels: ["bug", "triage"],
+    });
+    const before = g.submits();
+    expect((await run(g, [issue(1)])).contributions).toBe(0);
+    expect(g.submits()).toBe(before);
+  });
+
+  it("skips adopting an issue whose mirror key has an inactive head, with a warning", async () => {
+    const g = fakeGraph();
+    const ns = issuesNamespace(REPO);
+    const mine = hand(g, "h1", "#1 One");
+    hand(g, "old", "#1 Issue 1", {
+      namespace: ns,
+      clientKey: `${ns}:#1`,
+      lifecycle: "superseded",
+    });
+    const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await run(g, [issue(1)]);
+    expect(warn.mock.calls.flat().join("\n")).toMatch(/#1.*inactive/i);
+    warn.mockRestore();
+    expect(mine.revision).toBe(1);
+  });
+
+  it("lets the title prefix win over a foreign issue URL", async () => {
+    const g = fakeGraph();
+    const mine = hand(g, "h1", "#1 One", {
+      provenance: [{ kind: "url", ref: "https://github.com/other/repo/issues/9" } as never],
+    });
+    await run(g, [issue(1)]);
+    expect(mine.revision).toBe(2);
   });
 
   it("never supersedes an adopted node when its issue is not in a complete list", async () => {

@@ -56,7 +56,9 @@ Closed issues become resolved, wontfix (label wontfix or not_planned) or moot (l
 bodies cut at 4000 characters set bodyTruncated.
 An existing active open_issue node in the default namespace that is titled "#<number> ..." (or cites that
 issue's URL) is taken over, not duplicated: it is revised in place, marked with the issueMirror property, and
-kept up to date and linked to code from then on. Two such nodes for one issue are skipped with a warning.
+kept up to date and linked to code from then on. It gets the GitHub title, body and status (earlier versions
+stay in the node history) and keeps its other properties. Two such nodes for one issue, or an issue whose
+earlier mirror node is inactive, are skipped with a warning; a node another repository's mirror took over is left alone.
 Closed issues also get "implements" edges to the files (in the code snapshot) changed by the merged pull
 requests that closed them, at most 50 files and skipping pull requests that changed more; --link-code off
 disables this. The pull request lookup costs one request per closed issue changed since the last run,

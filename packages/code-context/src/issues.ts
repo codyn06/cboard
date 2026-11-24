@@ -237,6 +237,8 @@ const MIRROR_MARK = "issueMirror";
  * cites another repository's issue is nobody's match.
  */
 function handWrittenNumber(n: RemoteNode, owner: string, name: string): number | undefined {
+  const prefix = /^#(\d+) /.exec(n.title);
+  if (prefix) return Number(prefix[1]);
   let fromUrl: number | undefined;
   for (const p of n.provenance as unknown as { kind?: string; ref?: string }[]) {
     const m = p.kind === "url" ? ISSUE_URL.exec(p.ref ?? "") : null;
@@ -246,8 +248,7 @@ function handWrittenNumber(n: RemoteNode, owner: string, name: string): number |
     if (!same) return undefined;
     fromUrl = Number(m[3]);
   }
-  const prefix = /^#(\d+) /.exec(n.title);
-  return prefix ? Number(prefix[1]) : fromUrl;
+  return fromUrl;
 }
 
 /**
@@ -271,8 +272,11 @@ async function findAdoptable(
   );
   for (const i of missing) {
     const key = `${namespace}:#${String(i.number)}`;
+    // A node another mirror (another repository in this project) took over is not ours to take back.
     const matches = candidates.filter(
-      (n) => handWrittenNumber(n, repo.owner, repo.name) === i.number,
+      (n) =>
+        handWrittenNumber(n, repo.owner, repo.name) === i.number &&
+        (n.properties[MIRROR_MARK] ?? key) === key,
     );
     const owned = matches.filter((n) => n.properties[MIRROR_MARK] === key);
     const pool = owned.length ? owned : matches;
@@ -281,10 +285,29 @@ async function findAdoptable(
       console.error(
         `#${String(i.number)}: ambiguous, ${String(pool.length)} hand-written open_issue nodes match (${pool.map((n) => n.id).join(", ")}); skipped`,
       );
-    } else if (pool[0]) adopted.set(key, pool[0]);
+    } else if (pool[0]) {
+      // The server's duplicate probe also reads inactive heads: a retired mirror node with this
+      // title would reject the revision and fail the batch.
+      const retired = (await api.all({ client_key: key, include_inactive: "true" })).nodes.some(
+        (n) => n.namespace === namespace && n.lifecycle !== "active",
+      );
+      if (retired) {
+        skipped.add(i.number);
+        console.error(
+          `#${String(i.number)}: the mirror's earlier node for this issue is inactive (superseded or withdrawn); not adopting ${pool[0].id}, skipped`,
+        );
+      } else adopted.set(key, pool[0]);
+    }
   }
   return { adopted, skipped };
 }
+
+/** A taken-over node keeps its own properties; the mirror's overwrite theirs (a stale truncation flag goes). */
+const handProperties = (old: RemoteNode | undefined) => {
+  const rest = { ...old?.properties };
+  delete rest.bodyTruncated;
+  return rest;
+};
 
 function snapshotOf(
   issues: GithubIssue[],
@@ -315,6 +338,7 @@ function snapshotOf(
       body: full.slice(0, BODY_MAX),
       status: issueStatus(i),
       properties: {
+        ...handProperties(old),
         url: i.html_url,
         labels: labelNames(i),
         ...(old ? { [MIRROR_MARK]: clientKey } : {}),
