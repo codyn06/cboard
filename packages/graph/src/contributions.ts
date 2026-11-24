@@ -378,32 +378,25 @@ export class ContributionService {
         }),
       ];
       const duplicated = new Set<string>();
-      if (probes.length) {
-        // Parallel text arrays (not JSON): node-pg text parameters tolerate lone surrogates.
-        const names = probes.flatMap(({ key, node }) =>
-          [node.title, ...node.aliases].map((n) => [key, normalize(n)] as const),
-        );
-        const found = await client.query<{ k: string }>(
-          `SELECT DISTINCT q.k
-          FROM unnest($2::text[],$3::text[],$4::text[],$5::text[]) AS q(k,id,type,title)
-          JOIN (graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision)) ON n.project_id=$1
-          WHERE n.id::text<>q.id AND n.type=q.type AND (
-            EXISTS(SELECT 1 FROM unnest($6::text[],$7::text[]) AS nm(k,name) WHERE nm.k=q.k AND (
-              lower(regexp_replace(trim(normalize(n.title,NFKC)),'\\s+',' ','g'))=nm.name
-              OR EXISTS(SELECT 1 FROM unnest(n.aliases) a WHERE lower(regexp_replace(trim(normalize(a,NFKC)),'\\s+',' ','g'))=nm.name)))
-            OR similarity(lower(normalize(n.title,NFKC)),q.title)>=$8)`,
+      // One indexed probe per node with LIMIT 1. A single set-based probe for a whole batch took
+      // about 10 s on hosted (50 symbol nodes against ~5k heads) and hit the statement timeout.
+      for (const { key, node, id } of probes) {
+        const dup = await client.query(
+          `SELECT 1 FROM graph_node_heads h JOIN graph_nodes n USING(project_id,id,revision)
+          WHERE n.project_id=$1 AND n.id<>$2 AND n.type=$3 AND (
+            lower(regexp_replace(trim(normalize(n.title,NFKC)),'\\s+',' ','g'))=ANY($4::text[])
+            OR EXISTS(SELECT 1 FROM unnest(n.aliases) a WHERE lower(regexp_replace(trim(normalize(a,NFKC)),'\\s+',' ','g'))=ANY($4::text[]))
+            OR similarity(lower(normalize(n.title,NFKC)),$5)>=$6) LIMIT 1`,
           [
             projectId,
-            probes.map((p) => p.key),
-            probes.map((p) => p.id),
-            probes.map((p) => p.node.type),
-            probes.map((p) => normalize(p.node.title)),
-            names.map(([k]) => k),
-            names.map(([, n]) => n),
+            id,
+            node.type,
+            [node.title, ...node.aliases].map(normalize),
+            normalize(node.title),
             PROBABLE_DUPLICATE,
           ],
         );
-        for (const r of found.rows) duplicated.add(r.k);
+        if (dup.rowCount) duplicated.add(key);
       }
       const validateNode = (
         node: NodeInput | (CurrentNode & { provenance?: unknown }),
