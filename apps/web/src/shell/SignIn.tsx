@@ -32,6 +32,8 @@ export function SignIn(props: {
   api: ApiClient;
   config: AuthConfig | null;
   onSession: (session: Session) => void;
+  /** The OAuth consent page (#34) needs the Supabase session after sign-in; others drop it. */
+  keepSupabaseSession?: boolean;
 }) {
   const { api, config } = props;
   const [email, setEmail] = useState("");
@@ -62,7 +64,7 @@ export function SignIn(props: {
       try {
         props.onSession(await api.exchange(token));
       } finally {
-        await forgetSupabaseSession(config);
+        if (!props.keepSupabaseSession) await forgetSupabaseSession(config);
       }
       setPassword("");
     });

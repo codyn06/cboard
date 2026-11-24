@@ -13,6 +13,13 @@ export type GraphPrincipal =
       grantId: string;
       scopes: string[];
     };
+/**
+ * Verifies a Supabase OAuth access token issued to an MCP client (#34): signature, issuer, the
+ * exact MCP audience and expiry. Throws on any failure; the message never holds the token.
+ */
+export interface OAuthTokenVerifier {
+  verify(accessToken: string): Promise<{ subject: string; clientId: string }>;
+}
 export type GraphAction =
   | "graph.read"
   | "graph.contribute"
@@ -76,17 +83,44 @@ const activeToken = `SELECT c.id, g.user_id AS "userId", t.id AS "tokenId", g.id
  JOIN agent_clients c ON c.id=g.client_id AND c.user_id=g.user_id
  JOIN project_members m ON m.project_id=g.project_id AND m.user_id=g.user_id
  WHERE t.revoked_at IS NULL AND g.revoked_at IS NULL AND t.expires_at > clock_timestamp() AND m.removed_at IS NULL`;
+// An OAuth connection (#34) is an agent grant linked from oauth_grants (migration 023). Only the
+// newest consent of the (user, client) pair counts, so a revoked newest grant is not bypassed by an
+// older one; the user is found through the verified Supabase subject.
+const oauthGrant =
+  activeToken +
+  ` AND g.id = (SELECT o.agent_grant_id FROM oauth_grants o
+   JOIN auth_identities i ON i.user_id=o.user_id AND i.provider='supabase'
+   WHERE i.subject=$1 AND o.client_id=$2 ORDER BY o.created_at DESC, o.id DESC LIMIT 1) LIMIT 1`;
+const jwtShape = /^Bearer ([A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{1,8192})$/i;
 export class AccessService {
-  constructor(private readonly pool: pg.Pool) {}
+  /** `oauth` is set only with CBOARD_MCP_OAUTH=1; without it only personal tokens authenticate. */
+  constructor(
+    private readonly pool: pg.Pool,
+    private readonly oauth?: OAuthTokenVerifier,
+  ) {}
   async authenticate(authorization: string | undefined): Promise<GraphPrincipal> {
     if (authorization === undefined) return { kind: "anonymous" };
     const match = /^Bearer (cbp_[A-Za-z0-9_-]{43})$/i.exec(authorization);
-    if (!match?.[1]) throw new AccessError(401, "invalid_token");
-    const row = (
-      await this.pool.query<Agent>(activeToken + " AND t.token_hash=$1", [
-        hashAccessToken(match[1]),
-      ])
-    ).rows[0];
+    let row: Agent | undefined;
+    if (match?.[1]) {
+      row = (
+        await this.pool.query<Agent>(activeToken + " AND t.token_hash=$1", [
+          hashAccessToken(match[1]),
+        ])
+      ).rows[0];
+    } else {
+      const jwt =
+        this.oauth && !/^Bearer cbp_/i.test(authorization) ? jwtShape.exec(authorization) : null;
+      if (!this.oauth || !jwt?.[1]) throw new AccessError(401, "invalid_token");
+      let identity: { subject: string; clientId: string };
+      try {
+        identity = await this.oauth.verify(jwt[1]);
+      } catch {
+        throw new AccessError(401, "invalid_token");
+      }
+      row = (await this.pool.query<Agent>(oauthGrant, [identity.subject, identity.clientId]))
+        .rows[0];
+    }
     if (!row) throw new AccessError(401, "invalid_token");
     return {
       kind: "agent",

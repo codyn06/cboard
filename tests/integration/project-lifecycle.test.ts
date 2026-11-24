@@ -326,6 +326,11 @@ async function seed(owner: Uuid, title: string): Promise<string> {
      VALUES($1,$2,1,false,'{}',1)`,
     [project, owner],
   );
+  // An OAuth connection (migration 023) hangs off the agent grant and goes with it.
+  await o.query(
+    "INSERT INTO oauth_grants(id, user_id, client_id, client_name, agent_grant_id) VALUES($1,$2,'client-1','Agent',$3)",
+    [newId(), owner, grant],
+  );
   const tokenId = (
     await o.query<{ id: string }>("SELECT id FROM access_tokens WHERE grant_id=$1", [grant])
   ).rows[0]!.id;
@@ -416,6 +421,7 @@ describe("completeness", () => {
         "agent_grants",
         "access_tokens",
         "device_grants",
+        "oauth_grants",
         "project_invitations",
       ]),
     );

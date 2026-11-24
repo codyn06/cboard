@@ -1,5 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { AccessError, AccessService, type GraphPrincipal } from "@cboard/access";
+import {
+  AccessError,
+  AccessService,
+  type GraphPrincipal,
+  type OAuthTokenVerifier,
+} from "@cboard/access";
 import {
   JOURNAL_KINDS,
   JOURNAL_LIMITS,
@@ -373,6 +378,23 @@ export interface GraphHandlerOptions {
    * without an Origin header passes (non-browser MCP clients send none); a foreign one gets 403.
    */
   allowedOriginHostnames?: string[];
+  /**
+   * MCP OAuth (#34, CBOARD_MCP_OAUTH=1). Absent: only personal tokens authenticate, no metadata
+   * route exists and 401 answers are unchanged.
+   */
+  oauth?: {
+    verifier: OAuthTokenVerifier;
+    /** The MCP resource URL: what the metadata names and the only accepted token audience. */
+    resource: string;
+    /** The Supabase issuer, named as the authorization server. */
+    issuer: string;
+  };
+}
+/** RFC 9728 paths: the bare one, and the one with the resource's own path (/mcp) appended. */
+export function protectedResourcePaths(resource: string): string[] {
+  const base = "/.well-known/oauth-protected-resource";
+  const path = new URL(resource).pathname.replace(/\/+$/, "");
+  return path === "" ? [base] : [base, base + path];
 }
 /** Tools that need a valid token: a tokenless call gets 401 with a Bearer challenge (#193). */
 const PROTECTED_TOOLS = new Set([
@@ -428,7 +450,23 @@ function promptText(text: string) {
 /** Leaves room for JSON escaping inside the 1 MiB board response budget. */
 const SNAPSHOT_MAX_SVG_BYTES = 768 * 1024;
 export function createGraphHandler(options: GraphHandlerOptions) {
-  const access = new AccessService(options.pool);
+  const access = new AccessService(options.pool, options.oauth?.verifier);
+  const metadata = options.oauth
+    ? (() => {
+        const paths = protectedResourcePaths(options.oauth.resource);
+        const url = new URL(options.oauth.resource);
+        return {
+          paths,
+          // The path-specific document is the one a client derives from the resource URL.
+          url: `${url.origin}${paths[paths.length - 1] ?? ""}`,
+          body: JSON.stringify({
+            resource: options.oauth.resource,
+            authorization_servers: [options.oauth.issuer],
+            bearer_methods_supported: ["header"],
+          }),
+        };
+      })()
+    : undefined;
   const reader = new GraphReader(options.pool, access);
   const contributions = new ContributionService(options.pool, access);
   const health = new GraphHealthService(options.pool, access);
@@ -441,11 +479,20 @@ export function createGraphHandler(options: GraphHandlerOptions) {
   const origin = options.allowedOriginHostnames
     ? originValidation(options.allowedOriginHostnames)
     : localhostOriginValidation();
-  const send = (res: ServerResponse, status: number, body: unknown) => {
+  const send = (res: ServerResponse, status: number, body: unknown, sentCredentials = false) => {
     res.writeHead(status, {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
-      ...(status === 401 ? { "www-authenticate": 'Bearer realm="cboard"' } : {}),
+      ...(status === 401
+        ? {
+            "www-authenticate": metadata
+              ? `Bearer realm="cboard", resource_metadata="${metadata.url}"${
+                  // RFC 6750 3.1: only a request that carried credentials gets an error code.
+                  sentCredentials ? ', error="invalid_token"' : ""
+                }`
+              : 'Bearer realm="cboard"',
+          }
+        : {}),
     });
     res.end(JSON.stringify(body));
   };
@@ -909,6 +956,26 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
   }
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    // Public, read-only discovery document (RFC 9728): no Host or Origin check, any site may read it.
+    if (metadata?.paths.includes(url.pathname) && req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, HEAD, OPTIONS",
+        "access-control-allow-headers": "content-type, mcp-protocol-version",
+        "access-control-max-age": "86400",
+      });
+      res.end();
+      return true;
+    }
+    if (metadata?.paths.includes(url.pathname) && (req.method === "GET" || req.method === "HEAD")) {
+      res.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "public, max-age=300",
+        "access-control-allow-origin": "*",
+      });
+      res.end(req.method === "HEAD" ? undefined : metadata.body);
+      return true;
+    }
     if (url.pathname !== "/mcp" && !url.pathname.startsWith("/v1/graph/")) return false;
     if (!host(req, res) || !origin(req, res)) return true;
     try {
@@ -1116,7 +1183,7 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
       throw new GraphError(404, "NOT_FOUND", "Not found.");
     } catch (error) {
       const { status, ...data } = errorData(error);
-      send(res, status, { error: data });
+      send(res, status, { error: data }, req.headers.authorization !== undefined);
       return true;
     }
   };
