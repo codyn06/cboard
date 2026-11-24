@@ -57,9 +57,12 @@ Off by default; when off nothing changes. Environment (see `.env.example`):
   when their audience is exactly this URL.
 
 Supabase side (owner, once): enable the OAuth server and dynamic client registration, set the
-authorization path to `/oauth/consent`, register the `cboard_oauth_access_token_hook` function as the
-Custom Access Token Hook, and store the resource URL for it with the `INSERT` shown in
-`.env.example`. The consent page lets the person choose one project and graph scopes; the grant is
+authorization path to `/oauth/consent`. Run
+[`packages/postgres/supabase/mcp-oauth-hook.sql`](packages/postgres/supabase/mcp-oauth-hook.sql) in the
+Supabase SQL editor with your `/mcp` URL filled in, and register
+`public.cboard_oauth_access_token_hook` as the Custom Access Token Hook. Supabase runs hooks only from its
+`postgres` database, not from the `cboard` database the migrations write, so this is a separate step.
+Then store the same URL in the cboard database with the `INSERT` shown in `.env.example`. The consent page lets the person choose one project and graph scopes; the grant is
 stored in cboard, so effective rights are the smaller of the grant and the person's membership.
 Connected apps are listed and revoked beside Agent tokens; revoking applies on the next request.
 
