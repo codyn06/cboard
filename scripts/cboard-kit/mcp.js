@@ -67,7 +67,7 @@ export async function mcpCall({
   }
 }
 
-export const RENEW_COMMAND = "npx @codyn06/cboard@latest connect";
+export const RENEW_COMMAND = "npx @codyn06/cboard@latest connect --renew";
 const NEAR_EXPIRY_DAYS = 14;
 
 /** The token's own view of itself (`whoami`); null on an older server, a network error or junk. */

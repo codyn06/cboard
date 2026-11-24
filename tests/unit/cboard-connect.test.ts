@@ -567,4 +567,52 @@ ${text}*.sh text eol=lf
       expect(run(repo()).lines.join("\n")).not.toContain("CLAUDE.md does not");
     });
   });
+
+  describe("replaced hooks and helper (#245)", () => {
+    function replaced(withHelper: boolean) {
+      const dir = repo();
+      run(dir);
+      if (withHelper) {
+        mkdirSync(join(dir, "scripts"), { recursive: true });
+        writeFileSync(join(dir, "scripts/graph-up.js"), "// repo helper\n");
+      }
+      const mcp = readJson(dir, ".mcp.json");
+      mcp.mcpServers.cboard.headersHelper = "node scripts/graph-up.js --headers";
+      writeFileSync(join(dir, ".mcp.json"), JSON.stringify(mcp));
+      writeFileSync(
+        join(dir, ".claude/settings.json"),
+        JSON.stringify({
+          enabledMcpjsonServers: ["cboard"],
+          hooks: {
+            SessionStart: [
+              {
+                hooks: [
+                  { type: "command", command: "node scripts/graph-up.js 2>&1 || true" },
+                  { type: "command", command: "node scripts/graph-brief.js || true" },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      return dir;
+    }
+
+    it("a rerun leaves equivalent hooks and the repo's own helper alone", () => {
+      const dir = replaced(true);
+      const before = [read(dir, ".mcp.json"), read(dir, ".claude/settings.json")];
+      const result = run(dir);
+      expect(result.changed).not.toContain(".mcp.json");
+      expect(result.changed).not.toContain(".claude/settings.json");
+      expect([read(dir, ".mcp.json"), read(dir, ".claude/settings.json")]).toEqual(before);
+    });
+
+    it("still rewrites the copied helper command when scripts/graph-up.js is absent", () => {
+      const dir = replaced(false);
+      run(dir);
+      expect(readJson(dir, ".mcp.json").mcpServers.cboard.headersHelper).toBe(
+        "node .cboard/headers.js",
+      );
+    });
+  });
 });
