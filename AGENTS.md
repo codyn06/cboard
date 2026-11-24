@@ -95,11 +95,11 @@ to research-only projects and sessions covering several questions. Before buildi
 
 Empty project? `.cboard.json` may name a `goalNodeId`: the project goal (a `requirement` node). Link the first
 decisions to it with `answers`, then create the first `status_update`. No goal yet: ask the owner for one line and
-run `npx @codyn06/cboard@0.3.6 connect --goal "<text>"`.
+run `npx @codyn06/cboard@0.3.7 connect --goal "<text>"`.
 
 Keep code nodes current: run the sync below when the session brief says they lag HEAD.
 
 ```sh
-npx @codyn06/cboard@0.3.6 sync
+npx @codyn06/cboard@0.3.7 sync
 ```
 <!-- cboard:end -->
