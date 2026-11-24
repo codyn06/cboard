@@ -29,8 +29,11 @@ run `npx @codyn06/cboard check`. An existing usable token also lets you connect 
 ## The token
 
 Create a token with the **Agent tokens** button in the project header. A project member picks the
-scopes: `graph:read`, `graph:contribute` and `graph:context` (code sync needs `graph:read` and
-`graph:context`). Viewers are read-only: they can only create a `graph:read` token. A token lasts
+scopes: `graph:read`, `graph:contribute` and `graph:context` for the graph (code sync needs
+`graph:read` and `graph:context`), and `board:read` and `board:write` for the whiteboards.
+`board:read` lets the agent list, read and render boards; `board:write` lets it create AI boards
+and edit them. No scope lets an agent change the human board or elements a person created. Viewers
+are read-only: they can only create a token with `graph:read` and `board:read`. A token lasts
 at most 90 days; the owner creates a new one when it expires or is revoked. Save it to the token
 file named in `.cboard.json` (default `.cboard/token`) or export `CBOARD_PAT`. The repository's token
 file takes precedence over `CBOARD_PAT`. Never commit a token. It is sent only to the default cboard
@@ -46,9 +49,11 @@ claude mcp add --transport http cboard https://cboard-fij7.onrender.com/mcp
 ```
 
 Then run `/mcp`, pick `cboard` and choose **Authenticate**. The browser opens the cboard consent
-page, where you pick one project and the scopes (graph and boards). Your rights are the smaller
-of what you grant there and your role in the project. A connection lasts 90 days. Connected apps are listed
-beside **Agent tokens**, where you can revoke them. The session hooks and `cboard sync` still use
+page, where you pick one project and the scopes. It offers the same five scopes as a token
+(`graph:read` is always included), with the same rules: viewers get read-only scopes, and your
+rights are the smaller of what you grant there and your role in the project. A connection lasts
+90 days. Connected apps and their scopes are listed beside **Agent tokens**, where you can revoke
+them. The session hooks and `cboard sync` still use
 the token file; OAuth only replaces the token for the MCP client.
 
 ## Fill the graph
