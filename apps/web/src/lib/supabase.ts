@@ -86,3 +86,53 @@ export async function forgetSupabaseSession(config: AuthConfig): Promise<void> {
   const sb = await supabase(config);
   await sb.auth.signOut({ scope: "local" }).catch(() => undefined);
 }
+/** Whether this browser holds a Supabase session (the consent page needs one, see below). */
+export async function hasSupabaseSession(config: AuthConfig): Promise<boolean> {
+  const sb = await supabase(config);
+  const { data } = await sb.auth.getSession();
+  return data.session !== null;
+}
+
+export interface ConsentDetails {
+  authorization_id: string;
+  redirect_uri: string;
+  client: { id: string; name: string };
+}
+
+/** What the OAuth server shows for one request; `redirect` when Supabase already has a consent. */
+export async function authorizationDetails(
+  config: AuthConfig,
+  id: string,
+): Promise<{ details: ConsentDetails } | { redirect: string }> {
+  const sb = await supabase(config);
+  const { data, error } = await sb.auth.oauth.getAuthorizationDetails(id);
+  if (error) throw new Error(error.message);
+  return "authorization_id" in data ? { details: data } : { redirect: data.redirect_url };
+}
+
+/** Approves or denies at the OAuth server and returns where the browser should go next. */
+export async function decideAuthorization(
+  config: AuthConfig,
+  id: string,
+  approve: boolean,
+): Promise<string> {
+  const sb = await supabase(config);
+  const options = { skipBrowserRedirect: true };
+  const { data, error } = approve
+    ? await sb.auth.oauth.approveAuthorization(id, options)
+    : await sb.auth.oauth.denyAuthorization(id, options);
+  if (error) throw new Error(error.message);
+  return data.redirect_url;
+}
+
+/** Drops the OAuth server's remembered consent for every client, so the next request asks again. */
+export async function forgetOAuthConsents(config: AuthConfig): Promise<number> {
+  const sb = await supabase(config);
+  const { data, error } = await sb.auth.oauth.listGrants();
+  if (error) throw new Error(error.message);
+  for (const grant of data) {
+    const { error: failed } = await sb.auth.oauth.revokeGrant({ clientId: grant.client.id });
+    if (failed) throw new Error(failed.message);
+  }
+  return data.length;
+}

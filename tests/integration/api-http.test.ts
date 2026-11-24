@@ -15,6 +15,7 @@ import {
   type Uuid,
 } from "@cboard/contracts";
 import { OperationService, chunkDigest } from "@cboard/operation-service";
+import { request as httpRequest } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startApi, type RunningApi } from "./api-helpers.js";
 import { World, creating, mutating } from "./harness.js";
@@ -418,13 +419,42 @@ describe("receipts and batches", () => {
 
   it("API_oversized_body_is_413", async () => {
     const login = api.login(w.human.id);
-    const huge = JSON.stringify({ pad: "x".repeat(1_048_576 + 10) });
-    expect((await api.request("POST", "/v1/operations", { login, rawBody: huge })).status).toBe(
-      413,
-    );
-    expect(
-      (await api.request("POST", "/v1/operations/batch", { login, rawBody: huge })).status,
-    ).toBe(413);
+    // The server answers 413 and closes. Uploading the whole body anyway races that close: a reset
+    // can discard the unread 413 (fetch then throws). So send no more than the server needs to
+    // decide, read the status, and hang up; the response is then the only traffic.
+    const limit = 1_048_576;
+    const oversizedStatus = (path: string, how: "declared" | "streamed") =>
+      new Promise<number | undefined>((resolve, reject) => {
+        const req = httpRequest(
+          api.origin + path,
+          {
+            method: "POST",
+            headers: {
+              origin: api.origin,
+              cookie: login.cookie,
+              "x-cboard-csrf": login.csrf,
+              "content-type": "application/json",
+              // Declared: the length alone is refused up front. Streamed: no length (chunked), so
+              // the server counts bytes and refuses at limit + 1; the request is never ended.
+              ...(how === "declared" ? { "content-length": String(limit + 10) } : {}),
+            },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode);
+            req.destroy();
+          },
+        );
+        req.setTimeout(5000, () => {
+          req.destroy(new Error("timeout"));
+        });
+        req.on("error", reject);
+        if (how === "streamed") req.write(Buffer.alloc(limit + 10, 120));
+        else req.flushHeaders();
+      });
+    for (const path of ["/v1/operations", "/v1/operations/batch"])
+      for (const how of ["declared", "streamed"] as const)
+        expect(await oversizedStatus(path, how), `${how} ${path}`).toBe(413);
   });
 
   it("API_mixed_result_batch_stops_at_first_failure", async () => {

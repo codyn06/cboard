@@ -110,7 +110,10 @@ reserved for complete replacement. Types and relations live in a registry the
 Reviewer validates against. [Req, D-24]
 
 Lifecycle (`active`, `superseded`, `merged_into`, `withdrawn`) is separate from
-type-specific progress status. Agents may withdraw with a required reason through
+type-specific progress status. Each knowledge node type has a fixed status vocabulary
+(for example task: todo, doing, done, planned, deferred, dropped); `graph_guide` lists
+it. A status outside the vocabulary is applied with a `STATUS_UNKNOWN` warning, never
+rejected. [Req, #96, 2026-11-23] Agents may withdraw with a required reason through
 contributions. Withdrawn revisions remain stored and are hidden by default;
 authorized readers may explicitly include them. Humans never write graph records.
 [Req, D-25] Owner-approved exception (2026-11-14),

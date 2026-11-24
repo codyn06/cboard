@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClient } from "../lib/http.js";
 import { completeRedirect, forgetSupabaseSession } from "../lib/supabase.js";
 import { afterSignInPath, forgetCode } from "../device/code.js";
+import { consentPath, recalledConsent } from "../oauth/consent.js";
 import { signInProblem } from "./SignIn.js";
 import "./tokens.css";
 import "./shell.css";
@@ -24,14 +25,16 @@ export function AuthCallback() {
     void (async () => {
       const config = await api.authConfig();
       if (!config) throw new Error("Sign-in is not configured on this server.");
+      // An OAuth consent waiting for sign-in (#34) needs the Supabase session to finish.
+      const consent = recalledConsent();
       try {
         const token = await completeRedirect(config, href);
         await api.exchange(token);
       } finally {
-        await forgetSupabaseSession(config);
+        if (!consent) await forgetSupabaseSession(config);
       }
-      // A device login waiting for sign-in (#132) resumes where it left off.
-      const next = afterSignInPath();
+      // A device login or consent waiting for sign-in resumes where it left off.
+      const next = consent ? consentPath(consent) : afterSignInPath();
       forgetCode();
       window.location.replace(next);
     })().catch((e: unknown) => {

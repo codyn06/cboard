@@ -56,6 +56,7 @@ export class AccessTokens {
          FROM access_tokens t JOIN agent_grants g ON g.id = t.grant_id
          JOIN agent_clients c ON c.id = g.client_id
         WHERE g.project_id = $1 AND g.user_id = $2
+          AND NOT EXISTS (SELECT 1 FROM oauth_grants o WHERE o.agent_grant_id = g.id)
         ORDER BY t.created_at DESC, t.id DESC LIMIT 100`,
       [project, actor],
     );

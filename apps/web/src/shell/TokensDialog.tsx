@@ -7,6 +7,7 @@ import {
   type TokenScope,
 } from "../lib/http.js";
 import { Icon } from "./Icon.js";
+import { OAuthConnections } from "./OAuthConnections.js";
 
 const SCOPES: { scope: TokenScope; label: string; write: boolean }[] = [
   { scope: "graph:read", label: "Read the graph", write: false },
@@ -289,6 +290,7 @@ export function TokensDialog(props: {
           ) : (
             <p className="app-muted">No tokens yet.</p>
           )}
+          <OAuthConnections api={api} projectId={projectId} open={open} />
         </>
       ) : problem ? null : (
         <p className="app-muted">Loading tokens…</p>

@@ -65,6 +65,28 @@ async function drawRectangle(page: Page, dx = 0) {
   await page.mouse.up();
 }
 
+test("printing a board in dark mode drops Excalidraw's dark canvas filter", async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: stack.webOrigin });
+  await context.addInitScript(() => {
+    localStorage.setItem("cboard.theme", "dark");
+  });
+  await stack.as(context, "editor-a");
+  const page = await context.newPage();
+  await page.goto(boardUrl("h-sketch"));
+  await expect(page.getByTestId("connection")).toHaveText("Live", { timeout: 60_000 });
+  const filter = () =>
+    page.evaluate(
+      () =>
+        getComputedStyle(document.querySelector(".excalidraw.theme--dark canvas") as Element)
+          .filter,
+    );
+  // Excalidraw inverts its canvases with this filter for the dark theme; the print rule removes it.
+  expect(await filter()).toContain("invert");
+  await page.emulateMedia({ media: "print" });
+  expect(await filter()).toBe("none");
+  await context.close();
+});
+
 test.describe("boards: sync and permissions", () => {
   test("an edit in one context appears in the other", async ({ browser }) => {
     const a = await openAs(browser, "editor-a", "h-sketch");

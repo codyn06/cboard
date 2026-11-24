@@ -24,6 +24,11 @@ const DevicePage = lazy(async () => ({
   default: (await import("./device/DevicePage.js")).DevicePage,
 }));
 
+// `/oauth/consent` approves an MCP client's OAuth request (#34).
+const ConsentPage = lazy(async () => ({
+  default: (await import("./oauth/ConsentPage.js")).ConsentPage,
+}));
+
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
 const path = window.location.pathname;
@@ -39,6 +44,10 @@ createRoot(root).render(
   ) : path === "/device" ? (
     <Suspense fallback={null}>
       <DevicePage />
+    </Suspense>
+  ) : path === "/oauth/consent" ? (
+    <Suspense fallback={null}>
+      <ConsentPage />
     </Suspense>
   ) : (
     <AppShell />

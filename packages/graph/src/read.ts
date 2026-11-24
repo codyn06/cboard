@@ -106,6 +106,9 @@ function budgetMeter<R extends object>(lists: (keyof R & string)[]) {
     return total + bytes(rest);
   };
 }
+// Edge reads page head ids first (#228): candidates per page and the most pages scanned per read.
+const EDGE_PAGE_SIZE = 300;
+const EDGE_PAGE_ROUNDS = 10;
 const ACTIVITY_ID_CAP = 25;
 const ACTIVITY_BATCH_SIZE = 20;
 type Session = { c: pg.PoolClient; args: unknown[]; revision: number };
@@ -766,14 +769,34 @@ export class GraphReader {
     if (since !== undefined) bound(since, 0, Number.MAX_SAFE_INTEGER);
     if (cursor) id(cursor);
     return this.read(principal, projectId, includeInactive, async (s) => {
-      const result = await s.c.query<Row>(
-        edgeBase(
-          layers?.includes("documents") ?? false,
-          "($4::text IS NULL OR g.properties->>'contextNamespace'=$4) AND ($5::uuid IS NULL OR g.id>$5) AND ($7::bigint IS NULL OR g.graph_revision>$7)",
-        ) +
-          `SELECT * FROM e WHERE ($4::text IS NULL OR properties->>'contextNamespace'=$4) AND ($5::uuid IS NULL OR id>$5) AND ($7::bigint IS NULL OR graph_revision>$7) ORDER BY id LIMIT $6`,
-        [...s.args, namespace ?? null, cursor ?? null, limit + 1, since ?? null],
-      );
+      // Page edge heads first, then run the visibility CTEs on that page only, so the cost follows
+      // the page and not the project (#228). Pages the caller cannot see are skipped, up to a bound.
+      const rows: Row[] = [];
+      let scanned = cursor ?? null;
+      let more = true;
+      for (let round = 0; more && rows.length <= limit && round < EDGE_PAGE_ROUNDS; round++) {
+        const page = await s.c.query<Row>(
+          `SELECT g.id FROM graph_edge_heads h JOIN graph_edges g USING(project_id,id,revision)
+          WHERE g.project_id=$1 AND ($2::text IS NULL OR g.properties->>'contextNamespace'=$2) AND ($3::uuid IS NULL OR g.id>$3)
+          AND ($4::bigint IS NULL OR g.graph_revision>$4) AND ($5::boolean OR g.lifecycle='active') ORDER BY g.id LIMIT $6`,
+          [projectId, namespace ?? null, scanned, since ?? null, includeInactive, EDGE_PAGE_SIZE],
+        );
+        const ids = page.rows.map((r) => r.id);
+        more = ids.length === EDGE_PAGE_SIZE;
+        if (!ids.length) break;
+        scanned = ids[ids.length - 1] ?? scanned;
+        const visibleRows = await s.c.query<Row>(
+          // The ids are heads already, so endpoint candidates skip the head join.
+          graphVisibility(
+            layers?.includes("documents") ?? false,
+            "g.id = ANY($4::uuid[])",
+            edgeCandidates("g.id = ANY($4::uuid[])", "false", false),
+          ) + "SELECT * FROM e ORDER BY id",
+          [...s.args, ids],
+        );
+        rows.push(...visibleRows.rows);
+      }
+      const result = { rows };
       const edges: GraphEdge[] = [];
       let size = 200;
       for (const row of result.rows.slice(0, limit)) {
@@ -784,13 +807,15 @@ export class GraphReader {
       }
       if (!edges.length && result.rows.length)
         throw new GraphError(413, "edge_too_large", "Edge exceeds read budget.");
-      const truncated = result.rows.length > edges.length;
-      const last = edges.at(-1);
+      // Page budget spent before the limit filled: continue after the last head scanned.
+      const unscanned = more && result.rows.length <= limit;
+      const truncated = result.rows.length > edges.length || unscanned;
+      const nextCursor = edges.length < result.rows.length ? edges.at(-1)?.id : scanned;
       return {
         edges,
         revision: s.revision,
         truncated,
-        ...(truncated && last ? { nextCursor: last.id } : {}),
+        ...(truncated && nextCursor ? { nextCursor } : {}),
       };
     });
   }
