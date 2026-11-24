@@ -151,7 +151,7 @@ describe("OAuth grants and the /mcp token check", () => {
     ).toBe(401);
     // Change the first signature character: the last one carries unused padding bits, so
     // swapping it can leave the decoded signature (and the token) valid.
-    const [head, body, sig = ""] = (await jwt(owner.subject)).split(".");
+    const [head = "", body = "", sig = ""] = (await jwt(owner.subject)).split(".");
     const forged = `${head}.${body}.${sig[0] === "A" ? "B" : "A"}${sig.slice(1)}`;
     expect(await status(bearer(forged))).toBe(401);
   });
