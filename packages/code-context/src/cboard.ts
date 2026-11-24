@@ -47,13 +47,19 @@ const SYNC_HELP = `Usage: cboard sync [--repo PATH] [--project UUID] [--server U
 Project, server and token come from .cboard.json and the repo token file when the flags are omitted.
 `;
 
-const ISSUES_HELP = `Usage: cboard issues sync [--state all|open] [--limit N] [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
+const ISSUES_HELP = `Usage: cboard issues sync [--state all|open] [--limit N] [--link-code on|off] [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
 
 Mirrors the origin repository's GitHub issues (not pull requests) as open_issue nodes linked to the
 repository node; run "cboard sync" first. Reads through "gh api", or GITHUB_TOKEN when gh is
 unavailable. --state open or --limit mirrors a partial list and keeps issues it did not see.
 Closed issues become resolved, wontfix (label wontfix or not_planned) or moot (label duplicate/invalid);
 bodies cut at 4000 characters set bodyTruncated.
+Closed issues also get "implements" edges to the files (in the code snapshot) changed by the merged pull
+requests that closed them, at most 50 files and skipping pull requests that changed more; --link-code off
+disables this. The pull request lookup costs one request per closed issue changed since the last run,
+and reads only the first 5 pull requests GitHub lists as closing the issue. A failed lookup keeps that
+issue's existing links. Partial syncs (--state open, --limit) do not retire stale links; the next full
+sync does.
 `;
 
 const DOCS_HELP = `Usage: cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
