@@ -189,8 +189,8 @@ soon), run `npx @codyn06/cboard@latest connect --renew`. Plain `connect` keeps a
 says which one it used (the token file, `$CBOARD_PAT` or a custom token variable). `--renew` logs in
 through the browser anyway, checks that the server accepts the new token for the same project, and
 only then replaces the token file; on any failure the old token stays. It cannot be combined with
-`--project` or `--no-login`. If `$CBOARD_PAT` or a custom token variable is set it can still shadow
-the file: update or unset it. Then run `npx @codyn06/cboard check`.
+`--project` or `--no-login`. The token file beats `$CBOARD_PAT`, but a custom token variable (`tokenEnv`
+in `.cboard.json`) beats the file: update or unset it. Then run `npx @codyn06/cboard check`.
 
 Rerunning `connect` keeps SessionStart hooks that already run `connect-check`/`graph-up` and
 `brief`/`graph-brief`, and keeps `node scripts/graph-up.js --headers` while `scripts/graph-up.js`
