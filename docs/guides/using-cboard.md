@@ -46,8 +46,8 @@ claude mcp add --transport http cboard https://cboard-fij7.onrender.com/mcp
 ```
 
 Then run `/mcp`, pick `cboard` and choose **Authenticate**. The browser opens the cboard consent
-page, where you pick one project and the scopes (graph and boards). Your rights are the smaller of what you
-grant there and your role in the project. A connection lasts 90 days. Connected apps are listed
+page, where you pick one project and the scopes (graph and boards). Your rights are the smaller
+of what you grant there and your role in the project. A connection lasts 90 days. Connected apps are listed
 beside **Agent tokens**, where you can revoke them. The session hooks and `cboard sync` still use
 the token file; OAuth only replaces the token for the MCP client.
 
