@@ -5,7 +5,7 @@ import { HttpError } from "./http.js";
 /** Scopes an OAuth connection can carry: graph scopes only (board scopes stay personal-token only). */
 export const OAUTH_SCOPES = ["graph:read", "graph:contribute", "graph:context"] as const;
 export type OAuthScope = (typeof OAUTH_SCOPES)[number];
-const DEFAULT_OAUTH_DAYS = 30;
+const DEFAULT_OAUTH_DAYS = 90;
 
 export interface OAuthGrantSummary {
   id: Uuid;

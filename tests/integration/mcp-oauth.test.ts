@@ -261,6 +261,33 @@ describe("OAuth grants and the /mcp token check", () => {
     expect(active).toHaveLength(1);
   });
 
+  it("a revoked newest grant is not bypassed by an older active one", async () => {
+    const f = await project({ owner: "owner" });
+    const owner = f.people["owner"] as Person;
+    const older = (await consent(owner.id, grantBody(f.projectId, ["graph:read"]))).json as {
+      id: string;
+    };
+    const newest = (await consent(owner.id, grantBody(f.projectId, ["graph:read"]))).json as {
+      id: string;
+    };
+    // Make the older grant look active again, as a stale row would.
+    await w.owner.query(
+      `UPDATE access_tokens SET revoked_at = NULL WHERE grant_id =
+         (SELECT agent_grant_id FROM oauth_grants WHERE id=$1)`,
+      [older.id],
+    );
+    await w.owner.query(
+      `UPDATE agent_grants SET revoked_at = NULL WHERE id =
+         (SELECT agent_grant_id FROM oauth_grants WHERE id=$1)`,
+      [older.id],
+    );
+    expect(await status(bearer(await jwt(owner.subject)))).toBe(200);
+    await api.request("POST", `/v1/oauth/grants/${newest.id}/revoke`, {
+      login: api.login(owner.id as never),
+    });
+    expect(await status(bearer(await jwt(owner.subject)))).toBe(401);
+  });
+
   it("ends at the grant's expiry", async () => {
     const f = await project({ owner: "owner" });
     const owner = f.people["owner"] as Person;
@@ -430,6 +457,47 @@ describe("the hook that sets the audience (migration 023)", () => {
     } finally {
       await w.owner.query("DELETE FROM oauth_resource_config");
     }
+  });
+
+  it("ignores a non-string client_id and refuses an http resource off loopback", async () => {
+    await w.owner.query(
+      "INSERT INTO oauth_resource_config(resource) VALUES($1) ON CONFLICT (singleton) DO UPDATE SET resource = excluded.resource",
+      [RESOURCE],
+    );
+    try {
+      expect(await run({ aud: "authenticated", client_id: null })).toEqual({
+        aud: "authenticated",
+        client_id: null,
+      });
+      expect(await run({ aud: "authenticated", client_id: 5 })).toEqual({
+        aud: "authenticated",
+        client_id: 5,
+      });
+      for (const bad of ["http://cboard.example.com/mcp", "ftp://x/mcp", "https://a b/mcp"]) {
+        await expect(
+          w.owner.query("UPDATE oauth_resource_config SET resource=$1", [bad]),
+        ).rejects.toMatchObject({ code: "23514" });
+      }
+      await w.owner.query("UPDATE oauth_resource_config SET resource='http://127.0.0.1:5394/mcp'");
+      await w.owner.query("UPDATE oauth_resource_config SET resource='http://localhost:5394/mcp'");
+    } finally {
+      await w.owner.query("DELETE FROM oauth_resource_config");
+    }
+  });
+
+  it("keeps the Data API roles out and the runtime role able to read grants", async () => {
+    const { rows } = await w.owner.query<{ relname: string; rls: boolean }>(
+      "SELECT relname, relrowsecurity AS rls FROM pg_class WHERE relname IN ('oauth_grants','oauth_resource_config')",
+    );
+    expect(rows.map((r) => r.rls)).toEqual([true, true]);
+    await expect(w.runtimePool.query("SELECT count(*) FROM oauth_grants")).resolves.toBeTruthy();
+    const f = await project({ owner: "owner" });
+    await consent((f.people["owner"] as Person).id, grantBody(f.projectId, ["graph:read"]));
+    const seen = await w.runtimePool.query("SELECT 1 FROM oauth_grants LIMIT 1");
+    expect(seen.rows).toHaveLength(1);
+    expect((await w.runtimePool.query("SELECT cboard_oauth_resource() AS r")).rows[0]).toEqual({
+      r: null,
+    });
   });
 
   it("is not callable by the runtime role or the public", async () => {

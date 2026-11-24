@@ -463,7 +463,6 @@ export function createGraphHandler(options: GraphHandlerOptions) {
             resource: options.oauth.resource,
             authorization_servers: [options.oauth.issuer],
             bearer_methods_supported: ["header"],
-            scopes_supported: [],
           }),
         };
       })()
@@ -480,14 +479,17 @@ export function createGraphHandler(options: GraphHandlerOptions) {
   const origin = options.allowedOriginHostnames
     ? originValidation(options.allowedOriginHostnames)
     : localhostOriginValidation();
-  const send = (res: ServerResponse, status: number, body: unknown) => {
+  const send = (res: ServerResponse, status: number, body: unknown, sentCredentials = false) => {
     res.writeHead(status, {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
       ...(status === 401
         ? {
             "www-authenticate": metadata
-              ? `Bearer realm="cboard", resource_metadata="${metadata.url}"`
+              ? `Bearer realm="cboard", resource_metadata="${metadata.url}"${
+                  // RFC 6750 3.1: only a request that carried credentials gets an error code.
+                  sentCredentials ? ', error="invalid_token"' : ""
+                }`
               : 'Bearer realm="cboard"',
           }
         : {}),
@@ -955,6 +957,16 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     // Public, read-only discovery document (RFC 9728): no Host or Origin check, any site may read it.
+    if (metadata?.paths.includes(url.pathname) && req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, HEAD, OPTIONS",
+        "access-control-allow-headers": "content-type, mcp-protocol-version",
+        "access-control-max-age": "86400",
+      });
+      res.end();
+      return true;
+    }
     if (metadata?.paths.includes(url.pathname) && (req.method === "GET" || req.method === "HEAD")) {
       res.writeHead(200, {
         "content-type": "application/json; charset=utf-8",
@@ -1171,7 +1183,7 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
       throw new GraphError(404, "NOT_FOUND", "Not found.");
     } catch (error) {
       const { status, ...data } = errorData(error);
-      send(res, status, { error: data });
+      send(res, status, { error: data }, req.headers.authorization !== undefined);
       return true;
     }
   };

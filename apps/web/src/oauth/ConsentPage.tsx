@@ -217,13 +217,19 @@ function Decide(props: {
     }
     void act(async () => {
       // The grant first: if cboard refuses, the OAuth server is never told the person approved.
-      await api.createOAuthConnection({
+      const created = await api.createOAuthConnection({
         client_id: details.client.id,
         client_name: details.client.name,
         project_id: picked.id,
         scopes,
       });
-      await leave(false);
+      try {
+        await leave(false);
+      } catch (e) {
+        // Nothing was approved at the OAuth server, so do not leave a live grant behind.
+        await api.revokeOAuthConnection(created.id).catch(() => undefined);
+        throw e;
+      }
     });
   };
 
@@ -231,6 +237,9 @@ function Decide(props: {
     <>
       <p>
         <strong>{details.client.name}</strong> wants to connect to your cboard account.
+      </p>
+      <p className="note">
+        Client ID: <code>{details.client.id}</code>
       </p>
       <p className="note">
         After approval you return to <code>{details.redirect_uri}</code>. Only approve apps you
@@ -295,7 +304,7 @@ function Decide(props: {
               <p className="note">As a viewer in this project you get read-only access.</p>
             ) : null}
             <p className="note">
-              It acts as you, in this project only, for 30 days. Revoke it any time in Agent tokens.
+              It acts as you, in this project only, for 90 days. Revoke it any time in Agent tokens.
             </p>
           </fieldset>
           <div className="app-dialog-actions">

@@ -63,6 +63,12 @@ Custom Access Token Hook, and store the resource URL for it with the `INSERT` sh
 stored in cboard, so effective rights are the smaller of the grant and the person's membership.
 Connected apps are listed and revoked beside Agent tokens; revoking applies on the next request.
 
+A connection lasts 90 days. After that the app gets 401 from `/mcp`; the person reconnects, which opens
+the consent page again. If the OAuth server still remembers the old approval, the page offers
+"Remove earlier approval": use it, then start the connection again from the app. If the public URL
+changes, update `CBOARD_MCP_RESOURCE` and the `oauth_resource_config` row together; the server logs a
+warning at boot when they differ, and until they match every OAuth token is refused.
+
 ## Documentation
 
 - [Using cboard](docs/guides/using-cboard.md): connect, sync, check, tokens, Codex, inviting teammates, troubleshooting.

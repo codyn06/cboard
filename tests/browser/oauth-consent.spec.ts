@@ -31,6 +31,7 @@ const AUTH_ID = "auth-request-0001";
 const CLIENT_ID = "c6c5a0f0-0000-4000-8000-000000000002";
 const REDIRECT = "https://agent.example.com/callback";
 let oauthCalls: string[] = [];
+let failApprove = false;
 
 let admin: pg.Pool, owner: pg.Pool, runtime: pg.Pool, api: Server, vite: ViteDevServer;
 let signingKey: CryptoKey;
@@ -192,6 +193,14 @@ async function stubSupabase(page: Page, accounts: Record<string, string>) {
     if (path === `/auth/v1/oauth/authorizations/${AUTH_ID}/consent`) {
       const decision = (request.postDataJSON() as { action: string }).action;
       oauthCalls.push(decision);
+      if (decision === "approve" && failApprove) {
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ msg: "approve failed" }),
+        });
+        return;
+      }
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -233,6 +242,7 @@ const connections = async () =>
   ).rows;
 
 test.beforeEach(() => {
+  failApprove = false;
   oauthCalls = [];
 });
 
@@ -247,6 +257,7 @@ test("sign in, choose a project and scopes, approve, and return to the app", asy
 
   await expect(page.getByText("Stub Agent", { exact: true })).toBeVisible();
   await expect(page.getByText(REDIRECT)).toBeVisible();
+  await expect(page.getByText(CLIENT_ID, { exact: true })).toBeVisible();
   await expect(page.getByLabel("Project it can use")).toContainText("Invite-only project (Owner)");
   const read = page.getByRole("checkbox", { name: /Read the project graph/ });
   await expect(read).toBeChecked();
@@ -321,4 +332,19 @@ test("the connection is listed beside Agent tokens and revoking it works", async
   await item.getByRole("button", { name: "Revoke" }).click();
   await expect(item).toContainText("revoked");
   expect((await connections())[0]?.revoked).toBe(true);
+});
+test("a failed approval at the OAuth server revokes the grant just stored", async ({ page }) => {
+  failApprove = true;
+  const before = (await connections()).length;
+  await stubSupabase(page, { [ownerEmail]: ownerSubject });
+  await stubClient(page);
+  await page.goto(`/oauth/consent?authorization_id=${AUTH_ID}`);
+  await page.getByLabel("Email", { exact: true }).fill(ownerEmail);
+  await page.getByLabel("Password", { exact: true }).fill("correct horse");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  const after = await connections();
+  expect(after.length).toBe(before + 1);
+  expect(after[after.length - 1]?.revoked).toBe(true);
 });

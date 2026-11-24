@@ -90,7 +90,7 @@ const oauthGrant =
   activeToken +
   ` AND g.id = (SELECT o.agent_grant_id FROM oauth_grants o
    JOIN auth_identities i ON i.user_id=o.user_id AND i.provider='supabase'
-   WHERE i.subject=$1 AND o.client_id=$2 ORDER BY o.created_at DESC LIMIT 1) LIMIT 1`;
+   WHERE i.subject=$1 AND o.client_id=$2 ORDER BY o.created_at DESC, o.id DESC LIMIT 1) LIMIT 1`;
 const jwtShape = /^Bearer ([A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{1,8192})$/i;
 export class AccessService {
   /** `oauth` is set only with CBOARD_MCP_OAUTH=1; without it only personal tokens authenticate. */

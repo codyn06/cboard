@@ -17,7 +17,9 @@
 -- Without a row the hook changes nothing, tokens keep aud "authenticated" and /mcp refuses them.
 CREATE TABLE oauth_resource_config (
  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
- resource text NOT NULL CHECK (resource ~ '^https?://[^[:space:]?#]+$' AND length(resource) <= 500)
+ resource text NOT NULL CHECK (
+  (resource ~ '^https://[^[:space:]?#]+$' OR resource ~ '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?/[^[:space:]?#]*$')
+  AND length(resource) <= 500)
 );
 REVOKE ALL ON oauth_resource_config FROM PUBLIC;
 
@@ -29,7 +31,7 @@ CREATE FUNCTION cboard_oauth_access_token_hook(event jsonb)
 DECLARE
  v_resource text;
 BEGIN
- IF (event -> 'claims' -> 'client_id') IS NOT NULL THEN
+ IF jsonb_typeof(event -> 'claims' -> 'client_id') = 'string' THEN
   SELECT resource INTO v_resource FROM oauth_resource_config;
   IF v_resource IS NOT NULL THEN
    event := jsonb_set(event, '{claims,aud}', to_jsonb(v_resource));
@@ -38,6 +40,13 @@ BEGIN
  RETURN event;
 END $$;
 REVOKE ALL ON FUNCTION cboard_oauth_access_token_hook(jsonb) FROM PUBLIC;
+-- Lets the server compare the stored URL with its own configuration at boot (a warning only).
+CREATE FUNCTION cboard_oauth_resource()
+ RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+ SELECT resource FROM oauth_resource_config
+$$;
+REVOKE ALL ON FUNCTION cboard_oauth_resource() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION cboard_oauth_resource() TO cboard_runtime;
 -- The Supabase roles do not exist on a plain PostgreSQL server (local development, tests).
 DO $do$
 DECLARE
@@ -46,6 +55,9 @@ BEGIN
  FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role) THEN
    EXECUTE format('REVOKE ALL ON FUNCTION cboard_oauth_access_token_hook(jsonb) FROM %I', v_role);
+   EXECUTE format('REVOKE ALL ON FUNCTION cboard_oauth_resource() FROM %I', v_role);
+   -- Supabase default privileges may grant these roles access to new public tables.
+   EXECUTE format('REVOKE ALL ON oauth_resource_config FROM %I', v_role);
   END IF;
  END LOOP;
  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_auth_admin') THEN
@@ -69,6 +81,22 @@ CREATE TABLE oauth_grants (
 CREATE INDEX oauth_grants_user_client ON oauth_grants(user_id, client_id, created_at DESC);
 REVOKE ALL ON oauth_grants FROM PUBLIC;
 GRANT SELECT ON oauth_grants TO cboard_runtime;
+-- Row level security keeps the Supabase Data API roles out even if a grant appears later. The
+-- functions below run as the table owner, who bypasses it; the runtime role only reads grants,
+-- so it gets a read policy (without one it would see nothing). oauth_resource_config has no policy.
+ALTER TABLE oauth_resource_config ENABLE ROW LEVEL SECURITY;
+ALTER TABLE oauth_grants ENABLE ROW LEVEL SECURITY;
+CREATE POLICY oauth_grants_runtime_read ON oauth_grants FOR SELECT TO cboard_runtime USING (true);
+DO $do$
+DECLARE
+ v_role text;
+BEGIN
+ FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role) THEN
+   EXECUTE format('REVOKE ALL ON oauth_grants FROM %I', v_role);
+  END IF;
+ END LOOP;
+END $do$;
 
 -- Records a consent for the actor: replaces the actor's earlier grant for this client, then issues
 -- the new one through cboard_issue_token (010), so membership, the viewer rule (no write scopes),

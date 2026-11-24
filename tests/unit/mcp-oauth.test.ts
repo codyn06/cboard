@@ -84,6 +84,22 @@ describe("OAuth access token verifier", () => {
     await rejects("not.a.jwt");
     await rejects("");
   });
+  it("rejects HS256 and unsigned (alg none) tokens", async () => {
+    const claims = {
+      sub: "5b1a8f2e-0000-4000-8000-000000000001",
+      client_id: "c1",
+      iss: ISSUER,
+      aud: RESOURCE,
+      exp: nowSeconds + 3600,
+    };
+    const hs = await new SignJWT(claims)
+      .setProtectedHeader({ alg: "HS256", kid: "k1" })
+      .sign(new TextEncoder().encode("s".repeat(32)));
+    await rejects(hs);
+    const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    await rejects(`${b64({ alg: "none", typ: "JWT" })}.${b64(claims)}.`);
+    await rejects(`${b64({ alg: "none", typ: "JWT" })}.${b64(claims)}.x`);
+  });
   it("a token issued to an OAuth client can never start a web session", async () => {
     const session = createSupabaseVerifier({ issuer: ISSUER, jwks: jwks(), now: () => NOW });
     const asClient = await token({ aud: "authenticated", claims: { email: "a@example.com" } });
@@ -138,12 +154,30 @@ describe("protected-resource metadata and challenge", () => {
         resource: RESOURCE,
         authorization_servers: [ISSUER],
         bearer_methods_supported: ["header"],
-        scopes_supported: [],
       });
     }
     expect((await fetch(base + "/.well-known/oauth-protected-resource/other")).status).toBe(404);
     expect(
       (await fetch(base + "/.well-known/oauth-protected-resource", { method: "POST" })).status,
+    ).toBe(404);
+  });
+
+  it("answers the CORS preflight on the well-known paths", async () => {
+    for (const path of [
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-protected-resource/mcp",
+    ]) {
+      const res = await fetch(base + path, {
+        method: "OPTIONS",
+        headers: { origin: "https://client.example.com", "access-control-request-method": "GET" },
+      });
+      expect(res.status).toBe(204);
+      expect(res.headers.get("access-control-allow-origin")).toBe("*");
+      expect(res.headers.get("access-control-allow-methods")).toContain("GET");
+    }
+    expect(
+      (await fetch(plainBase + "/.well-known/oauth-protected-resource", { method: "OPTIONS" }))
+        .status,
     ).toBe(404);
   });
 
@@ -155,6 +189,12 @@ describe("protected-resource metadata and challenge", () => {
     });
     expect(res.status).toBe(401);
     expect(res.headers.get("www-authenticate")).toBe(
+      'Bearer realm="cboard", resource_metadata="https://cboard.example.com/.well-known/oauth-protected-resource/mcp", error="invalid_token"',
+    );
+    // A request without credentials is only told where to start (RFC 6750 3.1: no error code).
+    const bare = await fetch(base + "/v1/graph/whoami");
+    expect(bare.status).toBe(401);
+    expect(bare.headers.get("www-authenticate")).toBe(
       'Bearer realm="cboard", resource_metadata="https://cboard.example.com/.well-known/oauth-protected-resource/mcp"',
     );
   });
