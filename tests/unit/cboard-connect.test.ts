@@ -605,6 +605,7 @@ ${text}*.sh text eol=lf
       expect(result.changed).not.toContain(".mcp.json");
       expect(result.changed).not.toContain(".claude/settings.json");
       expect([read(dir, ".mcp.json"), read(dir, ".claude/settings.json")]).toEqual(before);
+      expect(result.warnings.join("\n")).not.toContain("headersHelper");
     });
 
     it("still rewrites the copied helper command when scripts/graph-up.js is absent", () => {

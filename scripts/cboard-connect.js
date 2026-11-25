@@ -331,9 +331,11 @@ export function connect(options = {}) {
   const mergeEntry = (serverName, helperCommand) => {
     const entry = isObject(mcp.mcpServers[serverName]) ? mcp.mcpServers[serverName] : {};
     if (!("type" in entry)) entry.type = "http";
-    const setGenerated = (key, value, mayOverwrite) => {
+    const setGenerated = (key, value, mayOverwrite, keepQuietly = () => false) => {
       if (!(key in entry) || entry[key] === value) {
         entry[key] = value;
+      } else if (keepQuietly(entry[key])) {
+        // The repository's own replacement: kept on purpose, nothing to report.
       } else if (mayOverwrite(entry[key])) {
         entry[key] = value;
       } else {
@@ -352,13 +354,11 @@ export function connect(options = {}) {
     setGenerated(
       "headersHelper",
       helperCommand,
+      (current) => typeof current === "string" && GENERATED_HELPER.test(current),
       (current) =>
         typeof current === "string" &&
-        GENERATED_HELPER.test(current) &&
-        !(
-          current.startsWith("node scripts/graph-up.js") &&
-          existsSync(join(repo, "scripts", "graph-up.js"))
-        ),
+        current.startsWith("node scripts/graph-up.js") &&
+        existsSync(join(repo, "scripts", "graph-up.js")),
     );
     mcp.mcpServers[serverName] = entry;
   };
