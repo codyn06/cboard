@@ -5,6 +5,7 @@ import {
   type DeviceLookup,
   type DeviceProject,
   type ProjectVisibility,
+  type TokenScope,
 } from "../lib/http.js";
 import { SignIn } from "../shell/SignIn.js";
 import {
@@ -138,6 +139,7 @@ function Approve(props: {
   const [title, setTitle] = useState("");
   const [visibility, setVisibility] = useState<ProjectVisibility>("private");
   const [days, setDays] = useState<number>(30);
+  const [scopes, setScopes] = useState<TokenScope[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<Done | null>(null);
 
@@ -231,7 +233,10 @@ function Approve(props: {
 
   const creating = choice === NEW;
   const picked = projects?.find((p) => p.id === choice) ?? null;
-  const scopes = scopesForRole(picked?.role ?? "owner");
+  const role = picked?.role ?? "owner";
+  const offered = scopesForRole(role);
+  // Until the person edits the boxes, the selection is every scope the role allows.
+  const chosen = (scopes ?? offered).filter((s) => offered.includes(s));
   const ready = lookup?.status === "pending" && projects !== null && !problem;
 
   const act = async (work: () => Promise<void>) => {
@@ -253,6 +258,10 @@ function Approve(props: {
       setProblem("Enter a name for the new project.");
       return;
     }
+    if (!chosen.length) {
+      setProblem("Choose at least one scope.");
+      return;
+    }
     void act(async () => {
       let projectId = choice;
       let name = picked?.title ?? "";
@@ -261,7 +270,7 @@ function Approve(props: {
         projectId = made.id;
         name = made.title;
       }
-      await api.deviceApprove({ user_code: code, project_id: projectId, days });
+      await api.deviceApprove({ user_code: code, project_id: projectId, days, scopes: chosen });
       forgetCode();
       setDone({ project: name, days });
     });
@@ -309,6 +318,7 @@ function Approve(props: {
               disabled={busy}
               onChange={(e) => {
                 setChoice(e.target.value);
+                setScopes(null); // back to the new role's defaults
               }}
             >
               {projects.map((p) => (
@@ -352,14 +362,23 @@ function Approve(props: {
           ) : null}
           <fieldset className="app-token-scopes">
             <legend>This terminal will be able to</legend>
-            <ul className="app-device-scopes">
-              {scopes.map((s) => (
-                <li key={s}>
+            {offered.map((s) => (
+              <label key={s} className="app-check">
+                <input
+                  type="checkbox"
+                  checked={chosen.includes(s)}
+                  disabled={busy}
+                  onChange={(e) => {
+                    const on = e.target.checked;
+                    setScopes(offered.filter((x) => (x === s ? on : chosen.includes(x))));
+                  }}
+                />
+                <span>
                   {SCOPE_LABEL[s]} <code className="app-muted">{s}</code>
-                </li>
-              ))}
-            </ul>
-            {picked?.role === "viewer" ? (
+                </span>
+              </label>
+            ))}
+            {role === "viewer" ? (
               <p className="note">As a viewer in this project you get read-only access.</p>
             ) : null}
           </fieldset>

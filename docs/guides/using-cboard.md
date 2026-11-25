@@ -10,7 +10,10 @@ Contributors to cboard itself: see [development.md](../development.md). Operator
 Install Node 20 or newer. From the root of any Git repository, follow these steps.
 
 1. Run `npx @codyn06/cboard connect`. Open the printed device-login link, sign in, confirm the
-   displayed code and choose or create a project. The CLI saves its token to `.cboard/token`.
+   displayed code and choose or create a project. The device page lists the scopes as checkboxes
+   (`graph:read`, `graph:contribute`, `graph:context`, `board:read`, `board:write`), all checked
+   by default for members; viewers are offered only the read scopes. Uncheck any you do not want
+   the agent to have. The CLI saves its token to `.cboard/token`.
 2. Run `npx @codyn06/cboard check` to confirm that the token is accepted and the project is visible.
 3. Run `npx @codyn06/cboard sync` to send committed code to the graph. Commit the source you want
    included first. For a research-only project, continue without code sync.

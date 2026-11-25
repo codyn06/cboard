@@ -292,6 +292,43 @@ describe("device flow: approval", () => {
     expect(res.status).toBe(403);
   });
 
+  it("issues exactly the chosen board scopes and refuses board:write to a viewer", async () => {
+    const f = await member({ owner: "owner", viewer: "viewer" });
+    const owner = f.users["owner"] ?? "";
+    const viewer = f.users["viewer"] ?? "";
+    const chosen = ["graph:read", "board:read", "board:write"];
+    const grant = await start();
+    const ok = await approve(owner, {
+      user_code: grant.user_code,
+      project_id: f.projectId,
+      scopes: chosen,
+    });
+    expect(ok.status).toBe(200);
+    expect((ok.json as { scopes: string[] }).scopes).toEqual(chosen);
+    const body = (await poll(grant.device_code)).json as { scopes: string[] };
+    expect(body.scopes).toEqual(chosen);
+
+    const other = await start();
+    const refused = await approve(viewer, {
+      user_code: other.user_code,
+      project_id: f.projectId,
+      scopes: ["graph:read", "board:read", "board:write"],
+    });
+    expect(refused.status).toBe(403);
+    const unknown = await approve(owner, {
+      user_code: other.user_code,
+      project_id: f.projectId,
+      scopes: ["board:delete"],
+    });
+    expect(unknown.status).toBe(400);
+    const readOnly = await approve(viewer, {
+      user_code: other.user_code,
+      project_id: f.projectId,
+      scopes: ["graph:read", "board:read"],
+    });
+    expect(readOnly.status).toBe(200);
+  });
+
   it("validates lifetime, scopes and project id", async () => {
     const f = await member({ owner: "owner" });
     const owner = f.users["owner"] ?? "";
