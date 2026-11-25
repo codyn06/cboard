@@ -185,20 +185,16 @@ token with **Agent tokens**, overwrite `.cboard/token` (or update `CBOARD_PAT`) 
 `npx @codyn06/cboard check`.
 
 To renew a token that still works (for example when the session brief warns that it expires
-soon), `connect` alone is not enough: it logs in only when it finds no usable token, and it
-keeps the current one without saying so. It looks in the token file and in `CBOARD_PAT`. To get
-a new token through the browser:
+soon), run `npx @codyn06/cboard@latest connect --renew`. Plain `connect` keeps a usable token and
+says which one it used (the token file, `$CBOARD_PAT` or a custom token variable). `--renew` logs in
+through the browser anyway, checks that the server accepts the new token for the same project, and
+only then replaces the token file; on any failure the old token stays. It cannot be combined with
+`--project` or `--no-login`. The token file beats `$CBOARD_PAT`, but a custom token variable (`tokenEnv`
+in `.cboard.json`) beats the file: update or unset it. Then run `npx @codyn06/cboard check`.
 
-1. Clear `CBOARD_PAT` in the shell you use (`unset CBOARD_PAT`, or in PowerShell
-   `Remove-Item Env:CBOARD_PAT`). Removing it from the system settings does not change terminals
-   that are already open.
-2. Move the token file aside: `mv .cboard/token .cboard/token.old`.
-3. Run `npx @codyn06/cboard connect` and approve in the browser.
-4. Run `npx @codyn06/cboard check`, then delete `.cboard/token.old`.
-
-Rerunning `connect` also adds its SessionStart hooks to `.claude/settings.json` again (`--no-hooks`
-leaves that file alone) and rewrites a `headersHelper` in `.mcp.json` that looks generated. If your
-repository replaced either on purpose, restore it afterwards. Issue #245 tracks a simpler renewal.
+Rerunning `connect` keeps SessionStart hooks that already run `connect-check`/`graph-up` and
+`brief`/`graph-brief`, and keeps `node scripts/graph-up.js --headers` while `scripts/graph-up.js`
+exists, so a repository that replaced the kit hooks is left as it is.
 
 ## Troubleshooting
 
@@ -249,7 +245,7 @@ project in the web app, then run this in the target repository (no cboard checko
 ```sh
 npx @codyn06/cboard connect
 # for a custom server, add --server <https-origin>
-# options: --repo <path> --no-hooks --no-agents --no-skill --no-login --strict --codex
+# options: --repo <path> --no-hooks --no-agents --no-skill --no-login --renew --strict --codex
 ```
 
 `--project` requires a usable token in the repository's token file (normally `.cboard/token`)

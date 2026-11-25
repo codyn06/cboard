@@ -387,7 +387,9 @@ describe("kit whoami (#130)", () => {
 
   it("near expiry: warns with the renew command", async () => {
     const tools = { ...listed, whoami: me({ daysRemaining: 14 }) };
-    expect((await check(tools)).message).toContain("renew: npx @codyn06/cboard@latest connect");
+    expect((await check(tools)).message).toContain(
+      "renew: npx @codyn06/cboard@latest connect --renew",
+    );
     expect(await brief(tools)).toContain("token expires in 14 day(s); renew:");
     expect((await check({ ...listed, whoami: me({ daysRemaining: 15 }) })).message).not.toContain(
       "renew",

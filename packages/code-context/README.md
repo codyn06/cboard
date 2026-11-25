@@ -48,7 +48,11 @@ Create a token in the cboard web app (the "Agent tokens" button in the project h
 (`connect` adds it to `.gitignore`), or export it as `CBOARD_PAT`. The repository's token file takes
 precedence over `CBOARD_PAT`. The token is only ever sent to the default cboard server or to a server you
 list in `CBOARD_TRUSTED_SERVERS`. `connect` logs in only when neither holds a usable token; to renew a
-working token early, clear `CBOARD_PAT` and move the token file aside first (user guide, "Renewing tokens").
+working token early, run `connect --renew` (user guide, "Renewing tokens").
+
+Developing inside a cboard checkout: `npx @codyn06/cboard@<version> …` there runs the workspace package, whose
+`dist` may be stale. Rebuild it first (`npx tsc -b packages/code-context`) or run the published copy from outside
+the checkout (`npx --prefix "$env:TEMP" @codyn06/cboard@<version> …`).
 
 ---
 
