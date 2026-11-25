@@ -257,6 +257,7 @@ describe("kit connection check", () => {
     const bad = await connectCheck({ CBOARD_PAT: "t" }, dir, { fetchImpl: rejected.fetchImpl });
     expect(bad).toMatchObject({ code: 1 });
     expect(bad.message).toContain("token rejected");
+    expect(bad.message).toContain("npx @codyn06/cboard@latest connect");
     expect((await connectCheck({}, dir)).message).toContain("token missing");
     const other = fakeMcp({ list_projects: { data: [{ id: "other", title: "o" }] } });
     const hidden = await connectCheck({ CBOARD_PAT: "t" }, dir, { fetchImpl: other.fetchImpl });
@@ -387,7 +388,9 @@ describe("kit whoami (#130)", () => {
 
   it("near expiry: warns with the renew command", async () => {
     const tools = { ...listed, whoami: me({ daysRemaining: 14 }) };
-    expect((await check(tools)).message).toContain("renew: npx @codyn06/cboard@latest connect");
+    expect((await check(tools)).message).toContain(
+      "renew: npx @codyn06/cboard@latest connect --renew",
+    );
     expect(await brief(tools)).toContain("token expires in 14 day(s); renew:");
     expect((await check({ ...listed, whoami: me({ daysRemaining: 15 }) })).message).not.toContain(
       "renew",

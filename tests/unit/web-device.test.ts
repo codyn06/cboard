@@ -7,6 +7,7 @@ import {
   normalizeCode,
   recalledCode,
   rememberCode,
+  SCOPE_LABEL,
   scopesForRole,
 } from "../../apps/web/src/device/code.js";
 import { ApiError } from "../../apps/web/src/lib/http.js";
@@ -21,11 +22,18 @@ describe("device code helpers", () => {
     expect(normalizeCode(null)).toBeNull();
   });
 
-  it("offers read-only scopes to viewers and the three graph scopes to writers", () => {
-    expect(scopesForRole("viewer")).toEqual(["graph:read"]);
+  it("offers read scopes to viewers and all five scopes to writers", () => {
+    expect(scopesForRole("viewer")).toEqual(["graph:read", "board:read"]);
     for (const role of ["owner", "admin", "editor"] as const) {
-      expect(scopesForRole(role)).toEqual(["graph:read", "graph:contribute", "graph:context"]);
+      expect(scopesForRole(role)).toEqual([
+        "graph:read",
+        "graph:contribute",
+        "graph:context",
+        "board:read",
+        "board:write",
+      ]);
     }
+    expect(SCOPE_LABEL["board:write"]).toBeTruthy();
   });
 
   it("explains each unusable code status", () => {

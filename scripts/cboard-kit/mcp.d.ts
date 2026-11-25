@@ -12,6 +12,7 @@ export function mcpCall(options: {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }): Promise<unknown>;
+export const LOGIN_COMMAND: string;
 export const RENEW_COMMAND: string;
 export interface Whoami {
   scopes: string[];

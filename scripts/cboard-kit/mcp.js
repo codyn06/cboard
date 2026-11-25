@@ -67,7 +67,10 @@ export async function mcpCall({
   }
 }
 
-export const RENEW_COMMAND = "npx @codyn06/cboard@latest connect";
+/** Logs in again when the token is missing, expired or revoked. */
+export const LOGIN_COMMAND = "npx @codyn06/cboard@latest connect";
+/** Replaces a token that still works (connect alone keeps it). */
+export const RENEW_COMMAND = `${LOGIN_COMMAND} --renew`;
 const NEAR_EXPIRY_DAYS = 14;
 
 /** The token's own view of itself (`whoami`); null on an older server, a network error or junk. */

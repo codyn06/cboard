@@ -39,10 +39,6 @@
   min-height: var(--touch);
   font-size: var(--text-l);
 }
-.app-device-scopes {
-  margin: 0;
-  padding-left: var(--space-5);
-}
 .app-device-result {
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--green);

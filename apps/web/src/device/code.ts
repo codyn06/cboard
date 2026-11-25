@@ -1,4 +1,5 @@
 import { ApiError, type DeviceLookup, type MemberRole, type TokenScope } from "../lib/http.js";
+import { CONSENT_SCOPES, canWrite } from "../oauth/consent.js";
 
 /** Same alphabet and length as the server (packages/api/src/devices.ts): no I, O, 0 or 1. */
 const CODE = /^[A-HJ-NP-Z2-9]{8}$/;
@@ -11,16 +12,14 @@ export function normalizeCode(raw: string | null | undefined): string | null {
   return CODE.test(plain) ? `${plain.slice(0, 4)}-${plain.slice(4)}` : null;
 }
 
-/** Scopes the server grants for a role (writers get contribute and context; viewers read only). */
+/** Scopes a role may grant, and the default selection: all five for writers, read scopes for viewers. */
 export function scopesForRole(role: MemberRole): TokenScope[] {
-  return role === "viewer" ? ["graph:read"] : ["graph:read", "graph:contribute", "graph:context"];
+  return CONSENT_SCOPES.filter((s) => canWrite(role) || !s.write).map((s) => s.scope);
 }
 
-export const SCOPE_LABEL: Partial<Record<TokenScope, string>> = {
-  "graph:read": "Read the project graph",
-  "graph:contribute": "Submit graph contributions",
-  "graph:context": "Sync code context",
-};
+export const SCOPE_LABEL: Record<TokenScope, string> = Object.fromEntries(
+  CONSENT_SCOPES.map((s) => [s.scope, s.label]),
+) as Record<TokenScope, string>;
 
 /** A device code lives 10 minutes on the server (DEVICE_TTL_SECONDS); this is the upper bound. */
 const CODE_TTL_MS = 600_000;

@@ -208,7 +208,9 @@ test("sign in on /device keeps the code, then approve for a project", async ({ p
   await expect(projectPicker.locator("option:checked")).toContainText(
     "Invite-only project (Owner)",
   );
-  await expect(page.getByText("Submit graph contributions")).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /Submit graph contributions/ })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /Read boards/ })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /Edit the AI board/ })).toBeChecked();
   await expect(page.getByRole("combobox", { name: "Access expires after" })).toHaveValue("30");
 
   await page.getByRole("button", { name: "Approve" }).click();
@@ -216,7 +218,13 @@ test("sign in on /device keeps the code, then approve for a project", async ({ p
   const row = await grant(code);
   expect(row?.status).toBe("approved");
   expect(row?.project_id).toBe(project);
-  expect(row?.scopes).toEqual(["graph:read", "graph:contribute", "graph:context"]);
+  expect(row?.scopes).toEqual([
+    "graph:read",
+    "graph:contribute",
+    "graph:context",
+    "board:read",
+    "board:write",
+  ]);
   expect(await page.evaluate(() => localStorage.getItem("cboard.device.code"))).toBeNull();
 });
 

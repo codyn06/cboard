@@ -56,9 +56,11 @@ async function fakeServer(options: {
   mcpStatus?: number;
   interval?: number;
   expiresIn?: number;
+  /** Answers /mcp list_projects with these project ids (and whoami) instead of a 404. */
+  mcpProjects?: string[];
 }) {
   const steps = [...(options.steps ?? ["ok"])];
-  const seen = { codeBodies: [] as any[], tokenCalls: 0 };
+  const seen = { codeBodies: [] as any[], tokenCalls: 0, mcpTokens: [] as string[] };
   let clientKey = "";
   const server = createServer((req, res) => {
     let raw = "";
@@ -76,6 +78,21 @@ async function fakeServer(options: {
       };
       if (req.url === "/mcp" && options.mcpStatus) {
         return send(options.mcpStatus, { error: "unauthorized" });
+      }
+      if (req.url === "/mcp" && options.mcpProjects) {
+        seen.mcpTokens.push(String(req.headers.authorization));
+        const data =
+          body.params?.name === "whoami"
+            ? {
+                scopes: ["graph:read"],
+                readOnly: false,
+                expiresAt: "2027-01-01T00:00:00Z",
+                daysRemaining: 90,
+              }
+            : options.mcpProjects.map((id) => ({ id }));
+        return send(200, {
+          result: { content: [{ type: "text", text: JSON.stringify({ data }) }] },
+        });
       }
       if (req.url === "/v1/device/code") {
         seen.codeBodies.push(body);
@@ -414,6 +431,145 @@ describe("cboard connect browser login", () => {
       connectWithLogin({ repo: repo(), server: url, env: {}, noLogin: true }),
     ).rejects.toThrow(ConnectError);
     expect(seen.codeBodies).toHaveLength(0);
+  });
+
+  describe("--renew (#245)", () => {
+    const OLD = "cbp_OLDTOKENOLDTOKENOLDTOKENOLDTOKENOLDTOKEN1";
+    async function connected(url: string, projectId = PROJECT) {
+      const dir = repo();
+      const { writeFileSync, mkdirSync } = await import("node:fs");
+      mkdirSync(join(dir, ".cboard"), { recursive: true });
+      writeFileSync(join(dir, ".cboard/token"), `${OLD}\n`);
+      writeFileSync(
+        join(dir, ".cboard.json"),
+        JSON.stringify({
+          server: url,
+          projectId,
+          tokenFile: ".cboard/token",
+          tokenEnv: "CBOARD_PAT",
+        }),
+      );
+      return dir;
+    }
+    const renewEnv = (url: string) => ({ CBOARD_API_PORT: new URL(url).port });
+    const noTmp = async (dir: string) => {
+      const { readdirSync } = await import("node:fs");
+      expect(readdirSync(join(dir, ".cboard")).filter((f) => f.includes("tmp"))).toEqual([]);
+    };
+
+    it("runs the device login although the token is valid, then replaces the file", async () => {
+      const { url, seen } = await fakeServer({ mcpProjects: [PROJECT] });
+      const dir = await connected(url);
+      const { done, printed } = login(url, dir, { renew: true, env: renewEnv(url) });
+      const result = await done;
+      expect(result.code).toBe(0);
+      expect(seen.codeBodies).toHaveLength(1);
+      expect(readFileSync(join(dir, ".cboard/token"), "utf8").trim()).toBe(TOKEN);
+      expect(seen.mcpTokens[0]).toBe(`Bearer ${TOKEN}`);
+      expect(result.lines.join("\n")).toMatch(
+        /Renewed: token saved to \.cboard\/token \(not shown\); expires 2027-01-01/,
+      );
+      expect([...printed, ...result.lines, ...result.warnings].join("\n")).not.toContain(TOKEN);
+      await noTmp(dir);
+    });
+
+    it("keeps the old token when the server does not accept the new one", async () => {
+      const { url } = await fakeServer({ mcpStatus: 401 });
+      const dir = await connected(url);
+      await expect(login(url, dir, { renew: true, env: renewEnv(url) }).done).rejects.toThrow();
+      expect(readFileSync(join(dir, ".cboard/token"), "utf8").trim()).toBe(OLD);
+      await noTmp(dir);
+    });
+
+    it("refuses a project switch and keeps the old token", async () => {
+      const { url } = await fakeServer({ mcpProjects: [PROJECT] });
+      const dir = await connected(url, "99999999-2222-7333-8444-555555555555");
+      const { done } = login(url, dir, { renew: true, env: renewEnv(url) });
+      await expect(done).rejects.toThrow(/different project/);
+      expect(readFileSync(join(dir, ".cboard/token"), "utf8").trim()).toBe(OLD);
+      await noTmp(dir);
+    });
+
+    it("rejects --renew with --project or --no-login before any network", async () => {
+      const { url, seen } = await fakeServer({});
+      const dir = await connected(url);
+      await expect(login(url, dir, { renew: true, project: PROJECT }).done).rejects.toThrow(
+        /--renew/,
+      );
+      await expect(login(url, dir, { renew: true, noLogin: true }).done).rejects.toThrow(/--renew/);
+      expect(seen.codeBodies).toHaveLength(0);
+    });
+
+    it("warns when a custom tokenEnv variable shadows the renewed file", async () => {
+      const { url } = await fakeServer({ mcpProjects: [PROJECT] });
+      const dir = await connected(url);
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(
+        join(dir, ".cboard.json"),
+        JSON.stringify({ server: url, projectId: PROJECT, tokenEnv: "CBOARD_MY_PAT" }),
+      );
+      const result = await login(url, dir, {
+        renew: true,
+        env: { ...renewEnv(url), CBOARD_MY_PAT: "cbp_other" },
+      }).done;
+      expect(result.warnings.join("\n")).toMatch(/CBOARD_MY_PAT.*shadow/);
+    });
+  });
+
+  describe("token source line (#245)", () => {
+    const okFetch = (() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            result: {
+              content: [{ type: "text", text: JSON.stringify({ data: [{ id: PROJECT }] }) }],
+            },
+          }),
+          { status: 200 },
+        ),
+      )) as typeof fetch;
+    async function withFile() {
+      const dir = repo();
+      const { writeFileSync, mkdirSync } = await import("node:fs");
+      mkdirSync(join(dir, ".cboard"), { recursive: true });
+      writeFileSync(join(dir, ".cboard/token"), "cbp_existing\n");
+      return dir;
+    }
+
+    it("names $CBOARD_PAT when it supplied the accepted token", async () => {
+      const result = await connectWithLogin({
+        repo: repo(),
+        project: PROJECT,
+        server: "http://127.0.0.1:9",
+        env: { CBOARD_PAT: "cbp_fromenv" },
+        login: { fetchImpl: okFetch },
+      });
+      expect(result.lines[0]).toBe(
+        "Token: using $CBOARD_PAT (accepted by the server); login skipped. To renew: connect --renew.",
+      );
+    });
+
+    it("names the token file", async () => {
+      const result = await connectWithLogin({
+        repo: await withFile(),
+        project: PROJECT,
+        server: "http://127.0.0.1:9",
+        env: {},
+        login: { fetchImpl: okFetch },
+      });
+      expect(result.lines[0]).toContain("Token: using .cboard/token (accepted by the server)");
+    });
+
+    it("says not checked for an untrusted server", async () => {
+      const result = await connectWithLogin({
+        repo: await withFile(),
+        project: PROJECT,
+        server: "https://untrusted.example",
+        env: {},
+        login: { fetchImpl: () => Promise.reject(new Error("no")) },
+      });
+      expect(result.lines[0]).toContain("Token: using .cboard/token (not checked");
+    });
   });
 
   it("CLI: runs end to end without a TTY, never prints the token, exits 0", async () => {
