@@ -297,6 +297,7 @@ export class ApiClient {
     user_code: string;
     project_id: string;
     days: number;
+    scopes: TokenScope[];
   }): Promise<{ project_id: string; scopes: TokenScope[]; expires_at: string }> {
     return this.postOk("/v1/device/approve", input);
   }
