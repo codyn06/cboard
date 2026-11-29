@@ -2,7 +2,7 @@
 // Connects a repository to a cboard project. Normally run as `npx @codyn06/cboard connect`; from a
 // cboard checkout (development) run this file directly, inside the target repo (or pass --repo):
 //   node <cboard>/scripts/cboard-connect.js --project <uuid> [--server <https url>]
-//     [--repo <path>] [--no-hooks] [--no-agents] [--no-skill] [--no-login] [--renew] [--strict] [--codex] [--goal "<one line>"]
+//     [--repo <path>] [--no-hooks] [--no-agents] [--no-skill] [--no-login] [--renew] [--strict] [--client <name>]... [--codex] [--goal "<one line>"]
 //     [--reference <projectId> --name <name>]... [--remove-reference <name>]...
 // It writes `.cboard.json`, copies the dependency-free kit (scripts/cboard-kit) into `.cboard/`,
 // registers the `cboard` MCP server in `.mcp.json`, adds the SessionStart hooks to
@@ -13,6 +13,9 @@
 // chosen there), or pass --no-login to write configuration only. --renew logs in again although the
 // token still works and replaces the token file once the server accepts the new token for the same
 // project. It never prints a token.
+// --client (repeatable: gemini, agy, codex, cursor, vscode) also writes that agent's MCP config for the
+// per-project OAuth URL <server>/mcp/p/<projectId> (no token in these files; the agent signs in in the
+// browser). agy only prints its snippet (Antigravity's config is global). --codex means --client codex.
 // Rerunning with the same arguments changes nothing.
 //
 // Merge policy for an existing `mcpServers.cboard` entry in `.mcp.json`: other servers, other keys
@@ -34,6 +37,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpError, describeWhoami, fetchWhoami, mcpCall } from "./cboard-kit/mcp.js";
@@ -116,6 +120,9 @@ const ATTR_LINES = [
   ".mcp.json text eol=lf",
   ".claude/skills/cboard-graph/** text eol=lf",
 ];
+export const CLIENTS = ["gemini", "agy", "codex", "cursor", "vscode"];
+export const CODEX_START = "# cboard:begin";
+export const CODEX_END = "# cboard:end";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Generated forms of the cboard MCP entry; anything else is treated as user-edited.
 const GENERATED_URL = /^\$\{CBOARD_GRAPH_URL:-[^}]*\}\/mcp$/;
@@ -144,6 +151,52 @@ function readJson(file) {
       `${file} is not a valid JSON object; fix it and rerun (nothing written)`,
     );
   }
+}
+
+/** Hints from the user's own ~/.codex/config.toml, which is read and never written. */
+function codexHomeHints(env, repo) {
+  const home = env.HOME || env.USERPROFILE || homedir();
+  const file = join(home, ".codex", "config.toml");
+  let text = "";
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    // No global Codex config yet: the repository is simply not trusted yet.
+  }
+  const norm = (p) => p.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  let section = "";
+  let trusted = false;
+  let globalBearer = false;
+  for (const line of text.split(/\r?\n/)) {
+    const header = /^\s*\[(.+?)\]\s*(#.*)?$/.exec(line);
+    if (header) {
+      section = header[1].trim();
+      const project = /^projects\.(["'])(.*)\1$/.exec(section);
+      if (project) {
+        const path = project[1] === '"' ? project[2].replaceAll("\\\\", "\\") : project[2];
+        section = norm(path) === norm(repo) ? "this-repo" : "";
+      }
+    } else if (section === "this-repo" && /^\s*trust_level\s*=\s*["']trusted["']/.test(line)) {
+      trusted = true;
+    } else if (section === "mcp_servers.cboard" && /^\s*bearer_token_env_var\s*=/.test(line)) {
+      globalBearer = true;
+    }
+  }
+  const hints = [];
+  if (!trusted) {
+    hints.push(
+      "Codex only reads a project's .codex/config.toml in a trusted project. Add this to ~/.codex/config.toml:",
+      `  [projects.${JSON.stringify(repo)}]`,
+      '  trust_level = "trusted"',
+    );
+  }
+  if (globalBearer) {
+    hints.push(
+      "Your global [mcp_servers.cboard] in ~/.codex/config.toml uses bearer_token_env_var. The project entry now wins here;",
+      "you can remove the global one.",
+    );
+  }
+  return hints;
 }
 
 /** `current` with the marked block replaced (or appended), keeping the file's own line endings. */
@@ -184,7 +237,7 @@ function serverOrigin(input) {
 /**
  * @param {{ repo?: string, project?: string, server?: string, hooks?: boolean, agents?: boolean, skill?: boolean,
  *   references?: { name: string, projectId: string, tokenFile?: string }[], removeReferences?: string[],
- *   strict?: boolean, codex?: boolean, env?: Record<string, string | undefined> }} options
+ *   strict?: boolean, codex?: boolean, clients?: string[], env?: Record<string, string | undefined> }} options
  * @returns {{ code: number, changed: string[], warnings: string[], lines: string[] }}
  */
 export function connect(options = {}) {
@@ -219,6 +272,13 @@ export function connect(options = {}) {
     existing = readConfigFile(repo) ?? undefined;
   } catch (error) {
     throw new ConnectError(error instanceof ConfigError ? error.message : String(error));
+  }
+  const clients = [...new Set([...(options.clients ?? []), ...(options.codex ? ["codex"] : [])])];
+  const unknownClients = clients.filter((c) => !CLIENTS.includes(c));
+  if (unknownClients.length) {
+    throw new ConnectError(
+      `unknown --client ${unknownClients.join(", ")}; use one of ${CLIENTS.join(", ")}`,
+    );
   }
   const projectId = options.project ?? existing?.projectId;
   if (typeof projectId !== "string" || !UUID.test(projectId)) {
@@ -304,6 +364,14 @@ export function connect(options = {}) {
   const mcp = readJson(mcpFile) ?? {};
   const settingsFile = join(repo, ".claude", "settings.json");
   const settings = options.hooks === false ? {} : (readJson(settingsFile) ?? {});
+  // Per-project OAuth URL for agents other than Claude Code; these files never hold a token.
+  const oauthUrl = `${server}/mcp/p/${projectId}`;
+  const geminiFile = join(repo, ".gemini", "settings.json");
+  const gemini = clients.includes("gemini") ? (readJson(geminiFile) ?? {}) : undefined;
+  const cursorFile = join(repo, ".cursor", "mcp.json");
+  const cursor = clients.includes("cursor") ? (readJson(cursorFile) ?? {}) : undefined;
+  const vscodeFile = join(repo, ".vscode", "mcp.json");
+  const vscode = clients.includes("vscode") ? (readJson(vscodeFile) ?? {}) : undefined;
   if (!existing || !same(existing, config)) put(join(repo, CONFIG_FILE), json(config));
 
   // 2. The kit.
@@ -371,6 +439,68 @@ export function connect(options = {}) {
   for (const name of removedReferences)
     Reflect.deleteProperty(mcp.mcpServers, referenceServer(name));
   if (JSON.stringify(mcp) !== before) put(mcpFile, json(mcp));
+
+  // 3b. Other agents: the per-project OAuth URL. The url field is always ours; other keys are kept.
+  const mergeClient = (file, doc, container, fields, urlKey) => {
+    const before = JSON.stringify(doc);
+    if (!isObject(doc[container])) doc[container] = {};
+    const entry = isObject(doc[container].cboard) ? doc[container].cboard : {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (key === urlKey && key in entry && entry[key] !== value) {
+        warnings.push(
+          `replaced ${container}.cboard.${key} in ${rel(file)} (was ${String(entry[key])})`,
+        );
+      }
+      if (key === urlKey || !(key in entry)) entry[key] = value;
+    }
+    doc[container].cboard = entry;
+    if (JSON.stringify(doc) !== before) put(file, json(doc));
+  };
+  const nextSteps = [];
+  if (gemini) {
+    mergeClient(geminiFile, gemini, "mcpServers", { httpUrl: oauthUrl, timeout: 90000 }, "httpUrl");
+    // Gemini CLI reads GEMINI.md by default; keep AGENTS.md (where the cboard block lives) in its list.
+    if (!isObject(gemini.context)) gemini.context = {};
+    const names = gemini.context.fileName;
+    const list = Array.isArray(names)
+      ? names
+      : typeof names === "string"
+        ? [names]
+        : ["AGENTS.md", "GEMINI.md"];
+    if (!list.includes("AGENTS.md")) list.push("AGENTS.md");
+    gemini.context.fileName = list;
+    put(geminiFile, json(gemini));
+    nextSteps.push("Gemini CLI: run /mcp auth cboard, then sign in and pick the project.");
+  }
+  if (cursor) {
+    mergeClient(cursorFile, cursor, "mcpServers", { url: oauthUrl }, "url");
+    nextSteps.push("Cursor: open the MCP settings and sign in to cboard when asked.");
+  }
+  if (vscode) {
+    mergeClient(vscodeFile, vscode, "servers", { type: "http", url: oauthUrl }, "url");
+    nextSteps.push("VS Code: start the cboard server from the MCP list and sign in when asked.");
+  }
+  if (clients.includes("codex")) {
+    const codexFile = join(repo, ".codex", "config.toml");
+    const current = existsSync(codexFile) ? readFileSync(codexFile, "utf8") : "";
+    put(
+      codexFile,
+      withBlock(current, CODEX_START, CODEX_END, [
+        "[mcp_servers.cboard]",
+        `url = "${oauthUrl}"`,
+        "startup_timeout_sec = 90",
+      ]),
+    );
+    nextSteps.push("Codex: run codex mcp login cboard");
+    nextSteps.push(...codexHomeHints(env, repo));
+  }
+  if (clients.includes("agy")) {
+    nextSteps.push(
+      "Antigravity: its config is global, so add this to ~/.gemini/antigravity/mcp_config.json,",
+      "then sign in when Antigravity asks:",
+      `  ${JSON.stringify({ mcpServers: { cboard: { serverUrl: oauthUrl } } })}`,
+    );
+  }
 
   // 4. .claude/settings.json
   if (options.hooks !== false) {
@@ -612,17 +742,13 @@ export function connect(options = {}) {
         ]),
   );
   if (suggestions.length) lines.push(...suggestions);
-  if (options.codex) {
+  if (nextSteps.length) {
+    lines.push("", "Sign in from your agent (no token is stored in its config):", ...nextSteps);
+  } else {
     lines.push(
       "",
-      "Codex (~/.codex/config.toml; load the repository token into the environment before starting Codex,",
-      "using the bearer_token_env_var below):",
-      "  [mcp_servers.cboard]",
-      `  url = "${server}/mcp"`,
-      `  bearer_token_env_var = "${config.tokenEnv}"`,
+      "Other agents (Gemini CLI, Antigravity, Codex, Cursor, VS Code): rerun with --client <gemini|agy|codex|cursor|vscode>.",
     );
-  } else {
-    lines.push("", "Using Codex? Rerun with --codex for its MCP config snippet.");
   }
   return {
     code: warnings.some((w) => w.includes("is tracked by Git")) && options.strict ? 1 : 0,
@@ -979,6 +1105,7 @@ async function main() {
         renew: { type: "boolean", default: false },
         strict: { type: "boolean", default: false },
         codex: { type: "boolean", default: false },
+        client: { type: "string", multiple: true },
         goal: { type: "string" },
         reference: { type: "string", multiple: true },
         name: { type: "string", multiple: true },
@@ -1012,6 +1139,7 @@ async function main() {
       renew: values.renew,
       strict: values.strict,
       codex: values.codex,
+      clients: values.client ?? [],
     });
     for (const line of result.lines) console.log(line);
     if (values.goal !== undefined) {

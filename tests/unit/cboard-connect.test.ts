@@ -495,13 +495,157 @@ describe("cboard-connect", () => {
       expect(readJson(dir, ".cboard.json").syncCommand).toBe("pnpm dlx @codyn06/cboard");
     });
 
-    it("prints the Codex snippet only with codex", () => {
-      const without = run(repo()).lines.join("\n");
-      expect(without).not.toContain("mcp_servers");
-      expect(without).toContain("--codex");
-      const withFlag = run(repo(), { codex: true }).lines.join("\n");
-      expect(withFlag).toContain("[mcp_servers.cboard]");
-      expect(withFlag).toContain('bearer_token_env_var = "CBOARD_PAT"');
+    it("hints at --client without it and writes no agent config", () => {
+      const dir = repo();
+      const without = run(dir).lines.join("\n");
+      expect(without).toContain("rerun with --client <gemini|agy|codex|cursor|vscode>");
+      for (const f of [".gemini", ".codex", ".cursor", ".vscode"])
+        expect(existsSync(join(dir, f))).toBe(false);
+    });
+
+    describe("--client", () => {
+      const URL = `https://cboard-fij7.onrender.com/mcp/p/${PROJECT}`;
+      const home = () => {
+        const h = repo({ git: false });
+        return { HOME: h, USERPROFILE: h };
+      };
+      const all = ["gemini", "agy", "codex", "cursor", "vscode"];
+
+      it("writes each agent's config for the per-project URL, with no token", () => {
+        const dir = repo();
+        const result = run(dir, { clients: all, env: home() });
+        expect(readJson(dir, ".gemini/settings.json")).toEqual({
+          mcpServers: { cboard: { httpUrl: URL, timeout: 90000 } },
+          context: { fileName: ["AGENTS.md", "GEMINI.md"] },
+        });
+        expect(readJson(dir, ".cursor/mcp.json")).toEqual({ mcpServers: { cboard: { url: URL } } });
+        expect(readJson(dir, ".vscode/mcp.json")).toEqual({
+          servers: { cboard: { type: "http", url: URL } },
+        });
+        const toml = read(dir, ".codex/config.toml");
+        expect(toml).toContain("# cboard:begin");
+        expect(toml).toContain(`url = "${URL}"`);
+        expect(toml).toContain("startup_timeout_sec = 90");
+        expect(toml).not.toContain("bearer_token_env_var");
+        const out = result.lines.join("\n");
+        expect(out).toContain("/mcp auth cboard");
+        expect(out).toContain("codex mcp login cboard");
+        expect(out).not.toContain("rerun with --client");
+        for (const text of Object.values(snapshot(dir))) expect(text).not.toContain(SECRET);
+      });
+
+      it("merges into existing files, keeping other servers and settings", () => {
+        const dir = repo();
+        mkdirSync(join(dir, ".gemini"));
+        writeFileSync(
+          join(dir, ".gemini", "settings.json"),
+          JSON.stringify({
+            theme: "x",
+            mcpServers: {
+              other: { command: "o" },
+              cboard: { httpUrl: "https://old/mcp", trust: true },
+            },
+            context: { fileName: "GEMINI.md" },
+          }),
+        );
+        mkdirSync(join(dir, ".codex"));
+        writeFileSync(join(dir, ".codex", "config.toml"), 'model = "x"\n');
+        const result = run(dir, { clients: ["gemini", "codex"], env: home() });
+        const g = readJson(dir, ".gemini/settings.json");
+        expect(g.theme).toBe("x");
+        expect(g.mcpServers.other).toEqual({ command: "o" });
+        expect(g.mcpServers.cboard).toEqual({ httpUrl: URL, trust: true, timeout: 90000 });
+        expect(g.context.fileName).toEqual(["GEMINI.md", "AGENTS.md"]);
+        expect(result.warnings.join("\n")).toContain("replaced mcpServers.cboard.httpUrl");
+        expect(read(dir, ".codex/config.toml").startsWith('model = "x"\n')).toBe(true);
+      });
+
+      it("is idempotent", () => {
+        const dir = repo();
+        const env = home();
+        run(dir, { clients: all, env });
+        const before = snapshot(dir);
+        const again = run(dir, { clients: all, env });
+        expect(again.changed).toEqual([]);
+        expect(again.lines[0]).toBe("No files changed.");
+        expect(snapshot(dir)).toEqual(before);
+      });
+
+      it("aborts with no writes when a target file is broken JSON", () => {
+        const dir = repo();
+        mkdirSync(join(dir, ".cursor"));
+        writeFileSync(join(dir, ".cursor", "mcp.json"), "{ nope");
+        expect(() => run(dir, { clients: ["gemini", "cursor"], env: home() })).toThrow(/mcp\.json/);
+        expect(snapshot(dir)).toEqual({ ".cursor/mcp.json": "{ nope" });
+      });
+
+      it("--codex is an alias of --client codex", () => {
+        const a = repo();
+        const b = repo();
+        const env = home();
+        run(a, { codex: true, env });
+        run(b, { clients: ["codex"], env });
+        expect(read(a, ".codex/config.toml")).toBe(read(b, ".codex/config.toml"));
+      });
+
+      it("agy prints the global snippet and writes nothing for it", () => {
+        const dir = repo();
+        const result = run(dir, { clients: ["agy"], env: home() });
+        const out = result.lines.join("\n");
+        expect(out).toContain("antigravity/mcp_config.json");
+        expect(out).toContain(`"serverUrl":"${URL}"`);
+        expect(existsSync(join(dir, ".gemini"))).toBe(false);
+        expect(result.changed.every((f) => !f.includes("antigravity"))).toBe(true);
+      });
+
+      it("tells how to trust an untrusted repo and about a global bearer entry", () => {
+        const dir = repo();
+        const env = home();
+        mkdirSync(join(env.HOME, ".codex"));
+        writeFileSync(
+          join(env.HOME, ".codex", "config.toml"),
+          '[mcp_servers.cboard]\nurl = "x"\nbearer_token_env_var = "CBOARD_PAT"\n',
+        );
+        const out = run(dir, { clients: ["codex"], env }).lines.join("\n");
+        expect(out).toContain(`[projects.${JSON.stringify(dir)}]`);
+        expect(out).toContain('trust_level = "trusted"');
+        expect(out).toContain("can remove the global one");
+      });
+
+      it("stays quiet about trust when the repo is already trusted", () => {
+        const dir = repo();
+        const env = home();
+        mkdirSync(join(env.HOME, ".codex"));
+        writeFileSync(
+          join(env.HOME, ".codex", "config.toml"),
+          `[projects.${JSON.stringify(dir)}]\ntrust_level = "trusted"\n`,
+        );
+        const out = run(dir, { clients: ["codex"], env }).lines.join("\n");
+        expect(out).not.toContain("trust_level");
+      });
+
+      it("rejects an unknown client and lists the valid ones", () => {
+        expect(() => run(repo(), { clients: ["emacs"] })).toThrow(/emacs.*gemini, agy, codex/);
+        const dir = repo();
+        const res = cliRun(dir, ["--project", PROJECT, "--client", "emacs"]);
+        expect(res.status).toBe(2);
+        expect(res.stderr).toContain("gemini, agy, codex, cursor, vscode");
+      });
+
+      it("accepts a repeated --client on the command line", () => {
+        const dir = repo();
+        const res = cliRun(
+          dir,
+          ["--project", PROJECT, "--client", "cursor", "--client", "vscode"],
+          {
+            HOME: dir,
+            USERPROFILE: dir,
+          },
+        );
+        expect(res.status).toBe(0);
+        expect(existsSync(join(dir, ".cursor", "mcp.json"))).toBe(true);
+        expect(existsSync(join(dir, ".vscode", "mcp.json"))).toBe(true);
+      });
     });
 
     it("writes a marked .gitattributes block idempotently and leaves other lines alone", () => {

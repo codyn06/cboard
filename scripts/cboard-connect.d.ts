@@ -20,8 +20,10 @@ export function connect(options?: {
   /** Names of references to remove (their token files are left in place). */
   removeReferences?: string[];
   strict?: boolean;
-  /** Print the Codex MCP snippet. */
+  /** Alias of clients: ["codex"]. */
   codex?: boolean;
+  /** Agents to write MCP config for (gemini, agy, codex, cursor, vscode). */
+  clients?: string[];
   env?: Record<string, string | undefined>;
 }): { code: number; changed: string[]; warnings: string[]; lines: string[] };
 export function connectWithLogin(
