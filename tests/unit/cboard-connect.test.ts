@@ -588,6 +588,22 @@ describe("cboard-connect", () => {
         expect(read(a, ".codex/config.toml")).toBe(read(b, ".codex/config.toml"));
       });
 
+      it("leaves .codex/config.toml alone when it already has an unmarked cboard table", () => {
+        const dir = repo();
+        mkdirSync(join(dir, ".codex"));
+        const own = '[mcp_servers.cboard]\nurl = "https://example.com/mcp"\n';
+        writeFileSync(join(dir, ".codex", "config.toml"), own);
+        const result = run(dir, { clients: ["codex"], env: home() });
+        expect(read(dir, ".codex/config.toml")).toBe(own);
+        expect(result.warnings.join("\n")).toContain("outside the cboard markers");
+        // Our own block on a rerun is not mistaken for a hand-written table.
+        const fresh = repo();
+        run(fresh, { clients: ["codex"], env: home() });
+        expect(run(fresh, { clients: ["codex"], env: home() }).warnings.join("\n")).not.toContain(
+          "outside the cboard markers",
+        );
+      });
+
       it("agy prints the global snippet and writes nothing for it", () => {
         const dir = repo();
         const result = run(dir, { clients: ["agy"], env: home() });

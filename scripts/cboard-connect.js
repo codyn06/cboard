@@ -483,14 +483,27 @@ export function connect(options = {}) {
   if (clients.includes("codex")) {
     const codexFile = join(repo, ".codex", "config.toml");
     const current = existsSync(codexFile) ? readFileSync(codexFile, "utf8") : "";
-    put(
-      codexFile,
-      withBlock(current, CODEX_START, CODEX_END, [
-        "[mcp_servers.cboard]",
-        `url = "${oauthUrl}"`,
-        "startup_timeout_sec = 90",
-      ]),
-    );
+    const start = current.indexOf(CODEX_START);
+    const end = current.indexOf(CODEX_END, start);
+    const outside =
+      start >= 0 && end >= 0
+        ? current.slice(0, start) + current.slice(end + CODEX_END.length)
+        : current;
+    // TOML refuses a table defined twice, so a hand-written cboard table blocks ours.
+    if (/^\s*\[mcp_servers\.cboard\]/m.test(outside)) {
+      warnings.push(
+        `${rel(codexFile)} already has [mcp_servers.cboard] outside the cboard markers; not changed. Delete that table and rerun.`,
+      );
+    } else {
+      put(
+        codexFile,
+        withBlock(current, CODEX_START, CODEX_END, [
+          "[mcp_servers.cboard]",
+          `url = "${oauthUrl}"`,
+          "startup_timeout_sec = 90",
+        ]),
+      );
+    }
     nextSteps.push("Codex: run codex mcp login cboard");
     nextSteps.push(...codexHomeHints(env, repo));
   }

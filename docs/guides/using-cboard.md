@@ -368,6 +368,8 @@ Troubleshooting:
   to remove the earlier approvals, then start the sign-in again from the agent and pick the new
   project. Your approvals for other projects stay in cboard, but the app may ask you to sign in
   again for them; pick the same project as before.
+- The plain `/mcp` URL follows the app's newest approval, whichever project that was. Use the
+  project URL so each repository stays on its own project.
 - Session hooks and `cboard sync` still use the token file. OAuth only replaces the token for the
   agent's MCP connection.
 
