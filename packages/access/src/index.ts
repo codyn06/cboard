@@ -50,8 +50,9 @@ export class AccessError extends Error {
   constructor(
     public status: number,
     public code: string,
+    message?: string,
   ) {
-    super(code);
+    super(message ?? code);
     this.name = "AccessError";
   }
 }
@@ -85,12 +86,17 @@ const activeToken = `SELECT c.id, g.user_id AS "userId", t.id AS "tokenId", g.id
  WHERE t.revoked_at IS NULL AND g.revoked_at IS NULL AND t.expires_at > clock_timestamp() AND m.removed_at IS NULL`;
 // An OAuth connection (#34) is an agent grant linked from oauth_grants (migration 023). Only the
 // newest consent of the (user, client) pair counts, so a revoked newest grant is not bypassed by an
-// older one; the user is found through the verified Supabase subject.
-const oauthGrant =
+// older one; the user is found through the verified Supabase subject. On a project URL
+// (/mcp/p/<id>) the pair is narrowed to that project, so one client can hold one grant per project.
+const oauthGrantFor = (byProject: boolean) =>
   activeToken +
   ` AND g.id = (SELECT o.agent_grant_id FROM oauth_grants o
-   JOIN auth_identities i ON i.user_id=o.user_id AND i.provider='supabase'
+   JOIN auth_identities i ON i.user_id=o.user_id AND i.provider='supabase'${
+     byProject ? " JOIN agent_grants og ON og.id=o.agent_grant_id AND og.project_id=$3" : ""
+   }
    WHERE i.subject=$1 AND o.client_id=$2 ORDER BY o.created_at DESC, o.id DESC LIMIT 1) LIMIT 1`;
+const oauthGrant = oauthGrantFor(false);
+const oauthProjectGrant = oauthGrantFor(true);
 const jwtShape = /^Bearer ([A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{1,8192})$/i;
 export class AccessService {
   /** `oauth` is set only with CBOARD_MCP_OAUTH=1; without it only personal tokens authenticate. */
@@ -98,16 +104,27 @@ export class AccessService {
     private readonly pool: pg.Pool,
     private readonly oauth?: OAuthTokenVerifier,
   ) {}
-  async authenticate(authorization: string | undefined): Promise<GraphPrincipal> {
+  /** With `projectId` (a /mcp/p/<id> URL) the caller must hold a grant for that project. */
+  async authenticate(
+    authorization: string | undefined,
+    projectId?: string,
+  ): Promise<GraphPrincipal> {
     if (authorization === undefined) return { kind: "anonymous" };
     const match = /^Bearer (cbp_[A-Za-z0-9_-]{43})$/i.exec(authorization);
-    let row: Agent | undefined;
+    let row: (Agent & { project_id: string }) | undefined;
     if (match?.[1]) {
       row = (
-        await this.pool.query<Agent>(activeToken + " AND t.token_hash=$1", [
-          hashAccessToken(match[1]),
-        ])
+        await this.pool.query<Agent & { project_id: string }>(
+          activeToken + " AND t.token_hash=$1",
+          [hashAccessToken(match[1])],
+        )
       ).rows[0];
+      if (row && projectId !== undefined && row.project_id !== projectId.toLowerCase())
+        throw new AccessError(
+          403,
+          "forbidden",
+          "This token belongs to another project. Use the URL of its own project.",
+        );
     } else {
       const jwt =
         this.oauth && !/^Bearer cbp_/i.test(authorization) ? jwtShape.exec(authorization) : null;
@@ -118,8 +135,21 @@ export class AccessService {
       } catch {
         throw new AccessError(401, "invalid_token");
       }
-      row = (await this.pool.query<Agent>(oauthGrant, [identity.subject, identity.clientId]))
-        .rows[0];
+      row = (
+        await this.pool.query<Agent & { project_id: string }>(
+          projectId === undefined ? oauthGrant : oauthProjectGrant,
+          projectId === undefined
+            ? [identity.subject, identity.clientId]
+            : [identity.subject, identity.clientId, projectId],
+        )
+      ).rows[0];
+      // 401, not 403: a client answers invalid_token by signing in again, which is the fix here.
+      if (!row && projectId !== undefined)
+        throw new AccessError(
+          401,
+          "invalid_token",
+          "This app is not connected to this project. Sign in again and pick it.",
+        );
     }
     if (!row) throw new AccessError(401, "invalid_token");
     return {
