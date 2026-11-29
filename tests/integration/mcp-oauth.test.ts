@@ -301,20 +301,14 @@ describe("OAuth grants and the /mcp token check", () => {
     expect(await status(bearer(await jwt(editor.subject)))).toBe(401);
   });
 
-  it("a new consent for the same client replaces the old one", async () => {
+  it("a new consent for the same client and project replaces the old one", async () => {
     const a = await project({ owner: "owner" });
     const owner = a.people["owner"] as Person;
-    const b = await seedProject(w, "private", {});
-    await w.owner.query("INSERT INTO project_members VALUES($1,$2,'owner',NULL)", [
-      b.projectId,
-      owner.id,
-    ]);
     await consent(owner.id, grantBody(a.projectId, ["graph:read"]));
-    await consent(owner.id, grantBody(b.projectId, ["graph:read"]));
+    await consent(owner.id, grantBody(a.projectId, ["graph:read", "graph:contribute"]));
     const principal = await access.authenticate(bearer(await jwt(owner.subject)));
-    await expect(access.authorize(principal, b.projectId, "graph.read")).resolves.toBeTruthy();
-    await expect(access.authorize(principal, a.projectId, "graph.read")).rejects.toMatchObject({
-      status: 404,
+    expect(await access.whoami(principal)).toMatchObject({
+      scopes: ["graph:read", "graph:contribute"],
     });
     const active = (
       (await api.request("GET", "/v1/oauth/grants", { login: api.login(owner.id as never) }))
@@ -628,19 +622,6 @@ describe("over HTTP and MCP", () => {
 });
 
 describe("one URL per project: /mcp/p/<id>", () => {
-  /** A second consent for another project that keeps the first (the grant function replaces it). */
-  async function consentKeeping(user: string, projectId: string, scopes: string[]) {
-    const [client, grant, token, id] = [newId(), newId(), newId(), newId()];
-    await w.owner.query(
-      "SELECT cboard_issue_token($1,$2,'OAuth: Test Agent',$3,interval '30 days',$4,$5,$6,$7)",
-      [user, projectId, scopes, client, grant, token, randomBytes(32).toString("hex")],
-    );
-    await w.owner.query(
-      "INSERT INTO oauth_grants(id,user_id,client_id,client_name,agent_grant_id) VALUES($1,$2,$3,'Test Agent',$4)",
-      [id, user, CLIENT, grant],
-    );
-    return { id, grant };
-  }
   async function twoProjects() {
     const a = await project({ owner: "owner" });
     const owner = a.people["owner"] as Person;
@@ -664,7 +645,7 @@ describe("one URL per project: /mcp/p/<id>", () => {
   it("each project URL reaches its own grant, whatever the newest consent is", async () => {
     const { a, b, owner } = await twoProjects();
     await consent(owner.id, grantBody(a, ["graph:read"]));
-    await consentKeeping(owner.id, b, ["graph:read"]);
+    await consent(owner.id, grantBody(b, ["graph:read"]));
     expect(await forProject(owner.subject, a)).toBe(a);
     expect(await forProject(owner.subject, b)).toBe(b);
     // Plain /mcp is unchanged: the newest consent of the pair.
@@ -681,19 +662,48 @@ describe("one URL per project: /mcp/p/<id>", () => {
     });
   });
 
+  it("a new consent for a project replaces only that project's grant", async () => {
+    const { a, b, owner } = await twoProjects();
+    const first = (await consent(owner.id, grantBody(a, ["graph:read"]))).json as { id: string };
+    await consent(owner.id, grantBody(b, ["graph:read"]));
+    const second = (await consent(owner.id, grantBody(a, ["graph:read"]))).json as { id: string };
+    const grants = (
+      (await api.request("GET", "/v1/oauth/grants", { login: api.login(owner.id as never) }))
+        .json as {
+        grants: { id: string; project_id: string; status: string }[];
+      }
+    ).grants.filter((g) => [a, b].includes(g.project_id));
+    const active = grants.filter((g) => g.status === "active");
+    expect(active.map((g) => g.id)).toContain(second.id);
+    expect(active.filter((g) => g.project_id === a)).toHaveLength(1);
+    expect(active.filter((g) => g.project_id === b)).toHaveLength(1);
+    expect(grants.find((g) => g.id === first.id)?.status).toBe("revoked");
+    expect(await forProject(owner.subject, a)).toBe(a);
+    expect(await forProject(owner.subject, b)).toBe(b);
+  });
+
   it("a revoked newest grant is not bypassed by an older one, per project", async () => {
     const { a, b, owner } = await twoProjects();
     await consent(owner.id, grantBody(a, ["graph:read"]));
-    const older = await consentKeeping(owner.id, b, ["graph:read"]);
-    const newest = await consentKeeping(owner.id, b, ["graph:read"]);
+    const older = (await consent(owner.id, grantBody(b, ["graph:read"]))).json as { id: string };
+    const newest = (await consent(owner.id, grantBody(b, ["graph:read"]))).json as { id: string };
+    // Make the older grant look active again, as a stale row would.
+    await w.owner.query(
+      `UPDATE access_tokens SET revoked_at = NULL WHERE grant_id =
+         (SELECT agent_grant_id FROM oauth_grants WHERE id=$1)`,
+      [older.id],
+    );
+    await w.owner.query(
+      `UPDATE agent_grants SET revoked_at = NULL WHERE id =
+         (SELECT agent_grant_id FROM oauth_grants WHERE id=$1)`,
+      [older.id],
+    );
     expect(await forProject(owner.subject, b)).toBe(b);
     await api.request("POST", `/v1/oauth/grants/${newest.id}/revoke`, {
       login: api.login(owner.id as never),
     });
     expect(await forProject(owner.subject, b)).toBe(401);
-    // The other project is untouched, and the older grant stays revoked-by-order.
     expect(await forProject(owner.subject, a)).toBe(a);
-    expect(older.id).not.toBe(newest.id);
   });
 
   it("a personal token works on its own project URL and gets 403 on another", async () => {
@@ -712,7 +722,7 @@ describe("one URL per project: /mcp/p/<id>", () => {
   it("serves MCP, metadata and challenges over HTTP", async () => {
     const { a, b, owner } = await twoProjects();
     await consent(owner.id, grantBody(a, ["graph:read"]));
-    await consentKeeping(owner.id, b, ["graph:read"]);
+    await consent(owner.id, grantBody(b, ["graph:read"]));
     const secret = randomBytes(48);
     const verifier = createOAuthTokenVerifier({
       issuer: ISSUER,
