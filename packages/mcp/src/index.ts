@@ -396,6 +396,12 @@ export function protectedResourcePaths(resource: string): string[] {
   const path = new URL(resource).pathname.replace(/\/+$/, "");
   return path === "" ? [base] : [base, base + path];
 }
+/** The project of a /mcp/p/<uuid> path (lowercased), or undefined for any other path. */
+function projectOfPath(pathname: string, prefix: string): string | undefined {
+  if (!pathname.startsWith(prefix)) return undefined;
+  const id = pathname.slice(prefix.length);
+  return z.uuid().safeParse(id).success ? id.toLowerCase() : undefined;
+}
 /** Tools that need a valid token: a tokenless call gets 401 with a Bearer challenge (#193). */
 const PROTECTED_TOOLS = new Set([
   "whoami",
@@ -455,10 +461,21 @@ export function createGraphHandler(options: GraphHandlerOptions) {
     ? (() => {
         const paths = protectedResourcePaths(options.oauth.resource);
         const url = new URL(options.oauth.resource);
+        const wellKnown = paths[paths.length - 1] ?? "";
         return {
           paths,
           // The path-specific document is the one a client derives from the resource URL.
-          url: `${url.origin}${paths[paths.length - 1] ?? ""}`,
+          url: `${url.origin}${wellKnown}`,
+          // One document per project URL (/mcp/p/<id>): the resource is that URL, so a client
+          // that signs in for it gets a token it can only use there.
+          projectPrefix: `${wellKnown}/p/`,
+          projectUrl: (id: string) => `${url.origin}${wellKnown}/p/${id}`,
+          projectBody: (id: string) =>
+            JSON.stringify({
+              resource: `${options.oauth?.resource ?? ""}/p/${id}`,
+              authorization_servers: [options.oauth?.issuer],
+              bearer_methods_supported: ["header"],
+            }),
           body: JSON.stringify({
             resource: options.oauth.resource,
             authorization_servers: [options.oauth.issuer],
@@ -479,14 +496,20 @@ export function createGraphHandler(options: GraphHandlerOptions) {
   const origin = options.allowedOriginHostnames
     ? originValidation(options.allowedOriginHostnames)
     : localhostOriginValidation();
-  const send = (res: ServerResponse, status: number, body: unknown, sentCredentials = false) => {
+  const send = (
+    res: ServerResponse,
+    status: number,
+    body: unknown,
+    sentCredentials = false,
+    challengeUrl = metadata?.url,
+  ) => {
     res.writeHead(status, {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
       ...(status === 401
         ? {
-            "www-authenticate": metadata
-              ? `Bearer realm="cboard", resource_metadata="${metadata.url}"${
+            "www-authenticate": challengeUrl
+              ? `Bearer realm="cboard", resource_metadata="${challengeUrl}"${
                   // RFC 6750 3.1: only a request that carried credentials gets an error code.
                   sentCredentials ? ', error="invalid_token"' : ""
                 }`
@@ -956,8 +979,12 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
   }
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    // A project URL (/mcp/p/<id>) serves the /mcp endpoint with the project bound.
+    const mcpProject = projectOfPath(url.pathname, "/mcp/p/");
+    const metaProject = metadata ? projectOfPath(url.pathname, metadata.projectPrefix) : undefined;
+    const isMetadata = metadata?.paths.includes(url.pathname) === true || metaProject !== undefined;
     // Public, read-only discovery document (RFC 9728): no Host or Origin check, any site may read it.
-    if (metadata?.paths.includes(url.pathname) && req.method === "OPTIONS") {
+    if (isMetadata && req.method === "OPTIONS") {
       res.writeHead(204, {
         "access-control-allow-origin": "*",
         "access-control-allow-methods": "GET, HEAD, OPTIONS",
@@ -967,21 +994,28 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
       res.end();
       return true;
     }
-    if (metadata?.paths.includes(url.pathname) && (req.method === "GET" || req.method === "HEAD")) {
+    if (isMetadata && (req.method === "GET" || req.method === "HEAD")) {
       res.writeHead(200, {
         "content-type": "application/json; charset=utf-8",
         "cache-control": "public, max-age=300",
         "access-control-allow-origin": "*",
       });
-      res.end(req.method === "HEAD" ? undefined : metadata.body);
+      res.end(
+        req.method === "HEAD"
+          ? undefined
+          : metaProject !== undefined
+            ? metadata?.projectBody(metaProject)
+            : metadata?.body,
+      );
       return true;
     }
-    if (url.pathname !== "/mcp" && !url.pathname.startsWith("/v1/graph/")) return false;
+    const isMcp = url.pathname === "/mcp" || mcpProject !== undefined;
+    if (!isMcp && !url.pathname.startsWith("/v1/graph/")) return false;
     if (!host(req, res) || !origin(req, res)) return true;
     try {
       if (Array.isArray(req.headers.authorization)) throw new AccessError(401, "invalid_token");
-      let principal = await access.authenticate(req.headers.authorization);
-      if (url.pathname === "/mcp") {
+      let principal = await access.authenticate(req.headers.authorization, mcpProject);
+      if (isMcp) {
         if (req.method !== "POST") {
           send(res, 405, { code: "METHOD_NOT_ALLOWED" });
           return true;
@@ -1183,7 +1217,13 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
       throw new GraphError(404, "NOT_FOUND", "Not found.");
     } catch (error) {
       const { status, ...data } = errorData(error);
-      send(res, status, { error: data }, req.headers.authorization !== undefined);
+      send(
+        res,
+        status,
+        { error: data },
+        req.headers.authorization !== undefined,
+        mcpProject !== undefined ? metadata?.projectUrl(mcpProject) : metadata?.url,
+      );
       return true;
     }
   };
