@@ -301,20 +301,14 @@ describe("OAuth grants and the /mcp token check", () => {
     expect(await status(bearer(await jwt(editor.subject)))).toBe(401);
   });
 
-  it("a new consent for the same client replaces the old one", async () => {
+  it("a new consent for the same client and project replaces the old one", async () => {
     const a = await project({ owner: "owner" });
     const owner = a.people["owner"] as Person;
-    const b = await seedProject(w, "private", {});
-    await w.owner.query("INSERT INTO project_members VALUES($1,$2,'owner',NULL)", [
-      b.projectId,
-      owner.id,
-    ]);
     await consent(owner.id, grantBody(a.projectId, ["graph:read"]));
-    await consent(owner.id, grantBody(b.projectId, ["graph:read"]));
+    await consent(owner.id, grantBody(a.projectId, ["graph:read", "graph:contribute"]));
     const principal = await access.authenticate(bearer(await jwt(owner.subject)));
-    await expect(access.authorize(principal, b.projectId, "graph.read")).resolves.toBeTruthy();
-    await expect(access.authorize(principal, a.projectId, "graph.read")).rejects.toMatchObject({
-      status: 404,
+    expect(await access.whoami(principal)).toMatchObject({
+      scopes: ["graph:read", "graph:contribute"],
     });
     const active = (
       (await api.request("GET", "/v1/oauth/grants", { login: api.login(owner.id as never) }))
@@ -622,6 +616,170 @@ describe("over HTTP and MCP", () => {
       expect(meta.status).toBe(200);
     } finally {
       await client.close();
+      server.close();
+    }
+  });
+});
+
+describe("one URL per project: /mcp/p/<id>", () => {
+  async function twoProjects() {
+    const a = await project({ owner: "owner" });
+    const owner = a.people["owner"] as Person;
+    const b = await seedProject(w, "private", {});
+    await w.owner.query("INSERT INTO project_members VALUES($1,$2,'owner',NULL)", [
+      b.projectId,
+      owner.id,
+    ]);
+    return { a: a.projectId, b: b.projectId, owner };
+  }
+  const forProject = async (subject: string, projectId: string) => {
+    try {
+      const principal = await access.authenticate(bearer(await jwt(subject)), projectId);
+      return principal.kind === "agent" ? (await access.whoami(principal)).project.id : "anon";
+    } catch (error) {
+      if (error instanceof AccessError) return error.status;
+      throw error;
+    }
+  };
+
+  it("each project URL reaches its own grant, whatever the newest consent is", async () => {
+    const { a, b, owner } = await twoProjects();
+    await consent(owner.id, grantBody(a, ["graph:read"]));
+    await consent(owner.id, grantBody(b, ["graph:read"]));
+    expect(await forProject(owner.subject, a)).toBe(a);
+    expect(await forProject(owner.subject, b)).toBe(b);
+    // Plain /mcp is unchanged: the newest consent of the pair.
+    const plain = await access.authenticate(bearer(await jwt(owner.subject)));
+    expect((await access.whoami(plain)).project.id).toBe(b);
+  });
+
+  it("is refused with 401 and a clear message when the client has no grant for the project", async () => {
+    const { a, b, owner } = await twoProjects();
+    await consent(owner.id, grantBody(a, ["graph:read"]));
+    expect(await forProject(owner.subject, b)).toBe(401);
+    await expect(access.authenticate(bearer(await jwt(owner.subject)), b)).rejects.toMatchObject({
+      message: "This app is not connected to this project. Sign in again and pick it.",
+    });
+  });
+
+  it("a new consent for a project replaces only that project's grant", async () => {
+    const { a, b, owner } = await twoProjects();
+    const first = (await consent(owner.id, grantBody(a, ["graph:read"]))).json as { id: string };
+    await consent(owner.id, grantBody(b, ["graph:read"]));
+    const second = (await consent(owner.id, grantBody(a, ["graph:read"]))).json as { id: string };
+    const grants = (
+      (await api.request("GET", "/v1/oauth/grants", { login: api.login(owner.id as never) }))
+        .json as {
+        grants: { id: string; project_id: string; status: string }[];
+      }
+    ).grants.filter((g) => [a, b].includes(g.project_id));
+    const active = grants.filter((g) => g.status === "active");
+    expect(active.map((g) => g.id)).toContain(second.id);
+    expect(active.filter((g) => g.project_id === a)).toHaveLength(1);
+    expect(active.filter((g) => g.project_id === b)).toHaveLength(1);
+    expect(grants.find((g) => g.id === first.id)?.status).toBe("revoked");
+    expect(await forProject(owner.subject, a)).toBe(a);
+    expect(await forProject(owner.subject, b)).toBe(b);
+  });
+
+  it("a revoked newest grant is not bypassed by an older one, per project", async () => {
+    const { a, b, owner } = await twoProjects();
+    await consent(owner.id, grantBody(a, ["graph:read"]));
+    const older = (await consent(owner.id, grantBody(b, ["graph:read"]))).json as { id: string };
+    const newest = (await consent(owner.id, grantBody(b, ["graph:read"]))).json as { id: string };
+    // Make the older grant look active again, as a stale row would.
+    await w.owner.query(
+      `UPDATE access_tokens SET revoked_at = NULL WHERE grant_id =
+         (SELECT agent_grant_id FROM oauth_grants WHERE id=$1)`,
+      [older.id],
+    );
+    await w.owner.query(
+      `UPDATE agent_grants SET revoked_at = NULL WHERE id =
+         (SELECT agent_grant_id FROM oauth_grants WHERE id=$1)`,
+      [older.id],
+    );
+    expect(await forProject(owner.subject, b)).toBe(b);
+    await api.request("POST", `/v1/oauth/grants/${newest.id}/revoke`, {
+      login: api.login(owner.id as never),
+    });
+    expect(await forProject(owner.subject, b)).toBe(401);
+    expect(await forProject(owner.subject, a)).toBe(a);
+  });
+
+  it("a personal token works on its own project URL and gets 403 on another", async () => {
+    const { a, b, owner } = await twoProjects();
+    const pat = await api.request("POST", `/v1/projects/${a}/tokens`, {
+      login: api.login(owner.id as never),
+      body: { label: "laptop", scopes: ["graph:read"] },
+    });
+    const { token } = pat.json as { token: string };
+    expect((await access.authenticate(bearer(token), a)).kind).toBe("agent");
+    expect((await access.authenticate(bearer(token))).kind).toBe("agent");
+    await expect(access.authenticate(bearer(token), b)).rejects.toMatchObject({ status: 403 });
+    await expect(access.authenticate(bearer(token), b)).rejects.toThrow(/another project/);
+  });
+
+  it("serves MCP, metadata and challenges over HTTP", async () => {
+    const { a, b, owner } = await twoProjects();
+    await consent(owner.id, grantBody(a, ["graph:read"]));
+    await consent(owner.id, grantBody(b, ["graph:read"]));
+    const secret = randomBytes(48);
+    const verifier = createOAuthTokenVerifier({
+      issuer: ISSUER,
+      audience: RESOURCE,
+      jwks: createLocalJWKSet({
+        keys: [{ ...(await exportJWK(await publicOf(signingKey))), kid: "k1", alg: "ES256" }],
+      }),
+    });
+    const server = createServer({
+      db: w.db,
+      sessionSecret: secret,
+      handler: createGraphHandler({
+        pool: w.runtimePool,
+        sessionSecret: secret,
+        oauth: { verifier, resource: RESOURCE, issuer: ISSUER },
+      }),
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+    const headers = { authorization: bearer(await jwt(owner.subject)) };
+    try {
+      for (const id of [a, b]) {
+        const client = new Client({ name: "oauth-test", version: "1" });
+        await client.connect(
+          new StreamableHTTPClientTransport(new URL(`${base}/mcp/p/${id}`), {
+            requestInit: { headers },
+          }),
+        );
+        try {
+          const call = await client.callTool({ name: "whoami", arguments: {} });
+          expect(JSON.stringify(call.content)).toContain(id);
+        } finally {
+          await client.close();
+        }
+      }
+      const meta = await fetch(`${base}/.well-known/oauth-protected-resource/mcp/p/${a}`);
+      expect(meta.status).toBe(200);
+      expect(await meta.json()).toEqual({
+        resource: `${RESOURCE}/p/${a}`,
+        authorization_servers: [ISSUER],
+        bearer_methods_supported: ["header"],
+      });
+      const other = await seedProject(w, "private", {});
+      const refused = await fetch(`${base}/mcp/p/${other.projectId}`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(refused.status).toBe(401);
+      expect(refused.headers.get("www-authenticate")).toBe(
+        `Bearer realm="cboard", resource_metadata="https://cboard.example.com/.well-known/oauth-protected-resource/mcp/p/${other.projectId}", error="invalid_token"`,
+      );
+      expect(((await refused.json()) as { error: { message: string } }).error.message).toContain(
+        "not connected to this project",
+      );
+      expect((await fetch(`${base}/mcp/p/not-a-uuid`, { headers })).status).toBe(404);
+    } finally {
       server.close();
     }
   });

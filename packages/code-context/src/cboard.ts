@@ -23,7 +23,7 @@ Options:
 `;
 
 const CONNECT_HELP = `Usage: cboard connect [--project <uuid>] [--server <https url>] [--repo <path>]
-                      [--no-hooks] [--no-agents] [--no-skill] [--no-login] [--renew] [--strict] [--codex]
+                      [--no-hooks] [--no-agents] [--no-skill] [--no-login] [--renew] [--strict] [--client <name>]... [--codex]
                       [--goal "<one line>"] [--reference <projectId> --name <name>]...
                       [--remove-reference <name>]...
 
@@ -35,7 +35,9 @@ token for the same project (not with --project or --no-login).
 
 Writes .cboard.json, the committed kit in .cboard/ (hooks and the MCP header helper run it, never npx),
 .mcp.json, the SessionStart hooks, an AGENTS.md block, the cboard-graph skill and a .gitattributes
-block. Rerun to update the kit. --codex also prints the Codex MCP config snippet.
+block. Rerun to update the kit. --client <gemini|agy|codex|cursor|vscode> (repeatable) also writes that agent's MCP config for the
+per-project OAuth URL <server>/mcp/p/<projectId>; it holds no token, the agent signs in in the browser.
+agy only prints its snippet (Antigravity's config is global). --codex is the same as --client codex.
 --goal creates (or, with a different text, revises) the project's one goal requirement node and remembers
 its id in .cboard.json; it needs a token (graph:read, graph:contribute). Rerunning without --goal leaves it alone.
 --reference <projectId> --name <name> (repeatable, in pairs) lets this repository read another project without

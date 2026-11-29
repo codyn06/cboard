@@ -1,6 +1,6 @@
 {
   "name": "@codyn06/cboard",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "description": "Client for cboard project graphs: connect a repository, sync its code layer, check the connection.",
   "keywords": [
     "cboard",

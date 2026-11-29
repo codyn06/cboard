@@ -28,6 +28,7 @@ export const MIGRATIONS = [
   "022_project_settings.sql",
   "023_mcp_oauth.sql",
   "024_oauth_board_scopes.sql",
+  "025_oauth_grant_per_project.sql",
 ] as const;
 
 const BASELINE = "001_init.sql";

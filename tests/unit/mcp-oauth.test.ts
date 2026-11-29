@@ -199,6 +199,46 @@ describe("protected-resource metadata and challenge", () => {
     );
   });
 
+  it("serves a per-project document and names it in the challenge on /mcp/p/<id>", async () => {
+    const id = "0196c0de-0000-7000-8000-000000000001";
+    const res = await fetch(`${base}/.well-known/oauth-protected-resource/mcp/p/${id}`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      resource: `${RESOURCE}/p/${id}`,
+      authorization_servers: [ISSUER],
+      bearer_methods_supported: ["header"],
+    });
+    const preflight = await fetch(`${base}/.well-known/oauth-protected-resource/mcp/p/${id}`, {
+      method: "OPTIONS",
+    });
+    expect(preflight.status).toBe(204);
+    const challenge = await fetch(`${base}/mcp/p/${id}`, {
+      method: "POST",
+      headers: { authorization: "Bearer not-a-token", "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(challenge.status).toBe(401);
+    expect(challenge.headers.get("www-authenticate")).toBe(
+      `Bearer realm="cboard", resource_metadata="https://cboard.example.com/.well-known/oauth-protected-resource/mcp/p/${id}", error="invalid_token"`,
+    );
+  });
+
+  it("answers 404 for a project path that is not a UUID, and with the flag off", async () => {
+    for (const bad of ["not-a-uuid", "0196c0de-0000-7000-8000-00000000000", "x/y"]) {
+      expect((await fetch(`${base}/mcp/p/${bad}`, { method: "POST" })).status).toBe(404);
+      expect(
+        (await fetch(`${base}/.well-known/oauth-protected-resource/mcp/p/${bad}`)).status,
+      ).toBe(404);
+    }
+    expect(
+      (
+        await fetch(
+          `${plainBase}/.well-known/oauth-protected-resource/mcp/p/0196c0de-0000-7000-8000-000000000001`,
+        )
+      ).status,
+    ).toBe(404);
+  });
+
   it("with the flag off there is no metadata route and the challenge is unchanged", async () => {
     expect((await fetch(plainBase + "/.well-known/oauth-protected-resource")).status).toBe(404);
     expect((await fetch(plainBase + "/.well-known/oauth-protected-resource/mcp")).status).toBe(404);
