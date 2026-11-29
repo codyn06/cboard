@@ -57,7 +57,8 @@ page, where you pick one project and the scopes. It offers the same five scopes 
 rights are the smaller of what you grant there and your role in the project. A connection lasts
 90 days. Connected apps and their scopes are listed beside **Agent tokens**, where you can revoke
 them. The session hooks and `cboard sync` still use
-the token file; OAuth only replaces the token for the MCP client.
+the token file; OAuth only replaces the token for the MCP client. For other agents, use the
+project URL `/mcp/p/<project-id>` instead: see [Connect any agent](#connect-any-agent).
 
 ## Fill the graph
 
@@ -248,7 +249,8 @@ project in the web app, then run this in the target repository (no cboard checko
 ```sh
 npx @codyn06/cboard connect
 # for a custom server, add --server <https-origin>
-# options: --repo <path> --no-hooks --no-agents --no-skill --no-login --renew --strict --codex
+# options: --repo <path> --no-hooks --no-agents --no-skill --no-login --renew --strict
+# other agents: --client gemini|agy|codex|cursor|vscode (repeatable; --codex = --client codex)
 ```
 
 `--project` requires a usable token in the repository's token file (normally `.cboard/token`)
@@ -314,22 +316,60 @@ Against a local development graph add the address: `npx @codyn06/cboard sync --s
 http://127.0.0.1:5394` (the token comes from `.local/cboard.pat`). This repository's `.cboard.json`
 names `.local/cboard-hosted.pat`, so the plain command syncs to the hosted graph here too.
 
-## Codex
+## Connect any agent
 
-Run `npx @codyn06/cboard connect --codex` to print the following configuration. Add it to
-`~/.codex/config.toml`. The command prints a snippet and leaves the Codex file for you to edit.
-Codex reads the token from the environment. Load it in the shell that starts Codex, for example
-in PowerShell, `$env:CBOARD_PAT = (Get-Content -Raw .cboard/token).Trim()`.
+Every agent other than Claude Code connects the same way: one URL per project, signed in with
+OAuth in the browser. No token file, no environment variable, no header.
 
-```toml
-[mcp_servers.cboard]
-url = "https://cboard-fij7.onrender.com/mcp"
-bearer_token_env_var = "CBOARD_PAT"
+```text
+https://cboard-fij7.onrender.com/mcp/p/<project-id>
 ```
 
-The installed Codex CLI accepted these keys during the November 14 onboarding check. Use
-`codex mcp get cboard` to inspect the entry. For a reference project, add a separate server entry
-and a separate environment variable loaded from that reference's read-only token file.
+Run this in the repository to write the configuration for the agents you use:
+
+```sh
+npx @codyn06/cboard connect --client gemini --client codex
+# values: gemini, agy, codex, cursor, vscode (repeat --client for several)
+```
+
+| Agent | File `connect` writes | Then |
+| --- | --- | --- |
+| Gemini CLI | `.gemini/settings.json` (also makes Gemini read `AGENTS.md`) | `/mcp auth cboard` |
+| Codex | `.codex/config.toml`, between `# cboard:begin` and `# cboard:end` | `codex mcp login cboard` |
+| Cursor | `.cursor/mcp.json` | Sign in when Cursor asks |
+| VS Code | `.vscode/mcp.json` | Sign in when VS Code asks |
+| Antigravity | Nothing: its config is global, so `connect` prints the snippet for `~/.gemini/antigravity/mcp_config.json` | Sign in when Antigravity asks |
+
+The browser opens the cboard consent page. Pick the project the URL names and the scopes.
+These files hold no secret, so you can commit them and teammates get the same setup. Each
+person still signs in once.
+
+Each project has its own URL, so one agent can work in several repositories on different
+projects. A sign-in for one project does not reach another; the server answers
+`401` on a project the app has not been approved for, and the agent asks you to sign in again.
+
+Codex reads `.codex/config.toml` only in trusted projects. `connect` prints the
+`trust_level = "trusted"` line to add to `~/.codex/config.toml` when the repository is not
+trusted yet. An older global `[mcp_servers.cboard]` entry with `bearer_token_env_var` is no
+longer needed; the project entry wins.
+
+Antigravity keeps one global list, so give each project its own server name there (for example
+`cboard-roblox` instead of `cboard`) when you connect more than one project.
+
+If `.codex/config.toml` already has a `[mcp_servers.cboard]` table outside the cboard markers,
+delete it: TOML refuses a table defined twice.
+
+Troubleshooting:
+
+- The first call after the service has been idle can take up to a minute. The written configs
+  allow 90 seconds.
+- Wrong project: revoke the app under **Connected apps** beside **Agent tokens**, then sign in again.
+- Second project from the same app: if the consent page says the app is already approved, choose
+  to remove the earlier approvals, then start the sign-in again from the agent and pick the new
+  project. Your approvals for other projects stay in cboard, but the app may ask you to sign in
+  again for them; pick the same project as before.
+- Session hooks and `cboard sync` still use the token file. OAuth only replaces the token for the
+  agent's MCP connection.
 
 This repository is connected the same way (`.cboard.json` also sets `releaseBranch` and
 `statusNodeFile`, which enable the release-lag line and a pinned status node in the brief).

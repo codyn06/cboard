@@ -50,10 +50,13 @@ See the user guide for token setup and Codex configuration.
 
 MCP clients that support OAuth can connect with only the hosted `/mcp` URL and sign in through the
 browser. See [Connecting without a token](docs/guides/using-cboard.md#connecting-without-a-token-oauth).
+For Gemini CLI, Antigravity, Codex, Cursor and VS Code, `connect --client <name>` writes the
+project URL (`/mcp/p/<project-id>`) into the agent's config. See
+[Connect any agent](docs/guides/using-cboard.md#connect-any-agent).
 
 ## Documentation
 
-- [Using cboard](docs/guides/using-cboard.md): connect, sync, check, tokens, Codex, inviting teammates, troubleshooting.
+- [Using cboard](docs/guides/using-cboard.md): connect, sync, check, tokens, other agents, inviting teammates, troubleshooting.
 - [Developing cboard](docs/development.md): setup, `npm start`, mobile testing, tests, local graph.
 - [Hosting runbook](docs/runbooks/hosting.md): hosted mode, sign-in and invitations, MCP OAuth, deploying
   ([release](docs/runbooks/release.md), [backup](docs/runbooks/backup.md)).
