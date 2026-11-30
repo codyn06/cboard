@@ -221,6 +221,16 @@ describe("protected-resource metadata and challenge", () => {
     expect(challenge.headers.get("www-authenticate")).toBe(
       `Bearer realm="cboard", resource_metadata="https://cboard.example.com/.well-known/oauth-protected-resource/mcp/p/${id}", error="invalid_token"`,
     );
+    // No Authorization header at all: sign in first, with no error code (RFC 6750 3.1).
+    const bare = await fetch(`${base}/mcp/p/${id}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    });
+    expect(bare.status).toBe(401);
+    expect(bare.headers.get("www-authenticate")).toBe(
+      `Bearer realm="cboard", resource_metadata="https://cboard.example.com/.well-known/oauth-protected-resource/mcp/p/${id}"`,
+    );
   });
 
   it("answers 404 for a project path that is not a UUID, and with the flag off", async () => {

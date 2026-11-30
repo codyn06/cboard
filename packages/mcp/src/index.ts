@@ -1012,6 +1012,18 @@ Before submitting: call graph_guide for the status vocabulary and relation choic
     const isMcp = url.pathname === "/mcp" || mcpProject !== undefined;
     if (!isMcp && !url.pathname.startsWith("/v1/graph/")) return false;
     if (!host(req, res) || !origin(req, res)) return true;
+    // A project URL with OAuth on asks for sign-in at once, so an agent starts the OAuth flow
+    // instead of reading anonymously; plain /mcp keeps its anonymous public reads.
+    if (mcpProject !== undefined && metadata && req.headers.authorization === undefined) {
+      send(
+        res,
+        401,
+        { error: { code: "UNAUTHENTICATED", message: "Sign in to use this project URL." } },
+        false,
+        metadata.projectUrl(mcpProject),
+      );
+      return true;
+    }
     try {
       if (Array.isArray(req.headers.authorization)) throw new AccessError(401, "invalid_token");
       let principal = await access.authenticate(req.headers.authorization, mcpProject);
