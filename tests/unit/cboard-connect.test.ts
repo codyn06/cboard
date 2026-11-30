@@ -604,12 +604,12 @@ describe("cboard-connect", () => {
         );
       });
 
-      it("agy prints the global snippet and writes nothing for it", () => {
+      it("agy prints the agy mcp add command and writes nothing for it", () => {
         const dir = repo();
         const result = run(dir, { clients: ["agy"], env: home() });
         const out = result.lines.join("\n");
-        expect(out).toContain("antigravity/mcp_config.json");
-        expect(out).toContain(`"serverUrl":"${URL}"`);
+        expect(out).toContain(".gemini/config/mcp_config.json");
+        expect(out).toContain(`agy mcp add cboard ${URL}`);
         expect(existsSync(join(dir, ".gemini"))).toBe(false);
         expect(result.changed.every((f) => !f.includes("antigravity"))).toBe(true);
       });

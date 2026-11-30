@@ -15,7 +15,7 @@
 // project. It never prints a token.
 // --client (repeatable: gemini, agy, codex, cursor, vscode) also writes that agent's MCP config for the
 // per-project OAuth URL <server>/mcp/p/<projectId> (no token in these files; the agent signs in in the
-// browser). agy only prints its snippet (Antigravity's config is global). --codex means --client codex.
+// browser). agy only prints its `agy mcp add` command (Antigravity's config is global). --codex means --client codex.
 // Rerunning with the same arguments changes nothing.
 //
 // Merge policy for an existing `mcpServers.cboard` entry in `.mcp.json`: other servers, other keys
@@ -509,9 +509,9 @@ export function connect(options = {}) {
   }
   if (clients.includes("agy")) {
     nextSteps.push(
-      "Antigravity: its config is global, so add this to ~/.gemini/antigravity/mcp_config.json,",
+      "Antigravity: its config is global (~/.gemini/config/mcp_config.json), so run this once,",
       "then sign in when Antigravity asks:",
-      `  ${JSON.stringify({ mcpServers: { cboard: { serverUrl: oauthUrl } } })}`,
+      `  agy mcp add cboard ${oauthUrl}`,
     );
   }
 

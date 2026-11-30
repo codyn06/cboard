@@ -35,7 +35,7 @@ cboard check
 The kit comes from this package: `.cboard/package.json` records the package version that wrote it
 (`version`). Rerun `cboard connect` after upgrading the package to update the kit; it changes nothing else when nothing
 changed. `cboard connect` also keeps the generated files on LF with a marked `# cboard:start` ...
-`# cboard:end` block in `.gitattributes`, and, with `--client <gemini|agy|codex|cursor|vscode>` (repeatable; `--codex` is `--client codex`), writes that agent's MCP config for the per-project OAuth URL `<server>/mcp/p/<projectId>` (no token; the agent signs in in the browser; `agy` only prints its snippet).
+`# cboard:end` block in `.gitattributes`, and, with `--client <gemini|agy|codex|cursor|vscode>` (repeatable; `--codex` is `--client codex`), writes that agent's MCP config for the per-project OAuth URL `<server>/mcp/p/<projectId>` (no token; the agent signs in in the browser; `agy` only prints its `agy mcp add` command).
 
 ## The token
 

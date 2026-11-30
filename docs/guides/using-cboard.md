@@ -338,7 +338,7 @@ npx @codyn06/cboard connect --client gemini --client codex
 | Codex | `.codex/config.toml`, between `# cboard:begin` and `# cboard:end` | `codex mcp login cboard` |
 | Cursor | `.cursor/mcp.json` | Sign in when Cursor asks |
 | VS Code | `.vscode/mcp.json` | Sign in when VS Code asks |
-| Antigravity | Nothing: its config is global, so `connect` prints the snippet for `~/.gemini/antigravity/mcp_config.json` | Sign in when Antigravity asks |
+| Antigravity | Nothing: its config is global (`~/.gemini/config/mcp_config.json`), so `connect` prints `agy mcp add cboard <url>` to run once | Sign in when Antigravity asks |
 
 The browser opens the cboard consent page. Pick the project the URL names and the scopes.
 These files hold no secret, so you can commit them and teammates get the same setup. Each
