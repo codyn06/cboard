@@ -35,9 +35,11 @@ token for the same project (not with --project or --no-login).
 
 Writes .cboard.json, the committed kit in .cboard/ (hooks and the MCP header helper run it, never npx),
 .mcp.json, the SessionStart hooks, an AGENTS.md block, the cboard-graph skill and a .gitattributes
-block. Rerun to update the kit. --client <gemini|agy|codex|cursor|vscode> (repeatable) also writes that agent's MCP config for the
-per-project OAuth URL <server>/mcp/p/<projectId>; it holds no token, the agent signs in in the browser.
-agy only prints its snippet (Antigravity's config is global). --codex is the same as --client codex.
+block. Rerun to update the kit. --client <gemini|agy|codex|cursor|vscode> (repeatable) registers that agent with the per-project OAuth URL
+<server>/mcp/p/<projectId>; no token goes into its config, the agent signs in in the browser. Codex is also
+trusted in ~/.codex/config.toml and signed in automatically (a terminal, no --no-login); agy runs "agy mcp add"
+(or edits ~/.gemini/config/mcp_config.json); connect checks the result and prints one line per agent.
+--codex is the same as --client codex.
 --goal creates (or, with a different text, revises) the project's one goal requirement node and remembers
 its id in .cboard.json; it needs a token (graph:read, graph:contribute). Rerunning without --goal leaves it alone.
 --reference <projectId> --name <name> (repeatable, in pairs) lets this repository read another project without
