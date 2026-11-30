@@ -325,36 +325,41 @@ OAuth in the browser. No token file, no environment variable, no header.
 https://cboard-fij7.onrender.com/mcp/p/<project-id>
 ```
 
-Run this in the repository to write the configuration for the agents you use:
+Run this in the repository to register the agents you use:
 
 ```sh
 npx @codyn06/cboard connect --client gemini --client codex
 # values: gemini, agy, codex, cursor, vscode (repeat --client for several)
 ```
 
-| Agent | File `connect` writes | Then |
-| --- | --- | --- |
-| Gemini CLI | `.gemini/settings.json` (also makes Gemini read `AGENTS.md`) | `/mcp auth cboard` |
-| Codex | `.codex/config.toml`, between `# cboard:begin` and `# cboard:end` | `codex mcp login cboard` |
-| Cursor | `.cursor/mcp.json` | Sign in when Cursor asks |
-| VS Code | `.vscode/mcp.json` | Sign in when VS Code asks |
-| Antigravity | Nothing: its config is global, so `connect` prints the snippet for `~/.gemini/antigravity/mcp_config.json` | Sign in when Antigravity asks |
+`connect` edits the agent configuration for you, including the global files in your home folder,
+and writes no token into any of them. At the end it checks each registration and prints one line
+per agent: `registered, signed in`, `registered, sign in: <step>` or `not registered: <reason>`.
 
-The browser opens the cboard consent page. Pick the project the URL names and the scopes.
-These files hold no secret, so you can commit them and teammates get the same setup. Each
+| Agent | What `connect` does | Your step |
+| --- | --- | --- |
+| Gemini CLI | Writes `.gemini/settings.json` (also makes Gemini read `AGENTS.md`) | In the repo run `gemini`, then type `/mcp auth cboard` |
+| Codex | Writes `.codex/config.toml` between `# cboard:begin` and `# cboard:end`, adds a marked trust block to `~/.codex/config.toml`, and runs `codex mcp login cboard` | Click the sign-in link; nothing else. Without a terminal, or with `--no-login`, it prints the command |
+| Cursor | Writes `.cursor/mcp.json` | Open the MCP list and sign in to cboard |
+| VS Code | Writes `.vscode/mcp.json` | Open the MCP list and sign in to cboard |
+| Antigravity | Runs `agy mcp add` (or edits `~/.gemini/config/mcp_config.json` when `agy` is not on PATH) | Run `agy`, open MCP Servers, select the server, choose Authenticate |
+
+On first use the agent asks you to sign in: it opens a link or prints one. A project URL does not
+answer without a sign-in. Pick the project the URL names and the scopes on the cboard consent page.
+These project files hold no secret, so you can commit them and teammates get the same setup. Each
 person still signs in once.
 
 Each project has its own URL, so one agent can work in several repositories on different
 projects. A sign-in for one project does not reach another; the server answers
 `401` on a project the app has not been approved for, and the agent asks you to sign in again.
 
-Codex reads `.codex/config.toml` only in trusted projects. `connect` prints the
-`trust_level = "trusted"` line to add to `~/.codex/config.toml` when the repository is not
-trusted yet. An older global `[mcp_servers.cboard]` entry with `bearer_token_env_var` is no
-longer needed; the project entry wins.
+Codex reads `.codex/config.toml` only in trusted projects, so `connect` trusts the repository in
+`~/.codex/config.toml` (a block between `# cboard:begin trust` and `# cboard:end trust`; other content is
+never touched). An older global `[mcp_servers.cboard]` entry with `bearer_token_env_var` is no
+longer needed; the project entry wins and you can remove it.
 
-Antigravity keeps one global list, so give each project its own server name there (for example
-`cboard-roblox` instead of `cboard`) when you connect more than one project.
+Antigravity keeps one global list: `connect` names the entry `cboard`, or `cboard-<repo folder>` when
+`cboard` already belongs to another project.
 
 If `.codex/config.toml` already has a `[mcp_servers.cboard]` table outside the cboard markers,
 delete it: TOML refuses a table defined twice.

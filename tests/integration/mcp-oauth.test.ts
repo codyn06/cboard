@@ -614,6 +614,35 @@ describe("over HTTP and MCP", () => {
       );
       const meta = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
       expect(meta.status).toBe(200);
+      // A project URL asks for sign-in at once; plain /mcp keeps its anonymous public reads.
+      const init = (extra: Record<string, string>) =>
+        fetch(`${base}${extra["path"] ?? ""}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            ...(extra["authorization"] ? { authorization: extra["authorization"] } : {}),
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              clientInfo: { name: "t", version: "1" },
+            },
+          }),
+        });
+      const projectPath = `/mcp/p/${f.projectId}`;
+      const bare = await init({ path: projectPath });
+      expect(bare.status).toBe(401);
+      expect(bare.headers.get("www-authenticate")).toBe(
+        `Bearer realm="cboard", resource_metadata="https://cboard.example.com/.well-known/oauth-protected-resource${projectPath}"`,
+      );
+      const signedIn = await init({ path: projectPath, authorization: headers.authorization });
+      expect(signedIn.status).toBe(200);
+      expect((await init({ path: "/mcp" })).status).not.toBe(401);
     } finally {
       await client.close();
       server.close();

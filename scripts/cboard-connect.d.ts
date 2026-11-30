@@ -25,7 +25,30 @@ export function connect(options?: {
   /** Agents to write MCP config for (gemini, agy, codex, cursor, vscode). */
   clients?: string[];
   env?: Record<string, string | undefined>;
-}): { code: number; changed: string[]; warnings: string[]; lines: string[] };
+  /** Is this command on PATH? (agy only; injectable for tests.) */
+  hasCommand?: (cmd: string) => boolean;
+  /** Runs a command and returns its exit status and output (injectable for tests). */
+  run?: (
+    cmd: string,
+    args: string[],
+    opts?: { cwd?: string; inherit?: boolean; timeoutMs?: number },
+  ) => { status: number; stdout: string; stderr: string };
+}): ConnectResult;
+export interface ConnectResult {
+  code: number;
+  changed: string[];
+  warnings: string[];
+  lines: string[];
+  /** Registered agents; opaque, pass the whole result to finishAgents. */
+  agents?: unknown[];
+  agentLines?: { at: number; count: number };
+  oauth?: { server: string; projectId: string; repo: string };
+}
+/** Checks the registered agents, signs Codex in when a terminal is attached, and rewrites the agent lines. */
+export function finishAgents(
+  result: ConnectResult,
+  options?: Parameters<typeof connectWithLogin>[0],
+): Promise<ConnectResult>;
 export function connectWithLogin(
   options?: Parameters<typeof connect>[0] & {
     noLogin?: boolean;
@@ -38,7 +61,7 @@ export function connectWithLogin(
       interactive?: boolean;
     };
   },
-): Promise<{ code: number; changed: string[]; warnings: string[]; lines: string[] }>;
+): Promise<ConnectResult>;
 export function setGoal(options: {
   repo: string;
   goal: string;
