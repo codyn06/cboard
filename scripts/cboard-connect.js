@@ -1,4 +1,4 @@
-/* global process, console, URL */
+/* global process, console, URL, fetch, AbortSignal */
 // Connects a repository to a cboard project. Normally run as `npx @codyn06/cboard connect`; from a
 // cboard checkout (development) run this file directly, inside the target repo (or pass --repo):
 //   node <cboard>/scripts/cboard-connect.js --project <uuid> [--server <https url>]
@@ -13,10 +13,14 @@
 // chosen there), or pass --no-login to write configuration only. --renew logs in again although the
 // token still works and replaces the token file once the server accepts the new token for the same
 // project. It never prints a token.
-// --client (repeatable: gemini, agy, codex, cursor, vscode) also writes that agent's MCP config for the
-// per-project OAuth URL <server>/mcp/p/<projectId> (no token in these files; the agent signs in in the
-// browser). agy only prints its `agy mcp add` command (Antigravity's config is global). --codex means --client codex.
-// Rerunning with the same arguments changes nothing.
+// --client (repeatable: gemini, agy, codex, cursor, vscode) registers that agent with the per-project
+// OAuth URL <server>/mcp/p/<projectId> (no token in any agent config; the agent signs in in the browser):
+// gemini, cursor and vscode get their project files; codex gets .codex/config.toml plus a marked trust block
+// in ~/.codex/config.toml, and connect runs `codex mcp login cboard` itself when a terminal is attached
+// (not with --no-login); agy runs `agy mcp add` (or merges ~/.gemini/config/mcp_config.json when agy is not
+// on PATH). It then checks the OAuth discovery document and each registration, and prints one line per
+// agent: registered, signed in / registered, sign in: <step> / not registered: <reason>.
+// --codex means --client codex. Rerunning with the same arguments changes nothing.
 //
 // Merge policy for an existing `mcpServers.cboard` entry in `.mcp.json`: other servers, other keys
 // and key order are untouched. Extra keys a user added to the cboard entry are kept. `type` is set
@@ -25,7 +29,7 @@
 // `url`, when --server was passed. Anything else is kept and reported. `node scripts/graph-up.js
 // --headers` is kept while scripts/graph-up.js exists (the repository's own helper). SessionStart
 // hooks running connect-check/graph-up and brief/graph-brief count as the kit's hooks.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -38,7 +42,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpError, describeWhoami, fetchWhoami, mcpCall } from "./cboard-kit/mcp.js";
 import { DeviceError, deviceLogin, openBrowser } from "./cboard-kit/device.js";
@@ -153,10 +157,37 @@ function readJson(file) {
   }
 }
 
-/** Hints from the user's own ~/.codex/config.toml, which is read and never written. */
-function codexHomeHints(env, repo) {
-  const home = env.HOME || env.USERPROFILE || homedir();
-  const file = join(home, ".codex", "config.toml");
+const homeOf = (env) => env.HOME || env.USERPROFILE || homedir();
+
+/** True when `cmd` is an executable on PATH (no process is started). */
+function onPath(cmd) {
+  const exts =
+    process.platform === "win32" ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD").split(";")] : [""];
+  return (process.env.PATH ?? "")
+    .split(delimiter)
+    .some((dir) => dir && exts.some((ext) => existsSync(join(dir, cmd + ext))));
+}
+
+/** Runs a command (a .cmd shim on Windows needs the shell); `inherit` hands over the terminal. */
+function runCommand(cmd, args, { cwd, inherit = false, timeoutMs = 60_000 } = {}) {
+  const result = spawnSync(cmd, args, {
+    cwd,
+    encoding: "utf8",
+    shell: process.platform === "win32",
+    stdio: inherit ? "inherit" : ["ignore", "pipe", "pipe"],
+    timeout: timeoutMs,
+    windowsHide: !inherit,
+  });
+  return {
+    status: result.status ?? 1,
+    stdout: String(result.stdout ?? ""),
+    stderr: String(result.error?.message ?? result.stderr ?? ""),
+  };
+}
+
+/** What the user's own ~/.codex/config.toml says about this repository (read only here). */
+function codexHome(env, repo) {
+  const file = join(homeOf(env), ".codex", "config.toml");
   let text = "";
   try {
     text = readFileSync(file, "utf8");
@@ -166,6 +197,7 @@ function codexHomeHints(env, repo) {
   const norm = (p) => p.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
   let section = "";
   let trusted = false;
+  let hasTable = false;
   let globalBearer = false;
   for (const line of text.split(/\r?\n/)) {
     const header = /^\s*\[(.+?)\]\s*(#.*)?$/.exec(line);
@@ -175,6 +207,7 @@ function codexHomeHints(env, repo) {
       if (project) {
         const path = project[1] === '"' ? project[2].replaceAll("\\\\", "\\") : project[2];
         section = norm(path) === norm(repo) ? "this-repo" : "";
+        if (section) hasTable = true;
       }
     } else if (section === "this-repo" && /^\s*trust_level\s*=\s*["']trusted["']/.test(line)) {
       trusted = true;
@@ -182,21 +215,7 @@ function codexHomeHints(env, repo) {
       globalBearer = true;
     }
   }
-  const hints = [];
-  if (!trusted) {
-    hints.push(
-      "Codex only reads a project's .codex/config.toml in a trusted project. Add this to ~/.codex/config.toml:",
-      `  [projects.${JSON.stringify(repo)}]`,
-      '  trust_level = "trusted"',
-    );
-  }
-  if (globalBearer) {
-    hints.push(
-      "Your global [mcp_servers.cboard] in ~/.codex/config.toml uses bearer_token_env_var. The project entry now wins here;",
-      "you can remove the global one.",
-    );
-  }
-  return hints;
+  return { file, text, trusted, hasTable, globalBearer };
 }
 
 /** `current` with the marked block replaced (or appended), keeping the file's own line endings. */
@@ -253,7 +272,14 @@ export function connect(options = {}) {
   const warnings = [];
   const lines = [];
   const suggestions = [];
-  const rel = (file) => relative(repo, file).replaceAll("\\", "/");
+  const home = homeOf(env);
+  const has = options.hasCommand ?? onPath;
+  const exec = options.run ?? runCommand;
+  // Files outside the repository (global agent configs) are reported by absolute path.
+  const rel = (file) => {
+    const r = relative(repo, file).replaceAll("\\", "/");
+    return r.startsWith("..") || /^[a-z]:/i.test(r) ? file.replaceAll("\\", "/") : r;
+  };
   const put = (file, text) => {
     if (existsSync(file) && readFileSync(file, "utf8") === text) return false;
     mkdirSync(dirname(file), { recursive: true });
@@ -372,6 +398,8 @@ export function connect(options = {}) {
   const cursor = clients.includes("cursor") ? (readJson(cursorFile) ?? {}) : undefined;
   const vscodeFile = join(repo, ".vscode", "mcp.json");
   const vscode = clients.includes("vscode") ? (readJson(vscodeFile) ?? {}) : undefined;
+  const agyFile = join(home, ".gemini", "config", "mcp_config.json");
+  const agy = clients.includes("agy") ? (readJson(agyFile) ?? {}) : undefined;
   if (!existing || !same(existing, config)) put(join(repo, CONFIG_FILE), json(config));
 
   // 2. The kit.
@@ -457,6 +485,26 @@ export function connect(options = {}) {
     if (JSON.stringify(doc) !== before) put(file, json(doc));
   };
   const nextSteps = [];
+  // One entry per registered agent; `verify` re-checks it (finishAgents), `step` is the sign-in it needs.
+  const agents = [];
+  const fileAgent = (id, label, file, container, urlKey, step) =>
+    agents.push({
+      id,
+      label,
+      ok: true,
+      step,
+      verify: () => {
+        let doc;
+        try {
+          doc = readJson(file);
+        } catch (error) {
+          return { error: error instanceof Error ? error.message : String(error) };
+        }
+        return doc?.[container]?.cboard?.[urlKey] === oauthUrl
+          ? {}
+          : { error: `${rel(file)} does not point cboard at ${oauthUrl}` };
+      },
+    });
   if (gemini) {
     mergeClient(geminiFile, gemini, "mcpServers", { httpUrl: oauthUrl, timeout: 90000 }, "httpUrl");
     // Gemini CLI reads GEMINI.md by default; keep AGENTS.md (where the cboard block lives) in its list.
@@ -470,15 +518,36 @@ export function connect(options = {}) {
     if (!list.includes("AGENTS.md")) list.push("AGENTS.md");
     gemini.context.fileName = list;
     put(geminiFile, json(gemini));
-    nextSteps.push("Gemini CLI: run /mcp auth cboard, then sign in and pick the project.");
+    fileAgent(
+      "gemini",
+      "Gemini CLI",
+      geminiFile,
+      "mcpServers",
+      "httpUrl",
+      "in this repo run gemini, then type /mcp auth cboard",
+    );
   }
   if (cursor) {
     mergeClient(cursorFile, cursor, "mcpServers", { url: oauthUrl }, "url");
-    nextSteps.push("Cursor: open the MCP settings and sign in to cboard when asked.");
+    fileAgent(
+      "cursor",
+      "Cursor",
+      cursorFile,
+      "mcpServers",
+      "url",
+      "open the MCP list and sign in to cboard",
+    );
   }
   if (vscode) {
     mergeClient(vscodeFile, vscode, "servers", { type: "http", url: oauthUrl }, "url");
-    nextSteps.push("VS Code: start the cboard server from the MCP list and sign in when asked.");
+    fileAgent(
+      "vscode",
+      "VS Code",
+      vscodeFile,
+      "servers",
+      "url",
+      "open the MCP list and sign in to cboard",
+    );
   }
   if (clients.includes("codex")) {
     const codexFile = join(repo, ".codex", "config.toml");
@@ -489,8 +558,16 @@ export function connect(options = {}) {
       start >= 0 && end >= 0
         ? current.slice(0, start) + current.slice(end + CODEX_END.length)
         : current;
+    const agent = {
+      id: "codex",
+      label: "Codex",
+      ok: true,
+      step: "in this repo run codex mcp login cboard",
+    };
     // TOML refuses a table defined twice, so a hand-written cboard table blocks ours.
     if (/^\s*\[mcp_servers\.cboard\]/m.test(outside)) {
+      agent.ok = false;
+      agent.reason = `${rel(codexFile)} already has [mcp_servers.cboard] outside the cboard markers; delete that table and rerun`;
       warnings.push(
         `${rel(codexFile)} already has [mcp_servers.cboard] outside the cboard markers; not changed. Delete that table and rerun.`,
       );
@@ -504,15 +581,105 @@ export function connect(options = {}) {
         ]),
       );
     }
-    nextSteps.push("Codex: run codex mcp login cboard");
-    nextSteps.push(...codexHomeHints(env, repo));
+    // Codex only reads a project's .codex/config.toml in a trusted project: trust it in the global config.
+    const codexHomeInfo = codexHome(env, repo);
+    if (agent.ok && !codexHomeInfo.trusted) {
+      if (codexHomeInfo.hasTable) {
+        warnings.push(
+          `${rel(codexHomeInfo.file)} has a [projects] table for this repository without trust_level = "trusted"; not changed. Set it by hand.`,
+        );
+      } else {
+        const tag = sha256(repo.replaceAll("\\", "/").toLowerCase()).slice(0, 8);
+        const key = /['\r\n]/.test(repo) ? JSON.stringify(repo) : `'${repo}'`;
+        put(
+          codexHomeInfo.file,
+          withBlock(
+            codexHomeInfo.text,
+            `# cboard:begin trust ${tag}`,
+            `# cboard:end trust ${tag}`,
+            [`[projects.${key}]`, 'trust_level = "trusted"'],
+          ),
+        );
+      }
+    }
+    if (codexHomeInfo.globalBearer) {
+      nextSteps.push(
+        "Your global [mcp_servers.cboard] in ~/.codex/config.toml uses bearer_token_env_var. The project entry now wins here;",
+        "you can remove the global one.",
+      );
+    }
+    // `codex mcp list` in the repo shows the entry and, in its Auth column, whether OAuth is done.
+    agent.verify = () => {
+      const listed = exec("codex", ["mcp", "list"], { cwd: repo });
+      if (listed.status !== 0) {
+        return {
+          error: `codex mcp list failed: ${(listed.stderr || listed.stdout).trim().split("\n")[0]}`,
+        };
+      }
+      const row = listed.stdout.split(/\r?\n/).find((l) => /^\s*cboard\s/.test(l));
+      if (!row || !row.includes(projectId)) {
+        return {
+          error: "codex mcp list does not show cboard with this URL (is the repository trusted?)",
+        };
+      }
+      return { signedIn: /\bOAuth\b/i.test(row) && !/not logged in/i.test(row) };
+    };
+    agent.login = () =>
+      exec("codex", ["mcp", "login", "cboard"], { cwd: repo, inherit: true, timeoutMs: 300_000 })
+        .status === 0;
+    agents.push(agent);
   }
-  if (clients.includes("agy")) {
-    nextSteps.push(
-      "Antigravity: its config is global (~/.gemini/config/mcp_config.json), so run this once,",
-      "then sign in when Antigravity asks:",
-      `  agy mcp add cboard ${oauthUrl}`,
-    );
+  if (agy) {
+    // Antigravity's config is global; another project may already own the name "cboard".
+    const urlOf = (e) => (isObject(e) ? (e.serverUrl ?? e.url ?? e.httpUrl) : undefined);
+    const servers = isObject(agy.mcpServers) ? agy.mcpServers : {};
+    const slug =
+      basename(repo)
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "repo";
+    const name =
+      servers.cboard !== undefined && urlOf(servers.cboard) !== oauthUrl
+        ? `cboard-${slug}`
+        : "cboard";
+    const agent = {
+      id: "agy",
+      label: "Antigravity",
+      ok: true,
+      step: `run agy, open MCP Servers, select ${name}, choose Authenticate`,
+    };
+    if (urlOf(servers[name]) !== oauthUrl) {
+      if (has("agy")) {
+        const added = exec("agy", ["mcp", "add", name, oauthUrl]);
+        if (added.status !== 0) {
+          agent.ok = false;
+          agent.reason = `agy mcp add ${name} failed: ${(added.stderr || added.stdout).trim().split("\n")[0]}`;
+        }
+      } else {
+        agy.mcpServers = {
+          ...servers,
+          [name]: { ...(isObject(servers[name]) ? servers[name] : {}), serverUrl: oauthUrl },
+        };
+        put(agyFile, json(agy));
+      }
+    }
+    agent.verify = () => {
+      if (has("agy")) {
+        const listed = exec("agy", ["mcp", "list"]);
+        if (listed.status !== 0) {
+          return {
+            error: `agy mcp list failed: ${(listed.stderr || listed.stdout).trim().split("\n")[0]}`,
+          };
+        }
+        return listed.stdout.split(/\r?\n/).some((l) => l.includes(name) && l.includes(projectId))
+          ? {}
+          : { error: `agy mcp list does not show ${name} with this URL` };
+      }
+      return urlOf(readJson(agyFile)?.mcpServers?.[name]) === oauthUrl
+        ? {}
+        : { error: `${rel(agyFile)} does not point ${name} at ${oauthUrl}` };
+    };
+    agents.push(agent);
   }
 
   // 4. .claude/settings.json
@@ -755,12 +922,16 @@ export function connect(options = {}) {
         ]),
   );
   if (suggestions.length) lines.push(...suggestions);
-  if (nextSteps.length) {
-    lines.push("", "Sign in from your agent (no token is stored in its config):", ...nextSteps);
+  const agentLines = { at: 0, count: 0 };
+  if (agents.length) {
+    lines.push("", "Agents (no token is stored in their config):");
+    agentLines.at = lines.length;
+    agentLines.count = agents.length;
+    lines.push(...agents.map((a) => agentLine(a)), ...nextSteps);
   } else {
     lines.push(
       "",
-      "Other agents (Gemini CLI, Antigravity, Codex, Cursor, VS Code): rerun with --client <gemini|agy|codex|cursor|vscode>.",
+      "Other agents (Gemini CLI, Antigravity, Codex, Cursor, VS Code): rerun with --client <gemini|agy|codex|cursor|vscode>; connect registers them for you.",
     );
   }
   return {
@@ -768,7 +939,73 @@ export function connect(options = {}) {
     changed,
     warnings,
     lines,
+    agents,
+    agentLines,
+    oauth: { server, projectId, repo },
   };
+}
+
+function agentLine(agent, signedIn = false) {
+  if (!agent.ok) return `${agent.label}: not registered: ${agent.reason}`;
+  return signedIn
+    ? `${agent.label}: registered, signed in`
+    : `${agent.label}: registered, sign in: ${agent.step}`;
+}
+
+/**
+ * Checks what connect() registered, signs Codex in when a terminal is attached, and replaces the
+ * per-agent lines with the checked ones. `options` injects the network, terminal and processes.
+ */
+export async function finishAgents(result, options = {}) {
+  if (!result.agents?.length) return result;
+  const env = options.env ?? process.env;
+  const { server, projectId } = result.oauth;
+  const interactive =
+    options.login?.interactive ??
+    (Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY) && !env.CI);
+  const out = [];
+  for (const agent of result.agents) {
+    if (!agent.ok) {
+      out.push(agentLine(agent));
+      continue;
+    }
+    let checked = agent.verify();
+    if (agent.login && checked.signedIn === false) {
+      if (interactive && !options.noLogin) {
+        out.push("Codex: opening the browser to sign in...");
+        if (!agent.login()) out.push("Codex: sign-in did not finish.");
+        checked = agent.verify();
+      } else {
+        out.push("Codex: to sign in, run in this repo: codex mcp login cboard");
+      }
+    }
+    out.push(
+      checked.error
+        ? agentLine({ ...agent, ok: false, reason: checked.error })
+        : agentLine(agent, checked.signedIn === true),
+    );
+  }
+  const fetchImpl = options.login?.fetchImpl ?? fetch;
+  try {
+    const res = await fetchImpl(
+      `${server}/.well-known/oauth-protected-resource/mcp/p/${projectId}`,
+      { signal: AbortSignal.timeout(options.checkTimeoutMs ?? 90_000) },
+    );
+    const body = res.ok ? await res.json() : undefined;
+    out.push(
+      typeof body?.resource === "string" && body.resource.endsWith(`/mcp/p/${projectId}`)
+        ? "Server: OAuth sign-in is available for this project URL."
+        : `Server: no OAuth sign-in found for this project URL (HTTP ${String(res.status)}); sign-in will not work yet.`,
+    );
+  } catch (error) {
+    out.push(
+      `Server: could not check OAuth sign-in (${error instanceof Error ? error.message : String(error)}); sign-in may not work yet.`,
+    );
+  }
+  const lines = [...result.lines];
+  // Replace the unchecked agent lines; the server line goes right after them.
+  lines.splice(result.agentLines.at, result.agentLines.count, ...out);
+  return { ...result, lines };
 }
 
 /** Distinguishes missing and rejected tokens; a network failure is not a rejection. */
@@ -832,6 +1069,10 @@ async function tokenUsable({ repo, env, server, tokenRel, project, fetchImpl }) 
  *   now?: () => number, print?: (line: string) => void, interactive?: boolean } }} options
  */
 export async function connectWithLogin(options = {}) {
+  return finishAgents(await connectAndLogin(options), options);
+}
+
+async function connectAndLogin(options) {
   const env = options.env ?? process.env;
   const repo = resolve(options.repo ?? process.cwd());
   const { login = {}, noLogin = false, renew = false, ...rest } = options;

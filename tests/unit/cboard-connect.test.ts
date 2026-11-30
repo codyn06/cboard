@@ -24,6 +24,7 @@ import {
   KIT_FILES,
   SKILL_PATH,
   connect,
+  finishAgents,
 } from "../../scripts/cboard-connect.js";
 
 const PROJECT = "11111111-2222-7333-8444-555555555555";
@@ -43,8 +44,17 @@ function repo({ git = true }: { git?: boolean } = {}) {
 }
 const read = (dir: string, file: string) => readFileSync(join(dir, file), "utf8");
 const readJson = (dir: string, file: string) => JSON.parse(read(dir, file)) as Record<string, any>;
+// No process is ever started by the tests: agy is "not on PATH" and every command fails unless injected.
+const noRun = () => ({ status: 1, stdout: "", stderr: "not available in tests" });
 const run = (dir: string, options: Parameters<typeof connect>[0] = {}) =>
-  connect({ repo: dir, project: PROJECT, env: {}, ...options });
+  connect({
+    repo: dir,
+    project: PROJECT,
+    env: {},
+    hasCommand: () => false,
+    run: noRun,
+    ...options,
+  });
 /** Every file below dir (except .git) with its content. */
 function snapshot(dir: string, sub = ""): Record<string, string> {
   const out: Record<string, string> = {};
@@ -604,40 +614,116 @@ describe("cboard-connect", () => {
         );
       });
 
-      it("agy prints the agy mcp add command and writes nothing for it", () => {
+      const agyConfig = (h: string) => join(h, ".gemini", "config", "mcp_config.json");
+
+      it("agy runs agy mcp add with the name and URL when agy is on PATH", () => {
         const dir = repo();
-        const result = run(dir, { clients: ["agy"], env: home() });
-        const out = result.lines.join("\n");
-        expect(out).toContain(".gemini/config/mcp_config.json");
-        expect(out).toContain(`agy mcp add cboard ${URL}`);
-        expect(existsSync(join(dir, ".gemini"))).toBe(false);
-        expect(result.changed.every((f) => !f.includes("antigravity"))).toBe(true);
+        const env = home();
+        const calls: string[][] = [];
+        const result = run(dir, {
+          clients: ["agy"],
+          env,
+          hasCommand: (c) => c === "agy",
+          run: (cmd, args) => {
+            calls.push([cmd, ...args]);
+            return { status: 0, stdout: "", stderr: "" };
+          },
+        });
+        expect(calls).toEqual([["agy", "mcp", "add", "cboard", URL]]);
+        expect(existsSync(agyConfig(env.HOME))).toBe(false);
+        expect(result.lines.join("\n")).toContain(
+          "Antigravity: registered, sign in: run agy, open MCP Servers, select cboard, choose Authenticate",
+        );
       });
 
-      it("tells how to trust an untrusted repo and about a global bearer entry", () => {
+      it("agy reports a failing agy mcp add as not registered", () => {
+        const result = run(repo(), {
+          clients: ["agy"],
+          env: home(),
+          hasCommand: () => true,
+          run: () => ({ status: 3, stdout: "", stderr: "boom\nmore" }),
+        });
+        expect(result.lines.join("\n")).toContain(
+          "Antigravity: not registered: agy mcp add cboard failed: boom",
+        );
+      });
+
+      it("agy without agy on PATH merges the JSON config, keeps others, and is idempotent", () => {
+        const dir = repo();
+        const env = home();
+        mkdirSync(join(env.HOME, ".gemini", "config"), { recursive: true });
+        writeFileSync(
+          agyConfig(env.HOME),
+          JSON.stringify({ mcpServers: { other: { serverUrl: "https://x/mcp" } } }),
+        );
+        run(dir, { clients: ["agy"], env });
+        const doc = JSON.parse(readFileSync(agyConfig(env.HOME), "utf8"));
+        expect(doc.mcpServers.other).toEqual({ serverUrl: "https://x/mcp" });
+        expect(doc.mcpServers.cboard).toEqual({ serverUrl: URL });
+        const again = run(dir, { clients: ["agy"], env });
+        expect(again.changed).toEqual([]);
+      });
+
+      it("agy names the entry cboard-<repo> when cboard belongs to another project", () => {
+        const dir = repo();
+        const env = home();
+        mkdirSync(join(env.HOME, ".gemini", "config"), { recursive: true });
+        writeFileSync(
+          agyConfig(env.HOME),
+          JSON.stringify({ mcpServers: { cboard: { serverUrl: "https://s/mcp/p/other" } } }),
+        );
+        const result = run(dir, { clients: ["agy"], env });
+        const doc = JSON.parse(readFileSync(agyConfig(env.HOME), "utf8"));
+        const name = Object.keys(doc.mcpServers).find((n) => n.startsWith("cboard-"));
+        expect(name).toMatch(/^cboard-[a-z0-9-]+$/);
+        expect(doc.mcpServers.cboard.serverUrl).toBe("https://s/mcp/p/other");
+        expect(doc.mcpServers[String(name)].serverUrl).toBe(URL);
+        expect(result.lines.join("\n")).toContain(`select ${String(name)},`);
+      });
+
+      it("agy aborts with no writes when its JSON config is broken", () => {
+        const dir = repo();
+        const env = home();
+        mkdirSync(join(env.HOME, ".gemini", "config"), { recursive: true });
+        writeFileSync(agyConfig(env.HOME), "{ nope");
+        expect(() => run(dir, { clients: ["gemini", "agy"], env })).toThrow(ConnectError);
+        expect(snapshot(dir)).toEqual({});
+        expect(readFileSync(agyConfig(env.HOME), "utf8")).toBe("{ nope");
+      });
+
+      it("trusts the repository once in the global Codex config and never touches other content", () => {
         const dir = repo();
         const env = home();
         mkdirSync(join(env.HOME, ".codex"));
-        writeFileSync(
-          join(env.HOME, ".codex", "config.toml"),
-          '[mcp_servers.cboard]\nurl = "x"\nbearer_token_env_var = "CBOARD_PAT"\n',
-        );
-        const out = run(dir, { clients: ["codex"], env }).lines.join("\n");
-        expect(out).toContain(`[projects.${JSON.stringify(dir)}]`);
-        expect(out).toContain('trust_level = "trusted"');
-        expect(out).toContain("can remove the global one");
+        const own =
+          'model = "x"\n[mcp_servers.cboard]\nurl = "x"\nbearer_token_env_var = "CBOARD_PAT"\n';
+        writeFileSync(join(env.HOME, ".codex", "config.toml"), own);
+        const result = run(dir, { clients: ["codex"], env });
+        const global = readFileSync(join(env.HOME, ".codex", "config.toml"), "utf8");
+        expect(global.startsWith(own)).toBe(true);
+        expect(global).toContain("# cboard:begin trust");
+        expect(global).toContain(`[projects.'${dir}']\ntrust_level = "trusted"`);
+        expect(result.lines.join("\n")).toContain("can remove the global one");
+        run(dir, { clients: ["codex"], env });
+        expect(readFileSync(join(env.HOME, ".codex", "config.toml"), "utf8")).toBe(global);
       });
 
-      it("stays quiet about trust when the repo is already trusted", () => {
+      it("creates the global Codex config when it is missing", () => {
+        const env = home();
+        run(repo(), { clients: ["codex"], env });
+        expect(readFileSync(join(env.HOME, ".codex", "config.toml"), "utf8")).toContain(
+          'trust_level = "trusted"',
+        );
+      });
+
+      it("does not touch the global Codex config when the repo is already trusted", () => {
         const dir = repo();
         const env = home();
         mkdirSync(join(env.HOME, ".codex"));
-        writeFileSync(
-          join(env.HOME, ".codex", "config.toml"),
-          `[projects.${JSON.stringify(dir)}]\ntrust_level = "trusted"\n`,
-        );
-        const out = run(dir, { clients: ["codex"], env }).lines.join("\n");
-        expect(out).not.toContain("trust_level");
+        const trusted = `[projects.${JSON.stringify(dir)}]\ntrust_level = "trusted"\n`;
+        writeFileSync(join(env.HOME, ".codex", "config.toml"), trusted);
+        run(dir, { clients: ["codex"], env });
+        expect(readFileSync(join(env.HOME, ".codex", "config.toml"), "utf8")).toBe(trusted);
       });
 
       it("rejects an unknown client and lists the valid ones", () => {
@@ -652,7 +738,16 @@ describe("cboard-connect", () => {
         const dir = repo();
         const res = cliRun(
           dir,
-          ["--project", PROJECT, "--client", "cursor", "--client", "vscode"],
+          [
+            "--project",
+            PROJECT,
+            "--server",
+            "http://127.0.0.1:1",
+            "--client",
+            "cursor",
+            "--client",
+            "vscode",
+          ],
           {
             HOME: dir,
             USERPROFILE: dir,
@@ -775,5 +870,130 @@ ${text}*.sh text eol=lf
         "node .cboard/headers.js",
       );
     });
+  });
+});
+
+describe("finishAgents", () => {
+  const URL = `https://cboard-fij7.onrender.com/mcp/p/${PROJECT}`;
+  const home = () => {
+    const h = repo({ git: false });
+    return { HOME: h, USERPROFILE: h };
+  };
+  const discovery = (resource = URL) =>
+    (() => Promise.resolve(new Response(JSON.stringify({ resource })))) as unknown as typeof fetch;
+  const listing = (auth: string) => `Name   Url   Status   Auth\ncboard ${URL}  enabled  ${auth}\n`;
+
+  function codexRunner(auth: () => string, log: string[][] = []) {
+    return (cmd: string, args: string[]) => {
+      log.push([cmd, ...args]);
+      if (args[1] === "list") return { status: 0, stdout: listing(auth()), stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+  }
+
+  it("signs Codex in when a terminal is attached and it is not signed in yet", async () => {
+    const dir = repo();
+    let auth = "Not logged in";
+    const log: string[][] = [];
+    const runner = codexRunner(() => auth, log);
+    const exec = (cmd: string, args: string[]) => {
+      if (args[1] === "login") auth = "OAuth";
+      return runner(cmd, args);
+    };
+    const options = { clients: ["codex"], env: home(), run: exec };
+    const done = await finishAgents(run(dir, options), {
+      ...options,
+      login: { interactive: true, fetchImpl: discovery() },
+    });
+    expect(log.map((c) => c.slice(1).join(" "))).toContain("mcp login cboard");
+    const out = done.lines.join("\n");
+    expect(out).toContain("Codex: registered, signed in");
+    expect(out).toContain("Server: OAuth sign-in is available");
+  });
+
+  it("only prints the command without a terminal or with --no-login", async () => {
+    for (const extra of [{ login: { interactive: false } }, { noLogin: true }]) {
+      const dir = repo();
+      const log: string[][] = [];
+      const options = {
+        clients: ["codex"],
+        env: home(),
+        run: codexRunner(() => "Not logged in", log),
+      };
+      const done = await finishAgents(run(dir, options), {
+        ...options,
+        login: { interactive: true, fetchImpl: discovery() },
+        ...extra,
+      });
+      expect(log.some((c) => c[2] === "login")).toBe(false);
+      expect(done.lines.join("\n")).toContain("codex mcp login cboard");
+      expect(done.lines.join("\n")).toContain("Codex: registered, sign in:");
+    }
+  });
+
+  it("reports already signed-in Codex and a Codex that does not list cboard", async () => {
+    const dir = repo();
+    const signed = { clients: ["codex"], env: home(), run: codexRunner(() => "OAuth") };
+    const ok = await finishAgents(run(dir, signed), {
+      ...signed,
+      login: { fetchImpl: discovery() },
+    });
+    expect(ok.lines.join("\n")).toContain("Codex: registered, signed in");
+    const missing = {
+      clients: ["codex"],
+      env: home(),
+      run: () => ({ status: 0, stdout: "Name Url\n", stderr: "" }),
+    };
+    const bad = await finishAgents(run(repo(), missing), {
+      ...missing,
+      login: { fetchImpl: discovery() },
+    });
+    expect(bad.lines.join("\n")).toContain(
+      "Codex: not registered: codex mcp list does not show cboard",
+    );
+  });
+
+  it("re-reads the written files and checks the server, one line per agent", async () => {
+    const dir = repo();
+    const options = { clients: ["gemini", "cursor", "vscode", "agy"], env: home() };
+    const done = await finishAgents(run(dir, options), {
+      ...options,
+      login: { fetchImpl: discovery() },
+    });
+    const out = done.lines.join("\n");
+    expect(out).toContain(
+      "Gemini CLI: registered, sign in: in this repo run gemini, then type /mcp auth cboard",
+    );
+    expect(out).toContain("Cursor: registered, sign in: open the MCP list and sign in to cboard");
+    expect(out).toContain("VS Code: registered, sign in: open the MCP list and sign in to cboard");
+    expect(out).toContain(
+      "Antigravity: registered, sign in: run agy, open MCP Servers, select cboard",
+    );
+    // A file changed after connect is caught by the re-read.
+    writeFileSync(join(dir, ".cursor", "mcp.json"), "{}");
+    const again = await finishAgents(run(repo(), options), {
+      ...options,
+      login: { fetchImpl: discovery() },
+    });
+    expect(again.lines.join("\n")).not.toContain("not registered");
+  });
+
+  it("says so when the OAuth discovery document is missing or the server is unreachable", async () => {
+    const options = { clients: ["cursor"], env: home() };
+    const wrong = await finishAgents(run(repo(), options), {
+      ...options,
+      login: { fetchImpl: discovery("https://x/mcp/p/other") },
+    });
+    expect(wrong.lines.join("\n")).toContain("Server: no OAuth sign-in found");
+    const down = await finishAgents(run(repo(), options), {
+      ...options,
+      login: { fetchImpl: () => Promise.reject(new Error("offline")) },
+    });
+    expect(down.lines.join("\n")).toContain("Server: could not check OAuth sign-in (offline)");
+  });
+
+  it("leaves a result without agents untouched", async () => {
+    const result = run(repo());
+    expect(await finishAgents(result, { env: {} })).toBe(result);
   });
 });
