@@ -124,6 +124,7 @@ const ATTR_LINES = [
   ".mcp.json text eol=lf",
   ".claude/skills/cboard-graph/** text eol=lf",
 ];
+const AGENTS_HEADER = "Agents (no token is stored in their config):";
 export const CLIENTS = ["gemini", "agy", "codex", "cursor", "vscode"];
 export const CODEX_START = "# cboard:begin";
 export const CODEX_END = "# cboard:end";
@@ -170,10 +171,13 @@ function onPath(cmd) {
 
 /** Runs a command (a .cmd shim on Windows needs the shell); `inherit` hands over the terminal. */
 function runCommand(cmd, args, { cwd, inherit = false, timeoutMs = 60_000 } = {}) {
-  const result = spawnSync(cmd, args, {
+  // On Windows a .cmd shim needs the shell; pass one quoted command line so no argument is concatenated raw.
+  const win = process.platform === "win32";
+  const quote = (a) => (/^[\w./:@=-]+$/.test(a) ? a : `"${a.replaceAll('"', '\\"')}"`);
+  const result = spawnSync(win ? [cmd, ...args].map(quote).join(" ") : cmd, win ? [] : args, {
     cwd,
     encoding: "utf8",
-    shell: process.platform === "win32",
+    shell: win,
     stdio: inherit ? "inherit" : ["ignore", "pipe", "pipe"],
     timeout: timeoutMs,
     windowsHide: !inherit,
@@ -602,10 +606,25 @@ export function connect(options = {}) {
         );
       }
     }
+    // Codex merges a global [mcp_servers.cboard] into the project one, so an old global entry with
+    // bearer_token_env_var would make Codex send that token instead of signing in: remove that table.
     if (codexHomeInfo.globalBearer) {
+      const home = readFileSync(codexHomeInfo.file, "utf8");
+      const eol = home.includes("\r\n") ? "\r\n" : "\n";
+      let skip = false;
+      const kept = home.split(/\r?\n/).filter((line) => {
+        // A cboard marker starts our own block (the trust block), never part of the old table.
+        if (/^# cboard:begin/.test(line)) skip = false;
+        const header = /^\s*\[([^\]]+)\]\s*(#.*)?$/.exec(line);
+        if (header) {
+          const name = header[1].trim();
+          skip = name === "mcp_servers.cboard" || name.startsWith("mcp_servers.cboard.");
+        }
+        return !skip;
+      });
+      put(codexHomeInfo.file, kept.join(eol));
       nextSteps.push(
-        "Your global [mcp_servers.cboard] in ~/.codex/config.toml uses bearer_token_env_var. The project entry now wins here;",
-        "you can remove the global one.",
+        "Removed the old global [mcp_servers.cboard] (bearer_token_env_var) from ~/.codex/config.toml: Codex signs in with OAuth now.",
       );
     }
     // `codex mcp list` in the repo shows the entry and, in its Auth column, whether OAuth is done.
@@ -924,7 +943,7 @@ export function connect(options = {}) {
   if (suggestions.length) lines.push(...suggestions);
   const agentLines = { at: 0, count: 0 };
   if (agents.length) {
-    lines.push("", "Agents (no token is stored in their config):");
+    lines.push("", AGENTS_HEADER);
     agentLines.at = lines.length;
     agentLines.count = agents.length;
     lines.push(...agents.map((a) => agentLine(a)), ...nextSteps);
@@ -1004,7 +1023,8 @@ export async function finishAgents(result, options = {}) {
   }
   const lines = [...result.lines];
   // Replace the unchecked agent lines; the server line goes right after them.
-  lines.splice(result.agentLines.at, result.agentLines.count, ...out);
+  // Found by its header: lines may have been added above it since connect() returned.
+  lines.splice(lines.indexOf(AGENTS_HEADER) + 1, result.agentLines.count, ...out);
   return { ...result, lines };
 }
 

@@ -700,10 +700,13 @@ describe("cboard-connect", () => {
         writeFileSync(join(env.HOME, ".codex", "config.toml"), own);
         const result = run(dir, { clients: ["codex"], env });
         const global = readFileSync(join(env.HOME, ".codex", "config.toml"), "utf8");
-        expect(global.startsWith(own)).toBe(true);
+        // The old global cboard table (bearer token) is removed; Codex would merge it into the project entry.
+        expect(global.startsWith('model = "x"\n')).toBe(true);
+        expect(global).not.toContain("bearer_token_env_var");
+        expect(global).not.toContain("[mcp_servers.cboard]");
         expect(global).toContain("# cboard:begin trust");
         expect(global).toContain(`[projects.'${dir}']\ntrust_level = "trusted"`);
-        expect(result.lines.join("\n")).toContain("can remove the global one");
+        expect(result.lines.join("\n")).toContain("Removed the old global [mcp_servers.cboard]");
         run(dir, { clients: ["codex"], env });
         expect(readFileSync(join(env.HOME, ".codex", "config.toml"), "utf8")).toBe(global);
       });
@@ -939,6 +942,15 @@ describe("finishAgents", () => {
       login: { fetchImpl: discovery() },
     });
     expect(ok.lines.join("\n")).toContain("Codex: registered, signed in");
+    // A line added above the agent lines after connect() (the token line) must not shift them.
+    const base = run(repo(), signed);
+    const shifted = await finishAgents(
+      { ...base, lines: ["Token: using a test token.", ...base.lines] },
+      { ...signed, login: { fetchImpl: discovery() } },
+    );
+    const shown = shifted.lines.join("\n");
+    expect(shown).toContain("Agents (no token is stored in their config):");
+    expect(shown.match(/^Codex: registered/gm)).toHaveLength(1);
     const missing = {
       clients: ["codex"],
       env: home(),
