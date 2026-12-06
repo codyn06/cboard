@@ -1,0 +1,47 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2025-06-18",
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 10,
+      "method": "prompts/get",
+      "params": {
+        "name": "record",
+        "arguments": {
+          "project_id": "<uuid:created-project>",
+          "kind": "decision"
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_format": "json",
+    "body": {
+      "result": {
+        "messages": [
+          {
+            "role": "user",
+            "content": {
+              "type": "text",
+              "text": "Record a decision: submit one `decision` node (status proposed/accepted/decided) with a body giving the rationale, plus `answers` edges to the question/open_issue it resolves and `implements`/`part_of`/`amends` edges to the requirement or decision it affects. Find those targets with query_graph first.\nProject: <uuid:created-project>.\nBefore submitting: call graph_guide for the status vocabulary and relation choice, and query_graph to find the existing nodes to link (a new node with no edge is an orphan). Use real commit SHAs in provenance. Submit with submit_contribution, then read result.warnings (ORPHAN_NODE, STATUS_UNKNOWN, WEAK_RELATION) and fix them with a follow-up contribution. Finish with graph_health to confirm no new gaps."
+            }
+          }
+        ]
+      },
+      "jsonrpc": "2.0",
+      "id": 10
+    }
+  },
+  "notes": ""
+}

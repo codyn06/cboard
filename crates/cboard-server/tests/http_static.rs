@@ -81,7 +81,7 @@ async fn http_static_spa_fallback_and_assets() {
 async fn http_static_does_not_shadow_reserved_prefixes() {
     let b = bundle();
     let mut app = app_with(&b).await;
-    for path in ["/v1/nothing", "/mcp", "/mcp/p/abc", "/ws/boards/x", "/v1"] {
+    for path in ["/v1/nothing", "/mcp/p/abc", "/ws/boards/x", "/v1"] {
         let r = app.get(path).await;
         assert_eq!(r.status, 404, "{path}");
         assert_eq!(
@@ -90,6 +90,12 @@ async fn http_static_does_not_shadow_reserved_prefixes() {
             "{path} is JSON, not index.html"
         );
     }
+    // /mcp is the MCP endpoint (ticket 4a): POST only, never the app shell.
+    let r = app.get("/mcp").await;
+    assert_eq!(
+        (r.status, r.json()),
+        (405, json!({"code": "METHOD_NOT_ALLOWED"}))
+    );
     // Look-alikes are ordinary app routes.
     for path in ["/v1x", "/wsx", "/mcpx"] {
         assert_eq!(

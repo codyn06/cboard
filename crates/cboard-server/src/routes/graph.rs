@@ -58,22 +58,25 @@ pub async fn respond(st: &Arc<AppState>, parts: &Parts, body: Body) -> Response<
     let mut res = match handle(st, parts, body).await {
         Ok(Out::Json(v)) => json_response(200, &v, &[]),
         Ok(Out::Markdown(text)) => markdown_response(text),
-        Err(e) => {
-            let unauthenticated = e.status == 401;
-            let mut res = e.into_response();
-            if unauthenticated {
-                res.headers_mut().insert(
-                    header::WWW_AUTHENTICATE,
-                    HeaderValue::from_static("Bearer realm=\"cboard\""),
-                );
-            }
-            res
-        }
+        Err(e) => challenge_response(e),
     };
     if mint {
         if let Ok((_, cookie)) = st.mint() {
             add_cookie(&mut res, &cookie);
         }
+    }
+    res
+}
+
+/// An error response; a 401 carries the Bearer challenge.
+pub(crate) fn challenge_response(e: ApiError) -> Response<Body> {
+    let unauthenticated = e.status == 401;
+    let mut res = e.into_response();
+    if unauthenticated {
+        res.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"cboard\""),
+        );
     }
     res
 }
@@ -147,7 +150,7 @@ fn refuse(message: String) -> Response<Body> {
 }
 
 /// The `Authorization` header: absent, or one value. Several (or a non-text one) is an invalid token.
-fn authorization(headers: &HeaderMap) -> ApiResult<Option<String>> {
+pub(crate) fn authorization(headers: &HeaderMap) -> ApiResult<Option<String>> {
     let mut all = headers.get_all(header::AUTHORIZATION).iter();
     let Some(first) = all.next() else {
         return Ok(None);
@@ -464,50 +467,68 @@ async fn contribute(
     let raw: Value = serde_json::from_slice(&bytes)
         .map_err(|_| graph_err(400, "INVALID_JSON", "Invalid JSON."))?;
     let receipt = blocking(st, move |st| {
-        let now = st.now();
-        let (actor, scopes, can_publish) = st.read(|conn| {
-            access::authorize(
-                conn,
-                now,
-                &principal,
-                &project,
-                Action::GraphContribute,
-                None,
-            )
-            .map_err(rest_access_error)?;
-            let Principal::Agent(agent) = &principal else {
-                return Err(graph_err(
-                    403,
-                    "FORBIDDEN",
-                    "Only agents contribute to the graph.",
-                ));
-            };
-            // graph.publish: editor or higher plus the graph:contribute scope (marks nodes public).
-            let can_publish = match access::authorize(
-                conn,
-                now,
-                &principal,
-                &project,
-                Action::GraphPublish,
-                None,
-            ) {
-                Ok(_) => true,
-                Err(AccessError::Denied { .. }) => false,
-                Err(e) => return Err(rest_access_error(e)),
-            };
-            let scopes: Vec<String> = agent.scopes.iter().map(|s| s.as_str().to_owned()).collect();
-            Ok((agent.id.clone(), scopes, can_publish))
-        })?;
-        let who = Contributor {
-            project_id: &project,
-            actor_id: &actor,
-            scopes: &scopes,
-            can_publish,
-        };
-        submit_contribution(&st.db, now, st.ids.as_ref(), &who, &raw).map_err(rest_graph_error)
+        submit(st, &principal, &project, &raw).map_err(|e| match e {
+            SubmitFail::Access(e) => rest_access_error(e),
+            SubmitFail::Graph(e) => rest_graph_error(e),
+        })
     })
     .await?;
     Ok(Out::Json(receipt))
+}
+
+/// Why [`submit`] refused: authorization (access layer) or a graph rule.
+pub(crate) enum SubmitFail {
+    Access(AccessError),
+    Graph(GraphError),
+}
+
+/// Authorizes an agent's contribution (graph.contribute, then graph.publish for the public marks)
+/// and applies it. Shared by `POST .../contributions` and the MCP `submit_contribution` tool.
+pub(crate) fn submit(
+    st: &AppState,
+    principal: &Principal,
+    project: &str,
+    raw: &Value,
+) -> Result<Value, SubmitFail> {
+    let now = st.now();
+    let (actor, scopes, can_publish) = {
+        let conn = st
+            .db
+            .reader()
+            .map_err(|e| SubmitFail::Access(AccessError::Db(e)))?;
+        access::authorize(
+            &conn,
+            now,
+            principal,
+            project,
+            Action::GraphContribute,
+            None,
+        )
+        .map_err(SubmitFail::Access)?;
+        let Principal::Agent(agent) = principal else {
+            return Err(SubmitFail::Graph(GraphError::api(
+                403,
+                "FORBIDDEN",
+                "Only agents contribute to the graph.",
+            )));
+        };
+        // graph.publish: editor or higher plus the graph:contribute scope (marks nodes public).
+        let can_publish =
+            match access::authorize(&conn, now, principal, project, Action::GraphPublish, None) {
+                Ok(_) => true,
+                Err(AccessError::Denied { .. }) => false,
+                Err(e) => return Err(SubmitFail::Access(e)),
+            };
+        let scopes: Vec<String> = agent.scopes.iter().map(|s| s.as_str().to_owned()).collect();
+        (agent.id.clone(), scopes, can_publish)
+    };
+    let who = Contributor {
+        project_id: project,
+        actor_id: &actor,
+        scopes: &scopes,
+        can_publish,
+    };
+    submit_contribution(&st.db, now, st.ids.as_ref(), &who, raw).map_err(SubmitFail::Graph)
 }
 
 #[cfg(test)]

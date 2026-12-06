@@ -23,7 +23,7 @@ use cboard_core::{
 use cboard_storage::{users, Db, DbError};
 use rusqlite::Connection;
 use serde_json::Value;
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 pub struct ServerConfig {
     pub db: Arc<Db>,
@@ -42,6 +42,8 @@ pub struct ServerConfig {
     pub ids: Arc<dyn IdGen>,
     /// Board WebSocket timers and limits.
     pub board_sync: ws::SyncOptions,
+    /// How long a tokenless `/mcp` body may take to arrive (then 408).
+    pub mcp_body_timeout: Duration,
 }
 
 impl ServerConfig {
@@ -57,6 +59,7 @@ impl ServerConfig {
             clock: Arc::new(SystemClock),
             ids: Arc::new(SystemIdGen),
             board_sync: ws::SyncOptions::default(),
+            mcp_body_timeout: crate::mcp::transport::ANONYMOUS_BODY_TIMEOUT,
         }
     }
 
@@ -91,6 +94,7 @@ pub struct AppState {
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
     pub(crate) boards: ws::Hub,
+    pub(crate) mcp_body_timeout: Duration,
 }
 
 /// Who a browser request is (board-sync identity.ts).
@@ -292,6 +296,7 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
         clock: cfg.clock,
         ids: cfg.ids,
         boards: ws::Hub::new(cfg.board_sync),
+        mcp_body_timeout: cfg.mcp_body_timeout,
     });
     Ok((
         Router::new()
@@ -356,7 +361,10 @@ pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<B
     if path.starts_with(cboard_core::board::WS_PATH_PREFIX) {
         return ws::upgrade(st, parts).await;
     }
-    // /mcp (4a) and the rest of /ws are reserved so the SPA fallback never answers them.
+    if let Some(project) = crate::mcp::route(&path) {
+        return crate::mcp::respond(st, &parts, body, project).await;
+    }
+    // The rest of /mcp and /ws is reserved so the SPA fallback never answers it.
     if is_reserved(&path) {
         return ApiError::not_found("no such route").into_response();
     }

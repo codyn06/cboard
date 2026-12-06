@@ -25,6 +25,8 @@ use std::{
 };
 use tower::ServiceExt;
 
+pub mod world;
+
 pub const ORIGIN: &str = "http://127.0.0.1:5393";
 pub const HOST: &str = "127.0.0.1:5393";
 pub const T0: i64 = 1_800_000_000_000;
@@ -430,6 +432,22 @@ impl TestApp {
             );
         }
         check_response(name, &want, resp);
+    }
+}
+
+impl TestApp {
+    /// Field names, JSON types and fixed strings of `got` equal the fixture body `want` (ids inside
+    /// strings bound first).
+    pub fn shape_check(&mut self, name: &str, want: &Value, got: &Value) {
+        let mut want = want.clone();
+        resolve_embedded(self, &mut want);
+        let mut errs = Vec::new();
+        shape(&want, got, "$", false, &mut errs);
+        assert!(
+            errs.is_empty(),
+            "{name}: body differs from the fixture:\n{}\nactual: {got}",
+            errs.join("\n")
+        );
     }
 }
 
