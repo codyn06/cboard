@@ -9,9 +9,7 @@
     },
     "body": {
       "label": "default days",
-      "scopes": [
-        "graph:read"
-      ]
+      "scopes": ["graph:read"]
     }
   },
   "response": {
@@ -26,9 +24,7 @@
       "token": "<token>",
       "id": "<uuid#9>",
       "label": "default days",
-      "scopes": [
-        "graph:read"
-      ],
+      "scopes": ["graph:read"],
       "created_at": "<ts>",
       "expires_at": "<ts>"
     }

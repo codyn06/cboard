@@ -20,9 +20,7 @@
         {
           "id": "<uuid#12>",
           "label": "x",
-          "scopes": [
-            "graph:read"
-          ],
+          "scopes": ["graph:read"],
           "created_at": "<ts>",
           "expires_at": "<ts>",
           "revoked_at": null,

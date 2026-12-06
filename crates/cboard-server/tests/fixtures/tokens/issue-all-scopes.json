@@ -9,13 +9,7 @@
     },
     "body": {
       "label": "golden rw",
-      "scopes": [
-        "graph:read",
-        "graph:contribute",
-        "graph:context",
-        "board:read",
-        "board:write"
-      ],
+      "scopes": ["graph:read", "graph:contribute", "graph:context", "board:read", "board:write"],
       "days": 30
     }
   },
@@ -31,13 +25,7 @@
       "token": "<token>",
       "id": "<uuid#6>",
       "label": "golden rw",
-      "scopes": [
-        "graph:read",
-        "graph:contribute",
-        "graph:context",
-        "board:read",
-        "board:write"
-      ],
+      "scopes": ["graph:read", "graph:contribute", "graph:context", "board:read", "board:write"],
       "created_at": "<ts>",
       "expires_at": "<ts>"
     }

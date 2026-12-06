@@ -9,10 +9,7 @@
     },
     "body": {
       "label": "x",
-      "scopes": [
-        "graph:read",
-        "graph:read"
-      ],
+      "scopes": ["graph:read", "graph:read"],
       "days": 7
     }
   },

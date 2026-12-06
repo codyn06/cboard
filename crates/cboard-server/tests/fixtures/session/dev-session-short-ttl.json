@@ -17,9 +17,7 @@
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
-      "set-cookie": [
-        "cboard_session=<cookie>; Path=/; Max-Age=60; HttpOnly; SameSite=Strict"
-      ]
+      "set-cookie": ["cboard_session=<cookie>; Path=/; Max-Age=60; HttpOnly; SameSite=Strict"]
     },
     "body_format": "json",
     "body": {

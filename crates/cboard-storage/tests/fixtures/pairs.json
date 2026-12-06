@@ -256,14 +256,8 @@
       "similarity_after_pg_normalize": 1,
       "percent_operator_ge_0_3": true,
       "ge_0_88": true,
-      "trigrams_a": [
-        "  a",
-        " a "
-      ],
-      "trigrams_b": [
-        "  a",
-        " a "
-      ]
+      "trigrams_a": ["  a", " a "],
+      "trigrams_b": ["  a", " a "]
     },
     {
       "a": "a",
@@ -274,14 +268,8 @@
       "similarity_after_pg_normalize": 0,
       "percent_operator_ge_0_3": false,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  a",
-        " a "
-      ],
-      "trigrams_b": [
-        "  b",
-        " b "
-      ]
+      "trigrams_a": ["  a", " a "],
+      "trigrams_b": ["  b", " b "]
     },
     {
       "a": "ab",
@@ -292,17 +280,8 @@
       "similarity_after_pg_normalize": 0.4000000059604645,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  a",
-        " ab",
-        "ab "
-      ],
-      "trigrams_b": [
-        "  a",
-        " ab",
-        "abc",
-        "bc "
-      ]
+      "trigrams_a": ["  a", " ab", "ab "],
+      "trigrams_b": ["  a", " ab", "abc", "bc "]
     },
     {
       "a": "abc",
@@ -313,18 +292,8 @@
       "similarity_after_pg_normalize": 0.3333333432674408,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  a",
-        " ab",
-        "abc",
-        "bc "
-      ],
-      "trigrams_b": [
-        "  a",
-        " ab",
-        "abd",
-        "bd "
-      ]
+      "trigrams_a": ["  a", " ab", "abc", "bc "],
+      "trigrams_b": ["  a", " ab", "abd", "bd "]
     },
     {
       "a": "word",
@@ -335,21 +304,8 @@
       "similarity_after_pg_normalize": 0.5714285969734192,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  w",
-        " wo",
-        "ord",
-        "rd ",
-        "wor"
-      ],
-      "trigrams_b": [
-        "  w",
-        " wo",
-        "ds ",
-        "ord",
-        "rds",
-        "wor"
-      ]
+      "trigrams_a": ["  w", " wo", "ord", "rd ", "wor"],
+      "trigrams_b": ["  w", " wo", "ds ", "ord", "rds", "wor"]
     },
     {
       "a": "word",
@@ -360,21 +316,8 @@
       "similarity_after_pg_normalize": 0.375,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  w",
-        " wo",
-        "ord",
-        "rd ",
-        "wor"
-      ],
-      "trigrams_b": [
-        "  s",
-        " sw",
-        "ord",
-        "rd ",
-        "swo",
-        "wor"
-      ]
+      "trigrams_a": ["  w", " wo", "ord", "rd ", "wor"],
+      "trigrams_b": ["  s", " sw", "ord", "rd ", "swo", "wor"]
     },
     {
       "a": "cat",
@@ -385,19 +328,8 @@
       "similarity_after_pg_normalize": 0.5,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  c",
-        " ca",
-        "at ",
-        "cat"
-      ],
-      "trigrams_b": [
-        "  c",
-        " ca",
-        "ats",
-        "cat",
-        "ts "
-      ]
+      "trigrams_a": ["  c", " ca", "at ", "cat"],
+      "trigrams_b": ["  c", " ca", "ats", "cat", "ts "]
     },
     {
       "a": "hello world",
@@ -560,22 +492,8 @@
       "similarity_after_pg_normalize": 0.3333333432674408,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  h",
-        " he",
-        "ell",
-        "hel",
-        "llo",
-        "lo "
-      ],
-      "trigrams_b": [
-        "  h",
-        " ha",
-        "all",
-        "hal",
-        "llo",
-        "lo "
-      ]
+      "trigrams_a": ["  h", " he", "ell", "hel", "llo", "lo "],
+      "trigrams_b": ["  h", " ha", "all", "hal", "llo", "lo "]
     },
     {
       "a": "graph contribution",
@@ -1196,18 +1114,7 @@
         "ty ",
         "ust"
       ],
-      "trigrams_b": [
-        "  p",
-        "  r",
-        " po",
-        " ru",
-        "ort",
-        "por",
-        "rt ",
-        "rus",
-        "st ",
-        "ust"
-      ]
+      "trigrams_b": ["  p", "  r", " po", " ru", "ort", "por", "rt ", "rus", "st ", "ust"]
     },
     {
       "a": "fix the bug",
@@ -1271,18 +1178,7 @@
         "the",
         "ug "
       ],
-      "trigrams_b": [
-        "  a",
-        "  b",
-        "  f",
-        " a ",
-        " bu",
-        " fi",
-        "bug",
-        "fix",
-        "ix ",
-        "ug "
-      ]
+      "trigrams_b": ["  a", "  b", "  f", " a ", " bu", " fi", "bug", "fix", "ix ", "ug "]
     },
     {
       "a": "café",
@@ -1293,19 +1189,8 @@
       "similarity_after_pg_normalize": 0.5,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  c",
-        " ca",
-        "af ",
-        "caf"
-      ],
-      "trigrams_b": [
-        "  c",
-        " ca",
-        "afe",
-        "caf",
-        "fe "
-      ]
+      "trigrams_a": ["  c", " ca", "af ", "caf"],
+      "trigrams_b": ["  c", " ca", "afe", "caf", "fe "]
     },
     {
       "a": "naïve approach",
@@ -1373,10 +1258,7 @@
       "percent_operator_ge_0_3": false,
       "ge_0_88": false,
       "trigrams_a": [],
-      "trigrams_b": [
-        "  2",
-        " 2 "
-      ]
+      "trigrams_b": ["  2", " 2 "]
     },
     {
       "a": "ünïcödé title",
@@ -1427,15 +1309,7 @@
       "similarity_after_pg_normalize": 0.2666666805744171,
       "percent_operator_ge_0_3": false,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  e",
-        "  s",
-        " e ",
-        " st",
-        "ra ",
-        "str",
-        "tra"
-      ],
+      "trigrams_a": ["  e", "  s", " e ", " st", "ra ", "str", "tra"],
       "trigrams_b": [
         "  a",
         "  s",
@@ -1460,10 +1334,7 @@
       "similarity_after_pg_normalize": 0,
       "percent_operator_ge_0_3": false,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  x",
-        " x "
-      ],
+      "trigrams_a": ["  x", " x "],
       "trigrams_b": []
     },
     {
@@ -1487,24 +1358,8 @@
       "similarity_after_pg_normalize": 1,
       "percent_operator_ge_0_3": true,
       "ge_0_88": true,
-      "trigrams_a": [
-        "  p",
-        " pa",
-        "add",
-        "dde",
-        "ded",
-        "ed ",
-        "pad"
-      ],
-      "trigrams_b": [
-        "  p",
-        " pa",
-        "add",
-        "dde",
-        "ded",
-        "ed ",
-        "pad"
-      ]
+      "trigrams_a": ["  p", " pa", "add", "dde", "ded", "ed ", "pad"],
+      "trigrams_b": ["  p", " pa", "add", "dde", "ded", "ed ", "pad"]
     },
     {
       "a": "upper",
@@ -1515,22 +1370,8 @@
       "similarity_after_pg_normalize": 1,
       "percent_operator_ge_0_3": true,
       "ge_0_88": true,
-      "trigrams_a": [
-        "  u",
-        " up",
-        "er ",
-        "per",
-        "ppe",
-        "upp"
-      ],
-      "trigrams_b": [
-        "  u",
-        " up",
-        "er ",
-        "per",
-        "ppe",
-        "upp"
-      ]
+      "trigrams_a": ["  u", " up", "er ", "per", "ppe", "upp"],
+      "trigrams_b": ["  u", " up", "er ", "per", "ppe", "upp"]
     },
     {
       "a": "numbers 123 here",
@@ -1932,30 +1773,8 @@
       "similarity_after_pg_normalize": 1,
       "percent_operator_ge_0_3": true,
       "ge_0_88": true,
-      "trigrams_a": [
-        "  b",
-        "  f",
-        " ba",
-        " fo",
-        "ar ",
-        "az ",
-        "bar",
-        "baz",
-        "foo",
-        "oo "
-      ],
-      "trigrams_b": [
-        "  b",
-        "  f",
-        " ba",
-        " fo",
-        "ar ",
-        "az ",
-        "bar",
-        "baz",
-        "foo",
-        "oo "
-      ]
+      "trigrams_a": ["  b", "  f", " ba", " fo", "ar ", "az ", "bar", "baz", "foo", "oo "],
+      "trigrams_b": ["  b", "  f", " ba", " fo", "ar ", "az ", "bar", "baz", "foo", "oo "]
     },
     {
       "a": "the quick brown fox",
@@ -2126,32 +1945,8 @@
       "similarity_after_pg_normalize": 1,
       "percent_operator_ge_0_3": true,
       "ge_0_88": true,
-      "trigrams_a": [
-        "  a",
-        "  b",
-        " al",
-        " be",
-        "alp",
-        "bet",
-        "eta",
-        "ha ",
-        "lph",
-        "pha",
-        "ta "
-      ],
-      "trigrams_b": [
-        "  a",
-        "  b",
-        " al",
-        " be",
-        "alp",
-        "bet",
-        "eta",
-        "ha ",
-        "lph",
-        "pha",
-        "ta "
-      ]
+      "trigrams_a": ["  a", "  b", " al", " be", "alp", "bet", "eta", "ha ", "lph", "pha", "ta "],
+      "trigrams_b": ["  a", "  b", " al", " be", "alp", "bet", "eta", "ha ", "lph", "pha", "ta "]
     },
     {
       "a": "status update 2026-12-06",
@@ -2393,19 +2188,8 @@
       "similarity_after_pg_normalize": 0.2857142984867096,
       "percent_operator_ge_0_3": false,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  i",
-        "  s",
-        " it",
-        " s ",
-        "it "
-      ],
-      "trigrams_b": [
-        "  i",
-        " it",
-        "its",
-        "ts "
-      ]
+      "trigrams_a": ["  i", "  s", " it", " s ", "it "],
+      "trigrams_b": ["  i", " it", "its", "ts "]
     },
     {
       "a": "don't stop",
@@ -2416,31 +2200,8 @@
       "similarity_after_pg_normalize": 0.6153846383094788,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  d",
-        "  s",
-        "  t",
-        " do",
-        " st",
-        " t ",
-        "don",
-        "on ",
-        "op ",
-        "sto",
-        "top"
-      ],
-      "trigrams_b": [
-        "  d",
-        "  s",
-        " do",
-        " st",
-        "don",
-        "nt ",
-        "ont",
-        "op ",
-        "sto",
-        "top"
-      ]
+      "trigrams_a": ["  d", "  s", "  t", " do", " st", " t ", "don", "on ", "op ", "sto", "top"],
+      "trigrams_b": ["  d", "  s", " do", " st", "don", "nt ", "ont", "op ", "sto", "top"]
     },
     {
       "a": "a b c",
@@ -2451,20 +2212,8 @@
       "similarity_after_pg_normalize": 0.1111111119389534,
       "percent_operator_ge_0_3": false,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  a",
-        "  b",
-        "  c",
-        " a ",
-        " b ",
-        " c "
-      ],
-      "trigrams_b": [
-        "  a",
-        " ab",
-        "abc",
-        "bc "
-      ]
+      "trigrams_a": ["  a", "  b", "  c", " a ", " b ", " c "],
+      "trigrams_b": ["  a", " ab", "abc", "bc "]
     },
     {
       "a": "ab cd",
@@ -2475,21 +2224,8 @@
       "similarity_after_pg_normalize": 0.375,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  a",
-        "  c",
-        " ab",
-        " cd",
-        "ab ",
-        "cd "
-      ],
-      "trigrams_b": [
-        "  a",
-        " ab",
-        "abc",
-        "bcd",
-        "cd "
-      ]
+      "trigrams_a": ["  a", "  c", " ab", " cd", "ab ", "cd "],
+      "trigrams_b": ["  a", " ab", "abc", "bcd", "cd "]
     },
     {
       "a": "pg_trgm",
@@ -2500,26 +2236,8 @@
       "similarity_after_pg_normalize": 1,
       "percent_operator_ge_0_3": true,
       "ge_0_88": true,
-      "trigrams_a": [
-        "  p",
-        "  t",
-        " pg",
-        " tr",
-        "gm ",
-        "pg ",
-        "rgm",
-        "trg"
-      ],
-      "trigrams_b": [
-        "  p",
-        "  t",
-        " pg",
-        " tr",
-        "gm ",
-        "pg ",
-        "rgm",
-        "trg"
-      ]
+      "trigrams_a": ["  p", "  t", " pg", " tr", "gm ", "pg ", "rgm", "trg"],
+      "trigrams_b": ["  p", "  t", " pg", " tr", "gm ", "pg ", "rgm", "trg"]
     },
     {
       "a": "test",
@@ -2530,20 +2248,8 @@
       "similarity_after_pg_normalize": 0.1111111119389534,
       "percent_operator_ge_0_3": false,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  t",
-        " te",
-        "est",
-        "st ",
-        "tes"
-      ],
-      "trigrams_b": [
-        "  t",
-        " ts",
-        "et ",
-        "set",
-        "tse"
-      ]
+      "trigrams_a": ["  t", " te", "est", "st ", "tes"],
+      "trigrams_b": ["  t", " ts", "et ", "set", "tse"]
     },
     {
       "a": "identical words identical",
@@ -2600,23 +2306,8 @@
       "similarity_after_pg_normalize": 0.625,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  s",
-        " sh",
-        "hor",
-        "ort",
-        "rt ",
-        "sho"
-      ],
-      "trigrams_b": [
-        "  s",
-        " sh",
-        "hor",
-        "ort",
-        "rts",
-        "sho",
-        "ts "
-      ]
+      "trigrams_a": ["  s", " sh", "hor", "ort", "rt ", "sho"],
+      "trigrams_b": ["  s", " sh", "hor", "ort", "rts", "sho", "ts "]
     },
     {
       "a": "trigram",
@@ -2627,27 +2318,8 @@
       "similarity_after_pg_normalize": 0.699999988079071,
       "percent_operator_ge_0_3": true,
       "ge_0_88": false,
-      "trigrams_a": [
-        "  t",
-        " tr",
-        "am ",
-        "gra",
-        "igr",
-        "ram",
-        "rig",
-        "tri"
-      ],
-      "trigrams_b": [
-        "  t",
-        " tr",
-        "ams",
-        "gra",
-        "igr",
-        "ms ",
-        "ram",
-        "rig",
-        "tri"
-      ]
+      "trigrams_a": ["  t", " tr", "am ", "gra", "igr", "ram", "rig", "tri"],
+      "trigrams_b": ["  t", " tr", "ams", "gra", "igr", "ms ", "ram", "rig", "tri"]
     },
     {
       "a": "trigram similarity",

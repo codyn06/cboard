@@ -22,9 +22,7 @@
         "layer": "research",
         "title": "Pelicans migrate along coastlines",
         "body": "claim one",
-        "aliases": [
-          "pelican migration"
-        ],
+        "aliases": ["pelican migration"],
         "properties": {
           "n": {
             "v": 1

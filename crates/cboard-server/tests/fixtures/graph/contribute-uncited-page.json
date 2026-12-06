@@ -59,12 +59,8 @@
           "item": 0
         }
       ],
-      "nodeIds": [
-        "<uuid#34>"
-      ],
-      "edgeIds": [
-        "<uuid#35>"
-      ],
+      "nodeIds": ["<uuid#34>"],
+      "edgeIds": ["<uuid#35>"],
       "graphRevision": 6
     }
   },

@@ -39,10 +39,7 @@
           "kind": "did",
           "title": "Wrote golden capture",
           "body_md": "# Body",
-          "tags": [
-            "a",
-            "b"
-          ],
+          "tags": ["a", "b"],
           "done_at": null,
           "created_at": "<ts>",
           "updated_at": "<ts>"

@@ -19,9 +19,7 @@
           "kind": "plan",
           "title": "Agent plan",
           "body_md": "agent body",
-          "tags": [
-            "agent"
-          ]
+          "tags": ["agent"]
         }
       }
     }

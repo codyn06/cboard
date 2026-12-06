@@ -20,9 +20,7 @@
             "x": 5,
             "y": 6
           },
-          "selection": [
-            "conv-1"
-          ],
+          "selection": ["conv-1"],
           "tool": "selection"
         }
       },

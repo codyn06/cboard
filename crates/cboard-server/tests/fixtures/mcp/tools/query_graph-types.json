@@ -16,9 +16,7 @@
         "name": "query_graph",
         "arguments": {
           "project_id": "<uuid:created-project>",
-          "types": [
-            "claim"
-          ],
+          "types": ["claim"],
           "limit": 1
         }
       }

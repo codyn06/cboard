@@ -11,9 +11,7 @@
         {
           "type": "claim",
           "title": "A wholly different title",
-          "aliases": [
-            "Pelican Migration"
-          ],
+          "aliases": ["Pelican Migration"],
           "body": "x",
           "provenance": [
             {

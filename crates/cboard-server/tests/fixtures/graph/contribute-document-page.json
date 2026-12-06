@@ -90,15 +90,8 @@
       "status": "applied",
       "conflicts": [],
       "warnings": [],
-      "nodeIds": [
-        "<uuid#29>",
-        "<uuid#30>"
-      ],
-      "edgeIds": [
-        "<uuid#31>",
-        "<uuid#32>",
-        "<uuid#33>"
-      ],
+      "nodeIds": ["<uuid#29>", "<uuid#30>"],
+      "edgeIds": ["<uuid#31>", "<uuid#32>", "<uuid#33>"],
       "graphRevision": 5
     }
   },

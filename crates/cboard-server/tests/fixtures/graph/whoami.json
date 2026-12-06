@@ -19,13 +19,7 @@
         "title": "Golden capture project"
       },
       "role": "owner",
-      "scopes": [
-        "graph:read",
-        "graph:contribute",
-        "graph:context",
-        "board:read",
-        "board:write"
-      ],
+      "scopes": ["graph:read", "graph:contribute", "graph:context", "board:read", "board:write"],
       "expiresAt": "<ts>",
       "daysRemaining": 29,
       "readOnly": false

@@ -9,9 +9,7 @@
     },
     "body": {
       "label": "golden board read",
-      "scopes": [
-        "board:read"
-      ],
+      "scopes": ["board:read"],
       "days": 7
     }
   },
@@ -27,9 +25,7 @@
       "token": "<token>",
       "id": "<uuid#8>",
       "label": "golden board read",
-      "scopes": [
-        "board:read"
-      ],
+      "scopes": ["board:read"],
       "created_at": "<ts>",
       "expires_at": "<ts>"
     }

@@ -9,9 +9,7 @@
     },
     "body": {
       "label": "late",
-      "scopes": [
-        "graph:read"
-      ],
+      "scopes": ["graph:read"],
       "days": 7
     }
   },

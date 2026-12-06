@@ -132,9 +132,7 @@
             "x": 5,
             "y": 6
           },
-          "selection": [
-            "conv-a"
-          ],
+          "selection": ["conv-a"],
           "tool": "selection"
         }
       },

@@ -9,9 +9,7 @@
     },
     "body": {
       "label": "x",
-      "scopes": [
-        "admin"
-      ],
+      "scopes": ["admin"],
       "days": 7
     }
   },

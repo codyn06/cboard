@@ -33,9 +33,7 @@
               "ref": "https://example.org/golden"
             }
           ],
-          "aliases": [
-            "pelican migration"
-          ],
+          "aliases": ["pelican migration"],
           "properties": {
             "n": {
               "v": 1
@@ -138,19 +136,8 @@
     "body_format": "json",
     "body": {
       "status": "applied",
-      "edgeIds": [
-        "<uuid#20>",
-        "<uuid#21>",
-        "<uuid#22>",
-        "<uuid#23>"
-      ],
-      "nodeIds": [
-        "<uuid#15>",
-        "<uuid#16>",
-        "<uuid#17>",
-        "<uuid#18>",
-        "<uuid#19>"
-      ],
+      "edgeIds": ["<uuid#20>", "<uuid#21>", "<uuid#22>", "<uuid#23>"],
+      "nodeIds": ["<uuid#15>", "<uuid#16>", "<uuid#17>", "<uuid#18>", "<uuid#19>"],
       "warnings": [],
       "conflicts": [],
       "graphRevision": 1,

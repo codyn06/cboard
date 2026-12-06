@@ -9,10 +9,7 @@
     },
     "body": {
       "label": "public rw",
-      "scopes": [
-        "graph:read",
-        "graph:contribute"
-      ],
+      "scopes": ["graph:read", "graph:contribute"],
       "days": 7
     }
   },
@@ -28,10 +25,7 @@
       "token": "<token>",
       "id": "<uuid#10>",
       "label": "public rw",
-      "scopes": [
-        "graph:read",
-        "graph:contribute"
-      ],
+      "scopes": ["graph:read", "graph:contribute"],
       "created_at": "<ts>",
       "expires_at": "<ts>"
     }

@@ -69,9 +69,7 @@
                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                 }
               },
-              "required": [
-                "project_id"
-              ],
+              "required": ["project_id"],
               "additionalProperties": false
             },
             "annotations": {
@@ -115,10 +113,7 @@
                   "maximum": 200
                 }
               },
-              "required": [
-                "project_id",
-                "board_id"
-              ],
+              "required": ["project_id", "board_id"],
               "additionalProperties": false
             },
             "annotations": {
@@ -162,10 +157,7 @@
                   "maximum": 200
                 }
               },
-              "required": [
-                "project_id",
-                "board_id"
-              ],
+              "required": ["project_id", "board_id"],
               "additionalProperties": false
             },
             "annotations": {
@@ -198,10 +190,7 @@
                   "const": "svg"
                 }
               },
-              "required": [
-                "project_id",
-                "board_id"
-              ],
+              "required": ["project_id", "board_id"],
               "additionalProperties": false
             },
             "annotations": {
@@ -238,10 +227,7 @@
                   }
                 }
               },
-              "required": [
-                "project_id",
-                "name"
-              ],
+              "required": ["project_id", "name"],
               "additionalProperties": false
             },
             "annotations": {
@@ -298,11 +284,7 @@
                             "additionalProperties": {}
                           }
                         },
-                        "required": [
-                          "op",
-                          "base_version",
-                          "element"
-                        ],
+                        "required": ["op", "base_version", "element"],
                         "additionalProperties": false
                       },
                       {
@@ -330,12 +312,7 @@
                             "additionalProperties": {}
                           }
                         },
-                        "required": [
-                          "op",
-                          "element_id",
-                          "base_version",
-                          "element"
-                        ],
+                        "required": ["op", "element_id", "base_version", "element"],
                         "additionalProperties": false
                       },
                       {
@@ -356,22 +333,14 @@
                             "maximum": 2147483646
                           }
                         },
-                        "required": [
-                          "op",
-                          "element_id",
-                          "base_version"
-                        ],
+                        "required": ["op", "element_id", "base_version"],
                         "additionalProperties": false
                       }
                     ]
                   }
                 }
               },
-              "required": [
-                "project_id",
-                "board_id",
-                "ops"
-              ],
+              "required": ["project_id", "board_id", "ops"],
               "additionalProperties": false
             },
             "annotations": {
@@ -395,19 +364,11 @@
                 },
                 "journal": {
                   "type": "string",
-                  "enum": [
-                    "human",
-                    "ai"
-                  ]
+                  "enum": ["human", "ai"]
                 },
                 "kind": {
                   "type": "string",
-                  "enum": [
-                    "did",
-                    "plan",
-                    "idea",
-                    "note"
-                  ]
+                  "enum": ["did", "plan", "idea", "note"]
                 },
                 "since": {
                   "type": "string",
@@ -425,9 +386,7 @@
                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                 }
               },
-              "required": [
-                "project_id"
-              ],
+              "required": ["project_id"],
               "additionalProperties": false
             },
             "annotations": {
@@ -451,12 +410,7 @@
                 },
                 "kind": {
                   "type": "string",
-                  "enum": [
-                    "did",
-                    "plan",
-                    "idea",
-                    "note"
-                  ]
+                  "enum": ["did", "plan", "idea", "note"]
                 },
                 "title": {
                   "type": "string",
@@ -477,11 +431,7 @@
                   }
                 }
               },
-              "required": [
-                "project_id",
-                "kind",
-                "title"
-              ],
+              "required": ["project_id", "kind", "title"],
               "additionalProperties": false
             },
             "annotations": {
@@ -530,10 +480,7 @@
                   "type": "boolean"
                 }
               },
-              "required": [
-                "project_id",
-                "entry_id"
-              ],
+              "required": ["project_id", "entry_id"],
               "additionalProperties": false
             },
             "annotations": {
@@ -555,9 +502,7 @@
                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                 }
               },
-              "required": [
-                "project_id"
-              ]
+              "required": ["project_id"]
             },
             "annotations": {
               "readOnlyHint": true,
@@ -632,11 +577,7 @@
                 },
                 "direction": {
                   "type": "string",
-                  "enum": [
-                    "in",
-                    "out",
-                    "both"
-                  ]
+                  "enum": ["in", "out", "both"]
                 },
                 "include_inactive": {
                   "type": "boolean"
@@ -665,9 +606,7 @@
                   "type": "boolean"
                 }
               },
-              "required": [
-                "project_id"
-              ]
+              "required": ["project_id"]
             },
             "annotations": {
               "readOnlyHint": true,
@@ -702,10 +641,7 @@
                   "type": "boolean"
                 }
               },
-              "required": [
-                "project_id",
-                "node_id"
-              ]
+              "required": ["project_id", "node_id"]
             },
             "annotations": {
               "readOnlyHint": true,
@@ -758,9 +694,7 @@
                   }
                 }
               },
-              "required": [
-                "project_id"
-              ]
+              "required": ["project_id"]
             },
             "annotations": {
               "readOnlyHint": true,
@@ -797,11 +731,7 @@
                   "maximum": 6
                 }
               },
-              "required": [
-                "project_id",
-                "from",
-                "to"
-              ]
+              "required": ["project_id", "from", "to"]
             },
             "annotations": {
               "readOnlyHint": true,
@@ -844,10 +774,7 @@
                   }
                 }
               },
-              "required": [
-                "project_id",
-                "revision"
-              ]
+              "required": ["project_id", "revision"]
             },
             "annotations": {
               "readOnlyHint": true,
@@ -882,9 +809,7 @@
                   }
                 }
               },
-              "required": [
-                "project_id"
-              ]
+              "required": ["project_id"]
             },
             "annotations": {
               "readOnlyHint": true,
@@ -1068,10 +993,7 @@
                                       "format": "uri"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1087,10 +1009,7 @@
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1106,10 +1025,7 @@
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1125,10 +1041,7 @@
                                       "maxLength": 200
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1153,12 +1066,7 @@
                                       "maximum": 9007199254740991
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "boardId",
-                                    "elementId",
-                                    "version"
-                                  ],
+                                  "required": ["kind", "boardId", "elementId", "version"],
                                   "additionalProperties": false
                                 }
                               ]
@@ -1167,21 +1075,13 @@
                           "derivation": {
                             "default": "extracted",
                             "type": "string",
-                            "enum": [
-                              "extracted",
-                              "inferred",
-                              "ambiguous"
-                            ]
+                            "enum": ["extracted", "inferred", "ambiguous"]
                           },
                           "public": {
                             "type": "boolean"
                           }
                         },
-                        "required": [
-                          "type",
-                          "title",
-                          "provenance"
-                        ],
+                        "required": ["type", "title", "provenance"],
                         "additionalProperties": false
                       }
                     },
@@ -1283,10 +1183,7 @@
                                       "format": "uri"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1302,10 +1199,7 @@
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1321,10 +1215,7 @@
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1340,10 +1231,7 @@
                                       "maxLength": 200
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1368,12 +1256,7 @@
                                       "maximum": 9007199254740991
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "boardId",
-                                    "elementId",
-                                    "version"
-                                  ],
+                                  "required": ["kind", "boardId", "elementId", "version"],
                                   "additionalProperties": false
                                 }
                               ]
@@ -1382,11 +1265,7 @@
                           "derivation": {
                             "default": "extracted",
                             "type": "string",
-                            "enum": [
-                              "extracted",
-                              "inferred",
-                              "ambiguous"
-                            ]
+                            "enum": ["extracted", "inferred", "ambiguous"]
                           },
                           "properties": {
                             "default": {},
@@ -1397,12 +1276,7 @@
                             "additionalProperties": {}
                           }
                         },
-                        "required": [
-                          "type",
-                          "from",
-                          "to",
-                          "provenance"
-                        ],
+                        "required": ["type", "from", "to", "provenance"],
                         "additionalProperties": false
                       }
                     },
@@ -1454,12 +1328,7 @@
                           },
                           "lifecycle": {
                             "type": "string",
-                            "enum": [
-                              "active",
-                              "superseded",
-                              "merged_into",
-                              "withdrawn"
-                            ]
+                            "enum": ["active", "superseded", "merged_into", "withdrawn"]
                           },
                           "reason": {
                             "type": "string",
@@ -1532,10 +1401,7 @@
                                       "format": "uri"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1551,10 +1417,7 @@
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1570,10 +1433,7 @@
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1589,10 +1449,7 @@
                                       "maxLength": 200
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1617,12 +1474,7 @@
                                       "maximum": 9007199254740991
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "boardId",
-                                    "elementId",
-                                    "version"
-                                  ],
+                                  "required": ["kind", "boardId", "elementId", "version"],
                                   "additionalProperties": false
                                 }
                               ]
@@ -1630,21 +1482,13 @@
                           },
                           "derivation": {
                             "type": "string",
-                            "enum": [
-                              "extracted",
-                              "inferred",
-                              "ambiguous"
-                            ]
+                            "enum": ["extracted", "inferred", "ambiguous"]
                           },
                           "public": {
                             "type": "boolean"
                           }
                         },
-                        "required": [
-                          "nodeId",
-                          "expectedRevision",
-                          "provenance"
-                        ],
+                        "required": ["nodeId", "expectedRevision", "provenance"],
                         "additionalProperties": false
                       }
                     },
@@ -1758,10 +1602,7 @@
                                       "format": "uri"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1777,10 +1618,7 @@
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1796,10 +1634,7 @@
                                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1815,10 +1650,7 @@
                                       "maxLength": 200
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "ref"
-                                  ],
+                                  "required": ["kind", "ref"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -1843,12 +1675,7 @@
                                       "maximum": 9007199254740991
                                     }
                                   },
-                                  "required": [
-                                    "kind",
-                                    "boardId",
-                                    "elementId",
-                                    "version"
-                                  ],
+                                  "required": ["kind", "boardId", "elementId", "version"],
                                   "additionalProperties": false
                                 }
                               ]
@@ -1863,20 +1690,11 @@
                           },
                           "derivation": {
                             "type": "string",
-                            "enum": [
-                              "extracted",
-                              "inferred",
-                              "ambiguous"
-                            ]
+                            "enum": ["extracted", "inferred", "ambiguous"]
                           },
                           "lifecycle": {
                             "type": "string",
-                            "enum": [
-                              "active",
-                              "superseded",
-                              "merged_into",
-                              "withdrawn"
-                            ]
+                            "enum": ["active", "superseded", "merged_into", "withdrawn"]
                           },
                           "reason": {
                             "type": "string",
@@ -1884,18 +1702,12 @@
                             "maxLength": 2000
                           }
                         },
-                        "required": [
-                          "edgeId",
-                          "expectedRevision",
-                          "provenance"
-                        ],
+                        "required": ["edgeId", "expectedRevision", "provenance"],
                         "additionalProperties": false
                       }
                     }
                   },
-                  "required": [
-                    "contributionId"
-                  ],
+                  "required": ["contributionId"],
                   "additionalProperties": false
                 },
                 "contribution_b64": {
@@ -1903,9 +1715,7 @@
                   "maxLength": 400000
                 }
               },
-              "required": [
-                "project_id"
-              ]
+              "required": ["project_id"]
             },
             "annotations": {
               "readOnlyHint": false,
@@ -1930,10 +1740,7 @@
                   "maxLength": 200
                 }
               },
-              "required": [
-                "project_id",
-                "contribution_id"
-              ]
+              "required": ["project_id", "contribution_id"]
             },
             "annotations": {
               "readOnlyHint": true,
@@ -1970,9 +1777,7 @@
                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                 }
               },
-              "required": [
-                "project_id"
-              ]
+              "required": ["project_id"]
             },
             "annotations": {
               "readOnlyHint": true,
@@ -2003,10 +1808,7 @@
                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|<uuid#51>|<uuid#52>)$"
                 }
               },
-              "required": [
-                "project_id",
-                "view"
-              ]
+              "required": ["project_id", "view"]
             },
             "annotations": {
               "readOnlyHint": true,

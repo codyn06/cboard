@@ -9,9 +9,7 @@
     },
     "body": {
       "label": "golden ro",
-      "scopes": [
-        "graph:read"
-      ],
+      "scopes": ["graph:read"],
       "days": 7
     }
   },
@@ -27,9 +25,7 @@
       "token": "<token>",
       "id": "<uuid#7>",
       "label": "golden ro",
-      "scopes": [
-        "graph:read"
-      ],
+      "scopes": ["graph:read"],
       "created_at": "<ts>",
       "expires_at": "<ts>"
     }

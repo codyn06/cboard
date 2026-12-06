@@ -20,9 +20,7 @@
         {
           "id": "<uuid#9>",
           "label": "default days",
-          "scopes": [
-            "graph:read"
-          ],
+          "scopes": ["graph:read"],
           "created_at": "<ts>",
           "expires_at": "<ts>",
           "revoked_at": null,
@@ -31,9 +29,7 @@
         {
           "id": "<uuid#8>",
           "label": "golden board read",
-          "scopes": [
-            "board:read"
-          ],
+          "scopes": ["board:read"],
           "created_at": "<ts>",
           "expires_at": "<ts>",
           "revoked_at": null,
@@ -42,9 +38,7 @@
         {
           "id": "<uuid#7>",
           "label": "golden ro",
-          "scopes": [
-            "graph:read"
-          ],
+          "scopes": ["graph:read"],
           "created_at": "<ts>",
           "expires_at": "<ts>",
           "revoked_at": null,

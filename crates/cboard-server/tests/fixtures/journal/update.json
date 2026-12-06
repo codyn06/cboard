@@ -10,9 +10,7 @@
     "body": {
       "title": "Edited title",
       "body_md": "edited",
-      "tags": [
-        "z"
-      ]
+      "tags": ["z"]
     }
   },
   "response": {
@@ -32,9 +30,7 @@
       "kind": "did",
       "title": "Edited title",
       "body_md": "edited",
-      "tags": [
-        "z"
-      ],
+      "tags": ["z"],
       "done_at": null,
       "created_at": "<ts>",
       "updated_at": "<ts>"

@@ -17,9 +17,7 @@
         "arguments": {
           "project_id": "<uuid:created-project>",
           "name": "x",
-          "source_board_ids": [
-            "<uuid#4>"
-          ]
+          "source_board_ids": ["<uuid#4>"]
         }
       }
     }
