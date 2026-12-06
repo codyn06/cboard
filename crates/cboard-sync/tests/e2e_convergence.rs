@@ -571,3 +571,45 @@ async fn join_archived_project_preserves_whiteboard_blobs() {
 
     let _ = stop_tx.send(());
 }
+
+#[tokio::test]
+async fn pull_initial_snapshot_rejects_truncated_disconnect() {
+    use futures_util::SinkExt;
+    use loro::{ExportMode, LoroDoc};
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    // Build a 2-op LoroDoc: send only op1 as TAG_UPDATE, advertise full VV (op1+op2) in TAG_VV,
+    // then close the socket immediately to simulate a truncated/mid-stream disconnect.
+    let full = LoroDoc::new();
+    full.get_map("project").insert("id", "p1").unwrap();
+    full.commit();
+    let vv1 = full.oplog_vv();
+    let partial_bytes = full.export(ExportMode::Snapshot).unwrap();
+    full.get_map("project").insert("title", "Full").unwrap();
+    full.commit();
+    let full_vv = full.oplog_vv();
+    assert!(!vv1.includes_vv(&full_vv));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            if let Ok(mut ws) = accept_async(stream).await {
+                let mut vv_frame = vec![cboard_sync::client::TAG_VV];
+                vv_frame.extend_from_slice(&full_vv.encode());
+                let _ = ws.send(Message::Binary(vv_frame.into())).await;
+                let mut upd_frame = vec![cboard_sync::client::TAG_UPDATE];
+                upd_frame.extend_from_slice(&partial_bytes);
+                let _ = ws.send(Message::Binary(upd_frame.into())).await;
+                let _ = ws.close(None).await;
+            }
+        }
+    });
+
+    let res =
+        cboard_sync::client::pull_initial_snapshot(&format!("http://{addr}"), "room1", "tok").await;
+    assert!(
+        res.is_err(),
+        "truncated snapshot before covering relay_vv must return Err"
+    );
+}

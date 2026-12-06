@@ -385,6 +385,14 @@ pub async fn pull_initial_snapshot(
         }
     }
     let _ = ws.close(None).await;
+    let covered = relay_vv
+        .as_ref()
+        .is_some_and(|target| doc.oplog_vv().includes_vv(target));
+    if !covered {
+        return Err(SyncError::Ws(
+            "relay disconnected or timed out before covering initial snapshot".into(),
+        ));
+    }
     if !saw_any_update {
         return Ok(Vec::new());
     }
