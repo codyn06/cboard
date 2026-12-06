@@ -93,7 +93,7 @@ claude mcp add --transport http cboard-local http://127.0.0.1:5393/mcp --header 
 
 ## 5. Verification Results (Ticket 5)
 
-All checks executed on branch `rust-port`:
+All automated checks executed on branch `rust-port`:
 - `npx prettier --check web-downloader/index.html` — passed
 - `cargo fmt --all --check` — passed
 - `cargo clippy --workspace --all-targets -- -D warnings` — passed
@@ -104,12 +104,14 @@ All checks executed on branch `rust-port`:
 - `npm run typecheck` — passed
 - `git diff --stat main -- apps packages scripts docs tests .github package.json` — empty
 
+Live full-stack smoke pass (Rust + SQLite release binary, `apps/web` browser UI, and Antigravity MCP client):
+- Started `cboard.exe serve --data-dir C:\tmp\cboard-smoke --port 5393 --web-dir apps/web/dist/site --open`, created project `cboard-test`, and issued a PAT (`graph:read`, `graph:contribute`, `graph:context`, `board:read`, `board:write`).
+- Verified all 6 live Antigravity MCP calls against `http://127.0.0.1:5393/mcp`: `whoami`, `list_projects`, `submit_contribution` (applied node + edge, zero warnings/conflicts), `query_graph`, `apply_ai_board_ops` (enforced `SERVER_METADATA` rejection on `isDeleted`, then applied rectangle `version: 1, seq: 1`), and `add_journal_entry` (AI journal entry with tags).
+- Confirmed `apps/web` browser UI renders and operates end-to-end against the Rust server.
+
 ## 6. Open Decisions & Next Steps for the Owner
 
-1. **Human in-browser smoke tests (deferred from 3a/3b/3c/4a/4b):**
-   - Start `cboard serve` with `apps/web/dist/site`, open `http://127.0.0.1:5393/`, create a project, verify Graph, Docs, Journal, Settings, Agent Tokens, and Excalidraw whiteboard sync across two browser tabs.
-   - Run `claude mcp add` against `http://127.0.0.1:5393/mcp` with an issued PAT and confirm all 23 tools list and respond.
-2. **`web-downloader/index.html` repository slug:** Replace the placeholder `OWNER/REPO` in `RELEASES` and fallback links with the real GitHub repository slug (e.g. `codyn06/cboard`) when publishing release artifacts.
-3. **Release packaging & CI:** Decide whether to add a GitHub Actions workflow (cross-compiling `cboard-windows-x86_64.zip`, `cboard-macos-{aarch64,x86_64}.tar.gz`, `cboard-linux-x86_64.tar.gz` and bundling `apps/web/dist/site` or embedding it).
-4. **Post-parity roadmap:** Decide when to implement `cboard-lua` against the existing `Clock` / `IdGen` / `HookSink` / `PolicyHook` seams in `cboard-core`, and whether to add a read-connection pool in `cboard-storage`.
-5. **Branch integration:** Review `rust-port` commits and authorize merging/pushing when ready (no push or PR has been created).
+1. **Optional additional client smoke:** Run `claude mcp add` against `http://127.0.0.1:5393/mcp` if Claude Code client parity also needs a live check (Antigravity MCP + `apps/web` browser UI smoke already passed).
+2. **Release packaging & CI:** Decide whether to add a GitHub Actions workflow (cross-compiling `cboard-windows-x86_64.zip`, `cboard-macos-{aarch64,x86_64}.tar.gz`, `cboard-linux-x86_64.tar.gz` and bundling `apps/web/dist/site` or embedding it). `web-downloader/index.html` is already wired to `codyn06/cboard`.
+3. **Post-parity roadmap:** Decide when to implement `cboard-lua` against the existing `Clock` / `IdGen` / `HookSink` / `PolicyHook` seams in `cboard-core`, and whether to add a read-connection pool in `cboard-storage`.
+4. **Branch integration:** Review `rust-port` commits and authorize merging/pushing when ready (no push or PR has been created).
