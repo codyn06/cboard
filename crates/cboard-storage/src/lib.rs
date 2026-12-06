@@ -5,6 +5,7 @@ pub mod agent_boards;
 pub mod boards;
 pub mod db;
 pub mod graph;
+pub mod import;
 pub mod journal;
 pub mod migrate;
 pub mod projects;

@@ -3,6 +3,7 @@
 //! directories, or opens a browser.
 
 mod config;
+mod import;
 mod migrate;
 mod serve;
 
@@ -22,6 +23,7 @@ async fn main() -> ExitCode {
             Ok(())
         }
         Ok(Command::DbMigrate(cfg)) => migrate::run(cfg),
+        Ok(Command::DbImport(cfg)) => import::run(cfg),
         Ok(Command::Serve(cfg)) => serve::run(cfg).await,
         Err(e) => Err(format!("{e}\n{USAGE}")),
     };

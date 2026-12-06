@@ -94,10 +94,9 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
     }
 }
 
-/// `uuidSegment`: a path id must be a UUID v7; returned in canonical lower case.
+/// `uuidSegment`: a path id must be a canonical RFC 4122 UUID (v4 or v7); returned in lower case.
 pub(crate) fn uuid_segment(value: &str, name: &str) -> ApiResult<String> {
-    value
-        .parse::<Id>()
+    Id::parse_rfc4122(value)
         .map(|id| id.to_string())
         .map_err(|_| ApiError::bad_request(format!("{name} must be a UUID")))
 }

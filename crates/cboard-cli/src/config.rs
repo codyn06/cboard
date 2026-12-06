@@ -10,6 +10,7 @@ pub const DEFAULT_PORT: u16 = 5393;
 pub const USAGE: &str = "usage:
   cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--open]
   cboard db migrate [--data-dir PATH]
+  cboard db import <FILE> [--data-dir PATH]
   cboard --version
 
 options:
@@ -25,6 +26,7 @@ options:
 pub enum Command {
     Serve(ServeConfig),
     DbMigrate(MigrateConfig),
+    DbImport(ImportConfig),
     Version,
     Help,
 }
@@ -40,6 +42,12 @@ pub struct ServeConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrateConfig {
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportConfig {
+    pub input_path: PathBuf,
     pub data_dir: PathBuf,
 }
 
@@ -132,17 +140,24 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
 
 fn parse_db(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Command, String> {
     let Some(sub) = args.first().map(String::as_str) else {
-        return Err("missing db subcommand (expected `migrate`)".into());
+        return Err("missing db subcommand (expected `migrate` or `import`)".into());
     };
     if sub == "-h" || sub == "--help" {
         return Ok(Command::Help);
     }
-    if sub != "migrate" {
-        return Err(format!("unknown db subcommand {sub}"));
+    match sub {
+        "migrate" => parse_db_migrate(&args[1..], env),
+        "import" => parse_db_import(&args[1..], env),
+        _ => Err(format!("unknown db subcommand {sub}")),
     }
+}
 
+fn parse_db_migrate(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
     let mut data_dir_flag: Option<PathBuf> = None;
-    let mut i = 1;
+    let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == "-h" || arg == "--help" {
@@ -170,6 +185,53 @@ fn parse_db(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Co
     }
 
     Ok(Command::DbMigrate(MigrateConfig {
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn parse_db_import(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let mut input_path: Option<PathBuf> = None;
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (flag, inline_val) = split_flag(arg);
+        match flag {
+            "--data-dir" => {
+                let val = if let Some(v) = inline_val {
+                    if v.is_empty() {
+                        return Err(format!("{flag} needs a value"));
+                    }
+                    v.to_owned()
+                } else {
+                    i += 1;
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| format!("{flag} needs a value"))?
+                };
+                data_dir_flag = Some(PathBuf::from(val));
+            }
+            other if other.starts_with('-') => return Err(format!("unknown option {arg}")),
+            _ => {
+                if input_path.is_some() {
+                    return Err(format!("unexpected argument {arg}"));
+                }
+                input_path = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+
+    let input_path =
+        input_path.ok_or_else(|| "db import requires an input file path".to_owned())?;
+    Ok(Command::DbImport(ImportConfig {
+        input_path,
         data_dir: resolve_data_dir(data_dir_flag, env),
     }))
 }
@@ -334,6 +396,30 @@ mod tests {
                 data_dir: PathBuf::from("/from/flag"),
             })
         );
+    }
+
+    #[test]
+    fn db_import_parses_file_and_data_dir() {
+        let env = |k: &str| (k == "CBOARD_DATA_DIR").then(|| "/from/env".to_owned());
+        assert_eq!(
+            parse_args_with_env(&vec_s(&["db", "import", "export.json"]), env).unwrap(),
+            Command::DbImport(ImportConfig {
+                input_path: PathBuf::from("export.json"),
+                data_dir: PathBuf::from("/from/env"),
+            })
+        );
+        assert_eq!(
+            parse_args_with_env(
+                &vec_s(&["db", "import", "--data-dir", "/custom", "export.json"]),
+                env
+            )
+            .unwrap(),
+            Command::DbImport(ImportConfig {
+                input_path: PathBuf::from("export.json"),
+                data_dir: PathBuf::from("/custom"),
+            })
+        );
+        assert!(parse_args_with_env(&vec_s(&["db", "import"]), env).is_err());
     }
 
     #[test]

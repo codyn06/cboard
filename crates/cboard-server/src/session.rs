@@ -95,7 +95,7 @@ impl SessionKey {
         let v: Value = serde_json::from_slice(&B64.decode(payload).ok()?).ok()?;
         let session_id = v.get("session_id")?.as_str().filter(|s| !s.is_empty())?;
         let principal_id = v.get("principal_id")?.as_str()?;
-        principal_id.parse::<Id>().ok()?;
+        Id::parse_rfc4122(principal_id).ok()?;
         let (issued, expires) = (
             v.get("issued_at")?.as_i64()?,
             v.get("expires_at")?.as_i64()?,
