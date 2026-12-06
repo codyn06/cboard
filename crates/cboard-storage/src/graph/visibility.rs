@@ -1,0 +1,184 @@
+//! The visibility CTEs (read.ts / visibility.ts) and the publish mark (node-visibility.ts).
+//!
+//! A reader without project context (`:ctx` = 0) sees a hand-written node only when it is marked
+//! public; repository-derived and project_context nodes stay hidden. A document page is hidden
+//! unless every node it cites is visible to that reader. Parameters: `:pid` project, `:ctx`
+//! read context, `:inc` include inactive (non-active lifecycle) rows.
+
+use super::*;
+use crate::{Db, DbError};
+use cboard_core::time::Timestamp;
+
+/// SQL: the node row (alias) is marked public.
+pub(crate) fn marked(alias: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM graph_node_public np WHERE np.project_id={alias}.project_id AND np.node_id={alias}.id)"
+    )
+}
+
+/// SQL: the node row (alias) is hand-written: not project_context and with no repo provenance.
+pub(crate) fn hand_written(alias: &str, layer: &str) -> String {
+    format!(
+        "({layer}<>'project_context' AND NOT EXISTS (SELECT 1 FROM graph_node_provenance hp WHERE hp.project_id={alias}.project_id AND hp.id={alias}.id AND hp.revision={alias}.revision AND json_extract(hp.locator,'$.kind')='repo'))"
+    )
+}
+
+fn node_provenance() -> &'static str {
+    "(SELECT json_group_array(json(x.locator)) FROM (SELECT p.locator FROM graph_node_provenance p WHERE p.project_id=g.project_id AND p.id=g.id AND p.revision=g.revision ORDER BY p.ordinal) x)"
+}
+
+/// `WITH <candidate_ctes> n AS (...), e AS (...) ` with a trailing space. `node_filter` and
+/// `edge_filter` are boolean SQL over alias `g`.
+pub(crate) fn graph_visibility(
+    include_documents: bool,
+    edge_filter: &str,
+    node_filter: &str,
+    candidate_ctes: &str,
+    recursive: bool,
+) -> String {
+    let docs = if include_documents {
+        ""
+    } else {
+        "AND t.layer<>'documents'"
+    };
+    let hw = hand_written("g", "t.layer");
+    let mk = marked("g");
+    let cited = format!(
+        "NOT EXISTS (SELECT 1 FROM json_each(cite_ids(g.body)) m WHERE NOT EXISTS (
+           SELECT 1 FROM graph_nodes c JOIN graph_node_heads ch ON ch.project_id=c.project_id AND ch.id=c.id AND ch.revision=c.revision
+           JOIN graph_node_types ct ON ct.type=c.type
+           WHERE c.project_id=g.project_id AND c.id=m.value AND c.lifecycle='active'
+             AND ct.layer<>'documents' AND {} AND {}))",
+        hand_written("c", "ct.layer"),
+        marked("c")
+    );
+    format!(
+        "WITH {rec}{candidate_ctes}n AS MATERIALIZED (
+ SELECT g.*, t.layer AS layer, {prov} AS provenance, {mk} AS is_public
+ FROM graph_nodes g JOIN graph_node_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
+ JOIN graph_node_types t ON t.type=g.type
+ WHERE g.project_id=:pid AND ({node_filter}) {docs} AND (:inc OR g.lifecycle='active')
+ AND (:ctx OR {hw}) AND (:ctx OR {mk}) AND (:ctx OR t.layer<>'documents' OR {cited})
+), e AS MATERIALIZED (
+ SELECT g.*, (SELECT json_group_array(json(x.locator)) FROM (SELECT p.locator FROM graph_edge_provenance p WHERE p.project_id=g.project_id AND p.id=g.id AND p.revision=g.revision ORDER BY p.ordinal) x) AS provenance
+ FROM graph_edges g JOIN graph_edge_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
+ WHERE g.project_id=:pid AND ({edge_filter})
+ AND g.from_id IN (SELECT id FROM n) AND g.to_id IN (SELECT id FROM n)
+ AND (:inc OR g.lifecycle='active')
+ AND (:ctx OR NOT EXISTS (SELECT 1 FROM graph_edge_provenance p WHERE p.project_id=g.project_id AND p.id=g.id AND p.revision=g.revision AND json_extract(p.locator,'$.kind')='repo'))
+) ",
+        rec = if recursive { "RECURSIVE " } else { "" },
+        prov = node_provenance(),
+    )
+}
+
+/// `edgeCandidates`: the node filter that also admits the endpoints of the edges a read is
+/// about, so those edges survive the endpoint join. `filter` takes the table alias.
+pub(crate) fn edge_candidates(
+    filter: impl Fn(&str) -> String,
+    nodes: &str,
+    heads_only: bool,
+) -> String {
+    let head = if heads_only {
+        "JOIN graph_edge_heads head ON head.project_id=candidate.project_id AND head.id=candidate.id AND head.revision=candidate.revision"
+    } else {
+        ""
+    };
+    let f = filter("candidate");
+    format!(
+        "({nodes}) OR g.id IN (SELECT candidate.from_id FROM graph_edges candidate {head} WHERE candidate.project_id=:pid AND ({f})
+          UNION SELECT candidate.to_id FROM graph_edges candidate {head} WHERE candidate.project_id=:pid AND ({f}))"
+    )
+}
+
+/// Edge visibility CTEs for a filter over alias `g` (`edgeBase`).
+pub(crate) fn edge_base(
+    include_documents: bool,
+    filter: impl Fn(&str) -> String,
+    nodes: &str,
+) -> String {
+    graph_visibility(
+        include_documents,
+        &filter("g"),
+        &edge_candidates(&filter, nodes, true),
+        "",
+        false,
+    )
+}
+
+/// Marks one hand-written node public or private (human principal with graph.publish; the caller
+/// decided that). Idempotent; a change advances the graph revision so `changed_since` readers
+/// without project context see it. 404 not_found for an unknown node, 400 NOT_PUBLISHABLE for a
+/// repo-derived or project_context node. `CB451` when the project is archived.
+pub fn set_node_public(
+    db: &Db,
+    now: Timestamp,
+    project_id: &str,
+    node_id: &str,
+    value: bool,
+    human_id: &str,
+) -> GResult<Value> {
+    let not_found = || GraphError::api(404, "not_found", "not_found");
+    if !is_uuid(node_id) {
+        return Err(not_found());
+    }
+    let (pid, nid) = (
+        project_id.to_ascii_lowercase(),
+        node_id.to_ascii_lowercase(),
+    );
+    let conn = db.writer();
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let run = || -> GResult<()> {
+        let hw = hand_written("n", "t.layer");
+        let rows = query_all(
+            &conn,
+            &format!(
+                "SELECT {hw} AS hand_written FROM graph_node_heads h
+                 JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+                 JOIN graph_node_types t ON t.type=n.type WHERE h.project_id=:pid AND h.id=:nid"
+            ),
+            &vec![(":pid", text(&pid)), (":nid", text(&nid))],
+            |r| Ok(r.get::<_, i64>(0)? != 0),
+        )?;
+        let hand_written = *rows.first().ok_or_else(not_found)?;
+        if value && !hand_written {
+            return Err(GraphError::api(400, "NOT_PUBLISHABLE", "NOT_PUBLISHABLE"));
+        }
+        let head: i64 = conn
+            .query_row(
+                "SELECT revision FROM graph_sequences WHERE project_id=?1",
+                [&pid],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let next = head + 1;
+        let changed = if value {
+            conn.execute(
+                "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by,set_at,graph_revision) VALUES(?1,?2,'human',?3,?4,?5) ON CONFLICT DO NOTHING",
+                (&pid, &nid, human_id, now.to_string(), next),
+            )?
+        } else {
+            conn.execute(
+                "DELETE FROM graph_node_public WHERE project_id=?1 AND node_id=?2",
+                (&pid, &nid),
+            )?
+        };
+        if changed > 0 {
+            conn.execute(
+                "INSERT INTO graph_sequences(project_id,revision) VALUES(?1,?2) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision",
+                (&pid, next),
+            )?;
+        }
+        Ok(())
+    };
+    match run() {
+        Ok(()) => {
+            conn.execute_batch("COMMIT").map_err(DbError::from)?;
+            Ok(serde_json::json!({"id": node_id, "public": value}))
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}

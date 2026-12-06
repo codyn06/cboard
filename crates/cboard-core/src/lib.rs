@@ -3,6 +3,7 @@
 
 pub mod error;
 pub mod frac_index;
+pub mod graph;
 pub mod ids;
 pub mod policy;
 pub mod seams;

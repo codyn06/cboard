@@ -89,6 +89,14 @@ impl Db {
         conn.create_scalar_function("norm_title", 1, flags, |ctx| {
             Ok(ctx.get_raw(0).as_str_or_null()?.map(norm_title))
         })?;
+        // Query-only helper for the document-citation visibility rule: JSON array of the lower-cased
+        // node ids cited as `[[cite:<uuid>]]` in a page body.
+        conn.create_scalar_function("cite_ids", 1, flags, |ctx| {
+            Ok(ctx.get_raw(0).as_str_or_null()?.map(|b| {
+                serde_json::Value::from(cboard_core::graph::documents::parse_citations(b).0)
+                    .to_string()
+            }))
+        })?;
         Ok(())
     }
 
