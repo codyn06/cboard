@@ -271,6 +271,44 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
     )
     .unwrap();
 
+    // Concurrent offline revisions to the SAME graph node (`pre_share_node_id`) on both peers
+    // (different timestamps + contributionIds) to verify deterministic head convergence.
+    let offline_rev_a = cboard_storage::graph::contributions::submit_contribution(
+        &db_a,
+        cboard_core::time::Timestamp::from_unix_ms(1_800_000_001_000),
+        &SystemIdGen as &dyn IdGen,
+        &contributor,
+        &json!({
+            "contributionId": "contrib-offline-rev-a",
+            "revisions": [{
+                "nodeId": pre_share_node_id,
+                "expectedRevision": 1,
+                "title": "Revised offline by A",
+                "provenance": [{ "kind": "url", "ref": "https://example.com/rev-a" }]
+            }]
+        }),
+    )
+    .unwrap();
+    assert_eq!(offline_rev_a["status"], "applied", "{offline_rev_a}");
+
+    let offline_rev_b = cboard_storage::graph::contributions::submit_contribution(
+        &db_b,
+        cboard_core::time::Timestamp::from_unix_ms(1_800_000_002_000),
+        &SystemIdGen as &dyn IdGen,
+        &contributor,
+        &json!({
+            "contributionId": "contrib-offline-rev-b",
+            "revisions": [{
+                "nodeId": pre_share_node_id,
+                "expectedRevision": 1,
+                "title": "Revised offline by B (canonical newer)",
+                "provenance": [{ "kind": "url", "ref": "https://example.com/rev-b" }]
+            }]
+        }),
+    )
+    .unwrap();
+    assert_eq!(offline_rev_b["status"], "applied", "{offline_rev_b}");
+
     // 4. Both peers reconnect via SyncManager (automatic background catch-up, zero manual pulls)
     let mgr_a = SyncManager::new(Arc::clone(&db_a), user_a.clone(), None);
     let mgr_b = SyncManager::new(Arc::clone(&db_b), user_b.clone(), None);
@@ -314,8 +352,41 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
     assert!(titles.contains(&"Offline edit A"));
     assert!(titles.contains(&"Offline edit B"));
 
-    // 6. Live push via `notify_local_change` (updating an existing element + follow-up graph
-    //    contribution with an edge referencing `pre_share_node_id` by exact UUID)
+    // Assert deterministic canonical head convergence on `pre_share_node_id` across both peers!
+    {
+        let conn_a = db_a.writer();
+        let conn_b = db_b.writer();
+        let head_a = cboard_storage::graph::read::Reader::new(&conn_a, &project_id, true)
+            .unwrap()
+            .get_node(&pre_share_node_id, None, false)
+            .unwrap();
+        let head_b = cboard_storage::graph::read::Reader::new(&conn_b, &project_id, true)
+            .unwrap()
+            .get_node(&pre_share_node_id, None, false)
+            .unwrap();
+        assert_eq!(
+            head_a["node"]["title"],
+            "Revised offline by B (canonical newer)"
+        );
+        assert_eq!(head_a["node"]["title"], head_b["node"]["title"]);
+    }
+
+    // 6. Live push via `notify_local_change` (updating an existing element, uploading a new live
+    //    blob, and submitting a follow-up graph contribution referencing `pre_share_node_id`)
+    let live_png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6];
+    let live_png_sha = format!("{:x}", Sha256::digest(&live_png));
+    db_a.write(|conn| {
+        boards::write_file(
+            conn,
+            SystemClock.now(),
+            &human_board_id,
+            &live_png_sha,
+            "image/png",
+            &live_png,
+            &user_a,
+        )
+    })
+    .unwrap();
     let el_init_v2 = wire_element(&json!({
         "id": "el-init",
         "type": "rectangle",
@@ -397,12 +468,18 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
                 .unwrap();
             node_match && edge_match
         };
-        if nonce_ok && graph_ok {
+        let live_blob_ok = {
+            let conn = db_b.writer();
+            boards::read_file(&conn, &human_board_id, &live_png_sha)
+                .unwrap()
+                .is_some_and(|f| f.data == live_png)
+        };
+        if nonce_ok && graph_ok && live_blob_ok {
             break;
         }
         assert!(
             tokio::time::Instant::now() < live_deadline,
-            "live update or graph contribution did not converge: nonce_ok={nonce_ok}, graph_ok={graph_ok}"
+            "live update/graph/blob did not converge: nonce_ok={nonce_ok}, graph_ok={graph_ok}, live_blob_ok={live_blob_ok}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

@@ -375,10 +375,10 @@ async fn handle_socket(
                             if persisted.is_err() {
                                 continue;
                             }
+                            r.next_seq += 1;
                             if r.doc.import(payload).is_err() {
                                 continue;
                             }
-                            r.next_seq += 1;
                             r.peers
                                 .iter()
                                 .filter(|(&id, _)| id != conn_id)

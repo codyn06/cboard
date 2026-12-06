@@ -1074,23 +1074,14 @@ pub fn project_doc_to_sqlite(
         }
 
         // 5. Graph nodes (exact UUIDs preserved; assign local monotonic `head + 1` revision;
-        //    AFTER INSERT trigger populates graph_nodes_fts and graph_nodes_tri automatically).
-        for (_, row) in &graph_nodes {
-            let (Some(id), Some(cid)) = (row["id"].as_str(), row["contribution_id"].as_str())
-            else {
-                continue;
-            };
-            let already: bool = conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM graph_nodes WHERE project_id = ?1 AND id = ?2 AND contribution_id = ?3)",
-                params![project_id, id, cid],
-                |r| r.get(0),
-            )?;
-            if already {
-                continue;
-            }
-            let Some(&local_graph_rev) = contrib_graph_rev.get(cid) else {
-                continue;
-            };
+        //    enforce deterministic canonical head by `(created_at, contribution_id)` when offline
+        //    revisions arrive out of order).
+        let insert_node_rev = |conn: &Connection,
+                               id: &str,
+                               cid: &str,
+                               row: &Value,
+                               local_graph_rev: i64|
+         -> Result<(), SyncError> {
             let cur_rev: Option<i64> = conn
                 .query_row(
                     "SELECT revision FROM graph_node_heads WHERE project_id = ?1 AND id = ?2",
@@ -1176,20 +1167,20 @@ pub fn project_doc_to_sqlite(
                     )?;
                 }
             }
-        }
+            Ok(())
+        };
 
-        // 6. Graph edges (exact UUIDs preserved; assign local monotonic `head + 1` revision)
-        for (_, row) in &graph_edges {
-            let (Some(id), Some(cid), Some(from_id), Some(to_id)) = (
-                row["id"].as_str(),
-                row["contribution_id"].as_str(),
-                row["from_id"].as_str(),
-                row["to_id"].as_str(),
-            ) else {
+        let mut canonical_node: HashMap<&str, (&str, &Value)> = HashMap::new();
+        for (_, row) in &graph_nodes {
+            let (Some(id), Some(cid)) = (row["id"].as_str(), row["contribution_id"].as_str())
+            else {
                 continue;
             };
+            // `graph_nodes` is sorted ascending by `(created_at, contribution_id, key)`, so the
+            // last entry per `id` is the deterministic canonical winner across all peers.
+            canonical_node.insert(id, (cid, row));
             let already: bool = conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM graph_edges WHERE project_id = ?1 AND id = ?2 AND contribution_id = ?3)",
+                "SELECT EXISTS (SELECT 1 FROM graph_nodes WHERE project_id = ?1 AND id = ?2 AND contribution_id = ?3)",
                 params![project_id, id, cid],
                 |r| r.get(0),
             )?;
@@ -1199,6 +1190,36 @@ pub fn project_doc_to_sqlite(
             let Some(&local_graph_rev) = contrib_graph_rev.get(cid) else {
                 continue;
             };
+            insert_node_rev(conn, id, cid, row, local_graph_rev)?;
+        }
+        for (id, (winner_cid, winner_row)) in canonical_node {
+            let head_cid: Option<String> = conn
+                .query_row(
+                    "SELECT n.contribution_id
+                       FROM graph_node_heads h
+                       JOIN graph_nodes n
+                         ON n.project_id = h.project_id AND n.id = h.id AND n.revision = h.revision
+                      WHERE h.project_id = ?1 AND h.id = ?2",
+                    params![project_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if head_cid.as_deref() != Some(winner_cid) {
+                if let Some(&local_graph_rev) = contrib_graph_rev.get(winner_cid) {
+                    insert_node_rev(conn, id, winner_cid, winner_row, local_graph_rev)?;
+                }
+            }
+        }
+
+        // 6. Graph edges (exact UUIDs preserved; deterministic canonical head by `(created_at, contribution_id)`)
+        let insert_edge_rev = |conn: &Connection,
+                               id: &str,
+                               cid: &str,
+                               from_id: &str,
+                               to_id: &str,
+                               row: &Value,
+                               local_graph_rev: i64|
+         -> Result<(), SyncError> {
             let cur_rev: Option<i64> = conn
                 .query_row(
                     "SELECT revision FROM graph_edge_heads WHERE project_id = ?1 AND id = ?2",
@@ -1268,6 +1289,58 @@ pub fn project_doc_to_sqlite(
                     )?;
                 }
             }
+            Ok(())
+        };
+
+        let mut canonical_edge: HashMap<&str, (&str, &str, &str, &Value)> = HashMap::new();
+        for (_, row) in &graph_edges {
+            let (Some(id), Some(cid), Some(from_id), Some(to_id)) = (
+                row["id"].as_str(),
+                row["contribution_id"].as_str(),
+                row["from_id"].as_str(),
+                row["to_id"].as_str(),
+            ) else {
+                continue;
+            };
+            canonical_edge.insert(id, (cid, from_id, to_id, row));
+            let already: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM graph_edges WHERE project_id = ?1 AND id = ?2 AND contribution_id = ?3)",
+                params![project_id, id, cid],
+                |r| r.get(0),
+            )?;
+            if already {
+                continue;
+            }
+            let Some(&local_graph_rev) = contrib_graph_rev.get(cid) else {
+                continue;
+            };
+            insert_edge_rev(conn, id, cid, from_id, to_id, row, local_graph_rev)?;
+        }
+        for (id, (winner_cid, from_id, to_id, winner_row)) in canonical_edge {
+            let head_cid: Option<String> = conn
+                .query_row(
+                    "SELECT e.contribution_id
+                       FROM graph_edge_heads h
+                       JOIN graph_edges e
+                         ON e.project_id = h.project_id AND e.id = h.id AND e.revision = h.revision
+                      WHERE h.project_id = ?1 AND h.id = ?2",
+                    params![project_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if head_cid.as_deref() != Some(winner_cid) {
+                if let Some(&local_graph_rev) = contrib_graph_rev.get(winner_cid) {
+                    insert_edge_rev(
+                        conn,
+                        id,
+                        winner_cid,
+                        from_id,
+                        to_id,
+                        winner_row,
+                        local_graph_rev,
+                    )?;
+                }
+            }
         }
 
         // 7. Graph identities
@@ -1285,21 +1358,29 @@ pub fn project_doc_to_sqlite(
             }
         }
 
-        // 8. Graph public marks
+        // 8. Graph public marks (advance graph_sequences on new marks so graph_changed_since sees them)
         for (node_id, row) in &public_marks {
             let is_public = row["is_public"].as_bool().unwrap_or(false);
             if is_public {
-                let set_by_kind = row["set_by_kind"].as_str().unwrap_or("human");
-                let set_by = row["set_by"].as_str().unwrap_or(local_user_id);
-                let set_at = row["set_at"]
-                    .as_str()
-                    .unwrap_or("2026-01-01T00:00:00.000Z");
-                conn.execute(
-                    "INSERT OR IGNORE INTO graph_node_public
-                       (project_id, node_id, set_by_kind, set_by, set_at, graph_revision)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0)",
-                    params![project_id, node_id, set_by_kind, set_by, set_at],
+                let exists: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM graph_node_public WHERE project_id = ?1 AND node_id = ?2)",
+                    params![project_id, node_id],
+                    |r| r.get(0),
                 )?;
+                if !exists {
+                    let rev = advance_graph_seq(conn, &project_id)?;
+                    let set_by_kind = row["set_by_kind"].as_str().unwrap_or("human");
+                    let set_by = row["set_by"].as_str().unwrap_or(local_user_id);
+                    let set_at = row["set_at"]
+                        .as_str()
+                        .unwrap_or("2026-01-01T00:00:00.000Z");
+                    conn.execute(
+                        "INSERT INTO graph_node_public
+                           (project_id, node_id, set_by_kind, set_by, set_at, graph_revision)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![project_id, node_id, set_by_kind, set_by, set_at, rev],
+                    )?;
+                }
             } else {
                 conn.execute(
                     "DELETE FROM graph_node_public WHERE project_id = ?1 AND node_id = ?2",

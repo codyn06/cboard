@@ -184,6 +184,7 @@ pub async fn share_project(
         &expected_vv,
     )
     .await?;
+    let mut uploaded = std::collections::HashSet::new();
     upload_project_blobs(
         Arc::clone(db),
         &http,
@@ -191,6 +192,7 @@ pub async fn share_project(
         &relay_url,
         &room_id,
         &share_token,
+        &mut uploaded,
     )
     .await?;
 

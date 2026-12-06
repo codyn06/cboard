@@ -11,7 +11,7 @@ use loro::{ExportMode, VersionVector};
 use rusqlite::params;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::HashSet, future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{
     connect_async,
@@ -190,8 +190,10 @@ pub async fn upload_project_blobs(
     relay_url: &str,
     room_id: &str,
     share_token: &str,
+    uploaded_shas: &mut HashSet<String>,
 ) -> Result<(), SyncError> {
     let pid = project_id.to_owned();
+    let known = uploaded_shas.clone();
     let blobs: Vec<(String, String, Vec<u8>)> = tokio::task::spawn_blocking(move || {
         let conn = db.writer();
         let mut stmt = conn.prepare(
@@ -207,12 +209,20 @@ pub async fn upload_project_blobs(
                 r.get::<_, Vec<u8>>(2)?,
             ))
         })?;
-        rows.collect::<Result<Vec<_>, _>>()
+        let mut out = Vec::new();
+        for row in rows {
+            let (sha, mime, data) = row?;
+            if !known.contains(&sha) {
+                out.push((sha, mime, data));
+            }
+        }
+        Ok::<_, rusqlite::Error>(out)
     })
     .await
     .map_err(|e| SyncError::Protocol(e.to_string()))??;
     for (sha, mime, data) in blobs {
         upload_blob(http, relay_url, room_id, share_token, &sha, &mime, data).await?;
+        uploaded_shas.insert(sha);
     }
     Ok(())
 }
@@ -459,7 +469,8 @@ pub async fn run_room_loop(
             continue;
         }
 
-        // Upload any local blobs so peers can fetch them.
+        // Upload any local blobs not yet sent in this session before exchanging deltas.
+        let mut uploaded_shas: HashSet<String> = HashSet::new();
         let _ = upload_project_blobs(
             Arc::clone(&db),
             &http,
@@ -467,6 +478,7 @@ pub async fn run_room_loop(
             &room.relay_url,
             &room.room_id,
             &room.share_token,
+            &mut uploaded_shas,
         )
         .await;
 
@@ -485,15 +497,9 @@ pub async fn run_room_loop(
                         capture_project_into_doc(&conn, &room.project_id, &doc).unwrap_or(false)
                     };
                     if changed {
-                        // Persist snapshot before sending over WS so a transient send error
-                        // never drops local Loro ops on reconnect.
+                        // Persist snapshot and upload any newly added blobs BEFORE broadcasting
+                        // TAG_UPDATE so connected peers never race a 404 on blob download.
                         let _ = persist_room_doc(&db, &room.project_id, &doc);
-                        if let Ok(delta) = doc.export(ExportMode::updates(&last_sent_vv)) {
-                            if !delta.is_empty() && ws.send(encode_frame(TAG_UPDATE, &delta)).await.is_err() {
-                                break;
-                            }
-                            last_sent_vv = doc.oplog_vv();
-                        }
                         let _ = upload_project_blobs(
                             Arc::clone(&db),
                             &http,
@@ -501,7 +507,14 @@ pub async fn run_room_loop(
                             &room.relay_url,
                             &room.room_id,
                             &room.share_token,
+                            &mut uploaded_shas,
                         ).await;
+                        if let Ok(delta) = doc.export(ExportMode::updates(&last_sent_vv)) {
+                            if !delta.is_empty() && ws.send(encode_frame(TAG_UPDATE, &delta)).await.is_err() {
+                                break;
+                            }
+                            last_sent_vv = doc.oplog_vv();
+                        }
                     }
                 }
                 msg = ws.next() => {
