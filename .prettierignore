@@ -12,3 +12,4 @@ packages/code-context/kit/
 .github/
 package-lock.json
 *.md
+crates/cboard-desktop/gen/
