@@ -35,3 +35,7 @@ packages/code-context/kit/
 .local/
 .cboard/latest-version.json
 .cboard/brief-cache.json
+
+# Local export files
+cboard-export.json
+*.export.json
