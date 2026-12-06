@@ -5,14 +5,13 @@ use crate::{
         create_room, fetch_missing_blobs, pull_initial_snapshot, push_update_once, run_room_loop,
         upload_project_blobs, BoardChangedFn, InviteUri, RoomCmd,
     },
-    doc::{capture_project_into_doc, load_doc, project_doc_to_sqlite, record_contribution_in_doc},
+    doc::{capture_project_into_doc, load_doc, project_doc_to_sqlite},
     get_project_sync, list_sync_rooms, RoomRecord, SyncError,
 };
 use cboard_core::seams::{Clock, SystemClock};
 use cboard_storage::Db;
 use loro::ExportMode;
 use rusqlite::params;
-use serde_json::Value;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -101,48 +100,12 @@ impl SyncManager {
         }
     }
 
-    /// Records a local graph contribution payload through the room loop's single `LoroDoc` owner
-    /// (avoiding peer-ID collisions). When no loop is running (offline CLI/test), updates the
-    /// persisted snapshot directly.
-    pub fn record_contribution(
-        &self,
-        project_id: &str,
-        contribution_id: &str,
-        actor_id: &str,
-        payload: &Value,
-    ) {
+    /// Stops and removes any active background sync task for `project_id` (e.g. on project delete).
+    pub fn stop_room(&self, project_id: &str) {
         let key = project_id.to_ascii_lowercase();
-        {
-            let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(handle) = rooms.get(&key) {
-                let _ = handle.cmd_tx.send(RoomCmd::RecordContribution {
-                    contribution_id: contribution_id.to_owned(),
-                    actor_id: actor_id.to_owned(),
-                    payload: payload.clone(),
-                });
-                return;
-            }
-        }
-        let Ok(Some(room)) = get_project_sync(&self.db, &key) else {
-            return;
-        };
-        let Ok(doc) = load_doc(&room.loro_snapshot, room.peer_id as u64) else {
-            return;
-        };
-        if record_contribution_in_doc(&doc, contribution_id, actor_id, payload).unwrap_or(false) {
-            if let Ok(snap) = doc.export(ExportMode::Snapshot) {
-                let vv = doc.oplog_vv().encode();
-                let now = SystemClock.now().to_string();
-                let _ = self.db.write(|conn| -> Result<(), SyncError> {
-                    conn.execute(
-                        "UPDATE project_sync_rooms
-                            SET loro_snapshot = ?2, last_synced_vv = ?3, updated_at = ?4
-                          WHERE project_id = ?1",
-                        params![key, snap, vv, now],
-                    )?;
-                    Ok(())
-                });
-            }
+        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(handle) = rooms.remove(&key) {
+            let _ = handle.shutdown_tx.send(true);
         }
     }
 
@@ -210,9 +173,17 @@ pub async fn share_project(
     let snapshot = doc
         .export(ExportMode::Snapshot)
         .map_err(|e| SyncError::Loro(format!("{e:?}")))?;
-    let vv = doc.oplog_vv().encode();
+    let expected_vv = doc.oplog_vv();
+    let vv = expected_vv.encode();
 
-    push_update_once(&relay_url, &room_id, &share_token, snapshot.clone()).await?;
+    push_update_once(
+        &relay_url,
+        &room_id,
+        &share_token,
+        snapshot.clone(),
+        &expected_vv,
+    )
+    .await?;
     upload_project_blobs(
         Arc::clone(db),
         &http,

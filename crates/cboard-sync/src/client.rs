@@ -1,10 +1,7 @@
 //! HTTP + WebSocket sync client for `cboard-relay`.
 
 use crate::{
-    doc::{
-        capture_project_into_doc, load_doc, project_doc_to_sqlite, record_contribution_in_doc,
-        MissingBlob,
-    },
+    doc::{capture_project_into_doc, load_doc, project_doc_to_sqlite, MissingBlob},
     RoomRecord, SyncError,
 };
 use cboard_core::seams::{Clock, SystemClock};
@@ -13,6 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use loro::{ExportMode, VersionVector};
 use rusqlite::params;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{
@@ -27,11 +25,6 @@ pub const TAG_UPDATE: u8 = 0x02;
 #[derive(Debug, Clone)]
 pub enum RoomCmd {
     NotifyLocal,
-    RecordContribution {
-        contribution_id: String,
-        actor_id: String,
-        payload: Value,
-    },
 }
 
 pub type BoardChangedFn =
@@ -237,6 +230,10 @@ pub async fn fetch_missing_blobs(
         else {
             continue;
         };
+        let computed = format!("{:x}", Sha256::digest(&bytes));
+        if computed != blob.sha256 {
+            continue;
+        }
         let byte_size = bytes.len() as i64;
         let _ = db.write(|conn| -> Result<(), crate::SyncError> {
             conn.execute(
@@ -287,6 +284,7 @@ pub async fn push_update_once(
     room_id: &str,
     share_token: &str,
     update_bytes: Vec<u8>,
+    expected_vv: &VersionVector,
 ) -> Result<(), SyncError> {
     let req = build_ws_request(relay_url, room_id, share_token)?;
     let (mut ws, _) = connect_async(req)
@@ -295,7 +293,7 @@ pub async fn push_update_once(
     ws.send(encode_frame(TAG_UPDATE, &update_bytes))
         .await
         .map_err(|e| SyncError::Ws(e.to_string()))?;
-    // Send VV and require a relay VV ack so we know the relay committed the update.
+    // Send VV and require a relay VV ack covering `expected_vv` so we know the relay committed it.
     ws.send(encode_frame(TAG_VV, &VersionVector::new().encode()))
         .await
         .map_err(|e| SyncError::Ws(e.to_string()))?;
@@ -305,8 +303,12 @@ pub async fn push_update_once(
         let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
         match tokio::time::timeout(rem, ws.next()).await {
             Ok(Some(Ok(Message::Binary(data)))) if data.first() == Some(&TAG_VV) => {
-                acked = true;
-                break;
+                if let Ok(relay_vv) = VersionVector::decode(&data[1..]) {
+                    if relay_vv.includes_vv(expected_vv) {
+                        acked = true;
+                        break;
+                    }
+                }
             }
             Ok(Some(Ok(Message::Ping(p)))) => {
                 let _ = ws.send(Message::Pong(p)).await;
@@ -318,7 +320,7 @@ pub async fn push_update_once(
     let _ = ws.close(None).await;
     if !acked {
         return Err(SyncError::Ws(
-            "relay did not acknowledge initial snapshot".into(),
+            "relay did not acknowledge initial snapshot with covering version vector".into(),
         ));
     }
     Ok(())
@@ -476,43 +478,22 @@ pub async fn run_room_loop(
                     let _ = ws.close(None).await;
                     return;
                 }
-                Some(first_cmd) = cmd_rx.recv() => {
-                    let mut cmds = vec![first_cmd];
-                    while let Ok(c) = cmd_rx.try_recv() {
-                        cmds.push(c);
-                    }
-                    let mut changed = false;
-                    let mut need_capture = false;
-                    for cmd in cmds {
-                        match cmd {
-                            RoomCmd::NotifyLocal => need_capture = true,
-                            RoomCmd::RecordContribution {
-                                contribution_id,
-                                actor_id,
-                                payload,
-                            } => {
-                                changed |= record_contribution_in_doc(
-                                    &doc,
-                                    &contribution_id,
-                                    &actor_id,
-                                    &payload,
-                                )
-                                .unwrap_or(false);
-                            }
-                        }
-                    }
-                    if need_capture {
+                Some(_) = cmd_rx.recv() => {
+                    while cmd_rx.try_recv().is_ok() {}
+                    let changed = {
                         let conn = db.writer();
-                        changed |= capture_project_into_doc(&conn, &room.project_id, &doc).unwrap_or(false);
-                    }
+                        capture_project_into_doc(&conn, &room.project_id, &doc).unwrap_or(false)
+                    };
                     if changed {
+                        // Persist snapshot before sending over WS so a transient send error
+                        // never drops local Loro ops on reconnect.
+                        let _ = persist_room_doc(&db, &room.project_id, &doc);
                         if let Ok(delta) = doc.export(ExportMode::updates(&last_sent_vv)) {
                             if !delta.is_empty() && ws.send(encode_frame(TAG_UPDATE, &delta)).await.is_err() {
                                 break;
                             }
                             last_sent_vv = doc.oplog_vv();
                         }
-                        let _ = persist_room_doc(&db, &room.project_id, &doc);
                         let _ = upload_project_blobs(
                             Arc::clone(&db),
                             &http,

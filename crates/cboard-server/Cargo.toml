@@ -22,6 +22,7 @@ futures-util.workspace = true
 rust-embed.workspace = true
 
 [dev-dependencies]
+cboard-relay = { path = "../cboard-relay" }
 tower.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true

@@ -5,20 +5,23 @@
 //! - `boards`: keyed by `board_id` -> JSON metadata
 //! - `board_elements`: keyed by `{board_id}/{element_id}` -> JSON element row
 //! - `board_files`: keyed by `{board_id}/{sha256}` -> JSON metadata (bytes sync via blob HTTP)
-//! - `graph_contributions`: keyed by `contribution_id` -> JSON `{ actor_id, payload }`
+//! - `graph_contributions`: keyed by `contribution_id` -> JSON contribution row
+//! - `graph_nodes`: keyed by `{id}/{contribution_id}` -> JSON node revision row (exact UUIDs preserved;
+//!   local monotonic `revision = head + 1` assigned on SQLite projection so offline concurrent edits
+//!   to the same node never overwrite each other in Loro or collide on `(project_id, id, revision)`)
+//! - `graph_edges`: keyed by `{id}/{contribution_id}` -> JSON edge revision row
+//! - `graph_node_provenance`: keyed by `{id}/{contribution_id}/{ordinal}` -> JSON locator
+//! - `graph_edge_provenance`: keyed by `{id}/{contribution_id}/{ordinal}` -> JSON locator
+//! - `graph_identities`: keyed by `{namespace}/{client_key}` -> JSON `{ id, namespace, client_key }`
 //! - `graph_public`: keyed by `node_id` -> JSON `{ is_public, set_by_kind, set_by, set_at }`
 //! - `journal`: keyed by `entry_id` -> JSON journal row
 
 use crate::SyncError;
-use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
-use cboard_storage::{
-    graph::contributions::{submit_contribution, Contributor},
-    Db,
-};
+use cboard_storage::Db;
 use loro::{LoroDoc, LoroMap, LoroValue};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingBlob {
@@ -74,28 +77,6 @@ fn map_entries(map: &LoroMap) -> Vec<(String, Value)> {
         }
     });
     out
-}
-
-/// Captures a local graph contribution payload into `doc` so peers can replay it via
-/// `submit_contribution` without colliding on local `graph_revision` numbers.
-pub fn record_contribution_in_doc(
-    doc: &LoroDoc,
-    contribution_id: &str,
-    actor_id: &str,
-    payload: &Value,
-) -> Result<bool, SyncError> {
-    let map = doc.get_map("graph_contributions");
-    let encoded = json!({
-        "actor_id": actor_id.to_ascii_lowercase(),
-        "recorded_at": SystemClock.now().to_string(),
-        "payload": payload,
-    })
-    .to_string();
-    let changed = map_set_if_changed(&map, contribution_id, &encoded)?;
-    if changed {
-        doc.commit();
-    }
-    Ok(changed)
 }
 
 /// Captures the current SQLite state of `project_id` into `doc`. Only writes keys whose serialized
@@ -283,7 +264,267 @@ pub fn capture_project_into_doc(
         }
     }
 
-    // 5. Graph public marks (tombstone keys removed locally so unmarks sync cleanly)
+    // 5. Graph contributions, nodes, edges, provenance, identities (exact UUIDs preserved;
+    //    nodes/edges keyed by `{id}/{contribution_id}` so offline edits to the same node coexist).
+    let contrib_map = doc.get_map("graph_contributions");
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, actor_id, digest, receipt, applied_by, created_at
+               FROM graph_contributions
+              WHERE project_id = ?1
+              ORDER BY graph_revision, id",
+        )?;
+        let rows = stmt.query_map([project_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, actor_id, digest, receipt_str, applied_by, created_at) = row?;
+            let receipt: Value = serde_json::from_str(&receipt_str).unwrap_or_else(|_| json!({}));
+            let encoded = json!({
+                "id": id,
+                "actor_id": actor_id,
+                "digest": digest,
+                "receipt": receipt,
+                "applied_by": applied_by,
+                "created_at": created_at,
+            })
+            .to_string();
+            dirty |= map_set_if_changed(&contrib_map, &id, &encoded)?;
+        }
+    }
+
+    let nodes_map = doc.get_map("graph_nodes");
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, type, title, body, aliases, status, namespace, client_key,
+                    properties, derivation, lifecycle, reason, merged_into,
+                    created_by, contribution_id, created_at
+               FROM graph_nodes
+              WHERE project_id = ?1
+              ORDER BY graph_revision, id, revision",
+        )?;
+        let rows = stmt.query_map([project_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, Option<String>>(11)?,
+                r.get::<_, Option<String>>(12)?,
+                r.get::<_, String>(13)?,
+                r.get::<_, String>(14)?,
+                r.get::<_, String>(15)?,
+            ))
+        })?;
+        for row in rows {
+            let (
+                id,
+                ty,
+                title,
+                body,
+                aliases_str,
+                status,
+                namespace,
+                client_key,
+                props_str,
+                derivation,
+                lifecycle,
+                reason,
+                merged_into,
+                created_by,
+                contribution_id,
+                created_at,
+            ) = row?;
+            let aliases: Value = serde_json::from_str(&aliases_str).unwrap_or_else(|_| json!([]));
+            let properties: Value = serde_json::from_str(&props_str).unwrap_or_else(|_| json!({}));
+            let key = format!("{id}/{contribution_id}");
+            let encoded = json!({
+                "id": id,
+                "type": ty,
+                "title": title,
+                "body": body,
+                "aliases": aliases,
+                "status": status,
+                "namespace": namespace,
+                "client_key": client_key,
+                "properties": properties,
+                "derivation": derivation,
+                "lifecycle": lifecycle,
+                "reason": reason,
+                "merged_into": merged_into,
+                "created_by": created_by,
+                "contribution_id": contribution_id,
+                "created_at": created_at,
+            })
+            .to_string();
+            dirty |= map_set_if_changed(&nodes_map, &key, &encoded)?;
+        }
+    }
+
+    let node_prov_map = doc.get_map("graph_node_provenance");
+    {
+        let mut stmt = conn.prepare(
+            "SELECT p.id, n.contribution_id, p.ordinal, p.locator
+               FROM graph_node_provenance p
+               JOIN graph_nodes n
+                 ON n.project_id = p.project_id AND n.id = p.id AND n.revision = p.revision
+              WHERE p.project_id = ?1
+              ORDER BY p.id, p.revision, p.ordinal",
+        )?;
+        let rows = stmt.query_map([project_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, contribution_id, ordinal, locator_str) = row?;
+            let locator: Value = serde_json::from_str(&locator_str).unwrap_or_else(|_| json!({}));
+            let key = format!("{id}/{contribution_id}/{ordinal}");
+            let encoded = json!({
+                "id": id,
+                "contribution_id": contribution_id,
+                "ordinal": ordinal,
+                "locator": locator,
+            })
+            .to_string();
+            dirty |= map_set_if_changed(&node_prov_map, &key, &encoded)?;
+        }
+    }
+
+    let edges_map = doc.get_map("graph_edges");
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, type, from_id, to_id, properties, derivation, lifecycle,
+                    reason, created_by, contribution_id, created_at
+               FROM graph_edges
+              WHERE project_id = ?1
+              ORDER BY graph_revision, id, revision",
+        )?;
+        let rows = stmt.query_map([project_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+            ))
+        })?;
+        for row in rows {
+            let (
+                id,
+                ty,
+                from_id,
+                to_id,
+                props_str,
+                derivation,
+                lifecycle,
+                reason,
+                created_by,
+                contribution_id,
+                created_at,
+            ) = row?;
+            let properties: Value = serde_json::from_str(&props_str).unwrap_or_else(|_| json!({}));
+            let key = format!("{id}/{contribution_id}");
+            let encoded = json!({
+                "id": id,
+                "type": ty,
+                "from_id": from_id,
+                "to_id": to_id,
+                "properties": properties,
+                "derivation": derivation,
+                "lifecycle": lifecycle,
+                "reason": reason,
+                "created_by": created_by,
+                "contribution_id": contribution_id,
+                "created_at": created_at,
+            })
+            .to_string();
+            dirty |= map_set_if_changed(&edges_map, &key, &encoded)?;
+        }
+    }
+
+    let edge_prov_map = doc.get_map("graph_edge_provenance");
+    {
+        let mut stmt = conn.prepare(
+            "SELECT p.id, e.contribution_id, p.ordinal, p.locator
+               FROM graph_edge_provenance p
+               JOIN graph_edges e
+                 ON e.project_id = p.project_id AND e.id = p.id AND e.revision = p.revision
+              WHERE p.project_id = ?1
+              ORDER BY p.id, p.revision, p.ordinal",
+        )?;
+        let rows = stmt.query_map([project_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, contribution_id, ordinal, locator_str) = row?;
+            let locator: Value = serde_json::from_str(&locator_str).unwrap_or_else(|_| json!({}));
+            let key = format!("{id}/{contribution_id}/{ordinal}");
+            let encoded = json!({
+                "id": id,
+                "contribution_id": contribution_id,
+                "ordinal": ordinal,
+                "locator": locator,
+            })
+            .to_string();
+            dirty |= map_set_if_changed(&edge_prov_map, &key, &encoded)?;
+        }
+    }
+
+    let ident_map = doc.get_map("graph_identities");
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, namespace, client_key FROM graph_identities WHERE project_id = ?1",
+        )?;
+        let rows = stmt.query_map([project_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, namespace, client_key) = row?;
+            let key = format!("{namespace}/{client_key}");
+            let encoded = json!({
+                "id": id,
+                "namespace": namespace,
+                "client_key": client_key,
+            })
+            .to_string();
+            dirty |= map_set_if_changed(&ident_map, &key, &encoded)?;
+        }
+    }
+
+    // 6. Graph public marks (tombstone keys removed locally so unmarks sync cleanly)
     let pub_map = doc.get_map("graph_public");
     {
         let mut present = BTreeSet::new();
@@ -319,7 +560,7 @@ pub fn capture_project_into_doc(
         }
     }
 
-    // 6. Journal entries
+    // 7. Journal entries
     let journal_map = doc.get_map("journal");
     {
         let mut stmt = conn.prepare(
@@ -392,9 +633,34 @@ fn advance_board_seq(conn: &Connection, board_id: &str) -> Result<i64, SyncError
     )?)
 }
 
+fn advance_graph_seq(conn: &Connection, project_id: &str) -> Result<i64, SyncError> {
+    let cur: Option<i64> = conn
+        .query_row(
+            "SELECT revision FROM graph_sequences WHERE project_id = ?1",
+            [project_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match cur {
+        None => {
+            conn.execute(
+                "INSERT INTO graph_sequences(project_id, revision) VALUES (?1, 1)",
+                [project_id],
+            )?;
+            Ok(1)
+        }
+        Some(_) => Ok(conn.query_row(
+            "UPDATE graph_sequences SET revision = revision + 1 WHERE project_id = ?1 RETURNING revision",
+            [project_id],
+            |r| r.get(0),
+        )?),
+    }
+}
+
 /// Projects the converged state of `doc` back into local SQLite idempotently while respecting
 /// every SQLite trigger (monotonic `whiteboard_seq` / `version`, immutable element author,
-/// append-only graph via `submit_contribution` replay, and frozen archived journal entries).
+/// append-only graph tables with exact preserved UUIDs and local monotonic `head + 1` revisions,
+/// FTS5 triggers, and frozen archived journal entries).
 pub fn project_doc_to_sqlite(
     db: &Db,
     doc: &LoroDoc,
@@ -414,13 +680,62 @@ pub fn project_doc_to_sqlite(
     boards.sort_by_key(|(_, v)| usize::from(v["surface"].as_str() == Some("ai")));
     let elements = map_entries(&doc.get_map("board_elements"));
     let files = map_entries(&doc.get_map("board_files"));
-    let contributions = map_entries(&doc.get_map("graph_contributions"));
+
+    let mut contributions = map_entries(&doc.get_map("graph_contributions"));
+    contributions.sort_by(|a, b| {
+        let ta = a.1["created_at"].as_str().unwrap_or("");
+        let tb = b.1["created_at"].as_str().unwrap_or("");
+        (ta, a.0.as_str()).cmp(&(tb, b.0.as_str()))
+    });
+    let mut graph_nodes = map_entries(&doc.get_map("graph_nodes"));
+    graph_nodes.sort_by(|a, b| {
+        let ta = a.1["created_at"].as_str().unwrap_or("");
+        let tb = b.1["created_at"].as_str().unwrap_or("");
+        let ca = a.1["contribution_id"].as_str().unwrap_or("");
+        let cb = b.1["contribution_id"].as_str().unwrap_or("");
+        (ta, ca, a.0.as_str()).cmp(&(tb, cb, b.0.as_str()))
+    });
+    let mut graph_edges = map_entries(&doc.get_map("graph_edges"));
+    graph_edges.sort_by(|a, b| {
+        let ta = a.1["created_at"].as_str().unwrap_or("");
+        let tb = b.1["created_at"].as_str().unwrap_or("");
+        let ca = a.1["contribution_id"].as_str().unwrap_or("");
+        let cb = b.1["contribution_id"].as_str().unwrap_or("");
+        (ta, ca, a.0.as_str()).cmp(&(tb, cb, b.0.as_str()))
+    });
+
+    let mut node_provs_by_key: HashMap<(String, String), Vec<(i64, String)>> = HashMap::new();
+    for (_, row) in map_entries(&doc.get_map("graph_node_provenance")) {
+        if let (Some(id), Some(cid), Some(ord)) = (
+            row["id"].as_str(),
+            row["contribution_id"].as_str(),
+            row["ordinal"].as_i64(),
+        ) {
+            node_provs_by_key
+                .entry((id.to_owned(), cid.to_owned()))
+                .or_default()
+                .push((ord, row["locator"].to_string()));
+        }
+    }
+    let mut edge_provs_by_key: HashMap<(String, String), Vec<(i64, String)>> = HashMap::new();
+    for (_, row) in map_entries(&doc.get_map("graph_edge_provenance")) {
+        if let (Some(id), Some(cid), Some(ord)) = (
+            row["id"].as_str(),
+            row["contribution_id"].as_str(),
+            row["ordinal"].as_i64(),
+        ) {
+            edge_provs_by_key
+                .entry((id.to_owned(), cid.to_owned()))
+                .or_default()
+                .push((ord, row["locator"].to_string()));
+        }
+    }
+    let identities = map_entries(&doc.get_map("graph_identities"));
     let public_marks = map_entries(&doc.get_map("graph_public"));
     let journal_rows = map_entries(&doc.get_map("journal"));
 
     let mut changed_boards = BTreeSet::new();
     let mut missing_blobs = Vec::new();
-    let mut unseen_contribs: Vec<(String, String, String, Value)> = Vec::new();
 
     db.write(|conn| -> Result<(), SyncError> {
         let exists: bool = conn.query_row(
@@ -517,7 +832,7 @@ pub fn project_doc_to_sqlite(
             }
         }
 
-        // 2. Whiteboard elements (bump version to max(local, remote) + 1; preserve immutable author)
+        // 2. Whiteboard elements (use remote_ver.max(local_ver + 1) to avoid version ping-pong)
         for (_, row) in &elements {
             let (Some(board_id), Some(element_id)) =
                 (row["board_id"].as_str(), row["element_id"].as_str())
@@ -650,11 +965,10 @@ pub fn project_doc_to_sqlite(
                     if same {
                         continue;
                     }
-                    // Respect DB guard: agents cannot overwrite human-created elements.
                     if last_editor_kind == "agent" && local_author_kind == "human" {
                         continue;
                     }
-                    let next_ver = local_ver.max(remote_ver) + 1;
+                    let next_ver = remote_ver.max(local_ver + 1);
                     let seq = advance_board_seq(conn, board_id)?;
                     conn.execute(
                         "UPDATE whiteboard_elements
@@ -719,24 +1033,259 @@ pub fn project_doc_to_sqlite(
             }
         }
 
-        // 4. Identify unseen graph contributions (replayed deterministically before archiving)
+        // 4. Graph contributions (allocate local monotonic graph_revision per unseen contribution)
+        let mut contrib_graph_rev: HashMap<String, i64> = HashMap::new();
         for (cid, row) in &contributions {
-            let seen: bool = conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM graph_contributions WHERE project_id = ?1 AND id = ?2)",
-                params![project_id, cid],
+            let existing_rev: Option<i64> = conn
+                .query_row(
+                    "SELECT graph_revision FROM graph_contributions WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, cid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(rev) = existing_rev {
+                contrib_graph_rev.insert(cid.clone(), rev);
+                continue;
+            }
+            let local_rev = advance_graph_seq(conn, &project_id)?;
+            let actor_id = row["actor_id"].as_str().unwrap_or(local_user_id);
+            let digest = row["digest"].as_str().unwrap_or("");
+            let receipt = row["receipt"].to_string();
+            let applied_by = row["applied_by"].as_str().unwrap_or("Reviewer");
+            let created_at = row["created_at"]
+                .as_str()
+                .unwrap_or("2026-01-01T00:00:00.000Z");
+            conn.execute(
+                "INSERT INTO graph_contributions
+                   (project_id, id, actor_id, digest, receipt, graph_revision, applied_by, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    project_id,
+                    cid,
+                    actor_id,
+                    digest,
+                    receipt,
+                    local_rev,
+                    applied_by,
+                    created_at
+                ],
+            )?;
+            contrib_graph_rev.insert(cid.clone(), local_rev);
+        }
+
+        // 5. Graph nodes (exact UUIDs preserved; assign local monotonic `head + 1` revision;
+        //    AFTER INSERT trigger populates graph_nodes_fts and graph_nodes_tri automatically).
+        for (_, row) in &graph_nodes {
+            let (Some(id), Some(cid)) = (row["id"].as_str(), row["contribution_id"].as_str())
+            else {
+                continue;
+            };
+            let already: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM graph_nodes WHERE project_id = ?1 AND id = ?2 AND contribution_id = ?3)",
+                params![project_id, id, cid],
                 |r| r.get(0),
             )?;
-            if !seen {
-                let actor_id = row["actor_id"]
-                    .as_str()
-                    .unwrap_or(local_user_id)
-                    .to_owned();
-                let recorded_at = row["recorded_at"].as_str().unwrap_or("").to_owned();
-                unseen_contribs.push((recorded_at, cid.clone(), actor_id, row["payload"].clone()));
+            if already {
+                continue;
+            }
+            let Some(&local_graph_rev) = contrib_graph_rev.get(cid) else {
+                continue;
+            };
+            let cur_rev: Option<i64> = conn
+                .query_row(
+                    "SELECT revision FROM graph_node_heads WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let next_rev = match cur_rev {
+                None => {
+                    conn.execute(
+                        "INSERT INTO graph_node_heads(project_id, id, revision) VALUES (?1, ?2, 1)",
+                        params![project_id, id],
+                    )?;
+                    1
+                }
+                Some(r) => {
+                    let nr = r + 1;
+                    conn.execute(
+                        "UPDATE graph_node_heads SET revision = ?3 WHERE project_id = ?1 AND id = ?2",
+                        params![project_id, id, nr],
+                    )?;
+                    nr
+                }
+            };
+            let ty = row["type"].as_str().unwrap_or("claim");
+            let title = row["title"].as_str().unwrap_or("");
+            let body = row["body"].as_str().unwrap_or("");
+            let aliases = match &row["aliases"] {
+                Value::Array(_) => row["aliases"].to_string(),
+                _ => "[]".to_owned(),
+            };
+            let status = row["status"].as_str();
+            let namespace = row["namespace"].as_str().unwrap_or("default");
+            let client_key = row["client_key"].as_str();
+            let properties = match &row["properties"] {
+                Value::Object(_) => row["properties"].to_string(),
+                _ => "{}".to_owned(),
+            };
+            let derivation = row["derivation"].as_str().unwrap_or("extracted");
+            let lifecycle = row["lifecycle"].as_str().unwrap_or("active");
+            let reason = row["reason"].as_str();
+            let merged_into = row["merged_into"].as_str();
+            let created_by = row["created_by"].as_str().unwrap_or(local_user_id);
+            let created_at = row["created_at"]
+                .as_str()
+                .unwrap_or("2026-01-01T00:00:00.000Z");
+
+            conn.execute(
+                "INSERT INTO graph_nodes
+                   (project_id, id, revision, type, title, body, aliases, status, namespace,
+                    client_key, properties, derivation, lifecycle, reason, merged_into,
+                    created_by, contribution_id, graph_revision, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                params![
+                    project_id,
+                    id,
+                    next_rev,
+                    ty,
+                    title,
+                    body,
+                    aliases,
+                    status,
+                    namespace,
+                    client_key,
+                    properties,
+                    derivation,
+                    lifecycle,
+                    reason,
+                    merged_into,
+                    created_by,
+                    cid,
+                    local_graph_rev,
+                    created_at
+                ],
+            )?;
+            if let Some(provs) = node_provs_by_key.get(&(id.to_owned(), cid.to_owned())) {
+                for (ord, locator) in provs {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO graph_node_provenance
+                           (project_id, id, revision, ordinal, locator)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![project_id, id, next_rev, ord, locator],
+                    )?;
+                }
             }
         }
 
-        // 5. Graph public marks
+        // 6. Graph edges (exact UUIDs preserved; assign local monotonic `head + 1` revision)
+        for (_, row) in &graph_edges {
+            let (Some(id), Some(cid), Some(from_id), Some(to_id)) = (
+                row["id"].as_str(),
+                row["contribution_id"].as_str(),
+                row["from_id"].as_str(),
+                row["to_id"].as_str(),
+            ) else {
+                continue;
+            };
+            let already: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM graph_edges WHERE project_id = ?1 AND id = ?2 AND contribution_id = ?3)",
+                params![project_id, id, cid],
+                |r| r.get(0),
+            )?;
+            if already {
+                continue;
+            }
+            let Some(&local_graph_rev) = contrib_graph_rev.get(cid) else {
+                continue;
+            };
+            let cur_rev: Option<i64> = conn
+                .query_row(
+                    "SELECT revision FROM graph_edge_heads WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let next_rev = match cur_rev {
+                None => {
+                    conn.execute(
+                        "INSERT INTO graph_edge_heads(project_id, id, revision) VALUES (?1, ?2, 1)",
+                        params![project_id, id],
+                    )?;
+                    1
+                }
+                Some(r) => {
+                    let nr = r + 1;
+                    conn.execute(
+                        "UPDATE graph_edge_heads SET revision = ?3 WHERE project_id = ?1 AND id = ?2",
+                        params![project_id, id, nr],
+                    )?;
+                    nr
+                }
+            };
+            let ty = row["type"].as_str().unwrap_or("mentions");
+            let properties = match &row["properties"] {
+                Value::Object(_) => row["properties"].to_string(),
+                _ => "{}".to_owned(),
+            };
+            let derivation = row["derivation"].as_str().unwrap_or("extracted");
+            let lifecycle = row["lifecycle"].as_str().unwrap_or("active");
+            let reason = row["reason"].as_str();
+            let created_by = row["created_by"].as_str().unwrap_or(local_user_id);
+            let created_at = row["created_at"]
+                .as_str()
+                .unwrap_or("2026-01-01T00:00:00.000Z");
+
+            conn.execute(
+                "INSERT INTO graph_edges
+                   (project_id, id, revision, type, from_id, to_id, properties, derivation,
+                    lifecycle, reason, created_by, contribution_id, graph_revision, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    project_id,
+                    id,
+                    next_rev,
+                    ty,
+                    from_id,
+                    to_id,
+                    properties,
+                    derivation,
+                    lifecycle,
+                    reason,
+                    created_by,
+                    cid,
+                    local_graph_rev,
+                    created_at
+                ],
+            )?;
+            if let Some(provs) = edge_provs_by_key.get(&(id.to_owned(), cid.to_owned())) {
+                for (ord, locator) in provs {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO graph_edge_provenance
+                           (project_id, id, revision, ordinal, locator)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![project_id, id, next_rev, ord, locator],
+                    )?;
+                }
+            }
+        }
+
+        // 7. Graph identities
+        for (_, row) in &identities {
+            if let (Some(id), Some(ns), Some(ck)) = (
+                row["id"].as_str(),
+                row["namespace"].as_str(),
+                row["client_key"].as_str(),
+            ) {
+                conn.execute(
+                    "INSERT OR IGNORE INTO graph_identities(project_id, id, namespace, client_key)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![project_id, id, ns, ck],
+                )?;
+            }
+        }
+
+        // 8. Graph public marks
         for (node_id, row) in &public_marks {
             let is_public = row["is_public"].as_bool().unwrap_or(false);
             if is_public {
@@ -759,7 +1308,7 @@ pub fn project_doc_to_sqlite(
             }
         }
 
-        // 6. Journal entries (skip updates to locally archived entries)
+        // 9. Journal entries (skip updates to locally archived entries)
         for (_, row) in &journal_rows {
             let Some(id) = row["id"].as_str() else {
                 continue;
@@ -829,44 +1378,16 @@ pub fn project_doc_to_sqlite(
             }
         }
 
-        Ok(())
-    })?;
-
-    // Replay unseen remote graph contributions in deterministic order BEFORE applying archived_at.
-    if !unseen_contribs.is_empty() {
-        unseen_contribs.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        let scopes = vec![
-            "graph:read".to_owned(),
-            "graph:contribute".to_owned(),
-            "graph:context".to_owned(),
-        ];
-        for (_recorded_at, _cid, actor_id, payload) in unseen_contribs {
-            let contributor = Contributor {
-                project_id: &project_id,
-                actor_id: &actor_id,
-                scopes: &scopes,
-                can_publish: true,
-            };
-            let _ = submit_contribution(
-                db,
-                SystemClock.now(),
-                &SystemIdGen as &dyn IdGen,
-                &contributor,
-                &payload,
-            );
-        }
-    }
-
-    // Apply project archived state AFTER contribution replay so archived_guard does not drop them.
-    if let (Some(at), Some(vis)) = (archived_at.as_deref(), archived_visibility.as_deref()) {
-        db.write(|conn| -> Result<(), SyncError> {
+        // 10. Apply project archived state last (after all child rows & graph entries are inserted)
+        if let (Some(at), Some(vis)) = (archived_at.as_deref(), archived_visibility.as_deref()) {
             conn.execute(
                 "UPDATE projects SET archived_at = ?2, archived_visibility = ?3 WHERE id = ?1 AND archived_at IS NULL",
                 params![project_id, at, vis],
             )?;
-            Ok(())
-        })?;
-    }
+        }
+
+        Ok(())
+    })?;
 
     Ok(ProjectionOutcome {
         project_id,

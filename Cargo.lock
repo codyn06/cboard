@@ -484,6 +484,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "cboard-core",
+ "cboard-relay",
  "cboard-storage",
  "cboard-sync",
  "form_urlencoded",

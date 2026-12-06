@@ -147,6 +147,41 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
     )
     .unwrap();
 
+    // Add a pre-share graph node on peer_a to verify pre-existing graph data syncs with exact UUIDs
+    let agent_id = SystemIdGen.new_id().to_string();
+    let scopes = vec![
+        "graph:read".to_owned(),
+        "graph:contribute".to_owned(),
+        "graph:context".to_owned(),
+    ];
+    let contributor = cboard_storage::graph::contributions::Contributor {
+        project_id: &project_id,
+        actor_id: &agent_id,
+        scopes: &scopes,
+        can_publish: true,
+    };
+    let pre_share_receipt = cboard_storage::graph::contributions::submit_contribution(
+        &db_a,
+        SystemClock.now(),
+        &SystemIdGen as &dyn IdGen,
+        &contributor,
+        &json!({
+            "contributionId": "contrib-preshare-1",
+            "nodes": [{
+                "ref": "q-pre",
+                "type": "question",
+                "title": "Pre-share architecture question",
+                "body": "Must survive initial share with exact UUID preserved.",
+                "status": "open",
+                "derivation": "extracted",
+                "provenance": [{ "kind": "url", "ref": "https://example.com/pre-share" }]
+            }]
+        }),
+    )
+    .unwrap();
+    assert_eq!(pre_share_receipt["status"], "applied");
+    let pre_share_node_id = pre_share_receipt["nodeIds"][0].as_str().unwrap().to_owned();
+
     // 2. peer_a shares -> peer_b joins
     let invite = share_project(&db_a, &project_id, &relay_url, None)
         .await
@@ -156,7 +191,7 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
         .unwrap();
     assert_eq!(joined_id, project_id);
 
-    // Verify peer_b received initial element, journal entry, and blob
+    // Verify peer_b received initial element, journal entry, blob, and pre-share graph node with EXACT UUID
     assert!(board_elements_map(&db_b, &human_board_id).contains_key("el-init"));
     assert_eq!(journal_titles_map(&db_b, &project_id).len(), 1);
     let blob_b = {
@@ -166,6 +201,13 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
             .unwrap()
     };
     assert_eq!(blob_b.data, png);
+    {
+        let conn = db_b.writer();
+        let reader = cboard_storage::graph::read::Reader::new(&conn, &project_id, true).unwrap();
+        let node_b = reader.get_node(&pre_share_node_id, None, false).unwrap();
+        assert_eq!(node_b["node"]["id"], pre_share_node_id);
+        assert_eq!(node_b["node"]["title"], "Pre-share architecture question");
+    }
 
     // 3. OFFLINE concurrent edits on BOTH peers (no SyncManager running yet)
     let el_a = wire_element(&json!({
@@ -272,7 +314,8 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
     assert!(titles.contains(&"Offline edit A"));
     assert!(titles.contains(&"Offline edit B"));
 
-    // 6. Live push via `notify_local_change` (updating an existing element) + `record_contribution`
+    // 6. Live push via `notify_local_change` (updating an existing element + follow-up graph
+    //    contribution with an edge referencing `pre_share_node_id` by exact UUID)
     let el_init_v2 = wire_element(&json!({
         "id": "el-init",
         "type": "rectangle",
@@ -293,32 +336,25 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
         )
     })
     .unwrap();
-    mgr_a.notify_local_change(&project_id);
 
-    let agent_id = SystemIdGen.new_id().to_string();
     let contrib_payload = json!({
         "contributionId": "contrib-sync-1",
         "nodes": [{
             "ref": "dec-1",
             "type": "decision",
             "title": "Synced CRDT decision",
-            "body": "Propagated live through Loro contribution replay.",
+            "body": "Propagated live through exact-UUID Loro graph sync.",
             "status": "accepted",
             "derivation": "extracted",
             "provenance": [{ "kind": "url", "ref": "https://example.com/sync-test" }]
+        }],
+        "edges": [{
+            "type": "answers",
+            "from": "dec-1",
+            "to": pre_share_node_id,
+            "provenance": [{ "kind": "url", "ref": "https://example.com/sync-test" }]
         }]
     });
-    let scopes = vec![
-        "graph:read".to_owned(),
-        "graph:contribute".to_owned(),
-        "graph:context".to_owned(),
-    ];
-    let contributor = cboard_storage::graph::contributions::Contributor {
-        project_id: &project_id,
-        actor_id: &agent_id,
-        scopes: &scopes,
-        can_publish: true,
-    };
     let receipt = cboard_storage::graph::contributions::submit_contribution(
         &db_a,
         SystemClock.now(),
@@ -328,7 +364,9 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
     )
     .unwrap();
     assert_eq!(receipt["status"], "applied", "receipt={receipt}");
-    mgr_a.record_contribution(&project_id, "contrib-sync-1", &agent_id, &contrib_payload);
+    let dec_node_id = receipt["nodeIds"][0].as_str().unwrap().to_owned();
+    let ans_edge_id = receipt["edgeIds"][0].as_str().unwrap().to_owned();
+    mgr_a.notify_local_change(&project_id);
 
     let live_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -337,7 +375,7 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
             .get("el-init")
             .and_then(|v| v["versionNonce"].as_i64())
             == Some(999);
-        let fts_ok = {
+        let graph_ok = {
             let conn = db_b.writer();
             let reader =
                 cboard_storage::graph::read::Reader::new(&conn, &project_id, true).unwrap();
@@ -347,16 +385,24 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
                     ..Default::default()
                 })
                 .unwrap();
-            res["nodes"]
-                .as_array()
-                .is_some_and(|n| n.len() == 1 && n[0]["title"] == "Synced CRDT decision")
+            let node_match = res["nodes"].as_array().is_some_and(|n| {
+                n.len() == 1 && n[0]["id"] == dec_node_id && n[0]["title"] == "Synced CRDT decision"
+            });
+            let edge_match: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM graph_edges WHERE project_id = ?1 AND id = ?2 AND from_id = ?3 AND to_id = ?4)",
+                    rusqlite::params![&project_id, &ans_edge_id, &dec_node_id, &pre_share_node_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            node_match && edge_match
         };
-        if nonce_ok && fts_ok {
+        if nonce_ok && graph_ok {
             break;
         }
         assert!(
             tokio::time::Instant::now() < live_deadline,
-            "live update or graph contribution did not converge: nonce_ok={nonce_ok}, fts_ok={fts_ok}"
+            "live update or graph contribution did not converge: nonce_ok={nonce_ok}, graph_ok={graph_ok}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

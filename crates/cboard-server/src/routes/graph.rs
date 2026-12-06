@@ -531,12 +531,7 @@ pub(crate) fn submit(
     let receipt =
         submit_contribution(&st.db, now, st.ids.as_ref(), &who, raw).map_err(SubmitFail::Graph)?;
     if receipt["status"].as_str() == Some("applied") {
-        if let Some(cid) = receipt["contributionId"]
-            .as_str()
-            .or_else(|| raw["contribution_id"].as_str())
-        {
-            st.sync.record_contribution(project, cid, &actor, raw);
-        }
+        st.sync.notify_local_change(project);
     }
     Ok(receipt)
 }

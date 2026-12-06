@@ -100,12 +100,14 @@ pub async fn delete(call: &mut Call, project: &str) -> ApiResult<Reply> {
             ))
         }
     };
+    let notify_pid = project.clone();
     let actor = call.actor();
     blocking(&call.st, move |st| {
         projects::delete(&st.db, st.ids.as_ref(), st.now(), &actor, &project, &name)
             .map_err(map_lifecycle)
     })
     .await?;
+    call.st.sync.stop_room(&notify_pid);
     Ok(Reply::ok(json!({"ok": true})))
 }
 
