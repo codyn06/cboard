@@ -2,6 +2,7 @@
 //! did (id segments, then content type, then size, then JSON, then fields) and then call storage.
 
 mod account;
+pub(crate) mod boards;
 pub(crate) mod graph;
 mod journal;
 mod projects;

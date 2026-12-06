@@ -12,7 +12,7 @@ use cboard_core::{
     seams::{Clock, SystemIdGen},
     time::Timestamp,
 };
-use cboard_server::{build_app, ensure_local_user, ServerConfig};
+use cboard_server::{app::AppState, build_app_with_state, ensure_local_user, ServerConfig};
 use cboard_storage::{migrate::migrate, Db};
 use serde_json::{json, Value};
 use std::{
@@ -75,6 +75,7 @@ impl Resp {
 
 pub struct TestApp {
     pub router: Router,
+    pub state: Option<Arc<AppState>>,
     pub db: Arc<Db>,
     pub user: String,
     pub clock: Arc<TestClock>,
@@ -84,6 +85,8 @@ pub struct TestApp {
     pub bearer: Option<String>,
     /// Fixture placeholders (`<uuid:name>`, `<uuid#N>`) bound to real ids.
     pub ids: HashMap<String, String>,
+    /// Bytes sent instead of a fixture's `raw_body` filler by the next `play`.
+    pub body_override: Option<Vec<u8>>,
     pub dir: tempfile::TempDir,
 }
 
@@ -93,6 +96,11 @@ impl TestApp {
     }
 
     pub fn with_web(web: Option<PathBuf>) -> Self {
+        Self::with_config(|cfg| cfg.web_dist = web)
+    }
+
+    /// An app whose server config `f` adjusts (board sync timers, web root).
+    pub fn with_config(f: impl FnOnce(&mut ServerConfig)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path().join("t.db")).unwrap();
         migrate(&db).unwrap();
@@ -101,11 +109,12 @@ impl TestApp {
         let db = Arc::new(db);
         let mut cfg = ServerConfig::new(db.clone(), vec![9u8; 32], user.clone());
         cfg.allowed_origins = vec![ORIGIN.to_owned()];
-        cfg.web_dist = web;
         cfg.clock = clock.clone();
-        let router = build_app(cfg).unwrap();
+        f(&mut cfg);
+        let (router, state) = build_app_with_state(cfg).unwrap();
         Self {
             router,
+            state: Some(state),
             db,
             user,
             clock,
@@ -113,8 +122,86 @@ impl TestApp {
             csrf: None,
             bearer: None,
             ids: HashMap::new(),
+            body_override: None,
             dir,
         }
+    }
+
+    /// Serves the router on a real loopback listener (WebSockets need a real connection).
+    pub async fn serve(&self) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = self.router.clone();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        addr
+    }
+
+    /// Another user (not the local one: no session can carry it).
+    pub fn other_user(&self, name: &str) -> String {
+        let id = Id::new_v7().to_string();
+        self.db
+            .write(|c| cboard_storage::users::create(c, self.clock.now(), &id, None, Some(name)))
+            .unwrap();
+        id
+    }
+
+    /// A project owned by `owner`, created in storage. Returns (project, human board, AI board).
+    pub fn project_of(
+        &self,
+        owner: &str,
+        title: &str,
+        visibility: &str,
+    ) -> (String, String, String) {
+        let p = cboard_storage::projects::create(
+            &self.db,
+            &SystemIdGen,
+            self.clock.now(),
+            owner,
+            title,
+            visibility,
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (h, a) = self.boards_of(&p);
+        (p, h, a)
+    }
+
+    /// The default (human, AI) boards of a project.
+    pub fn boards_of(&self, project: &str) -> (String, String) {
+        let conn = self.db.reader().unwrap();
+        let board = |s: &str| -> String {
+            conn.query_row(
+                "SELECT id FROM whiteboards WHERE project_id=?1 AND surface=?2",
+                (project, s),
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        (board("human"), board("ai"))
+    }
+
+    /// Sets (or with `None` removes) a membership directly in the table.
+    pub fn set_role(&self, project: &str, user: &str, role: Option<&str>) {
+        self.db
+            .write(|c| {
+                match role {
+                    Some(r) => c.execute(
+                        "INSERT INTO project_members(project_id, user_id, role) VALUES (?1,?2,?3)
+                         ON CONFLICT(project_id, user_id) DO UPDATE SET role=excluded.role, removed_at=NULL",
+                        (project, user, r),
+                    ),
+                    None => c.execute(
+                        "UPDATE project_members SET removed_at=?3 WHERE project_id=?1 AND user_id=?2",
+                        (project, user, self.clock.now().to_string()),
+                    ),
+                }
+                .map(|_| ())
+            })
+            .unwrap();
     }
 
     pub fn advance_secs(&self, s: i64) {
@@ -205,7 +292,7 @@ impl TestApp {
         self.ids.insert(key, id.to_owned());
     }
 
-    fn resolve(&mut self, text: &str) -> String {
+    pub fn resolve(&mut self, text: &str) -> String {
         let mut out = String::new();
         let mut rest = text;
         while let Some(i) = rest.find("<uuid") {
@@ -272,6 +359,8 @@ impl TestApp {
             // Ids in the body (a revision of a node made earlier) are bound like the path's.
             let text = self.resolve(&v.to_string());
             Body::from(text)
+        } else if let Some(bytes) = self.body_override.take() {
+            Body::from(bytes)
         } else if let Some(raw) = req.get("raw_body").and_then(Value::as_str) {
             // "<20012 bytes>" stands for a filler of that size.
             match raw

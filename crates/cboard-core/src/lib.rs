@@ -1,6 +1,7 @@
 //! Domain types for cboard: ids, timestamps, fractional indexing, access policy, errors and the
 //! trait seams a future `cboard-lua` plugs into. No I/O: no files, no processes, no env.
 
+pub mod board;
 pub mod error;
 pub mod frac_index;
 pub mod graph;

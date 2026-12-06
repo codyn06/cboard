@@ -17,7 +17,11 @@ form_urlencoded.workspace = true
 percent-encoding.workspace = true
 getrandom.workspace = true
 rusqlite.workspace = true
+futures-util.workspace = true
 
 [dev-dependencies]
 tower.workspace = true
 tempfile.workspace = true
+tokio-tungstenite.workspace = true
+sha2.workspace = true
+futures-util.workspace = true

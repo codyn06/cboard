@@ -8,6 +8,7 @@ use crate::{
     routes::{self, match_route},
     session::{self, Claims, SessionKey, CSRF_HEADER},
     static_files::{is_reserved, WebRoot},
+    ws,
 };
 use axum::{
     body::{Body, Bytes},
@@ -39,6 +40,8 @@ pub struct ServerConfig {
     pub secure_cookies: bool,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
+    /// Board WebSocket timers and limits.
+    pub board_sync: ws::SyncOptions,
 }
 
 impl ServerConfig {
@@ -53,6 +56,7 @@ impl ServerConfig {
             secure_cookies: false,
             clock: Arc::new(SystemClock),
             ids: Arc::new(SystemIdGen),
+            board_sync: ws::SyncOptions::default(),
         }
     }
 
@@ -86,6 +90,15 @@ pub struct AppState {
     secure: bool,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
+    pub(crate) boards: ws::Hub,
+}
+
+/// Who a browser request is (board-sync identity.ts).
+pub(crate) enum Identity {
+    Anonymous,
+    Human(Claims),
+    /// A session cookie was presented but did not verify (forged, expired, duplicated).
+    Invalid,
 }
 
 impl AppState {
@@ -108,6 +121,26 @@ impl AppState {
         self.key
             .verify(&value, self.now_s())
             .filter(|c| c.principal_id == self.local_user)
+    }
+
+    /// The session cookie's verdict; a duplicated cookie is ambiguous and refused, never anonymous.
+    pub(crate) fn identify(&self, headers: &HeaderMap) -> Identity {
+        let cookies: Vec<&str> = headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        let joined = cookies.join("; ");
+        let presented = joined
+            .split(';')
+            .any(|p| p.split('=').next().map(str::trim) == Some(session::COOKIE_NAME));
+        if !presented {
+            return Identity::Anonymous;
+        }
+        match self.claims_from(headers) {
+            Some(c) => Identity::Human(c),
+            None => Identity::Invalid,
+        }
     }
 
     /// A new session and its `Set-Cookie` value.
@@ -231,6 +264,11 @@ pub fn parse_json(bytes: &[u8]) -> ApiResult<Value> {
 }
 
 pub fn build_app(cfg: ServerConfig) -> Result<Router, StartupError> {
+    Ok(build_app_with_state(cfg)?.0)
+}
+
+/// The router and its state (for callers outside HTTP, such as `ws::notify_board_changed`).
+pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>), StartupError> {
     let key = SessionKey::new(cfg.session_key).map_err(StartupError)?;
     if !(1..=session::MAX_TTL_SECS).contains(&cfg.session_ttl_secs) {
         return Err(StartupError(format!(
@@ -253,8 +291,14 @@ pub fn build_app(cfg: ServerConfig) -> Result<Router, StartupError> {
         secure: cfg.secure_cookies,
         clock: cfg.clock,
         ids: cfg.ids,
+        boards: ws::Hub::new(cfg.board_sync),
     });
-    Ok(Router::new().fallback(handle).with_state(state))
+    Ok((
+        Router::new()
+            .fallback(handle)
+            .with_state(Arc::clone(&state)),
+        state,
+    ))
 }
 
 /// Serves `app` on `listener` until `shutdown` completes.
@@ -309,7 +353,10 @@ pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<B
     if under(&path, "/v1") {
         return api(st, parts, body).await;
     }
-    // /mcp (4a) and /ws (3c) are reserved so the SPA fallback never answers them.
+    if path.starts_with(cboard_core::board::WS_PATH_PREFIX) {
+        return ws::upgrade(st, parts).await;
+    }
+    // /mcp (4a) and the rest of /ws are reserved so the SPA fallback never answers them.
     if is_reserved(&path) {
         return ApiError::not_found("no such route").into_response();
     }
@@ -376,7 +423,10 @@ fn method_allowed(method: &Method, segs: &[&str]) -> bool {
 }
 
 async fn api(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<Body> {
-    // The graph REST set answers before the session API, as in the Node server.
+    // Board HTTP and the graph REST set answer before the session API, as in the Node server.
+    if let Some(route) = routes::boards::board_route(parts.uri.path()) {
+        return routes::boards::respond(st, &parts, body, route).await;
+    }
     if parts.uri.path().starts_with("/v1/graph/") {
         return routes::graph::respond(st, &parts, body).await;
     }

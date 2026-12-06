@@ -8,5 +8,8 @@ pub mod errors;
 pub mod routes;
 pub mod session;
 pub mod static_files;
+pub mod ws;
 
-pub use app::{build_app, ensure_local_user, serve, ServerConfig, StartupError};
+pub use app::{
+    build_app, build_app_with_state, ensure_local_user, serve, ServerConfig, StartupError,
+};

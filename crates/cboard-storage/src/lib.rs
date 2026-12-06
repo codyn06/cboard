@@ -1,6 +1,7 @@
 //! SQLite storage: connection setup, migrations, typed database errors.
 
 pub mod access;
+pub mod boards;
 pub mod db;
 pub mod graph;
 pub mod journal;
