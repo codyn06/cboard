@@ -10,7 +10,7 @@ use cboard_core::{
     text::{js_trim, utf16_len},
 };
 use cboard_storage::{
-    access::{authorize, list_projects, Principal},
+    access::{authorize, Principal},
     graph::visibility::set_node_public,
     projects,
 };
@@ -164,17 +164,4 @@ pub async fn node_visibility(call: &mut Call, project: &str, node: &str) -> ApiR
     })
     .await?;
     Ok(Reply::ok(reply))
-}
-
-/// `GET /v1/graph/projects`: the projects the session may read. shortcut: only the session
-/// principal is served here; bearer tokens and anonymous readers arrive with ticket 3b.
-pub async fn graph_projects(call: &mut Call) -> ApiResult<Reply> {
-    let actor = call.actor();
-    let list = blocking(&call.st, move |st| {
-        let principal = Principal::Human { id: actor };
-        st.read(|conn| list_projects(conn, st.now(), &principal).map_err(map_access))
-    })
-    .await?;
-    let items: Vec<Value> = list.iter().map(|p| p.to_json()).collect();
-    Ok(Reply::ok(json!({"projects": items})))
 }

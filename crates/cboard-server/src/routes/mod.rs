@@ -2,6 +2,7 @@
 //! did (id segments, then content type, then size, then JSON, then fields) and then call storage.
 
 mod account;
+pub(crate) mod graph;
 mod journal;
 mod projects;
 mod tokens;
@@ -21,7 +22,6 @@ pub enum Route<'a> {
     Session,
     Logout,
     DisplayName,
-    GraphProjects,
     ProjectCreate,
     ProjectArchive(&'a str),
     ProjectRestore(&'a str),
@@ -48,7 +48,6 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("GET", ["v1", "session"]) => Session,
         ("POST", ["v1", "session", "logout"]) => Logout,
         ("POST", ["v1", "account", "display-name"]) => DisplayName,
-        ("GET", ["v1", "graph", "projects"]) => GraphProjects,
         ("POST", ["v1", "projects"]) => ProjectCreate,
         ("DELETE", ["v1", "projects", p]) => ProjectDelete(p),
         ("POST", ["v1", "projects", p, "archive"]) => ProjectArchive(p),
@@ -75,7 +74,6 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         Session => account::session(call).await,
         Logout => account::logout(call),
         DisplayName => account::display_name(call).await,
-        GraphProjects => projects::graph_projects(call).await,
         ProjectCreate => projects::create(call).await,
         ProjectArchive(p) => projects::archive(call, p).await,
         ProjectRestore(p) => projects::restore(call, p).await,

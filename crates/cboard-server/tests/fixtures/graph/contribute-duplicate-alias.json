@@ -1,0 +1,59 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-dupalias",
+      "nodes": [
+        {
+          "type": "claim",
+          "title": "A wholly different title",
+          "aliases": [
+            "Pelican Migration"
+          ],
+          "body": "x",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-dupalias",
+      "status": "returned",
+      "conflicts": [
+        {
+          "code": "DUPLICATE_ENTITY",
+          "message": "A probable duplicate exists; query authorized graph content before resubmitting.",
+          "item": 0
+        }
+      ],
+      "warnings": [
+        {
+          "code": "ORPHAN_NODE",
+          "message": "New claim \"A wholly different title\" has no edge in this contribution. Link it to an existing node with a specific relation (answers, implements, tests, part_of, supports, supersedes...).",
+          "field": "nodes",
+          "item": 0
+        }
+      ],
+      "nodeIds": [],
+      "edgeIds": [],
+      "graphRevision": 1
+    }
+  },
+  "notes": ""
+}

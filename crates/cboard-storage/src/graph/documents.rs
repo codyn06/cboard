@@ -494,6 +494,19 @@ impl Reader<'_> {
         })
     }
 
+    /// A document's readable pages as one Markdown text (`GET .../documents/:slug/export`);
+    /// `None` when it has none.
+    pub fn export_document(&self, slug: &str) -> GResult<Option<String>> {
+        self.read(false, |s| {
+            let docs = load_documents(s)?;
+            Ok(docs
+                .docs
+                .iter()
+                .find(|d| d.slug == slug && !d.pages.is_empty())
+                .map(|d| chunk(&d.title, &d.pages)))
+        })
+    }
+
     /// `render_view` of the generated listing of a core document (no written pages).
     pub fn render_view(&self, view: &str, cursor: Option<&str>) -> GResult<Value> {
         let types = VIEWS

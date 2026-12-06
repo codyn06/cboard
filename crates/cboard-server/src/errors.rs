@@ -14,6 +14,8 @@ pub struct ApiError {
     pub status: u16,
     pub code: &'static str,
     pub message: String,
+    /// Graph `503 TIMEOUT`: the client may repeat the request.
+    pub retryable: bool,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
@@ -24,6 +26,7 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            retryable: false,
         }
     }
 
@@ -66,11 +69,11 @@ impl ApiError {
         if self.status == 413 {
             extra.push((header::CONNECTION, "close".to_owned()));
         }
-        json_response(
-            self.status,
-            &json!({"error": {"code": self.code, "message": self.message}}),
-            &extra,
-        )
+        let mut error = json!({"code": self.code, "message": self.message});
+        if self.retryable {
+            error["retryable"] = true.into();
+        }
+        json_response(self.status, &json!({ "error": error }), &extra)
     }
 }
 
@@ -205,6 +208,52 @@ pub fn map_access(e: AccessError) -> ApiError {
     }
 }
 
+/// Graph REST rows of R5 (`errorData` of packages/mcp): the rule's own status, code and message
+/// reach the client; only the archived guard (CB451) and an internal error are database mapped.
+pub fn rest_graph_error(e: GraphError) -> ApiError {
+    match e {
+        GraphError::Api {
+            status: 503,
+            code: "TIMEOUT",
+            message,
+        } => ApiError {
+            retryable: true,
+            ..ApiError::new(503, "TIMEOUT", message)
+        },
+        GraphError::Api {
+            status,
+            code,
+            message,
+        } => ApiError::new(status, code, message),
+        GraphError::Db(e) => rest_db_error(e),
+    }
+}
+
+/// Graph REST access rows of R5: `invalid_token`, `not_found`, `forbidden`, `PROJECT_ARCHIVED`.
+pub fn rest_access_error(e: AccessError) -> ApiError {
+    match e {
+        AccessError::Denied {
+            status,
+            code,
+            message,
+        } => ApiError::new(status, code, message),
+        AccessError::Db(e) => rest_db_error(e),
+    }
+}
+
+fn rest_db_error(e: DbError) -> ApiError {
+    match e {
+        DbError::Coded {
+            code: DbCode::ProjectArchived,
+            ..
+        } => ApiError::new(409, "PROJECT_ARCHIVED", "PROJECT_ARCHIVED"),
+        other => {
+            eprintln!("cboard: internal error: {other}");
+            ApiError::new(500, "INTERNAL", "Internal error.")
+        }
+    }
+}
+
 pub fn map_graph(e: GraphError) -> ApiError {
     match e {
         GraphError::Api { status, code, .. } => map_access(AccessError::new(status, code)),
@@ -221,5 +270,116 @@ impl From<DbError> for ApiError {
 impl From<rusqlite::Error> for ApiError {
     fn from(e: rusqlite::Error) -> Self {
         map_other(e.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn coded(code: DbCode) -> DbError {
+        DbError::coded(code, "text")
+    }
+
+    /// R5, graph and access rows: (status, code) of each rule reaches the client unchanged.
+    #[test]
+    fn graph_http_error_mapping_rows_graph_and_access() {
+        let rows: &[(u16, &'static str)] = &[
+            (401, "invalid_token"),
+            (404, "not_found"),
+            (404, "NOT_FOUND"),
+            (403, "forbidden"),
+            (403, "FORBIDDEN"),
+            (400, "invalid_cursor"),
+            (400, "invalid_since"),
+            (400, "invalid_search"),
+            (400, "invalid_id"),
+            (400, "invalid_direction"),
+            (400, "invalid_bound"),
+            (400, "invalid_view"),
+            (400, "invalid_expiration"),
+            (400, "INVALID_REQUEST"),
+            (409, "stale_cursor"),
+            (409, "PROJECT_ARCHIVED"),
+            (413, "node_too_large"),
+            (413, "edge_too_large"),
+            (503, "RETRY"),
+            (500, "revision_range"),
+            (500, "INVALID_STATE"),
+            (500, "INVALID_PATH"),
+        ];
+        for &(status, code) in rows {
+            let g = rest_graph_error(GraphError::api(status, code, "m"));
+            assert_eq!((g.status, g.code, g.message.as_str()), (status, code, "m"));
+            assert!(!g.retryable, "{code}");
+            let a = rest_access_error(AccessError::with_message(status, code, "m"));
+            assert_eq!((a.status, a.code, a.message.as_str()), (status, code, "m"));
+        }
+    }
+
+    #[test]
+    fn graph_http_error_mapping_rows_timeout_is_retryable() {
+        let t = rest_graph_error(GraphError::api(503, "TIMEOUT", "slow"));
+        assert_eq!((t.status, t.code, t.retryable), (503, "TIMEOUT", true));
+        let body = t.into_response();
+        assert_eq!(body.status(), 503);
+    }
+
+    /// R5, SQLSTATE rows: CB451 is the archived backstop (409 PROJECT_ARCHIVED) everywhere; the other
+    /// codes map per route (create, lifecycle, token) and are 500 INTERNAL where no route maps them.
+    #[test]
+    fn graph_http_error_mapping_rows_database() {
+        for (code, create, lifecycle) in [
+            (DbCode::BadInput, (400, "BAD_REQUEST"), (400, "BAD_REQUEST")),
+            (DbCode::Forbidden, (403, "FORBIDDEN"), (403, "FORBIDDEN")),
+            (DbCode::NotFound, (500, "INTERNAL"), (404, "NOT_FOUND")),
+            (DbCode::Conflict, (409, "CONFLICT"), (409, "CONFLICT")),
+            (
+                DbCode::ProjectArchived,
+                (409, "PROJECT_ARCHIVED"),
+                (409, "PROJECT_ARCHIVED"),
+            ),
+        ] {
+            let c = map_create(coded(code));
+            assert_eq!((c.status, c.code), create, "create {code:?}");
+            let l = map_lifecycle(coded(code));
+            assert_eq!((l.status, l.code), lifecycle, "lifecycle {code:?}");
+            let r = rest_graph_error(GraphError::Db(coded(code)));
+            if code == DbCode::ProjectArchived {
+                assert_eq!((r.status, r.code), (409, "PROJECT_ARCHIVED"));
+                let r = rest_access_error(AccessError::Db(coded(code)));
+                assert_eq!((r.status, r.code), (409, "PROJECT_ARCHIVED"));
+            } else {
+                assert_eq!(
+                    (r.status, r.code, r.message.as_str()),
+                    (500, "INTERNAL", "Internal error.")
+                );
+            }
+        }
+    }
+
+    /// R5, HttpError codes seen in the session API, and the 500 envelope that hides internals.
+    #[test]
+    fn graph_http_error_mapping_rows_http_error_codes() {
+        for (e, status, code) in [
+            (ApiError::method_not_allowed(), 405, "METHOD_NOT_ALLOWED"),
+            (
+                ApiError::new(403, "CROSS_SITE_REJECTED", "x"),
+                403,
+                "CROSS_SITE_REJECTED",
+            ),
+            (ApiError::new(400, "BAD_JSON", "x"), 400, "BAD_JSON"),
+            (ApiError::too_large(10), 413, "BODY_TOO_LARGE"),
+            (ApiError::unauthenticated(), 401, "UNAUTHENTICATED"),
+            (ApiError::not_found("n"), 404, "NOT_FOUND"),
+            (ApiError::bad_request("b"), 400, "BAD_REQUEST"),
+        ] {
+            assert_eq!((e.status, e.code), (status, code));
+        }
+        let internal = ApiError::internal("secret path C:/x");
+        assert_eq!(
+            (internal.status, internal.code, internal.message.as_str()),
+            (500, "INTERNAL", "internal error")
+        );
     }
 }

@@ -1,0 +1,37 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-basic",
+      "summary": "changed",
+      "nodes": []
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-basic",
+      "status": "returned",
+      "conflicts": [
+        {
+          "code": "IDEMPOTENCY_KEY_REUSED",
+          "message": "Contribution id is already used."
+        }
+      ],
+      "warnings": [],
+      "nodeIds": [],
+      "edgeIds": [],
+      "graphRevision": 1
+    }
+  },
+  "notes": "IDEMPOTENCY_KEY_REUSED conflict."
+}

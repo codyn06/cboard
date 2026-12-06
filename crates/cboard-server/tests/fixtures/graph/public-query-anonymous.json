@@ -1,0 +1,49 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/projects/<uuid:public-project>/query?text=claim",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "nodes": [
+        {
+          "id": "<uuid#39>",
+          "projectId": "<uuid:public-project>",
+          "revision": 1,
+          "type": "claim",
+          "layer": "research",
+          "title": "Public project claim",
+          "body": "visible",
+          "aliases": [],
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "namespace": "default",
+          "createdBy": "<uuid#40>",
+          "contributionId": "golden-pubproj",
+          "createdAt": "<ts>",
+          "graphRevision": 1,
+          "public": true
+        }
+      ],
+      "edges": [],
+      "revision": 1,
+      "readContext": false,
+      "truncated": false
+    }
+  },
+  "notes": "Anonymous readers see only nodes marked public."
+}

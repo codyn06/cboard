@@ -1,0 +1,46 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-rev",
+      "revisions": [
+        {
+          "nodeId": "<uuid#17>",
+          "expectedRevision": 1,
+          "body": "claim two, revised",
+          "status": "recorded",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-rev",
+      "status": "applied",
+      "conflicts": [],
+      "warnings": [],
+      "nodeIds": [
+        "<uuid#17>"
+      ],
+      "edgeIds": [],
+      "graphRevision": 7
+    }
+  },
+  "notes": "Revision of an existing node (expectedRevision must equal the head). Cited document pages become stale."
+}

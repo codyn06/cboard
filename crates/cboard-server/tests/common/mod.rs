@@ -26,6 +26,7 @@ use std::{
 use tower::ServiceExt;
 
 pub const ORIGIN: &str = "http://127.0.0.1:5393";
+pub const HOST: &str = "127.0.0.1:5393";
 pub const T0: i64 = 1_800_000_000_000;
 
 pub struct TestClock(pub AtomicI64);
@@ -79,6 +80,8 @@ pub struct TestApp {
     pub clock: Arc<TestClock>,
     pub cookie: Option<String>,
     pub csrf: Option<String>,
+    /// The token that stands for `Bearer <token>` in replayed fixtures.
+    pub bearer: Option<String>,
     /// Fixture placeholders (`<uuid:name>`, `<uuid#N>`) bound to real ids.
     pub ids: HashMap<String, String>,
     pub dir: tempfile::TempDir,
@@ -108,6 +111,7 @@ impl TestApp {
             clock,
             cookie: None,
             csrf: None,
+            bearer: None,
             ids: HashMap::new(),
             dir,
         }
@@ -151,7 +155,8 @@ impl TestApp {
     pub fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Request<Body> {
         let mut b = Request::builder()
             .method(Method::from_bytes(method.as_bytes()).unwrap())
-            .uri(path);
+            .uri(path)
+            .header(header::HOST, HOST);
         if let Some(c) = &self.cookie {
             b = b.header(header::COOKIE, format!("cboard_session={c}"));
         }
@@ -236,7 +241,8 @@ impl TestApp {
         let req = &fx["request"];
         let mut b = Request::builder()
             .method(Method::from_bytes(req["method"].as_str().unwrap().as_bytes()).unwrap())
-            .uri(path);
+            .uri(path)
+            .header(header::HOST, HOST);
         let mut has_ct = false;
         for (k, v) in req["headers"].as_object().into_iter().flatten() {
             let v = v.as_str().unwrap();
@@ -250,6 +256,10 @@ impl TestApp {
                     None => continue,
                 },
                 ("origin", "<web-origin>") => ORIGIN.to_owned(),
+                ("authorization", "Bearer <token>") => match &self.bearer {
+                    Some(t) => format!("Bearer {t}"),
+                    None => continue,
+                },
                 _ => v.to_owned(),
             };
             has_ct |= k == "content-type";
@@ -259,7 +269,9 @@ impl TestApp {
             if !has_ct {
                 b = b.header(header::CONTENT_TYPE, "application/json");
             }
-            Body::from(v.to_string())
+            // Ids in the body (a revision of a node made earlier) are bound like the path's.
+            let text = self.resolve(&v.to_string());
+            Body::from(text)
         } else if let Some(raw) = req.get("raw_body").and_then(Value::as_str) {
             // "<20012 bytes>" stands for a filler of that size.
             match raw
@@ -297,8 +309,42 @@ pub fn fixture(name: &str) -> Value {
 
 /// Status, error code and message (or the body shape) of `resp` equal the fixture's.
 pub fn check(name: &str, resp: &Resp) {
-    let fx = fixture(name);
-    let want = &fx["response"];
+    check_response(name, &fixture(name)["response"], resp);
+}
+
+/// Replaces the placeholders inside longer strings (Markdown that names node ids) by bound ids.
+/// A string that is only a placeholder stays one: the shape check accepts any id there.
+fn resolve_embedded(app: &mut TestApp, v: &mut Value) {
+    match v {
+        Value::String(s)
+            if s.contains("<uuid")
+                && !(s.starts_with('<') && s.ends_with('>') && s.matches('<').count() == 1) =>
+        {
+            *s = app.resolve(s);
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| resolve_embedded(app, x)),
+        Value::Object(o) => o.values_mut().for_each(|x| resolve_embedded(app, x)),
+        _ => {}
+    }
+}
+
+impl TestApp {
+    /// `check` with ids inside strings bound, and a text body (Markdown) compared whole.
+    pub fn check_resolved(&mut self, name: &str, resp: &Resp) {
+        let mut want = fixture(name)["response"].clone();
+        resolve_embedded(self, &mut want["body"]);
+        if want["body_format"] == "text" {
+            assert_eq!(
+                want["body"].as_str().unwrap(),
+                String::from_utf8_lossy(&resp.body),
+                "{name}: text body"
+            );
+        }
+        check_response(name, &want, resp);
+    }
+}
+
+fn check_response(name: &str, want: &Value, resp: &Resp) {
     let body = String::from_utf8_lossy(&resp.body);
     assert_eq!(
         resp.status as u64,
@@ -330,7 +376,7 @@ pub fn check(name: &str, resp: &Resp) {
 }
 
 /// Field names and JSON types equal (placeholders accepted for ids, timestamps, secrets). Inside
-/// arrays only the shape of the first expected element is required of every actual element.
+/// arrays every actual element must fit the shape of some expected element.
 fn shape(want: &Value, got: &Value, path: &str, loose: bool, errs: &mut Vec<String>) {
     match (want, got) {
         // Array elements differ in state (a revoked token has a timestamp, a live one null).
@@ -352,10 +398,22 @@ fn shape(want: &Value, got: &Value, path: &str, loose: bool, errs: &mut Vec<Stri
         }
         (Value::Number(_), Value::Number(_)) | (Value::Bool(_), Value::Bool(_)) => {}
         (Value::Array(w), Value::Array(g)) => {
-            if let Some(first) = w.first() {
-                for (i, x) in g.iter().enumerate() {
-                    shape(first, x, &format!("{path}[{i}]"), true, errs);
+            // Elements differ in optional fields (a node with a status, one without): each actual
+            // element must fit some expected element, and the closest one is reported when none does.
+            for (i, x) in g.iter().enumerate() {
+                let mut best: Option<Vec<String>> = None;
+                for candidate in w {
+                    let mut found = Vec::new();
+                    shape(candidate, x, &format!("{path}[{i}]"), true, &mut found);
+                    if found.is_empty() {
+                        best = None;
+                        break;
+                    }
+                    if best.as_ref().is_none_or(|b| found.len() < b.len()) {
+                        best = Some(found);
+                    }
                 }
+                errs.extend(best.unwrap_or_default());
             }
         }
         (Value::Object(w), Value::Object(g)) => {

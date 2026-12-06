@@ -98,7 +98,7 @@ impl AppState {
     }
 
     /// Claims of a valid session cookie for the local user.
-    fn claims_from(&self, headers: &HeaderMap) -> Option<Claims> {
+    pub(crate) fn claims_from(&self, headers: &HeaderMap) -> Option<Claims> {
         let cookies: Vec<&str> = headers
             .get_all(header::COOKIE)
             .iter()
@@ -111,7 +111,7 @@ impl AppState {
     }
 
     /// A new session and its `Set-Cookie` value.
-    fn mint(&self) -> ApiResult<(Claims, String)> {
+    pub(crate) fn mint(&self) -> ApiResult<(Claims, String)> {
         let now_s = self.now_s();
         let m = self
             .key
@@ -351,7 +351,7 @@ fn healthz(method: &Method) -> Response<Body> {
     res
 }
 
-fn add_cookie(res: &mut Response<Body>, cookie: &str) {
+pub(crate) fn add_cookie(res: &mut Response<Body>, cookie: &str) {
     if let Ok(v) = HeaderValue::from_str(cookie) {
         res.headers_mut().append(header::SET_COOKIE, v);
     }
@@ -376,6 +376,10 @@ fn method_allowed(method: &Method, segs: &[&str]) -> bool {
 }
 
 async fn api(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<Body> {
+    // The graph REST set answers before the session API, as in the Node server.
+    if parts.uri.path().starts_with("/v1/graph/") {
+        return routes::graph::respond(st, &parts, body).await;
+    }
     let mut minted_cookie = None;
     let mut res = match api_inner(st, &parts, body, &mut minted_cookie).await {
         Ok(reply) => reply.into_response(),
