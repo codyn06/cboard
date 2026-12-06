@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/whoami",
+    "headers": {}
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "www-authenticate": "Bearer realm=\"cboard\""
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "invalid_token",
+        "message": "invalid_token"
+      }
+    }
+  },
+  "notes": ""
+}

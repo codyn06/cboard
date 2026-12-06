@@ -1,0 +1,46 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2025-06-18",
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 68,
+      "method": "tools/call",
+      "params": {
+        "name": "add_journal_entry",
+        "arguments": {
+          "project_id": "<uuid:created-project>",
+          "kind": "note",
+          "title": "x"
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_format": "json",
+    "body": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"code\":\"forbidden\",\"message\":\"forbidden\"}"
+          }
+        ],
+        "isError": true
+      },
+      "jsonrpc": "2.0",
+      "id": 68
+    }
+  },
+  "notes": ""
+}

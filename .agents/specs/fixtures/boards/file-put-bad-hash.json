@@ -1,0 +1,29 @@
+{
+  "request": {
+    "method": "PUT",
+    "path": "/v1/boards/<uuid:human-board>/files/not-a-hash",
+    "headers": {
+      "cookie": "cboard_session=<cookie>",
+      "x-cboard-csrf": "<csrf>",
+      "origin": "<web-origin>",
+      "content-type": "image/png"
+    },
+    "raw_body": "<17 bytes>"
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "BAD_HASH",
+        "message": "sha256 must be 64 hex digits"
+      }
+    }
+  },
+  "notes": "400 BAD_HASH."
+}

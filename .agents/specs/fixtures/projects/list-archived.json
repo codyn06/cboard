@@ -1,0 +1,54 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/projects",
+    "headers": {
+      "cookie": "cboard_session=<cookie>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "projects": [
+        {
+          "id": "<uuid:private-project>",
+          "title": "cboard",
+          "visibility": "private",
+          "owner_id": "<uuid:owner>",
+          "archived": false,
+          "readContext": true
+        },
+        {
+          "id": "<uuid:public-project>",
+          "title": "cboard dev public",
+          "visibility": "public",
+          "owner_id": "<uuid:owner>",
+          "archived": false,
+          "readContext": true
+        },
+        {
+          "id": "<uuid:created-project>",
+          "title": "Golden capture project",
+          "visibility": "private",
+          "owner_id": "<uuid:owner>",
+          "archived": false,
+          "readContext": true
+        },
+        {
+          "id": "<uuid:throwaway-project>",
+          "title": "Throwaway",
+          "visibility": "private",
+          "owner_id": "<uuid:owner>",
+          "archived": true,
+          "readContext": true
+        }
+      ]
+    }
+  },
+  "notes": "archived:true for the throwaway project."
+}

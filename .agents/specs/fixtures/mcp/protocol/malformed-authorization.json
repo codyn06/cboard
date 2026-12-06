@@ -1,0 +1,32 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json",
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 23,
+      "method": "ping"
+    }
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "www-authenticate": "Bearer realm=\"cboard\""
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "invalid_token",
+        "message": "invalid_token"
+      }
+    }
+  },
+  "notes": ""
+}

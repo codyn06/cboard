@@ -1,0 +1,47 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-shape",
+      "nodes": [
+        {
+          "type": "nonsense",
+          "title": "x",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-shape",
+      "status": "returned",
+      "conflicts": [
+        {
+          "code": "INVALID_SCHEMA",
+          "message": "Contribution does not match the registry/schema or provenance requirements."
+        }
+      ],
+      "warnings": [],
+      "nodeIds": [],
+      "edgeIds": [],
+      "graphRevision": 0
+    }
+  },
+  "notes": ""
+}

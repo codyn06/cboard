@@ -1,0 +1,106 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-page1",
+      "nodes": [
+        {
+          "ref": "pg",
+          "type": "document_page",
+          "title": "Overview page",
+          "body": "Pelicans: [[cite:<uuid#16>]]\n\nQuartz: [[cite:<uuid#17>]]",
+          "properties": {
+            "document": "prd",
+            "order": 1
+          },
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        },
+        {
+          "ref": "pg2",
+          "type": "document_page",
+          "title": "Second page",
+          "body": "More [[cite:<uuid#17>]]",
+          "properties": {
+            "document": "prd",
+            "order": 2
+          },
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "type": "derived_from",
+          "from": "pg",
+          "to": "<uuid#16>",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        },
+        {
+          "type": "derived_from",
+          "from": "pg",
+          "to": "<uuid#17>",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        },
+        {
+          "type": "derived_from",
+          "from": "pg2",
+          "to": "<uuid#17>",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-page1",
+      "status": "applied",
+      "conflicts": [],
+      "warnings": [],
+      "nodeIds": [
+        "<uuid#29>",
+        "<uuid#30>"
+      ],
+      "edgeIds": [
+        "<uuid#31>",
+        "<uuid#32>",
+        "<uuid#33>"
+      ],
+      "graphRevision": 5
+    }
+  },
+  "notes": "Document pages: layer documents, [[cite:<uuid>]] needs derived_from edges."
+}

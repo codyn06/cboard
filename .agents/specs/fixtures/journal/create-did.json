@@ -1,0 +1,47 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/projects/<uuid:created-project>/journal",
+    "headers": {
+      "cookie": "cboard_session=<cookie>",
+      "x-cboard-csrf": "<csrf>",
+      "origin": "<web-origin>"
+    },
+    "body": {
+      "kind": "did",
+      "title": "Wrote golden capture",
+      "body_md": "# Body",
+      "tags": [
+        "a",
+        "b"
+      ]
+    }
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "id": "<uuid#13>",
+      "project_id": "<uuid:created-project>",
+      "journal": "human",
+      "author_id": "<uuid:owner>",
+      "author_kind": "human",
+      "kind": "did",
+      "title": "Wrote golden capture",
+      "body_md": "# Body",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "done_at": null,
+      "created_at": "<ts>",
+      "updated_at": "<ts>"
+    }
+  },
+  "notes": "201 entry; human journal."
+}

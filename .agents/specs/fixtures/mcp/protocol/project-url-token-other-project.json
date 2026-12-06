@@ -1,0 +1,36 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/mcp/p/<uuid:public-project>",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json",
+      "authorization": "Bearer <token>",
+      "mcp-protocol-version": "2025-06-18"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 26,
+      "method": "tools/call",
+      "params": {
+        "name": "whoami",
+        "arguments": {}
+      }
+    }
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "forbidden",
+        "message": "This token belongs to another project. Use the URL of its own project."
+      }
+    }
+  },
+  "notes": "A token used on another project's URL."
+}

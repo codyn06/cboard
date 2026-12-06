@@ -1,0 +1,29 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/dev/session",
+    "headers": {
+      "origin": "<web-origin>",
+      "x-cboard-dev-mint-token": "<dev-mint-token>"
+    },
+    "body": {
+      "principal_id": "nope"
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "BAD_REQUEST",
+        "message": "principal_id must be a UUID"
+      }
+    }
+  },
+  "notes": ""
+}

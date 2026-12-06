@@ -1,0 +1,14 @@
+{
+  "request": {
+    "path": "/ws/boards/<uuid:seed-human-board>",
+    "steps": "hello, then 400 ping frames back to back"
+  },
+  "response": {
+    "pong_count": 69,
+    "close": {
+      "code": 4429,
+      "reason": "queue_full"
+    }
+  },
+  "notes": "120 frames/s, burst 240 then close 4429; more than 32 pending frames also close 4429 (queue_full). The 8 MiB unsent-buffer close 1013 is spec-defined, not captured."
+}

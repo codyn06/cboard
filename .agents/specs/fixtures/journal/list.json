@@ -1,0 +1,55 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/projects/<uuid:created-project>/journal",
+    "headers": {
+      "cookie": "cboard_session=<cookie>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "entries": [
+        {
+          "id": "<uuid#14>",
+          "project_id": "<uuid:created-project>",
+          "journal": "human",
+          "author_id": "<uuid:owner>",
+          "author_kind": "human",
+          "kind": "plan",
+          "title": "A plan",
+          "body_md": "- [ ] step",
+          "tags": [],
+          "done_at": null,
+          "created_at": "<ts>",
+          "updated_at": "<ts>"
+        },
+        {
+          "id": "<uuid#13>",
+          "project_id": "<uuid:created-project>",
+          "journal": "human",
+          "author_id": "<uuid:owner>",
+          "author_kind": "human",
+          "kind": "did",
+          "title": "Wrote golden capture",
+          "body_md": "# Body",
+          "tags": [
+            "a",
+            "b"
+          ],
+          "done_at": null,
+          "created_at": "<ts>",
+          "updated_at": "<ts>"
+        }
+      ],
+      "next_cursor": null
+    }
+  },
+  "notes": "Newest first; next_cursor."
+}

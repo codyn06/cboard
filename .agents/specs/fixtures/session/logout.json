@@ -1,0 +1,27 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/session/logout",
+    "headers": {
+      "cookie": "cboard_session=<cookie>",
+      "x-cboard-csrf": "<csrf>",
+      "origin": "<web-origin>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "set-cookie": [
+        "cboard_session=<cookie>; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+      ]
+    },
+    "body_format": "json",
+    "body": {
+      "ok": true
+    }
+  },
+  "notes": "Clears the cookie (Max-Age=0). The server is stateless: the old cookie stays valid until expiry."
+}

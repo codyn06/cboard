@@ -1,0 +1,26 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>",
+      "content-type": "text/plain"
+    },
+    "raw_body": "{}"
+  },
+  "response": {
+    "status": 415,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "CONTENT_TYPE",
+        "message": "Use application/json."
+      }
+    }
+  },
+  "notes": "415 CONTENT_TYPE."
+}

@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/healthz",
+    "headers": {
+      "origin": "<web-origin>"
+    }
+  },
+  "response": {
+    "status": 405,
+    "headers": {
+      "allow": "GET"
+    },
+    "body_format": "empty",
+    "body": null
+  },
+  "notes": ""
+}
