@@ -16,7 +16,7 @@ env:
 
 jobs:
   build:
-    name: Build (${{ matrix.asset }})
+    name: Build CLI (${{ matrix.asset }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -85,9 +85,96 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
+  build-desktop:
+    name: Build Desktop (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle: msi
+            asset: cboard-windows-x86_64.msi
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundle: dmg
+            asset: cboard-macos-aarch64.dmg
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundle: appimage
+            asset: cboard-linux-x86_64.AppImage
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        if: matrix.bundle == 'appimage'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build web bundle for embedding
+        run: |
+          npm ci
+          npm run build:web
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Tauri desktop bundle
+        working-directory: crates/cboard-desktop
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
+
+      - name: Collect Windows MSI installer
+        if: matrix.bundle == 'msi'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $msi = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/msi/*.msi" | Select-Object -First 1
+          if (-not $msi) { throw "No MSI installer found" }
+          Copy-Item -Path $msi.FullName -Destination "dist/${{ matrix.asset }}" -Force
+
+      - name: Collect macOS DMG installer
+        if: matrix.bundle == 'dmg'
+        shell: bash
+        run: |
+          mkdir -p dist
+          dmg=$(ls target/${{ matrix.target }}/release/bundle/dmg/*.dmg | head -n 1)
+          cp "$dmg" "dist/${{ matrix.asset }}"
+
+      - name: Collect Linux AppImage
+        if: matrix.bundle == 'appimage'
+        shell: bash
+        run: |
+          mkdir -p dist
+          appimage=$(ls target/${{ matrix.target }}/release/bundle/appimage/*.AppImage | head -n 1)
+          cp "$appimage" "dist/${{ matrix.asset }}"
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write

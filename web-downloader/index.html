@@ -255,56 +255,46 @@
 
       <main>
         <section class="card" aria-labelledby="download-heading">
-          <h2 id="download-heading">Download</h2>
+          <h2 id="download-heading">Desktop app</h2>
           <p id="release-status" class="status" aria-live="polite">
-            Choose the binary for your operating system, or open the releases page.
+            Choose the desktop installer for your operating system, or open the releases page.
           </p>
 
           <ul id="primary-downloads" class="downloads">
             <li class="dl-item" data-os="windows">
               <a
                 class="btn"
-                data-asset="cboard-windows-x86_64.zip"
+                data-asset="cboard-windows-x86_64.msi"
                 href="https://github.com/codyn06/cboard/releases/latest"
               >
-                <span>Windows (x86_64)</span>
-                <span class="btn-meta">cboard-windows-x86_64.zip</span>
+                <span>Windows installer (x86_64)</span>
+                <span class="btn-meta">cboard-windows-x86_64.msi</span>
               </a>
             </li>
             <li class="dl-item" data-os="macos">
               <a
                 class="btn"
-                data-asset="cboard-macos-aarch64.tar.gz"
+                data-asset="cboard-macos-aarch64.dmg"
                 href="https://github.com/codyn06/cboard/releases/latest"
               >
-                <span>macOS (Apple Silicon)</span>
-                <span class="btn-meta">cboard-macos-aarch64.tar.gz</span>
-              </a>
-            </li>
-            <li class="dl-item" data-os="macos">
-              <a
-                class="btn"
-                data-asset="cboard-macos-x86_64.tar.gz"
-                href="https://github.com/codyn06/cboard/releases/latest"
-              >
-                <span>macOS (Intel)</span>
-                <span class="btn-meta">cboard-macos-x86_64.tar.gz</span>
+                <span>macOS installer (Apple Silicon)</span>
+                <span class="btn-meta">cboard-macos-aarch64.dmg</span>
               </a>
             </li>
             <li class="dl-item" data-os="linux">
               <a
                 class="btn"
-                data-asset="cboard-linux-x86_64.tar.gz"
+                data-asset="cboard-linux-x86_64.AppImage"
                 href="https://github.com/codyn06/cboard/releases/latest"
               >
-                <span>Linux (x86_64)</span>
-                <span class="btn-meta">cboard-linux-x86_64.tar.gz</span>
+                <span>Linux AppImage (x86_64)</span>
+                <span class="btn-meta">cboard-linux-x86_64.AppImage</span>
               </a>
             </li>
           </ul>
 
           <details id="other-platforms" class="all-platforms" hidden>
-            <summary>Other operating systems</summary>
+            <summary>Other desktop installers</summary>
             <ul id="secondary-downloads" class="downloads"></ul>
           </details>
 
@@ -314,6 +304,56 @@
               >github.com/codyn06/cboard/releases/latest</a
             >
           </p>
+        </section>
+
+        <section class="card" aria-labelledby="cli-heading">
+          <h2 id="cli-heading">Headless CLI archives</h2>
+          <p class="status">
+            Standalone <code>cboard</code> binary for terminals, scripts, and headless environments.
+          </p>
+
+          <ul id="cli-downloads" class="downloads">
+            <li class="dl-item" data-os="windows">
+              <a
+                class="btn"
+                data-asset="cboard-windows-x86_64.zip"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>Windows CLI (x86_64)</span>
+                <span class="btn-meta">cboard-windows-x86_64.zip</span>
+              </a>
+            </li>
+            <li class="dl-item" data-os="macos">
+              <a
+                class="btn"
+                data-asset="cboard-macos-aarch64.tar.gz"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>macOS CLI (Apple Silicon)</span>
+                <span class="btn-meta">cboard-macos-aarch64.tar.gz</span>
+              </a>
+            </li>
+            <li class="dl-item" data-os="macos">
+              <a
+                class="btn"
+                data-asset="cboard-macos-x86_64.tar.gz"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>macOS CLI (Intel)</span>
+                <span class="btn-meta">cboard-macos-x86_64.tar.gz</span>
+              </a>
+            </li>
+            <li class="dl-item" data-os="linux">
+              <a
+                class="btn"
+                data-asset="cboard-linux-x86_64.tar.gz"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>Linux CLI (x86_64)</span>
+                <span class="btn-meta">cboard-linux-x86_64.tar.gz</span>
+              </a>
+            </li>
+          </ul>
         </section>
 
         <section class="card" aria-labelledby="quickstart-heading">
@@ -332,14 +372,15 @@
           </div>
           <ol class="steps">
             <li>
-              Extract the downloaded archive and place <code>cboard</code> on your
-              <code>PATH</code>.
+              <strong>Desktop app:</strong> run the installer for your OS and launch CBoard. Closing
+              the window minimizes it to the system tray so the local MCP server stays available.
             </li>
             <li>
-              Run <code>cboard serve --data-dir &lt;path&gt;</code> (or omit
-              <code>--data-dir</code> to use your OS default data directory).
+              <strong>Headless CLI:</strong> extract the archive, place <code>cboard</code> on your
+              <code>PATH</code>, and run <code>cboard serve --data-dir &lt;path&gt;</code> (or omit
+              <code>--data-dir</code> to share the OS default database with the desktop app).
             </li>
-            <li>Open the printed local URL in your browser.</li>
+            <li>Open the local URL in your browser or copy the MCP URL from the tray menu.</li>
           </ol>
         </section>
       </main>
@@ -357,25 +398,42 @@
           repo: "codyn06/cboard",
           apiUrl: "https://api.github.com/repos/codyn06/cboard/releases/latest",
           fallbackUrl: "https://github.com/codyn06/cboard/releases/latest",
-          assets: [
+          desktopAssets: [
             {
               os: "windows",
-              label: "Windows (x86_64)",
+              label: "Windows installer (x86_64)",
+              pattern: "cboard-windows-x86_64.msi",
+            },
+            {
+              os: "macos",
+              label: "macOS installer (Apple Silicon)",
+              pattern: "cboard-macos-aarch64.dmg",
+            },
+            {
+              os: "linux",
+              label: "Linux AppImage (x86_64)",
+              pattern: "cboard-linux-x86_64.AppImage",
+            },
+          ],
+          cliAssets: [
+            {
+              os: "windows",
+              label: "Windows CLI (x86_64)",
               pattern: "cboard-windows-x86_64.zip",
             },
             {
               os: "macos",
-              label: "macOS (Apple Silicon)",
+              label: "macOS CLI (Apple Silicon)",
               pattern: "cboard-macos-aarch64.tar.gz",
             },
             {
               os: "macos",
-              label: "macOS (Intel)",
+              label: "macOS CLI (Intel)",
               pattern: "cboard-macos-x86_64.tar.gz",
             },
             {
               os: "linux",
-              label: "Linux (x86_64)",
+              label: "Linux CLI (x86_64)",
               pattern: "cboard-linux-x86_64.tar.gz",
             },
           ],
@@ -417,6 +475,7 @@
         const primaryList = document.getElementById("primary-downloads");
         const secondaryList = document.getElementById("secondary-downloads");
         const otherDetails = document.getElementById("other-platforms");
+        const cliList = document.getElementById("cli-downloads");
         const statusEl = document.getElementById("release-status");
         const fallbackLink = document.getElementById("releases-fallback");
         const copyBtn = document.getElementById("copy-quickstart");
@@ -433,12 +492,12 @@
           secondaryList.textContent = "";
 
           const primaryEntries = detected
-            ? RELEASES.assets.filter(function (a) {
+            ? RELEASES.desktopAssets.filter(function (a) {
                 return a.os === detected;
               })
-            : RELEASES.assets;
+            : RELEASES.desktopAssets;
           const secondaryEntries = detected
-            ? RELEASES.assets.filter(function (a) {
+            ? RELEASES.desktopAssets.filter(function (a) {
                 return a.os !== detected;
               })
             : [];
@@ -458,6 +517,14 @@
             otherDetails.hidden = true;
           }
 
+          if (cliList) {
+            cliList.textContent = "";
+            RELEASES.cliAssets.forEach(function (entry) {
+              const href = urlByName[entry.pattern] || RELEASES.fallbackUrl;
+              cliList.appendChild(buildItem(entry, href, false));
+            });
+          }
+
           if (statusEl) {
             const osNames = {
               windows: "Windows",
@@ -466,8 +533,8 @@
             };
             const osLabel = detected ? osNames[detected] : "all platforms";
             statusEl.textContent = versionTag
-              ? "Latest release " + versionTag + " — showing downloads for " + osLabel + "."
-              : "Showing downloads for " +
+              ? "Latest release " + versionTag + " — showing desktop installer for " + osLabel + "."
+              : "Showing desktop installer for " +
                 osLabel +
                 ". Direct links fall back to the latest releases page.";
           }

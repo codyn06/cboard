@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cboard-core", "crates/cboard-storage", "crates/cboard-server", "crates/cboard-cli"]
+members = ["crates/cboard-core", "crates/cboard-storage", "crates/cboard-server", "crates/cboard-cli", "crates/cboard-desktop"]
 
 [workspace.package]
 version = "0.1.0"
