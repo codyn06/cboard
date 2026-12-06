@@ -14,3 +14,6 @@ cboard-storage = { path = "../cboard-storage" }
 cboard-server = { path = "../cboard-server" }
 tokio.workspace = true
 getrandom.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

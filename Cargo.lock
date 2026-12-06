@@ -98,6 +98,7 @@ dependencies = [
  "cboard-server",
  "cboard-storage",
  "getrandom 0.4.3",
+ "tempfile",
  "tokio",
 ]
 
