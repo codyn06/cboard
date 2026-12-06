@@ -5,6 +5,7 @@ build/
 .next/
 coverage/
 *.tsbuildinfo
+/target
 
 # Local environment and secrets
 .env

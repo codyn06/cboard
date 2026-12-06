@@ -6,8 +6,9 @@
 name: keepalive
 
 on:
-  schedule:
-    - cron: "41 19 * * *"
+  # Disabled post-cutover to local-first desktop/CLI so the cron does not fail once Render/Supabase are retired.
+  # schedule:
+  #   - cron: "41 19 * * *"
   workflow_dispatch:
 
 permissions: {}

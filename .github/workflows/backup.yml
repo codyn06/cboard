@@ -6,8 +6,9 @@
 name: backup
 
 on:
-  schedule:
-    - cron: "17 7 * * 0"
+  # Disabled post-cutover to local-first desktop/CLI so the cron does not fail once Supabase is retired.
+  # schedule:
+  #   - cron: "17 7 * * 0"
   workflow_dispatch:
     inputs:
       dry_run:
