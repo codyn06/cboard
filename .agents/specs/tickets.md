@@ -88,7 +88,7 @@ Fixtures from 1a are the acceptance oracle for later tickets: `.agents/specs/fix
 - Acceptance criteria:
   - GET /v1/auth/config => 404; GET /v1/session => 200 + cookie + body fields exactly as spec section 2; mutation without CSRF/Origin => 403 CROSS_SITE_REJECTED; unknown route => 404; wrong method => 405 METHOD_NOT_ALLOWED.
   - All section 4 project/journal/token/account routes semantically equal to fixtures (status, error code, field names/types).
-  - Static: serves `CBOARD_WEB_DIR` (default `apps/web/dist`) with SPA fallback; reserved prefixes not shadowed; missing index.html => clear startup error.
+  - Static: serves `CBOARD_WEB_DIST` (default `apps/web/dist/site`) with SPA fallback; reserved prefixes not shadowed; missing index.html => clear startup error.
   - Smoke (human step after `npm run build:web`): apps/web loads at `http://127.0.0.1:<port>/`, shows the project list and can create a project.
 - Verification (exact commands; `CARGO_TARGET_DIR` set outside the repo):
   - `cargo test -p cboard-server http_`
@@ -166,24 +166,24 @@ Fixtures from 1a are the acceptance oracle for later tickets: `.agents/specs/fix
 - Verification (exact commands; `CARGO_TARGET_DIR` set outside the repo):
   - `cargo test -p cboard-cli`
   - `cargo build --release -p cboard-cli`
-  - `target/release/cboard serve --data-dir <tmp> (smoke, then stop)`
+  - `cargo run --release -p cboard-cli -- serve --data-dir <tmp>` (smoke, then stop)
   - `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo fmt --all --check`
 - Commit rule: One commit on branch `rust-port` only if the owner authorised commits; message `rust-port(<ticket>): <summary>` + Co-Authored-By trailer; the tree compiles and the listed checks pass before the commit; never `main`, never push.
 
-## 5. web-downloader, full Rust gates, npm run check, morning handoff
+## 5. web-downloader, full Rust gates, npm run format:check && npm run lint && npm run typecheck, morning handoff
 - Depends on: all
 - Crates/paths touched: `web-downloader/index.html`, `.agents/specs/handoff.md`, `.agents/specs/log/*.md`
 - Files: `web-downloader/index.html`, `.agents/specs/handoff.md`
 - Acceptance criteria:
   - web-downloader per spec section 5; passes Prettier and has no external requests except the optional Releases API call.
   - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` green; release build succeeds.
-  - `npm run check` passes unchanged (run in a checkout that has node_modules; Rust files and `.agents/` are ignored by Prettier/ESLint); `git diff --stat main -- apps packages scripts docs .github package.json` is empty.
+  - `npm run format:check && npm run lint && npm run typecheck` passes unchanged (run in a checkout that has node_modules; Rust files and `.agents/` are ignored by Prettier/ESLint); `git diff --stat main -- apps packages scripts docs .github package.json` is empty.
   - handoff.md: what is done per ticket, deviations from spec, known parity gaps (search order, /legacy, snapshots), exact commands to run the app, and the open decisions for the owner.
 - Verification (exact commands; `CARGO_TARGET_DIR` set outside the repo):
   - `npx prettier --check web-downloader/index.html`
   - `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
-  - `npm run check`
+  - `npm run format:check && npm run lint && npm run typecheck`
   - `git diff --stat main -- apps packages scripts docs .github package.json`
 - Commit rule: One commit on branch `rust-port` only if the owner authorised commits; message `rust-port(<ticket>): <summary>` + Co-Authored-By trailer; the tree compiles and the listed checks pass before the commit; never `main`, never push.
 
