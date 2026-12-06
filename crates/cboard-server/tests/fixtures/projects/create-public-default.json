@@ -1,0 +1,29 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/projects",
+    "headers": {
+      "cookie": "cboard_session=<cookie>",
+      "x-cboard-csrf": "<csrf>",
+      "origin": "<web-origin>"
+    },
+    "body": {
+      "title": "Throwaway"
+    }
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "id": "<uuid#3>",
+      "title": "Throwaway",
+      "visibility": "private"
+    }
+  },
+  "notes": "visibility defaults to private."
+}

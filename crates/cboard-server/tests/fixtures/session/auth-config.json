@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/auth/config",
+    "headers": {}
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "NOT_FOUND",
+        "message": "no such route"
+      }
+    }
+  },
+  "notes": "No Supabase configured: 404 (the web app then shows Share disabled)."
+}

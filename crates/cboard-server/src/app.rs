@@ -1,0 +1,448 @@
+//! Application state, request dispatch and startup. One fallback handler dispatches by hand, in
+//! the order of the Node server (packages/api/src/server.ts): method gate, cross-site check,
+//! route match, session, CSRF, handler. Unknown routes are 404 whatever the session.
+
+use crate::{
+    csrf::same_site,
+    errors::{json_response, ApiError, ApiResult},
+    routes::{self, match_route},
+    session::{self, Claims, SessionKey, CSRF_HEADER},
+    static_files::{is_reserved, WebRoot},
+};
+use axum::{
+    body::{Body, Bytes},
+    extract::State,
+    http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, Request, Response},
+    Router,
+};
+use cboard_core::{
+    seams::{Clock, IdGen, SystemClock, SystemIdGen},
+    time::Timestamp,
+};
+use cboard_storage::{users, Db, DbError};
+use rusqlite::Connection;
+use serde_json::Value;
+use std::{path::PathBuf, sync::Arc};
+
+pub struct ServerConfig {
+    pub db: Arc<Db>,
+    /// At least 32 bytes; the CLI persists it in the data directory so restarts keep sessions.
+    pub session_key: Vec<u8>,
+    /// The single local user (see [`ensure_local_user`]); the only principal a session may carry.
+    pub local_user: String,
+    /// Exact `Origin` values accepted on mutating requests, for example `http://127.0.0.1:5393`.
+    pub allowed_origins: Vec<String>,
+    /// The built web bundle. `None` serves the API only.
+    pub web_dist: Option<PathBuf>,
+    pub session_ttl_secs: i64,
+    /// Add `Secure` to the session cookie (the server itself speaks plain HTTP).
+    pub secure_cookies: bool,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn IdGen>,
+}
+
+impl ServerConfig {
+    pub fn new(db: Arc<Db>, session_key: Vec<u8>, local_user: String) -> Self {
+        Self {
+            db,
+            session_key,
+            local_user,
+            allowed_origins: Vec::new(),
+            web_dist: None,
+            session_ttl_secs: session::DEFAULT_TTL_SECS,
+            secure_cookies: false,
+            clock: Arc::new(SystemClock),
+            ids: Arc::new(SystemIdGen),
+        }
+    }
+
+    /// The default allow-list for a server on `port`: loopback by IP and by name.
+    pub fn loopback_origins(port: u16) -> Vec<String> {
+        vec![
+            format!("http://127.0.0.1:{port}"),
+            format!("http://localhost:{port}"),
+        ]
+    }
+}
+
+#[derive(Debug)]
+pub struct StartupError(pub String);
+
+impl std::error::Error for StartupError {}
+
+impl std::fmt::Display for StartupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub struct AppState {
+    pub db: Arc<Db>,
+    pub key: SessionKey,
+    pub local_user: String,
+    pub allowed_origins: Vec<String>,
+    web: Option<WebRoot>,
+    ttl_secs: i64,
+    secure: bool,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn IdGen>,
+}
+
+impl AppState {
+    pub fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    fn now_s(&self) -> i64 {
+        self.now().unix_ms().div_euclid(1000)
+    }
+
+    /// Claims of a valid session cookie for the local user.
+    fn claims_from(&self, headers: &HeaderMap) -> Option<Claims> {
+        let cookies: Vec<&str> = headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        let value = session::read_cookie(&cookies.join("; "), session::COOKIE_NAME)?;
+        self.key
+            .verify(&value, self.now_s())
+            .filter(|c| c.principal_id == self.local_user)
+    }
+
+    /// A new session and its `Set-Cookie` value.
+    fn mint(&self) -> ApiResult<(Claims, String)> {
+        let now_s = self.now_s();
+        let m = self
+            .key
+            .mint(&self.local_user, now_s, self.ttl_secs)
+            .map_err(ApiError::internal)?;
+        let cookie = session::set_cookie(&m, now_s, self.secure);
+        Ok((m.claims, cookie))
+    }
+
+    pub fn clear_cookie(&self) -> String {
+        session::clear_cookie(self.secure)
+    }
+
+    /// Runs `f` on a fresh read-only connection.
+    pub fn read<T>(&self, f: impl FnOnce(&Connection) -> ApiResult<T>) -> ApiResult<T> {
+        let conn = self.db.reader()?;
+        f(&conn)
+    }
+}
+
+/// Runs blocking storage work off the async runtime (spec section 3: `spawn_blocking`).
+pub async fn blocking<T: Send + 'static>(
+    st: &Arc<AppState>,
+    f: impl FnOnce(&AppState) -> ApiResult<T> + Send + 'static,
+) -> ApiResult<T> {
+    let st = Arc::clone(st);
+    tokio::task::spawn_blocking(move || f(&st))
+        .await
+        .map_err(ApiError::internal)?
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub body: Value,
+    pub headers: Vec<(HeaderName, String)>,
+}
+
+impl Reply {
+    pub fn ok(body: Value) -> Self {
+        Self {
+            status: 200,
+            body,
+            headers: Vec::new(),
+        }
+    }
+
+    pub fn created(body: Value) -> Self {
+        Self {
+            status: 201,
+            body,
+            headers: Vec::new(),
+        }
+    }
+
+    fn into_response(self) -> Response<Body> {
+        json_response(self.status, &self.body, &self.headers)
+    }
+}
+
+/// What a handler gets: the state, the request head and (once) its body, and the session.
+pub struct Call {
+    pub st: Arc<AppState>,
+    pub headers: HeaderMap,
+    pub query: Option<String>,
+    pub claims: Claims,
+    body: Option<Body>,
+}
+
+impl Call {
+    /// The principal: the session's user.
+    pub fn actor(&self) -> String {
+        self.claims.principal_id.clone()
+    }
+
+    /// `content-type: application/json`, optionally with parameters.
+    pub fn is_json(&self) -> bool {
+        self.headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_ascii_lowercase)
+            .and_then(|t| {
+                t.strip_prefix("application/json")
+                    .map(|r| r.trim_start().to_owned())
+            })
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(';'))
+    }
+
+    /// The whole body, refusing more than `limit` bytes (413) before buffering it.
+    pub async fn raw_body(&mut self, limit: usize) -> ApiResult<Bytes> {
+        let declared = self
+            .headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok());
+        if declared.is_some_and(|n| n > limit) {
+            return Err(ApiError::too_large(limit));
+        }
+        let body = self.body.take().unwrap_or_else(Body::empty);
+        // shortcut: a transport error while reading is reported as 413 too; split them when it matters.
+        axum::body::to_bytes(body, limit)
+            .await
+            .map_err(|_| ApiError::too_large(limit))
+    }
+
+    /// A JSON body: content type (415), size (413), syntax (400 BAD_JSON), in that order.
+    pub async fn json_body(&mut self, limit: usize) -> ApiResult<Value> {
+        if !self.is_json() {
+            return Err(ApiError::unsupported_media_type());
+        }
+        parse_json(&self.raw_body(limit).await?)
+    }
+}
+
+pub fn parse_json(bytes: &[u8]) -> ApiResult<Value> {
+    serde_json::from_slice(bytes)
+        .map_err(|_| ApiError::new(400, "BAD_JSON", "request body is not valid JSON"))
+}
+
+pub fn build_app(cfg: ServerConfig) -> Result<Router, StartupError> {
+    let key = SessionKey::new(cfg.session_key).map_err(StartupError)?;
+    if !(1..=session::MAX_TTL_SECS).contains(&cfg.session_ttl_secs) {
+        return Err(StartupError(format!(
+            "session ttl must be 1..{} seconds",
+            session::MAX_TTL_SECS
+        )));
+    }
+    let web = cfg
+        .web_dist
+        .map(WebRoot::open)
+        .transpose()
+        .map_err(StartupError)?;
+    let state = Arc::new(AppState {
+        db: cfg.db,
+        key,
+        local_user: cfg.local_user,
+        allowed_origins: cfg.allowed_origins,
+        web,
+        ttl_secs: cfg.session_ttl_secs,
+        secure: cfg.secure_cookies,
+        clock: cfg.clock,
+        ids: cfg.ids,
+    });
+    Ok(Router::new().fallback(handle).with_state(state))
+}
+
+/// Serves `app` on `listener` until `shutdown` completes.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await
+}
+
+/// The single local user (spec section 2): the first user row, created with the display name
+/// "You" on first run. Returns its id.
+pub fn ensure_local_user(db: &Db, ids: &dyn IdGen, now: Timestamp) -> Result<String, DbError> {
+    db.write(|conn| {
+        let existing: Option<String> = rusqlite::OptionalExtension::optional(conn.query_row(
+            "SELECT id FROM users ORDER BY created_at, id LIMIT 1",
+            [],
+            |r| r.get(0),
+        ))?;
+        match existing {
+            Some(id) => Ok(id),
+            None => {
+                let id = ids.new_id().to_string();
+                users::create(conn, now, &id, None, Some("You"))?;
+                Ok(id)
+            }
+        }
+    })
+}
+
+async fn handle(State(st): State<Arc<AppState>>, req: Request<Body>) -> Response<Body> {
+    let (parts, body) = req.into_parts();
+    respond(&st, parts, body).await
+}
+
+fn under(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|r| r.starts_with('/'))
+}
+
+/// Top-level split: health, the API, reserved prefixes of later tickets, then the web bundle.
+pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<Body> {
+    let path = parts.uri.path().to_owned();
+    if path == "/healthz" {
+        return healthz(&parts.method);
+    }
+    if under(&path, "/v1") {
+        return api(st, parts, body).await;
+    }
+    // /mcp (4a) and /ws (3c) are reserved so the SPA fallback never answers them.
+    if is_reserved(&path) {
+        return ApiError::not_found("no such route").into_response();
+    }
+    let Some(web) = st.web.as_ref() else {
+        return ApiError::not_found("no such route").into_response();
+    };
+    match web.serve(&parts.method, &path).await {
+        Ok((mut res, is_index)) => {
+            // Spec 8.1 item 1: the first page load already carries a session.
+            if is_index && st.claims_from(&parts.headers).is_none() {
+                match st.mint() {
+                    Ok((_, cookie)) => add_cookie(&mut res, &cookie),
+                    Err(e) => return e.into_response(),
+                }
+            }
+            res
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+fn healthz(method: &Method) -> Response<Body> {
+    let mut res = if method == Method::GET {
+        let mut r = Response::new(Body::from(r#"{"ok":true}"#));
+        r.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        r
+    } else {
+        let mut r = Response::new(Body::empty());
+        *r.status_mut() = axum::http::StatusCode::METHOD_NOT_ALLOWED;
+        r.headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("GET"));
+        r
+    };
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+fn add_cookie(res: &mut Response<Body>, cookie: &str) {
+    if let Ok(v) = HeaderValue::from_str(cookie) {
+        res.headers_mut().append(header::SET_COOKIE, v);
+    }
+}
+
+/// The Node method gate: PUT, DELETE and PATCH exist for a few route shapes only.
+fn method_allowed(method: &Method, segs: &[&str]) -> bool {
+    let projects = segs.first() == Some(&"v1") && segs.get(1) == Some(&"projects");
+    let journal = projects && segs.get(3) == Some(&"journal");
+    match *method {
+        Method::GET | Method::POST => true,
+        Method::PUT => {
+            projects
+                && segs.get(3) == Some(&"nodes")
+                && segs.get(5) == Some(&"visibility")
+                && segs.len() == 6
+        }
+        Method::DELETE => (projects && segs.len() == 3) || (journal && segs.len() == 5),
+        Method::PATCH => journal && segs.len() == 5,
+        _ => false,
+    }
+}
+
+async fn api(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<Body> {
+    let mut minted_cookie = None;
+    let mut res = match api_inner(st, &parts, body, &mut minted_cookie).await {
+        Ok(reply) => reply.into_response(),
+        Err(e) => e.into_response(),
+    };
+    if let Some(c) = minted_cookie {
+        add_cookie(&mut res, &c);
+    }
+    res
+}
+
+async fn api_inner(
+    st: &Arc<AppState>,
+    parts: &Parts,
+    body: Body,
+    minted_cookie: &mut Option<String>,
+) -> ApiResult<Reply> {
+    let segs: Vec<&str> = parts
+        .uri
+        .path()
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !method_allowed(&parts.method, &segs) {
+        return Err(ApiError::method_not_allowed());
+    }
+    let mutating = parts.method != Method::GET;
+    if !same_site(&parts.headers, mutating, &st.allowed_origins) {
+        return Err(ApiError::new(
+            403,
+            "CROSS_SITE_REJECTED",
+            "cross-site request refused",
+        ));
+    }
+    let route = match_route(&parts.method, &segs);
+    if route.is_none() && !mutating && st.claims_from(&parts.headers).is_none() {
+        // Any GET under /v1 starts the session, even one that ends in 404 (spec 8.1 item 1).
+        *minted_cookie = Some(st.mint()?.1);
+    }
+    let route = route.ok_or_else(|| ApiError::not_found("no such route"))?;
+    let claims = if mutating {
+        let claims = st
+            .claims_from(&parts.headers)
+            .ok_or_else(ApiError::unauthenticated)?;
+        let presented = parts.headers.get(CSRF_HEADER).and_then(|v| v.to_str().ok());
+        if !st.key.csrf_matches(&claims.session_id, presented) {
+            return Err(ApiError::new(
+                403,
+                "CSRF_REJECTED",
+                format!("missing or invalid {CSRF_HEADER} header"),
+            ));
+        }
+        claims
+    } else if let Some(claims) = st.claims_from(&parts.headers) {
+        claims
+    } else {
+        // Local mode never answers 401 to a read: it starts the session (spec 8.1 item 1).
+        let (claims, cookie) = st.mint()?;
+        *minted_cookie = Some(cookie);
+        claims
+    };
+    let mut call = Call {
+        st: Arc::clone(st),
+        headers: parts.headers.clone(),
+        query: parts.uri.query().map(str::to_owned),
+        claims,
+        body: Some(body),
+    };
+    routes::dispatch(route, &mut call).await
+}

@@ -3,3 +3,21 @@ name = "cboard-server"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+cboard-core.workspace = true
+cboard-storage = { path = "../cboard-storage" }
+axum.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+base64.workspace = true
+form_urlencoded.workspace = true
+percent-encoding.workspace = true
+getrandom.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+tempfile.workspace = true

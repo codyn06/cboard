@@ -7,3 +7,10 @@ publish.workspace = true
 [[bin]]
 name = "cboard"
 path = "src/main.rs"
+
+[dependencies]
+cboard-core.workspace = true
+cboard-storage = { path = "../cboard-storage" }
+cboard-server = { path = "../cboard-server" }
+tokio.workspace = true
+getrandom.workspace = true
