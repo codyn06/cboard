@@ -6,7 +6,9 @@ pub mod auth;
 pub mod budget;
 pub mod prompts;
 pub mod schema;
+pub mod tools_board;
 pub mod tools_graph;
+pub mod tools_journal;
 pub mod transport;
 
 pub use transport::{respond, route};
@@ -34,6 +36,14 @@ impl ToolFail {
             message: message.into(),
             retryable: false,
         }
+    }
+
+    /// The SDK's input validation failure: a plain message, not a {code,message} body.
+    pub fn input(tool: &str, issues: &str) -> Self {
+        Self::new(
+            "",
+            format!("Input validation error: Invalid arguments for tool {tool}: {issues}"),
+        )
     }
 
     pub fn internal(cause: impl std::fmt::Display) -> Self {
@@ -101,6 +111,9 @@ pub fn ok_result(data: &Value, limit: usize) -> Value {
 }
 
 pub fn fail_result(f: &ToolFail) -> Value {
+    if f.code.is_empty() {
+        return json!({"isError": true, "content": [{"type": "text", "text": f.message}]});
+    }
     let mut body = json!({"code": f.code, "message": f.message});
     if f.retryable {
         body["retryable"] = true.into();

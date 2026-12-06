@@ -4,7 +4,7 @@
 
 use super::{
     budget::{cut_text, fit_budget, fit_list, fits_budget, shrink_node_body, List, BUDGET},
-    fail_result, ok_result, ToolFail,
+    fail_result, ok_result, tools_board, tools_journal, ToolFail,
 };
 use crate::{
     app::AppState,
@@ -17,7 +17,7 @@ use base64::{
 };
 use cboard_core::{
     graph::registry::{registry, KNOWLEDGE_LAYERS},
-    policy::Action,
+    policy::{Action, Surface},
     text::utf16_len,
 };
 use cboard_storage::{
@@ -33,6 +33,8 @@ use std::sync::{Arc, LazyLock};
 
 /// A tool result over this many bytes is replaced by a "narrow the request" notice.
 const RESULT_LIMIT: usize = 90_000;
+/// Board and journal results may be larger: 10 journal entries of 20,000 characters fit.
+const BOARD_RESULT_LIMIT: usize = 1024 * 1024;
 const SEARCH_BODY_LIMIT: usize = 300;
 const DEFAULT_QUERY_LIMIT: i64 = 20;
 
@@ -52,14 +54,14 @@ pub fn find(name: &str) -> Option<&'static Value> {
     TOOLS.iter().find(|t| t["name"] == name)
 }
 
-type Args = Map<String, Value>;
-type Out = Result<Value, ToolFail>;
+pub(super) type Args = Map<String, Value>;
+pub(super) type Out = Result<Value, ToolFail>;
 
-fn text(a: &Args, k: &str) -> Option<String> {
+pub(super) fn text(a: &Args, k: &str) -> Option<String> {
     a.get(k)?.as_str().map(str::to_owned)
 }
 
-fn uuid(a: &Args, k: &str) -> Option<String> {
+pub(super) fn uuid(a: &Args, k: &str) -> Option<String> {
     text(a, k).map(|s| s.to_ascii_lowercase())
 }
 
@@ -71,7 +73,7 @@ fn strings(a: &Args, k: &str) -> Option<Vec<String>> {
     })
 }
 
-fn int(a: &Args, k: &str) -> Option<i64> {
+pub(super) fn int(a: &Args, k: &str) -> Option<i64> {
     a.get(k)?.as_i64()
 }
 
@@ -79,12 +81,12 @@ fn flag(a: &Args, k: &str) -> bool {
     a.get(k).and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn project(a: &Args) -> String {
+pub(super) fn project(a: &Args) -> String {
     text(a, "project_id").unwrap_or_default()
 }
 
 /// Runs blocking storage work off the async runtime.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     st: &Arc<AppState>,
     f: impl FnOnce(&AppState) -> Result<T, ToolFail> + Send + 'static,
 ) -> Result<T, ToolFail> {
@@ -144,11 +146,39 @@ pub async fn call(st: &Arc<AppState>, principal: Principal, def: &Value, args: &
         "graph_guide" => Ok(GUIDE.clone()),
         "graph_health" => graph_health(st, p, a).await,
         "render_view" => render_view(st, p, a).await,
+        "list_boards" => tools_board::list_boards(st, p, a).await,
+        "read_human_board" => tools_board::read_board(st, p, a, Surface::Human).await,
+        "read_ai_board" => tools_board::read_board(st, p, a, Surface::Ai).await,
+        "render_board_snapshot" => tools_board::render_board_snapshot(st, p, a).await,
+        "create_ai_board" => tools_board::create_ai_board(st, p, a).await,
+        "apply_ai_board_ops" => tools_board::apply_ai_board_ops(st, p, a).await,
+        "list_journal_entries" => tools_journal::list_journal_entries(st, p, a).await,
+        "add_journal_entry" => tools_journal::add_journal_entry(st, p, a).await,
+        "update_journal_entry" => tools_journal::update_journal_entry(st, p, a).await,
         other => Err(ToolFail::internal(format!("tool {other} has no handler"))),
     };
     match out {
-        Ok(data) => ok_result(&data, RESULT_LIMIT),
+        Ok(data) => ok_result(&data, result_limit(name)),
         Err(f) => fail_result(&f),
+    }
+}
+
+fn result_limit(name: &str) -> usize {
+    const BOARD_TOOLS: [&str; 9] = [
+        "list_boards",
+        "read_human_board",
+        "read_ai_board",
+        "render_board_snapshot",
+        "create_ai_board",
+        "apply_ai_board_ops",
+        "list_journal_entries",
+        "add_journal_entry",
+        "update_journal_entry",
+    ];
+    if BOARD_TOOLS.contains(&name) {
+        BOARD_RESULT_LIMIT
+    } else {
+        RESULT_LIMIT
     }
 }
 
@@ -471,7 +501,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 14);
+        assert_eq!(names.len(), 23);
         for t in definitions() {
             assert!(t["inputSchema"]["type"] == "object", "{}", t["name"]);
             assert!(

@@ -352,7 +352,7 @@ fn next_seq(conn: &Connection, board_id: &str) -> Result<i64, DbError> {
 }
 
 /// A per-element write failure that rejects the element instead of failing the batch.
-fn element_error_reason(e: &DbError) -> Option<&'static str> {
+pub(crate) fn element_error_reason(e: &DbError) -> Option<&'static str> {
     match e {
         DbError::Coded {
             code: DbCode::BadInput,
