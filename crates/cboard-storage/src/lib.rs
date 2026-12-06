@@ -1,7 +1,12 @@
 //! SQLite storage: connection setup, migrations, typed database errors.
 
+pub mod access;
 pub mod db;
 pub mod graph;
+pub mod journal;
 pub mod migrate;
+pub mod projects;
+pub mod tokens;
+pub mod users;
 
 pub use db::{Db, DbError};

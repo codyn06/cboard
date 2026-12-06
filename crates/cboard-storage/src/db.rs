@@ -25,6 +25,16 @@ pub enum DbError {
     Setup(String),
 }
 
+impl DbError {
+    /// A rule violation with a `CBnnn` code, as a database trigger or PL/pgSQL function raised it.
+    pub fn coded(code: DbCode, message: impl Into<String>) -> Self {
+        Self::Coded {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
 impl From<rusqlite::Error> for DbError {
     fn from(e: rusqlite::Error) -> Self {
         if let rusqlite::Error::SqliteFailure(_, Some(msg)) = &e {
@@ -103,6 +113,29 @@ impl Db {
     /// The single writer connection. Use `BEGIN IMMEDIATE` for writes.
     pub fn writer(&self) -> MutexGuard<'_, Connection> {
         self.writer.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Runs `f` in one `BEGIN IMMEDIATE` transaction on the writer: committed when it returns `Ok`,
+    /// rolled back otherwise. Replaces SERIALIZABLE, advisory locks and `FOR UPDATE`.
+    pub fn write<T, E: From<rusqlite::Error>>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let conn = self.writer();
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        match f(&conn) {
+            Ok(v) => match conn.execute_batch("COMMIT") {
+                Ok(()) => Ok(v),
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(e.into())
+                }
+            },
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
     }
 
     /// A fresh read-only connection. shortcut: opened per call, no pool; add one when reads get hot.

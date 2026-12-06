@@ -11,6 +11,18 @@ pub fn norm_title(s: &str) -> String {
     n.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// `String.prototype.trim` of the Node API: strips Unicode white space and the BOM (the Postgres
+/// `btrim` the functions applied afterwards only ever saw already-trimmed input).
+pub fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+}
+
+/// JavaScript `string.length`: UTF-16 code units. The Node validators count these so they are never
+/// looser than the database.
+pub fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
 fn trigrams(s: &str) -> HashSet<[u8; 3]> {
     let mut set = HashSet::new();
     let lower = s.to_ascii_lowercase();
@@ -41,6 +53,12 @@ pub fn similarity(a: &str, b: &str) -> f64 {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn js_trim_and_utf16_len_follow_javascript() {
+        assert_eq!(js_trim("\u{feff}\t a b \n\u{a0}"), "a b");
+        assert_eq!(utf16_len("a\u{1F600}"), 3);
+    }
 
     #[test]
     fn similarity_matches_all_postgres_pairs() {

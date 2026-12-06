@@ -47,6 +47,7 @@ name = "cboard-storage"
 version = "0.1.0"
 dependencies = [
  "cboard-core",
+ "getrandom",
  "rusqlite",
  "serde_json",
  "sha2",
