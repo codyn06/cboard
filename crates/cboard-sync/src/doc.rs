@@ -87,6 +87,7 @@ pub fn record_contribution_in_doc(
     let map = doc.get_map("graph_contributions");
     let encoded = json!({
         "actor_id": actor_id.to_ascii_lowercase(),
+        "recorded_at": SystemClock.now().to_string(),
         "payload": payload,
     })
     .to_string();
@@ -282,9 +283,10 @@ pub fn capture_project_into_doc(
         }
     }
 
-    // 5. Graph public marks
+    // 5. Graph public marks (tombstone keys removed locally so unmarks sync cleanly)
     let pub_map = doc.get_map("graph_public");
     {
+        let mut present = BTreeSet::new();
         let mut stmt = conn.prepare(
             "SELECT node_id, set_by_kind, set_by, set_at FROM graph_node_public WHERE project_id = ?1",
         )?;
@@ -298,6 +300,7 @@ pub fn capture_project_into_doc(
         })?;
         for row in rows {
             let (node_id, set_by_kind, set_by, set_at) = row?;
+            present.insert(node_id.clone());
             let encoded = json!({
                 "is_public": true,
                 "set_by_kind": set_by_kind,
@@ -306,6 +309,13 @@ pub fn capture_project_into_doc(
             })
             .to_string();
             dirty |= map_set_if_changed(&pub_map, &node_id, &encoded)?;
+        }
+        for (existing_id, existing_val) in map_entries(&pub_map) {
+            if !present.contains(&existing_id) && existing_val["is_public"].as_bool() == Some(true)
+            {
+                let tombstone = json!({ "is_public": false }).to_string();
+                dirty |= map_set_if_changed(&pub_map, &existing_id, &tombstone)?;
+            }
         }
     }
 
@@ -410,7 +420,7 @@ pub fn project_doc_to_sqlite(
 
     let mut changed_boards = BTreeSet::new();
     let mut missing_blobs = Vec::new();
-    let mut unseen_contribs: Vec<(String, String, Value)> = Vec::new();
+    let mut unseen_contribs: Vec<(String, String, String, Value)> = Vec::new();
 
     db.write(|conn| -> Result<(), SyncError> {
         let exists: bool = conn.query_row(
@@ -436,14 +446,21 @@ pub fn project_doc_to_sqlite(
             )?;
         }
 
-        // Skip child mutations if the project is currently archived locally.
+        // Propagate remote project restore (archived -> unarchived) before checking archived guard.
         let locally_archived: bool = conn.query_row(
             "SELECT archived_at IS NOT NULL FROM projects WHERE id = ?1",
             [&project_id],
             |r| r.get(0),
         )?;
         if locally_archived {
-            return Ok(());
+            if archived_at.is_none() {
+                conn.execute(
+                    "UPDATE projects SET archived_at = NULL, archived_visibility = NULL WHERE id = ?1",
+                    [&project_id],
+                )?;
+            } else {
+                return Ok(());
+            }
         }
 
         // 1. Whiteboards (human before AI)
@@ -702,7 +719,7 @@ pub fn project_doc_to_sqlite(
             }
         }
 
-        // 4. Identify unseen graph contributions (replayed outside this tx via submit_contribution)
+        // 4. Identify unseen graph contributions (replayed deterministically before archiving)
         for (cid, row) in &contributions {
             let seen: bool = conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM graph_contributions WHERE project_id = ?1 AND id = ?2)",
@@ -714,7 +731,8 @@ pub fn project_doc_to_sqlite(
                     .as_str()
                     .unwrap_or(local_user_id)
                     .to_owned();
-                unseen_contribs.push((cid.clone(), actor_id, row["payload"].clone()));
+                let recorded_at = row["recorded_at"].as_str().unwrap_or("").to_owned();
+                unseen_contribs.push((recorded_at, cid.clone(), actor_id, row["payload"].clone()));
             }
         }
 
@@ -811,25 +829,18 @@ pub fn project_doc_to_sqlite(
             }
         }
 
-        // 7. Apply project archived state last (only if newly archived)
-        if let (Some(at), Some(vis)) = (archived_at.as_deref(), archived_visibility.as_deref()) {
-            conn.execute(
-                "UPDATE projects SET archived_at = ?2, archived_visibility = ?3 WHERE id = ?1 AND archived_at IS NULL",
-                params![project_id, at, vis],
-            )?;
-        }
-
         Ok(())
     })?;
 
-    // Replay unseen remote graph contributions via `submit_contribution` (keeps revisions & FTS5 valid).
+    // Replay unseen remote graph contributions in deterministic order BEFORE applying archived_at.
     if !unseen_contribs.is_empty() {
+        unseen_contribs.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         let scopes = vec![
             "graph:read".to_owned(),
             "graph:contribute".to_owned(),
             "graph:context".to_owned(),
         ];
-        for (_cid, actor_id, payload) in unseen_contribs {
+        for (_recorded_at, _cid, actor_id, payload) in unseen_contribs {
             let contributor = Contributor {
                 project_id: &project_id,
                 actor_id: &actor_id,
@@ -844,6 +855,17 @@ pub fn project_doc_to_sqlite(
                 &payload,
             );
         }
+    }
+
+    // Apply project archived state AFTER contribution replay so archived_guard does not drop them.
+    if let (Some(at), Some(vis)) = (archived_at.as_deref(), archived_visibility.as_deref()) {
+        db.write(|conn| -> Result<(), SyncError> {
+            conn.execute(
+                "UPDATE projects SET archived_at = ?2, archived_visibility = ?3 WHERE id = ?1 AND archived_at IS NULL",
+                params![project_id, at, vis],
+            )?;
+            Ok(())
+        })?;
     }
 
     Ok(ProjectionOutcome {

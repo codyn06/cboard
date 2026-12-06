@@ -176,7 +176,8 @@ pub async fn create_ai_board(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
         })
         .unwrap_or_default();
     let new_id = st.ids.new_id().to_string();
-    blocking(st, move |st| {
+    let notify_pid = id.clone();
+    let out = blocking(st, move |st| {
         st.db.write(|conn| {
             let now = st.now();
             let access =
@@ -190,11 +191,14 @@ pub async fn create_ai_board(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
             Ok::<_, ToolFail>(board.to_json())
         })
     })
-    .await
+    .await?;
+    st.sync.notify_local_change(&notify_pid);
+    Ok(out)
 }
 
 pub async fn apply_ai_board_ops(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     let id = project(&a).to_ascii_lowercase();
+    let notify_pid = id.clone();
     let board_id = text(&a, "board_id").unwrap_or_default();
     let ops = agent_boards::parse_ops(a.get("ops").unwrap_or(&Value::Null))?;
     let mapped = agent_boards::prepare_ops(&ops, &*st.ids)?;
@@ -218,6 +222,7 @@ pub async fn apply_ai_board_ops(st: &Arc<AppState>, p: Principal, a: Args) -> Ou
     .await?;
     if result["accepted"].as_array().is_some_and(|l| !l.is_empty()) {
         notify_board_changed(st, &board_id).await;
+        st.sync.notify_local_change(&notify_pid);
     }
     Ok(result)
 }

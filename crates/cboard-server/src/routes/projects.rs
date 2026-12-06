@@ -64,23 +64,27 @@ pub async fn create(call: &mut Call) -> ApiResult<Reply> {
 
 pub async fn archive(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
+    let notify_pid = project.clone();
     let actor = call.actor();
     blocking(&call.st, move |st| {
         projects::archive(&st.db, st.ids.as_ref(), st.now(), &actor, &project)
             .map_err(map_lifecycle)
     })
     .await?;
+    call.st.sync.notify_local_change(&notify_pid);
     Ok(Reply::ok(json!({"ok": true})))
 }
 
 pub async fn restore(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
+    let notify_pid = project.clone();
     let actor = call.actor();
     blocking(&call.st, move |st| {
         projects::restore(&st.db, st.ids.as_ref(), st.now(), &actor, &project)
             .map_err(map_lifecycle)
     })
     .await?;
+    call.st.sync.notify_local_change(&notify_pid);
     Ok(Reply::ok(json!({"ok": true})))
 }
 
@@ -107,6 +111,7 @@ pub async fn delete(call: &mut Call, project: &str) -> ApiResult<Reply> {
 
 pub async fn rename(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
+    let notify_pid = project.clone();
     let body = call.json_body(SMALL_BODY).await?;
     let title = title_of(&body)?;
     let actor = call.actor();
@@ -115,11 +120,13 @@ pub async fn rename(call: &mut Call, project: &str) -> ApiResult<Reply> {
             .map_err(map_lifecycle)
     })
     .await?;
+    call.st.sync.notify_local_change(&notify_pid);
     Ok(Reply::ok(json!({"title": stored})))
 }
 
 pub async fn visibility(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
+    let notify_pid = project.clone();
     let body = call.json_body(SMALL_BODY).await?;
     let visibility = visibility_of(body.get("visibility"))?;
     let actor = call.actor();
@@ -135,12 +142,14 @@ pub async fn visibility(call: &mut Call, project: &str) -> ApiResult<Reply> {
         .map_err(map_lifecycle)
     })
     .await?;
+    call.st.sync.notify_local_change(&notify_pid);
     Ok(Reply::ok(json!({"visibility": stored})))
 }
 
 /// `PUT /v1/projects/:id/nodes/:node/visibility` with `{public: boolean}` (the publish gate).
 pub async fn node_visibility(call: &mut Call, project: &str, node: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
+    let notify_pid = project.clone();
     let body = json_object(call.json_body(SMALL_BODY).await?)?;
     let value = body
         .get("public")
@@ -163,5 +172,6 @@ pub async fn node_visibility(call: &mut Call, project: &str, node: &str) -> ApiR
         set_node_public(&st.db, st.now(), &project, &node, value, &actor).map_err(map_graph)
     })
     .await?;
+    call.st.sync.notify_local_change(&notify_pid);
     Ok(Reply::ok(reply))
 }

@@ -17,6 +17,7 @@ use base64::Engine;
 use cboard_core::{error::DbCode, time::Timestamp};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -180,7 +181,7 @@ pub fn import_bundle(db: &Db, bundle: &Value) -> Result<ImportReport, DbError> {
             )
             .optional()?;
 
-        let (local_owner_id, remapped_owner) = match existing_user {
+        let (local_owner_id, remapped_owner, inserted_user) = match existing_user {
             None => {
                 conn.execute(
                     "INSERT INTO users(id, email, display_name, created_at)
@@ -192,19 +193,19 @@ pub fn import_bundle(db: &Db, bundle: &Value) -> Result<ImportReport, DbError> {
                         owner_created_at
                     ],
                 )?;
-                (exported_owner_id.clone(), false)
+                (exported_owner_id.clone(), false, true)
             }
             Some(existing) => {
                 let remapped = !existing.eq_ignore_ascii_case(&exported_owner_id);
-                (existing, remapped)
+                (existing, remapped, false)
             }
         };
 
         let mut report = ImportReport::new(local_owner_id.clone(), remapped_owner);
-        if remapped_owner {
-            report.inc_skipped("users");
-        } else {
+        if inserted_user {
             report.inc_imported("users");
+        } else {
+            report.inc_skipped("users");
         }
 
         let remap_user = |raw: &str| -> String {
@@ -809,6 +810,12 @@ fn import_one_project(
         let data = base64::engine::general_purpose::STANDARD
             .decode(data_b64)
             .map_err(|e| bad(format!("invalid base64 in whiteboard_files.data: {e}")))?;
+        let computed_sha = format!("{:x}", Sha256::digest(&data));
+        if computed_sha != sha256 {
+            return Err(bad(format!(
+                "whiteboard_files sha256 mismatch: expected {sha256}, got {computed_sha}"
+            )));
+        }
         let byte_size = data.len() as i64;
         let author_kind = req_str(row, "author_kind")?;
         let created_by = if author_kind == "human" {

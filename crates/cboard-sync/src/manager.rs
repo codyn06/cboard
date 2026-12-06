@@ -3,7 +3,7 @@
 use crate::{
     client::{
         create_room, fetch_missing_blobs, pull_initial_snapshot, push_update_once, run_room_loop,
-        upload_project_blobs, BoardChangedFn, InviteUri,
+        upload_project_blobs, BoardChangedFn, InviteUri, RoomCmd,
     },
     doc::{capture_project_into_doc, load_doc, project_doc_to_sqlite, record_contribution_in_doc},
     get_project_sync, list_sync_rooms, RoomRecord, SyncError,
@@ -20,7 +20,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 struct RoomHandle {
-    local_tx: mpsc::UnboundedSender<()>,
+    cmd_tx: mpsc::UnboundedSender<RoomCmd>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -67,16 +67,17 @@ impl SyncManager {
 
     pub fn spawn_room(&self, room: RoomRecord) {
         let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        if rooms.contains_key(&room.project_id) {
-            return;
+        // Shut down any stale loop for this project (e.g. after re-join) before replacing it.
+        if let Some(old) = rooms.remove(&room.project_id) {
+            let _ = old.shutdown_tx.send(true);
         }
-        let (local_tx, local_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let project_id = room.project_id.clone();
         rooms.insert(
             project_id,
             RoomHandle {
-                local_tx,
+                cmd_tx,
                 shutdown_tx,
             },
         );
@@ -87,7 +88,7 @@ impl SyncManager {
         let user_id = self.local_user_id.clone();
         let cb = self.on_board_changed.clone();
         tokio::spawn(async move {
-            run_room_loop(db, http, user_id, room, local_rx, shutdown_rx, cb).await;
+            run_room_loop(db, http, user_id, room, cmd_rx, shutdown_rx, cb).await;
         });
     }
 
@@ -96,12 +97,13 @@ impl SyncManager {
         let key = project_id.to_ascii_lowercase();
         let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(handle) = rooms.get(&key) {
-            let _ = handle.local_tx.send(());
+            let _ = handle.cmd_tx.send(RoomCmd::NotifyLocal);
         }
     }
 
-    /// Records a local graph contribution payload into the project's persisted `LoroDoc` and
-    /// triggers an immediate sync push.
+    /// Records a local graph contribution payload through the room loop's single `LoroDoc` owner
+    /// (avoiding peer-ID collisions). When no loop is running (offline CLI/test), updates the
+    /// persisted snapshot directly.
     pub fn record_contribution(
         &self,
         project_id: &str,
@@ -110,6 +112,17 @@ impl SyncManager {
         payload: &Value,
     ) {
         let key = project_id.to_ascii_lowercase();
+        {
+            let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(handle) = rooms.get(&key) {
+                let _ = handle.cmd_tx.send(RoomCmd::RecordContribution {
+                    contribution_id: contribution_id.to_owned(),
+                    actor_id: actor_id.to_owned(),
+                    payload: payload.clone(),
+                });
+                return;
+            }
+        }
         let Ok(Some(room)) = get_project_sync(&self.db, &key) else {
             return;
         };
@@ -130,7 +143,6 @@ impl SyncManager {
                     Ok(())
                 });
             }
-            self.notify_local_change(&key);
         }
     }
 
@@ -170,7 +182,7 @@ impl SyncManager {
 
 /// Standalone share flow (callable from both CLI and server).
 pub async fn share_project(
-    db: &Db,
+    db: &Arc<Db>,
     project_id: &str,
     relay_url: &str,
     admin_key: Option<&str>,
@@ -201,7 +213,15 @@ pub async fn share_project(
     let vv = doc.oplog_vv().encode();
 
     push_update_once(&relay_url, &room_id, &share_token, snapshot.clone()).await?;
-    upload_project_blobs(db, &http, &project_id, &relay_url, &room_id, &share_token).await?;
+    upload_project_blobs(
+        Arc::clone(db),
+        &http,
+        &project_id,
+        &relay_url,
+        &room_id,
+        &share_token,
+    )
+    .await?;
 
     let now = SystemClock.now().to_string();
     db.write(|conn| -> Result<(), SyncError> {

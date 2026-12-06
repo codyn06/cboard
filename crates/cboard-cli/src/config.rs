@@ -596,6 +596,55 @@ mod tests {
     }
 
     #[test]
+    fn sync_subcommands_parse_cleanly() {
+        let env = |k: &str| (k == "CBOARD_DATA_DIR").then(|| "/from/env".to_owned());
+        assert_eq!(
+            parse_args_with_env(
+                &vec_s(&[
+                    "sync",
+                    "share",
+                    "proj-1",
+                    "--relay",
+                    "https://relay.example.com",
+                    "--admin-key=secret"
+                ]),
+                env
+            )
+            .unwrap(),
+            Command::SyncShare(SyncShareConfig {
+                project_id: "proj-1".into(),
+                relay_url: "https://relay.example.com".into(),
+                admin_key: Some("secret".into()),
+                data_dir: PathBuf::from("/from/env"),
+            })
+        );
+        assert_eq!(
+            parse_args_with_env(
+                &vec_s(&[
+                    "sync",
+                    "join",
+                    "cboard://join?relay=http://127.0.0.1:4100&room=r&token=t",
+                    "--data-dir=/d"
+                ]),
+                env
+            )
+            .unwrap(),
+            Command::SyncJoin(SyncJoinConfig {
+                invite_uri: "cboard://join?relay=http://127.0.0.1:4100&room=r&token=t".into(),
+                data_dir: PathBuf::from("/d"),
+            })
+        );
+        assert_eq!(
+            parse_args_with_env(&vec_s(&["sync", "status"]), env).unwrap(),
+            Command::SyncStatus(SyncStatusConfig {
+                data_dir: PathBuf::from("/from/env"),
+            })
+        );
+        assert!(parse_args_with_env(&vec_s(&["sync", "share", "proj-1"]), env).is_err());
+        assert!(parse_args_with_env(&vec_s(&["sync", "join"]), env).is_err());
+    }
+
+    #[test]
     fn rejects_bad_port_and_unknown_options() {
         let none = |_: &str| None;
         assert!(parse_args_with_env(&vec_s(&["serve", "--port", "abc"]), none).is_err());

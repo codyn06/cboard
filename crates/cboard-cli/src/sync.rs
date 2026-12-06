@@ -6,15 +6,17 @@ use cboard_server::ensure_local_user;
 use cboard_storage::{migrate::migrate, Db};
 use cboard_sync::{join_project, list_sync_rooms, share_project};
 
+use std::sync::Arc;
+
 const DB_FILE: &str = "cboard.db";
 
-fn open_db(data_dir: &std::path::Path) -> Result<Db, String> {
+fn open_db(data_dir: &std::path::Path) -> Result<Arc<Db>, String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
     let db_path = data_dir.join(DB_FILE);
     let db = Db::open(&db_path).map_err(|e| format!("cannot open {}: {e}", db_path.display()))?;
     migrate(&db).map_err(|e| format!("migration failed: {e}"))?;
-    Ok(db)
+    Ok(Arc::new(db))
 }
 
 pub async fn run_share(cfg: SyncShareConfig) -> Result<(), String> {

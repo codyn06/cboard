@@ -303,10 +303,23 @@ async fn put_file(
         ));
     }
     let (board, s2) = (access.board_id, sha.clone());
-    let written = blocking(st, move |s| {
+    let b_for_pid = board.clone();
+    let (written, notify_pid) = blocking(st, move |s| {
         let now = s.now();
-        s.db.write(|conn| boards::write_file(conn, now, &board, &s2, mime, &data, &user))
-            .map_err(map_other)
+        let res =
+            s.db.write(|conn| boards::write_file(conn, now, &board, &s2, mime, &data, &user))
+                .map_err(map_other)?;
+        let pid: Option<String> = s
+            .read(|conn| {
+                Ok(rusqlite::OptionalExtension::optional(conn.query_row(
+                    "SELECT project_id FROM whiteboards WHERE id = ?1",
+                    [&b_for_pid],
+                    |r| r.get(0),
+                ))?)
+            })
+            .ok()
+            .flatten();
+        Ok((res, pid))
     })
     .await?;
     match written {
@@ -319,10 +332,17 @@ async fn put_file(
             existed,
             mime,
             byte_size,
-        } => Ok(json_response(
-            if existed { 200 } else { 201 },
-            &json!({"sha256": sha, "mime": mime, "byteSize": byte_size, "existed": existed}),
-            &[],
-        )),
+        } => {
+            if !existed {
+                if let Some(pid) = notify_pid {
+                    st.sync.notify_local_change(&pid);
+                }
+            }
+            Ok(json_response(
+                if existed { 200 } else { 201 },
+                &json!({"sha256": sha, "mime": mime, "byteSize": byte_size, "existed": existed}),
+                &[],
+            ))
+        }
     }
 }

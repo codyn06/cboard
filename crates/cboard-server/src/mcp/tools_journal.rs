@@ -46,7 +46,8 @@ fn fields(a: &Args, skip: &[&str]) -> Value {
 
 pub async fn add_journal_entry(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     let (id, entry) = (project(&a), fields(&a, &["project_id"]));
-    blocking(st, move |st| {
+    let notify_pid = id.clone();
+    let out = blocking(st, move |st| {
         Ok(journal::create(
             &st.db,
             &*st.ids,
@@ -56,15 +57,20 @@ pub async fn add_journal_entry(st: &Arc<AppState>, p: Principal, a: Args) -> Out
             &entry,
         )?)
     })
-    .await
+    .await?;
+    st.sync.notify_local_change(&notify_pid);
+    Ok(out)
 }
 
 pub async fn update_journal_entry(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     let id = project(&a);
+    let notify_pid = id.clone();
     let entry = text(&a, "entry_id").unwrap_or_default();
     let patch = fields(&a, &["project_id", "entry_id"]);
-    blocking(st, move |st| {
+    let out = blocking(st, move |st| {
         Ok(journal::update(&st.db, st.now(), &p, &id, &entry, &patch)?)
     })
-    .await
+    .await?;
+    st.sync.notify_local_change(&notify_pid);
+    Ok(out)
 }

@@ -272,6 +272,95 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
     assert!(titles.contains(&"Offline edit A"));
     assert!(titles.contains(&"Offline edit B"));
 
+    // 6. Live push via `notify_local_change` (updating an existing element) + `record_contribution`
+    let el_init_v2 = wire_element(&json!({
+        "id": "el-init",
+        "type": "rectangle",
+        "version": 2,
+        "versionNonce": 999,
+        "index": "a0",
+        "isDeleted": false
+    }))
+    .unwrap();
+    db_a.write(|conn| {
+        boards::apply_ops(
+            conn,
+            SystemClock.now(),
+            &human_board_id,
+            &user_a,
+            "op-live-update",
+            &[el_init_v2],
+        )
+    })
+    .unwrap();
+    mgr_a.notify_local_change(&project_id);
+
+    let agent_id = SystemIdGen.new_id().to_string();
+    let contrib_payload = json!({
+        "contributionId": "contrib-sync-1",
+        "nodes": [{
+            "ref": "dec-1",
+            "type": "decision",
+            "title": "Synced CRDT decision",
+            "body": "Propagated live through Loro contribution replay.",
+            "status": "accepted",
+            "derivation": "extracted",
+            "provenance": [{ "kind": "url", "ref": "https://example.com/sync-test" }]
+        }]
+    });
+    let scopes = vec![
+        "graph:read".to_owned(),
+        "graph:contribute".to_owned(),
+        "graph:context".to_owned(),
+    ];
+    let contributor = cboard_storage::graph::contributions::Contributor {
+        project_id: &project_id,
+        actor_id: &agent_id,
+        scopes: &scopes,
+        can_publish: true,
+    };
+    let receipt = cboard_storage::graph::contributions::submit_contribution(
+        &db_a,
+        SystemClock.now(),
+        &SystemIdGen as &dyn IdGen,
+        &contributor,
+        &contrib_payload,
+    )
+    .unwrap();
+    assert_eq!(receipt["status"], "applied", "receipt={receipt}");
+    mgr_a.record_contribution(&project_id, "contrib-sync-1", &agent_id, &contrib_payload);
+
+    let live_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let els_b = board_elements_map(&db_b, &human_board_id);
+        let nonce_ok = els_b
+            .get("el-init")
+            .and_then(|v| v["versionNonce"].as_i64())
+            == Some(999);
+        let fts_ok = {
+            let conn = db_b.writer();
+            let reader =
+                cboard_storage::graph::read::Reader::new(&conn, &project_id, true).unwrap();
+            let res = reader
+                .query_graph(&cboard_storage::graph::read::GraphQuery {
+                    text: Some("Propagated".to_owned()),
+                    ..Default::default()
+                })
+                .unwrap();
+            res["nodes"]
+                .as_array()
+                .is_some_and(|n| n.len() == 1 && n[0]["title"] == "Synced CRDT decision")
+        };
+        if nonce_ok && fts_ok {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < live_deadline,
+            "live update or graph contribution did not converge: nonce_ok={nonce_ok}, fts_ok={fts_ok}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
     mgr_a.shutdown();
     mgr_b.shutdown();
     let _ = relay_stop_tx.send(());

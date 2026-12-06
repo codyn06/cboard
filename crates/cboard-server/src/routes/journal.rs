@@ -147,6 +147,7 @@ pub async fn done(call: &mut Call, project: &str, entry: &str) -> ApiResult<Repl
     } else {
         json_object(parse_json(&raw)?)?.remove("done")
     };
+    let notify_pid = project.clone();
     let (principal, entry) = (human(call), entry.to_owned());
     let updated = blocking(&call.st, move |st| {
         journal::set_done(
@@ -160,5 +161,6 @@ pub async fn done(call: &mut Call, project: &str, entry: &str) -> ApiResult<Repl
         .map_err(map_access)
     })
     .await?;
+    call.st.sync.notify_local_change(&notify_pid);
     Ok(Reply::ok(updated))
 }

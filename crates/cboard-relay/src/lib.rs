@@ -5,7 +5,7 @@ use axum::{
     body::{Body, Bytes},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Path, State,
+        DefaultBodyLimit, Path, State,
     },
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -148,7 +148,9 @@ pub fn build_router(cfg: RelayConfig) -> Result<Router, String> {
         .route("/ws/rooms/{room_id}", get(ws_room))
         .route(
             "/rooms/{room_id}/blobs/{sha256}",
-            put(put_blob).get(get_blob),
+            put(put_blob)
+                .get(get_blob)
+                .layer(DefaultBodyLimit::max(MAX_BLOB_BYTES)),
         )
         .with_state(state))
 }
@@ -352,30 +354,32 @@ async fn handle_socket(
                         if payload.is_empty() {
                             continue;
                         }
-                        let (seq, recipients) = {
+                        let recipients = {
                             let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
+                            let seq = r.next_seq;
+                            // Persist to SQLite before mutating in-memory doc or fanning out.
+                            let persisted = {
+                                let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
+                                conn.execute(
+                                    "INSERT OR IGNORE INTO room_updates
+                                       (room_id, seq, peer_id, update_blob, created_at)
+                                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                                    params![room_id, seq, conn_id as i64, payload, now_iso()],
+                                )
+                            };
+                            if persisted.is_err() {
+                                continue;
+                            }
                             if r.doc.import(payload).is_err() {
                                 continue;
                             }
-                            let seq = r.next_seq;
                             r.next_seq += 1;
-                            let peers: Vec<mpsc::UnboundedSender<Message>> = r
-                                .peers
+                            r.peers
                                 .iter()
                                 .filter(|(&id, _)| id != conn_id)
                                 .map(|(_, s)| s.clone())
-                                .collect();
-                            (seq, peers)
+                                .collect::<Vec<_>>()
                         };
-                        {
-                            let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
-                            let _ = conn.execute(
-                                "INSERT OR IGNORE INTO room_updates
-                                   (room_id, seq, peer_id, update_blob, created_at)
-                                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                                params![room_id, seq, conn_id as i64, payload, now_iso()],
-                            );
-                        }
                         let frame = Message::Binary(data);
                         for peer in recipients {
                             let _ = peer.send(frame.clone());

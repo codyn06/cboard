@@ -375,10 +375,22 @@ fn import_adopts_v4_owner_populates_fts_and_is_idempotent() {
 
     // Second import must be completely idempotent (everything skipped, zero errors).
     let second = import_bundle(&db, &bundle).unwrap();
+    assert_eq!(second.tables["users"].imported, 0);
+    assert_eq!(second.tables["users"].skipped, 1);
     assert_eq!(second.tables["projects"].imported, 0);
     assert_eq!(second.tables["projects"].skipped, 2);
     assert_eq!(second.tables["graph_nodes"].skipped, 2);
     assert_eq!(second.tables["whiteboard_elements"].skipped, 2);
+}
+
+#[test]
+fn import_rejects_corrupt_whiteboard_file_sha256() {
+    let db = Db::open_in_memory().unwrap();
+    migrate(&db).unwrap();
+    let mut bundle = sample_bundle();
+    bundle["projects"][0]["whiteboard_files"][0]["data"] = json!("AAAA");
+    let err = import_bundle(&db, &bundle).unwrap_err();
+    assert!(err.to_string().contains("sha256 mismatch"), "{err}");
 }
 
 #[test]

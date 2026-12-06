@@ -1,7 +1,10 @@
 //! HTTP + WebSocket sync client for `cboard-relay`.
 
 use crate::{
-    doc::{capture_project_into_doc, load_doc, project_doc_to_sqlite, MissingBlob},
+    doc::{
+        capture_project_into_doc, load_doc, project_doc_to_sqlite, record_contribution_in_doc,
+        MissingBlob,
+    },
     RoomRecord, SyncError,
 };
 use cboard_core::seams::{Clock, SystemClock};
@@ -19,6 +22,17 @@ use tokio_tungstenite::{
 
 pub const TAG_VV: u8 = 0x01;
 pub const TAG_UPDATE: u8 = 0x02;
+
+/// Commands routed into a room loop so `run_room_loop` remains the sole owner of its `LoroDoc`.
+#[derive(Debug, Clone)]
+pub enum RoomCmd {
+    NotifyLocal,
+    RecordContribution {
+        contribution_id: String,
+        actor_id: String,
+        payload: Value,
+    },
+}
 
 pub type BoardChangedFn =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
@@ -177,14 +191,15 @@ pub async fn download_blob(
 }
 
 pub async fn upload_project_blobs(
-    db: &Db,
+    db: Arc<Db>,
     http: &reqwest::Client,
     project_id: &str,
     relay_url: &str,
     room_id: &str,
     share_token: &str,
 ) -> Result<(), SyncError> {
-    let blobs: Vec<(String, String, Vec<u8>)> = {
+    let pid = project_id.to_owned();
+    let blobs: Vec<(String, String, Vec<u8>)> = tokio::task::spawn_blocking(move || {
         let conn = db.writer();
         let mut stmt = conn.prepare(
             "SELECT f.sha256, f.mime, f.data
@@ -192,15 +207,17 @@ pub async fn upload_project_blobs(
                JOIN whiteboards b ON b.id = f.board_id
               WHERE b.project_id = ?1",
         )?;
-        let rows = stmt.query_map([project_id], |r| {
+        let rows = stmt.query_map([pid], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, Vec<u8>>(2)?,
             ))
         })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
+        rows.collect::<Result<Vec<_>, _>>()
+    })
+    .await
+    .map_err(|e| SyncError::Protocol(e.to_string()))??;
     for (sha, mime, data) in blobs {
         upload_blob(http, relay_url, room_id, share_token, &sha, &mime, data).await?;
     }
@@ -278,12 +295,32 @@ pub async fn push_update_once(
     ws.send(encode_frame(TAG_UPDATE, &update_bytes))
         .await
         .map_err(|e| SyncError::Ws(e.to_string()))?;
-    // Send VV and wait for relay VV ack so we know the relay committed the update.
+    // Send VV and require a relay VV ack so we know the relay committed the update.
     ws.send(encode_frame(TAG_VV, &VersionVector::new().encode()))
         .await
         .map_err(|e| SyncError::Ws(e.to_string()))?;
-    let _ = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut acked = false;
+    while tokio::time::Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(rem, ws.next()).await {
+            Ok(Some(Ok(Message::Binary(data)))) if data.first() == Some(&TAG_VV) => {
+                acked = true;
+                break;
+            }
+            Ok(Some(Ok(Message::Ping(p)))) => {
+                let _ = ws.send(Message::Pong(p)).await;
+            }
+            Ok(Some(Ok(Message::Text(_)))) | Ok(Some(Ok(Message::Pong(_)))) => {}
+            _ => break,
+        }
+    }
     let _ = ws.close(None).await;
+    if !acked {
+        return Err(SyncError::Ws(
+            "relay did not acknowledge initial snapshot".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -320,6 +357,10 @@ pub async fn pull_initial_snapshot(
                 }
                 _ => {}
             },
+            Ok(Some(Ok(Message::Ping(p)))) => {
+                let _ = ws.send(Message::Pong(p)).await;
+            }
+            Ok(Some(Ok(Message::Text(_)))) | Ok(Some(Ok(Message::Pong(_)))) => {}
             _ => break,
         }
     }
@@ -353,7 +394,7 @@ pub async fn run_room_loop(
     http: reqwest::Client,
     local_user_id: String,
     room: RoomRecord,
-    mut local_rx: mpsc::UnboundedReceiver<()>,
+    mut cmd_rx: mpsc::UnboundedReceiver<RoomCmd>,
     mut shutdown_rx: watch::Receiver<bool>,
     on_board_changed: Option<BoardChangedFn>,
 ) {
@@ -418,7 +459,7 @@ pub async fn run_room_loop(
 
         // Upload any local blobs so peers can fetch them.
         let _ = upload_project_blobs(
-            &db,
+            Arc::clone(&db),
             &http,
             &room.project_id,
             &room.relay_url,
@@ -435,13 +476,35 @@ pub async fn run_room_loop(
                     let _ = ws.close(None).await;
                     return;
                 }
-                Some(()) = local_rx.recv() => {
-                    // Drain coalesced local triggers.
-                    while local_rx.try_recv().is_ok() {}
-                    let changed = {
+                Some(first_cmd) = cmd_rx.recv() => {
+                    let mut cmds = vec![first_cmd];
+                    while let Ok(c) = cmd_rx.try_recv() {
+                        cmds.push(c);
+                    }
+                    let mut changed = false;
+                    let mut need_capture = false;
+                    for cmd in cmds {
+                        match cmd {
+                            RoomCmd::NotifyLocal => need_capture = true,
+                            RoomCmd::RecordContribution {
+                                contribution_id,
+                                actor_id,
+                                payload,
+                            } => {
+                                changed |= record_contribution_in_doc(
+                                    &doc,
+                                    &contribution_id,
+                                    &actor_id,
+                                    &payload,
+                                )
+                                .unwrap_or(false);
+                            }
+                        }
+                    }
+                    if need_capture {
                         let conn = db.writer();
-                        capture_project_into_doc(&conn, &room.project_id, &doc).unwrap_or(false)
-                    };
+                        changed |= capture_project_into_doc(&conn, &room.project_id, &doc).unwrap_or(false);
+                    }
                     if changed {
                         if let Ok(delta) = doc.export(ExportMode::updates(&last_sent_vv)) {
                             if !delta.is_empty() && ws.send(encode_frame(TAG_UPDATE, &delta)).await.is_err() {
@@ -451,7 +514,7 @@ pub async fn run_room_loop(
                         }
                         let _ = persist_room_doc(&db, &room.project_id, &doc);
                         let _ = upload_project_blobs(
-                            &db,
+                            Arc::clone(&db),
                             &http,
                             &room.project_id,
                             &room.relay_url,

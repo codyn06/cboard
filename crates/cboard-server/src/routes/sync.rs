@@ -5,16 +5,43 @@
 
 use super::{json_object, uuid_segment, SMALL_BODY};
 use crate::{
-    app::{Call, Reply},
+    app::{blocking, Call, Reply},
     errors::{ApiError, ApiResult},
 };
-use cboard_sync::get_project_sync;
+use cboard_sync::{get_project_sync, SyncError};
 use serde_json::json;
+
+fn map_sync_error(e: SyncError) -> ApiError {
+    match e {
+        SyncError::NotFound(msg) => ApiError::not_found(msg),
+        SyncError::InvalidInvite(msg) => ApiError::bad_request(msg),
+        other => ApiError::new(502, "SYNC_ERROR", other.to_string()),
+    }
+}
 
 pub async fn status(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project_id = uuid_segment(project, "project id")?;
-    let record = get_project_sync(&call.st.db, &project_id)
-        .map_err(|e| ApiError::new(500, "INTERNAL", e.to_string()))?;
+    let pid = project_id.clone();
+    let (exists, record) = blocking(&call.st, move |st| {
+        let exists: bool = st.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)",
+                [&pid],
+                |r| r.get(0),
+            )?)
+        })?;
+        let record = if exists {
+            get_project_sync(&st.db, &pid)
+                .map_err(|e| ApiError::new(500, "INTERNAL", e.to_string()))?
+        } else {
+            None
+        };
+        Ok((exists, record))
+    })
+    .await?;
+    if !exists {
+        return Err(ApiError::not_found("project not found"));
+    }
     match record {
         Some(r) => Ok(Reply::ok(json!({
             "synced": true,
@@ -54,7 +81,7 @@ pub async fn share(call: &mut Call, project: &str) -> ApiResult<Reply> {
         .sync
         .share(&project_id, relay_url, admin_key)
         .await
-        .map_err(|e| ApiError::new(502, "SYNC_ERROR", e.to_string()))?;
+        .map_err(map_sync_error)?;
     Ok(Reply::ok(json!({
         "project_id": project_id,
         "room_id": invite.room_id,
@@ -79,6 +106,6 @@ pub async fn join(call: &mut Call) -> ApiResult<Reply> {
         .sync
         .join(invite_uri)
         .await
-        .map_err(|e| ApiError::new(502, "SYNC_ERROR", e.to_string()))?;
+        .map_err(map_sync_error)?;
     Ok(Reply::ok(json!({ "project_id": project_id })))
 }
