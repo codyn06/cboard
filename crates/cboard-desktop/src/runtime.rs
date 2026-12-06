@@ -163,7 +163,9 @@ impl EmbeddedServer {
         let mut server_cfg = ServerConfig::new(Arc::new(db), key, user);
         server_cfg.allowed_origins = ServerConfig::loopback_origins(actual_port);
         server_cfg.embed_web = true;
+        let _rt_guard = runtime.enter();
         let app = build_app(server_cfg).map_err(|e| e.to_string())?;
+        drop(_rt_guard);
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         runtime.spawn(async move {

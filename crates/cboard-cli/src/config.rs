@@ -11,6 +11,9 @@ pub const USAGE: &str = "usage:
   cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--open]
   cboard db migrate [--data-dir PATH]
   cboard db import <FILE> [--data-dir PATH]
+  cboard sync share <PROJECT_ID> --relay <URL> [--admin-key KEY] [--data-dir PATH]
+  cboard sync join <INVITE_URI> [--data-dir PATH]
+  cboard sync status [--data-dir PATH]
   cboard --version
 
 options:
@@ -27,6 +30,9 @@ pub enum Command {
     Serve(ServeConfig),
     DbMigrate(MigrateConfig),
     DbImport(ImportConfig),
+    SyncShare(SyncShareConfig),
+    SyncJoin(SyncJoinConfig),
+    SyncStatus(SyncStatusConfig),
     Version,
     Help,
 }
@@ -48,6 +54,25 @@ pub struct MigrateConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportConfig {
     pub input_path: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncShareConfig {
+    pub project_id: String,
+    pub relay_url: String,
+    pub admin_key: Option<String>,
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncJoinConfig {
+    pub invite_uri: String,
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncStatusConfig {
     pub data_dir: PathBuf,
 }
 
@@ -74,6 +99,7 @@ pub fn parse_args_with_env(
         "-h" | "--help" => Ok(Command::Help),
         "serve" => parse_serve(&args[1..], &env),
         "db" => parse_db(&args[1..], &env),
+        "sync" => parse_sync(&args[1..], &env),
         other => Err(format!("unknown command {other}")),
     }
 }
@@ -232,6 +258,153 @@ fn parse_db_import(
         input_path.ok_or_else(|| "db import requires an input file path".to_owned())?;
     Ok(Command::DbImport(ImportConfig {
         input_path,
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn parse_sync(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Command, String> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err("missing sync subcommand (expected `share`, `join`, or `status`)".into());
+    };
+    if sub == "-h" || sub == "--help" {
+        return Ok(Command::Help);
+    }
+    match sub {
+        "share" => parse_sync_share(&args[1..], env),
+        "join" => parse_sync_join(&args[1..], env),
+        "status" => parse_sync_status(&args[1..], env),
+        _ => Err(format!("unknown sync subcommand {sub}")),
+    }
+}
+
+fn parse_sync_share(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let mut project_id: Option<String> = None;
+    let mut relay_url: Option<String> = None;
+    let mut admin_key: Option<String> = None;
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (flag, inline_val) = split_flag(arg);
+        let next_val = |idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                if v.is_empty() {
+                    return Err(format!("{flag} needs a value"));
+                }
+                return Ok(v.to_owned());
+            }
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value"))
+        };
+        match flag {
+            "--relay" => relay_url = Some(next_val(&mut i)?),
+            "--admin-key" => admin_key = Some(next_val(&mut i)?),
+            "--data-dir" => data_dir_flag = Some(PathBuf::from(next_val(&mut i)?)),
+            other if other.starts_with('-') => return Err(format!("unknown option {arg}")),
+            _ => {
+                if project_id.is_some() {
+                    return Err(format!("unexpected argument {arg}"));
+                }
+                project_id = Some(arg.to_owned());
+            }
+        }
+        i += 1;
+    }
+    let project_id = project_id.ok_or_else(|| "sync share requires a <project-id>".to_owned())?;
+    let relay_url = relay_url.ok_or_else(|| "sync share requires --relay <url>".to_owned())?;
+    Ok(Command::SyncShare(SyncShareConfig {
+        project_id,
+        relay_url,
+        admin_key,
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn parse_sync_join(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let mut invite_uri: Option<String> = None;
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (flag, inline_val) = split_flag(arg);
+        match flag {
+            "--data-dir" => {
+                let val = if let Some(v) = inline_val {
+                    if v.is_empty() {
+                        return Err(format!("{flag} needs a value"));
+                    }
+                    v.to_owned()
+                } else {
+                    i += 1;
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| format!("{flag} needs a value"))?
+                };
+                data_dir_flag = Some(PathBuf::from(val));
+            }
+            other if other.starts_with('-') => return Err(format!("unknown option {arg}")),
+            _ => {
+                if invite_uri.is_some() {
+                    return Err(format!("unexpected argument {arg}"));
+                }
+                invite_uri = Some(arg.to_owned());
+            }
+        }
+        i += 1;
+    }
+    let invite_uri = invite_uri.ok_or_else(|| "sync join requires an <invite-uri>".to_owned())?;
+    Ok(Command::SyncJoin(SyncJoinConfig {
+        invite_uri,
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn parse_sync_status(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (flag, inline_val) = split_flag(arg);
+        match flag {
+            "--data-dir" => {
+                let val = if let Some(v) = inline_val {
+                    if v.is_empty() {
+                        return Err(format!("{flag} needs a value"));
+                    }
+                    v.to_owned()
+                } else {
+                    i += 1;
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| format!("{flag} needs a value"))?
+                };
+                data_dir_flag = Some(PathBuf::from(val));
+            }
+            _ => return Err(format!("unknown option {arg}")),
+        }
+        i += 1;
+    }
+    Ok(Command::SyncStatus(SyncStatusConfig {
         data_dir: resolve_data_dir(data_dir_flag, env),
     }))
 }

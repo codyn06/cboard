@@ -1,0 +1,103 @@
+//! Local-first Loro CRDT sync engine for cboard projects.
+
+pub mod client;
+pub mod doc;
+pub mod manager;
+
+pub use client::{BoardChangedFn, InviteUri};
+pub use manager::{join_project, share_project, SyncManager};
+
+use cboard_storage::{Db, DbError};
+use rusqlite::OptionalExtension;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum SyncError {
+    #[error("database error: {0}")]
+    Db(#[from] DbError),
+    #[error("sqlite error: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("loro error: {0}")]
+    Loro(String),
+    #[error("http error: {0}")]
+    Http(String),
+    #[error("websocket error: {0}")]
+    Ws(String),
+    #[error("invalid invite URI: {0}")]
+    InvalidInvite(String),
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("protocol error: {0}")]
+    Protocol(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct RoomRecord {
+    pub project_id: String,
+    pub room_id: String,
+    pub relay_url: String,
+    pub share_token: String,
+    pub peer_id: i64,
+    pub loro_snapshot: Vec<u8>,
+    pub last_synced_vv: Vec<u8>,
+    pub updated_at: String,
+}
+
+impl RoomRecord {
+    pub fn invite_uri(&self) -> String {
+        InviteUri {
+            relay_url: self.relay_url.clone(),
+            room_id: self.room_id.clone(),
+            share_token: self.share_token.clone(),
+        }
+        .format()
+    }
+}
+
+pub fn list_sync_rooms(db: &Db) -> Result<Vec<RoomRecord>, SyncError> {
+    let conn = db.writer();
+    let mut stmt = conn.prepare(
+        "SELECT project_id, room_id, relay_url, share_token, peer_id,
+                loro_snapshot, last_synced_vv, updated_at
+           FROM project_sync_rooms
+          ORDER BY updated_at DESC, project_id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(RoomRecord {
+            project_id: r.get(0)?,
+            room_id: r.get(1)?,
+            relay_url: r.get(2)?,
+            share_token: r.get(3)?,
+            peer_id: r.get(4)?,
+            loro_snapshot: r.get(5)?,
+            last_synced_vv: r.get(6)?,
+            updated_at: r.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn get_project_sync(db: &Db, project_id: &str) -> Result<Option<RoomRecord>, SyncError> {
+    let conn = db.writer();
+    Ok(conn
+        .query_row(
+            "SELECT project_id, room_id, relay_url, share_token, peer_id,
+                    loro_snapshot, last_synced_vv, updated_at
+               FROM project_sync_rooms
+              WHERE project_id = ?1",
+            [project_id],
+            |r| {
+                Ok(RoomRecord {
+                    project_id: r.get(0)?,
+                    room_id: r.get(1)?,
+                    relay_url: r.get(2)?,
+                    share_token: r.get(3)?,
+                    peer_id: r.get(4)?,
+                    loro_snapshot: r.get(5)?,
+                    last_synced_vv: r.get(6)?,
+                    updated_at: r.get(7)?,
+                })
+            },
+        )
+        .optional()?)
+}

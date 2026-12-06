@@ -1,0 +1,23 @@
+[Unit]
+Description=cboard-relay Loro CRDT & blob sync relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cboard
+Group=cboard
+ExecStart=/usr/local/bin/cboard-relay
+Environment=CBOARD_RELAY_BIND=127.0.0.1:4100
+Environment=CBOARD_RELAY_DATA_DIR=/var/lib/cboard-relay
+EnvironmentFile=-/etc/cboard-relay.env
+WorkingDirectory=/var/lib/cboard-relay
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cboard-relay
+
+[Install]
+WantedBy=multi-user.target

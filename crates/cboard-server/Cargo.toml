@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 cboard-core.workspace = true
 cboard-storage = { path = "../cboard-storage" }
+cboard-sync = { path = "../cboard-sync" }
 axum.workspace = true
 tokio.workspace = true
 serde_json.workspace = true

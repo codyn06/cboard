@@ -841,6 +841,20 @@ async fn handle_ops(
                 // Deltas (in commit order) go out before the ack.
                 fan_out(room, &mut last, since, changes, Some((c, &written)));
                 c.send(&ack);
+                if !written.is_empty() {
+                    let bkey = c.key.clone();
+                    if let Ok(Some(pid)) = read(st, move |conn| {
+                        Ok(rusqlite::OptionalExtension::optional(conn.query_row(
+                            "SELECT project_id FROM whiteboards WHERE id = ?1",
+                            [&bkey],
+                            |r| r.get::<_, String>(0),
+                        ))?)
+                    })
+                    .await
+                    {
+                        st.sync.notify_local_change(&pid);
+                    }
+                }
                 return Ok(());
             }
             Err(mode) => {

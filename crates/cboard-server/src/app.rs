@@ -97,6 +97,7 @@ pub struct AppState {
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
     pub(crate) boards: ws::Hub,
+    pub sync: Arc<cboard_sync::SyncManager>,
     pub(crate) mcp_body_timeout: Duration,
 }
 
@@ -288,19 +289,39 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
         None if cfg.embed_web => Some(WebRoot::embedded().map_err(StartupError)?),
         None => None,
     };
-    let state = Arc::new(AppState {
-        db: cfg.db,
-        key,
-        local_user: cfg.local_user,
-        allowed_origins: cfg.allowed_origins,
-        web,
-        ttl_secs: cfg.session_ttl_secs,
-        secure: cfg.secure_cookies,
-        clock: cfg.clock,
-        ids: cfg.ids,
-        boards: ws::Hub::new(cfg.board_sync),
-        mcp_body_timeout: cfg.mcp_body_timeout,
+    let state = Arc::new_cyclic(|weak: &std::sync::Weak<AppState>| {
+        let weak_cb = weak.clone();
+        let on_board_changed: cboard_sync::BoardChangedFn = Arc::new(move |board_id: String| {
+            let weak_cb = weak_cb.clone();
+            Box::pin(async move {
+                if let Some(st) = weak_cb.upgrade() {
+                    ws::notify_board_changed(&st, &board_id).await;
+                }
+            })
+        });
+        let sync = Arc::new(cboard_sync::SyncManager::new(
+            Arc::clone(&cfg.db),
+            cfg.local_user.clone(),
+            Some(on_board_changed),
+        ));
+        AppState {
+            db: cfg.db,
+            key,
+            local_user: cfg.local_user,
+            allowed_origins: cfg.allowed_origins,
+            web,
+            ttl_secs: cfg.session_ttl_secs,
+            secure: cfg.secure_cookies,
+            clock: cfg.clock,
+            ids: cfg.ids,
+            boards: ws::Hub::new(cfg.board_sync),
+            sync,
+            mcp_body_timeout: cfg.mcp_body_timeout,
+        }
     });
+    if tokio::runtime::Handle::try_current().is_ok() {
+        state.sync.start_all();
+    }
     Ok((
         Router::new()
             .fallback(handle)

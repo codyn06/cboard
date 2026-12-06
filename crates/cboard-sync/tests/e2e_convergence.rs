@@ -1,0 +1,278 @@
+//! End-to-end offline + live convergence test:
+//! Spins up an in-process `cboard-relay` + two independent SQLite DBs (`peer_a`, `peer_b`):
+//! 1. `peer_a` creates a project with a board element, image blob, and journal entry, then shares it.
+//! 2. `peer_b` joins the project via the invite URI and receives the initial state + blob.
+//! 3. Both peers make concurrent **offline** edits to the board and journal (no active sync loops).
+//! 4. Both peers reconnect via `SyncManager::start_all()`.
+//! 5. Assert both SQLite databases automatically converge to the exact same merged state with zero
+//!    lost edits and zero manual pulls.
+
+use cboard_core::{
+    board::wire_element,
+    seams::{Clock, IdGen, SystemClock, SystemIdGen},
+};
+use cboard_relay::{build_router, serve, RelayConfig};
+use cboard_storage::{access::Principal, boards, journal, migrate::migrate, projects, users, Db};
+use cboard_sync::{join_project, share_project, SyncManager};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use tokio::sync::oneshot;
+
+fn init_peer_db(path: &std::path::Path) -> (Arc<Db>, String) {
+    let db = Arc::new(Db::open(path).unwrap());
+    migrate(&db).unwrap();
+    let user_id = SystemIdGen.new_id().to_string();
+    db.write(|conn| users::create(conn, SystemClock.now(), &user_id, None, Some("You")))
+        .unwrap();
+    (db, user_id)
+}
+
+fn board_elements_map(db: &Db, board_id: &str) -> BTreeMap<String, serde_json::Value> {
+    let conn = db.writer();
+    let mut stmt = conn
+        .prepare("SELECT element_id, data FROM whiteboard_elements WHERE board_id = ?1 ORDER BY element_id")
+        .unwrap();
+    stmt.query_map([board_id], |r| {
+        let id: String = r.get(0)?;
+        let data: String = r.get(1)?;
+        Ok((id, serde_json::from_str(&data).unwrap()))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+fn journal_titles_map(db: &Db, project_id: &str) -> BTreeMap<String, String> {
+    let conn = db.writer();
+    let mut stmt = conn
+        .prepare("SELECT id, title FROM journal_entries WHERE project_id = ?1 ORDER BY id")
+        .unwrap();
+    stmt.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[tokio::test]
+async fn e2e_offline_and_live_convergence_across_two_peers() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 0. Start in-process cboard-relay
+    let relay_app = build_router(RelayConfig {
+        db_path: tmp.path().join("relay.db"),
+        admin_key: None,
+    })
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = listener.local_addr().unwrap();
+    let relay_url = format!("http://{relay_addr}");
+    let (relay_stop_tx, relay_stop_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = serve(listener, relay_app, async move {
+            let _ = relay_stop_rx.await;
+        })
+        .await;
+    });
+
+    // 1. Initialize peer_a and peer_b with independent SQLite databases
+    let (db_a, user_a) = init_peer_db(&tmp.path().join("peer_a.db"));
+    let (db_b, user_b) = init_peer_db(&tmp.path().join("peer_b.db"));
+
+    let proj = projects::create(
+        &db_a,
+        &SystemIdGen,
+        SystemClock.now(),
+        &user_a,
+        "Shared Project",
+        "private",
+    )
+    .unwrap();
+    let project_id = proj["id"].as_str().unwrap().to_owned();
+    let human_board_id = {
+        let conn = db_a.writer();
+        boards::list_boards(&conn, &project_id)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.surface == cboard_core::policy::Surface::Human)
+            .unwrap()
+            .id
+    };
+
+    // Add initial element, image blob, and journal entry on peer_a
+    let init_el = wire_element(&json!({
+        "id": "el-init",
+        "type": "rectangle",
+        "version": 1,
+        "versionNonce": 100,
+        "index": "a0",
+        "isDeleted": false
+    }))
+    .unwrap();
+    db_a.write(|conn| {
+        boards::apply_ops(
+            conn,
+            SystemClock.now(),
+            &human_board_id,
+            &user_a,
+            "op-init",
+            &[init_el],
+        )
+    })
+    .unwrap();
+
+    let png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+    let png_sha = format!("{:x}", Sha256::digest(&png));
+    db_a.write(|conn| {
+        boards::write_file(
+            conn,
+            SystemClock.now(),
+            &human_board_id,
+            &png_sha,
+            "image/png",
+            &png,
+            &user_a,
+        )
+    })
+    .unwrap();
+
+    let principal_a = Principal::Human { id: user_a.clone() };
+    journal::create(
+        &db_a,
+        &SystemIdGen,
+        SystemClock.now(),
+        &principal_a,
+        &project_id,
+        &json!({ "kind": "note", "title": "Initial note", "body_md": "Created before share" }),
+    )
+    .unwrap();
+
+    // 2. peer_a shares -> peer_b joins
+    let invite = share_project(&db_a, &project_id, &relay_url, None)
+        .await
+        .unwrap();
+    let joined_id = join_project(&db_b, &invite.format(), &user_b)
+        .await
+        .unwrap();
+    assert_eq!(joined_id, project_id);
+
+    // Verify peer_b received initial element, journal entry, and blob
+    assert!(board_elements_map(&db_b, &human_board_id).contains_key("el-init"));
+    assert_eq!(journal_titles_map(&db_b, &project_id).len(), 1);
+    let blob_b = {
+        let conn = db_b.writer();
+        boards::read_file(&conn, &human_board_id, &png_sha)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(blob_b.data, png);
+
+    // 3. OFFLINE concurrent edits on BOTH peers (no SyncManager running yet)
+    let el_a = wire_element(&json!({
+        "id": "el-from-a",
+        "type": "ellipse",
+        "version": 1,
+        "versionNonce": 201,
+        "index": "a1",
+        "isDeleted": false
+    }))
+    .unwrap();
+    db_a.write(|conn| {
+        boards::apply_ops(
+            conn,
+            SystemClock.now(),
+            &human_board_id,
+            &user_a,
+            "op-offline-a",
+            &[el_a],
+        )
+    })
+    .unwrap();
+    journal::create(
+        &db_a,
+        &SystemIdGen,
+        SystemClock.now(),
+        &principal_a,
+        &project_id,
+        &json!({ "kind": "did", "title": "Offline edit A", "body_md": "Made on peer A offline" }),
+    )
+    .unwrap();
+
+    let el_b = wire_element(&json!({
+        "id": "el-from-b",
+        "type": "diamond",
+        "version": 1,
+        "versionNonce": 302,
+        "index": "a2",
+        "isDeleted": false
+    }))
+    .unwrap();
+    db_b.write(|conn| {
+        boards::apply_ops(
+            conn,
+            SystemClock.now(),
+            &human_board_id,
+            &user_b,
+            "op-offline-b",
+            &[el_b],
+        )
+    })
+    .unwrap();
+    let principal_b = Principal::Human { id: user_b.clone() };
+    journal::create(
+        &db_b,
+        &SystemIdGen,
+        SystemClock.now(),
+        &principal_b,
+        &project_id,
+        &json!({ "kind": "idea", "title": "Offline edit B", "body_md": "Made on peer B offline" }),
+    )
+    .unwrap();
+
+    // 4. Both peers reconnect via SyncManager (automatic background catch-up, zero manual pulls)
+    let mgr_a = SyncManager::new(Arc::clone(&db_a), user_a.clone(), None);
+    let mgr_b = SyncManager::new(Arc::clone(&db_b), user_b.clone(), None);
+    mgr_a.start_all();
+    mgr_b.start_all();
+
+    // Wait up to 5s for convergence
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let els_a = board_elements_map(&db_a, &human_board_id);
+        let els_b = board_elements_map(&db_b, &human_board_id);
+        let j_a = journal_titles_map(&db_a, &project_id);
+        let j_b = journal_titles_map(&db_b, &project_id);
+        if els_a.len() == 3 && els_b.len() == 3 && j_a.len() == 3 && j_b.len() == 3 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "peers did not converge in time: els_a={}, els_b={}, j_a={}, j_b={}",
+            els_a.len(),
+            els_b.len(),
+            j_a.len(),
+            j_b.len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 5. Assert exact merged state on both SQLite databases
+    let els_a = board_elements_map(&db_a, &human_board_id);
+    let els_b = board_elements_map(&db_b, &human_board_id);
+    assert_eq!(els_a, els_b);
+    assert!(els_a.contains_key("el-init"));
+    assert!(els_a.contains_key("el-from-a"));
+    assert!(els_a.contains_key("el-from-b"));
+
+    let j_a = journal_titles_map(&db_a, &project_id);
+    let j_b = journal_titles_map(&db_b, &project_id);
+    assert_eq!(j_a, j_b);
+    let titles: Vec<&str> = j_a.values().map(String::as_str).collect();
+    assert!(titles.contains(&"Initial note"));
+    assert!(titles.contains(&"Offline edit A"));
+    assert!(titles.contains(&"Offline edit B"));
+
+    mgr_a.shutdown();
+    mgr_b.shutdown();
+    let _ = relay_stop_tx.send(());
+}

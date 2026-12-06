@@ -172,9 +172,60 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
+  build-relay:
+    name: Build Relay (${{ matrix.asset }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            asset: cboard-relay-linux-x86_64.tar.gz
+            cross: false
+          - target: aarch64-unknown-linux-gnu
+            asset: cboard-relay-linux-aarch64.tar.gz
+            cross: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM64 cross-compiler
+        if: matrix.cross
+        shell: bash
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gcc-aarch64-linux-gnu
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build relay release binary
+        env:
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release -p cboard-relay --target ${{ matrix.target }}
+
+      - name: Package relay archive
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C "target/${{ matrix.target }}/release" -czf "dist/${{ matrix.asset }}" cboard-relay
+
+      - name: Upload relay artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: [build, build-desktop]
+    needs: [build, build-desktop, build-relay]
     runs-on: ubuntu-latest
     permissions:
       contents: write

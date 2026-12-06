@@ -78,6 +78,7 @@ pub async fn create(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
     let input = Value::Object(json_object(call.json_body(BODY_MAX).await?)?);
     let principal = human(call);
+    let notify_pid = project.clone();
     let entry = blocking(&call.st, move |st| {
         journal::create(
             &st.db,
@@ -90,6 +91,7 @@ pub async fn create(call: &mut Call, project: &str) -> ApiResult<Reply> {
         .map_err(map_access)
     })
     .await?;
+    call.st.sync.notify_local_change(&notify_pid);
     Ok(Reply::created(entry))
 }
 
@@ -103,6 +105,7 @@ pub async fn update(call: &mut Call, project: &str, entry: &str) -> ApiResult<Re
             patch.insert(key.to_owned(), v.clone());
         }
     }
+    let notify_pid = project.clone();
     let (principal, entry) = (human(call), entry.to_owned());
     let updated = blocking(&call.st, move |st| {
         journal::update(
@@ -116,16 +119,19 @@ pub async fn update(call: &mut Call, project: &str, entry: &str) -> ApiResult<Re
         .map_err(map_access)
     })
     .await?;
+    call.st.sync.notify_local_change(&notify_pid);
     Ok(Reply::ok(updated))
 }
 
 pub async fn remove(call: &mut Call, project: &str, entry: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
+    let notify_pid = project.clone();
     let (principal, entry) = (human(call), entry.to_owned());
     blocking(&call.st, move |st| {
         journal::remove(&st.db, st.now(), &principal, &project, &entry).map_err(map_access)
     })
     .await?;
+    call.st.sync.notify_local_change(&notify_pid);
     Ok(Reply::ok(json!({"ok": true})))
 }
 
