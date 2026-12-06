@@ -5,7 +5,7 @@ use crate::{
         create_room, fetch_missing_blobs, pull_initial_snapshot, push_update_once, run_room_loop,
         upload_project_blobs, BoardChangedFn, InviteUri, RoomCmd,
     },
-    doc::{capture_project_into_doc, load_doc, project_doc_to_sqlite},
+    doc::{apply_pending_archive, capture_project_into_doc, load_doc, project_doc_to_sqlite},
     get_project_sync, list_sync_rooms, RoomRecord, SyncError,
 };
 use cboard_core::seams::{Clock, SystemClock};
@@ -253,6 +253,7 @@ pub async fn join_project(
         )
         .await;
     }
+    apply_pending_archive(db, &outcome)?;
 
     let snapshot = doc
         .export(ExportMode::Snapshot)

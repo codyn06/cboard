@@ -488,3 +488,86 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
     mgr_b.shutdown();
     let _ = relay_stop_tx.send(());
 }
+
+#[tokio::test]
+async fn join_archived_project_preserves_whiteboard_blobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let relay_app = build_router(RelayConfig {
+        db_path: tmp.path().join("relay.db"),
+        admin_key: None,
+    })
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_url = format!("http://{}", listener.local_addr().unwrap());
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = serve(listener, relay_app, async move {
+            let _ = stop_rx.await;
+        })
+        .await;
+    });
+
+    let (db_a, user_a) = init_peer_db(&tmp.path().join("arch_a.db"));
+    let (db_b, user_b) = init_peer_db(&tmp.path().join("arch_b.db"));
+
+    let proj = projects::create(
+        &db_a,
+        &SystemIdGen,
+        SystemClock.now(),
+        &user_a,
+        "Archived With Blob",
+        "private",
+    )
+    .unwrap();
+    let project_id = proj["id"].as_str().unwrap().to_owned();
+    let board_id = {
+        let conn = db_a.writer();
+        boards::list_boards(&conn, &project_id)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.surface == cboard_core::policy::Surface::Human)
+            .unwrap()
+            .id
+    };
+
+    let png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7, 7];
+    let sha = format!("{:x}", Sha256::digest(&png));
+    db_a.write(|conn| {
+        boards::write_file(
+            conn,
+            SystemClock.now(),
+            &board_id,
+            &sha,
+            "image/png",
+            &png,
+            &user_a,
+        )
+    })
+    .unwrap();
+
+    projects::archive(&db_a, &SystemIdGen, SystemClock.now(), &user_a, &project_id).unwrap();
+
+    let invite = share_project(&db_a, &project_id, &relay_url, None)
+        .await
+        .unwrap();
+    let joined_id = join_project(&db_b, &invite.format(), &user_b)
+        .await
+        .unwrap();
+    assert_eq!(joined_id, project_id);
+
+    let conn_b = db_b.writer();
+    let blob = boards::read_file(&conn_b, &board_id, &sha)
+        .unwrap()
+        .expect("archived project blob must be preserved on join");
+    assert_eq!(blob.data, png);
+    let archived_at: Option<String> = conn_b
+        .query_row(
+            "SELECT archived_at FROM projects WHERE id = ?1",
+            [&project_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(archived_at.is_some());
+
+    let _ = stop_tx.send(());
+}

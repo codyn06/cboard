@@ -1,7 +1,10 @@
 //! HTTP + WebSocket sync client for `cboard-relay`.
 
 use crate::{
-    doc::{capture_project_into_doc, load_doc, project_doc_to_sqlite, MissingBlob},
+    doc::{
+        apply_pending_archive, capture_project_into_doc, load_doc, project_doc_to_sqlite,
+        MissingBlob,
+    },
     RoomRecord, SyncError,
 };
 use cboard_core::seams::{Clock, SystemClock};
@@ -337,6 +340,8 @@ pub async fn push_update_once(
 }
 
 /// One-shot pull of the current room state from the relay (used during `join_project`).
+/// Accumulates `TAG_UPDATE` frames into a temporary `LoroDoc` until the relay's `TAG_VV` has
+/// been received and covered, avoiding partial-delta races with live peer broadcasts.
 pub async fn pull_initial_snapshot(
     relay_url: &str,
     room_id: &str,
@@ -351,21 +356,24 @@ pub async fn pull_initial_snapshot(
         .await
         .map_err(|e| SyncError::Ws(e.to_string()))?;
 
-    let mut received = Vec::new();
+    let doc = loro::LoroDoc::new();
+    let mut relay_vv: Option<VersionVector> = None;
+    let mut saw_any_update = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let mut saw_vv = false;
     while tokio::time::Instant::now() < deadline {
-        let timeout = if saw_vv {
-            Duration::from_millis(300)
-        } else {
-            Duration::from_secs(5)
-        };
-        match tokio::time::timeout(timeout, ws.next()).await {
+        if let Some(target_vv) = &relay_vv {
+            if doc.oplog_vv().includes_vv(target_vv) {
+                break;
+            }
+        }
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(rem, ws.next()).await {
             Ok(Some(Ok(Message::Binary(data)))) if !data.is_empty() => match data[0] {
-                TAG_VV => saw_vv = true,
-                TAG_UPDATE => {
-                    received = data[1..].to_vec();
-                    break;
+                TAG_VV => {
+                    relay_vv = Some(VersionVector::decode(&data[1..]).unwrap_or_default());
+                }
+                TAG_UPDATE if !data[1..].is_empty() && doc.import(&data[1..]).is_ok() => {
+                    saw_any_update = true;
                 }
                 _ => {}
             },
@@ -377,7 +385,11 @@ pub async fn pull_initial_snapshot(
         }
     }
     let _ = ws.close(None).await;
-    Ok(received)
+    if !saw_any_update {
+        return Ok(Vec::new());
+    }
+    doc.export(ExportMode::Snapshot)
+        .map_err(|e| SyncError::Loro(format!("{e:?}")))
 }
 
 fn persist_room_doc(db: &Db, project_id: &str, doc: &loro::LoroDoc) -> Result<(), SyncError> {
@@ -549,6 +561,7 @@ pub async fn run_room_loop(
                                                 &outcome.missing_blobs,
                                             ).await;
                                         }
+                                        let _ = apply_pending_archive(&db, &outcome);
                                         if let Some(cb) = &on_board_changed {
                                             for bid in outcome.changed_boards {
                                                 cb(bid).await;

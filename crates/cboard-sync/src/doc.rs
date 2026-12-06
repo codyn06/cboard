@@ -38,6 +38,23 @@ pub struct ProjectionOutcome {
     pub project_id: String,
     pub changed_boards: Vec<String>,
     pub missing_blobs: Vec<MissingBlob>,
+    /// Deferred `(archived_at, archived_visibility)` applied after `fetch_missing_blobs`
+    /// so `whiteboard_files_archived_guard` does not reject blobs belonging to archived projects.
+    pub pending_archive: Option<(String, String)>,
+}
+
+/// Applies a deferred project archive after blob downloads complete.
+pub fn apply_pending_archive(db: &Db, outcome: &ProjectionOutcome) -> Result<(), SyncError> {
+    if let Some((at, vis)) = &outcome.pending_archive {
+        db.write(|conn| -> Result<(), SyncError> {
+            conn.execute(
+                "UPDATE projects SET archived_at = ?2, archived_visibility = ?3 WHERE id = ?1 AND archived_at IS NULL",
+                params![outcome.project_id, at, vis],
+            )?;
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 pub fn load_doc(snapshot: &[u8], peer_id: u64) -> Result<LoroDoc, SyncError> {
@@ -677,7 +694,14 @@ pub fn project_doc_to_sqlite(
         map_get_str(&proj_map, "archived_visibility").filter(|s| !s.is_empty());
 
     let mut boards = map_entries(&doc.get_map("boards"));
-    boards.sort_by_key(|(_, v)| usize::from(v["surface"].as_str() == Some("ai")));
+    // Human boards before AI boards, and active (non-archived) boards before archived ones so
+    // `whiteboards_keep_human` never aborts when replacing an archived human board.
+    boards.sort_by_key(|(_, v)| {
+        (
+            usize::from(v["surface"].as_str() == Some("ai")),
+            usize::from(v["archived"].as_bool().unwrap_or(false)),
+        )
+    });
     let elements = map_entries(&doc.get_map("board_elements"));
     let files = map_entries(&doc.get_map("board_files"));
 
@@ -1459,20 +1483,15 @@ pub fn project_doc_to_sqlite(
             }
         }
 
-        // 10. Apply project archived state last (after all child rows & graph entries are inserted)
-        if let (Some(at), Some(vis)) = (archived_at.as_deref(), archived_visibility.as_deref()) {
-            conn.execute(
-                "UPDATE projects SET archived_at = ?2, archived_visibility = ?3 WHERE id = ?1 AND archived_at IS NULL",
-                params![project_id, at, vis],
-            )?;
-        }
-
         Ok(())
     })?;
+
+    let pending_archive = archived_at.zip(archived_visibility);
 
     Ok(ProjectionOutcome {
         project_id,
         changed_boards: changed_boards.into_iter().collect(),
         missing_blobs,
+        pending_archive,
     })
 }
