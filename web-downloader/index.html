@@ -3,438 +3,1580 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Download cboard</title>
+    <meta
+      name="description"
+      content="CBoard — Local-first whiteboards, knowledge graphs, and docs built in Rust and SQLite for humans and AI agents."
+    />
+    <title>CBoard — Local-first whiteboards, knowledge graphs, and MCP</title>
     <style>
       :root {
-        color-scheme: light dark;
-        --bg: #f8f9fb;
-        --surface: #ffffff;
-        --border: #d8dee6;
-        --text: #161b22;
-        --muted: #525d6a;
-        --accent: #1d4ed8;
-        --accent-hover: #1e40af;
-        --accent-text: #ffffff;
-        --code-bg: #eef2f7;
-        --focus: #2563eb;
-        --radius: 10px;
+        color-scheme: dark light;
+        --bg: #0b0f17;
+        --bg-elevated: #111827;
+        --surface: #141c2b;
+        --surface-hover: #1b2538;
+        --border: #253248;
+        --border-strong: #364763;
+        --text: #f1f5f9;
+        --text-secondary: #cbd5e1;
+        --muted: #94a3b8;
+        --accent: #22c55e;
+        --accent-hover: #16a34a;
+        --accent-text: #052e16;
+        --accent-soft: rgba(34, 197, 94, 0.12);
+        --accent-border: rgba(34, 197, 94, 0.35);
+        --link: #38bdf8;
+        --code-bg: #090d14;
+        --focus: #38bdf8;
+        --nav-bg: rgba(11, 15, 23, 0.82);
+        --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+        --radius: 12px;
+        --radius-sm: 8px;
+        --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+        --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       }
 
-      @media (prefers-color-scheme: dark) {
+      @media (prefers-color-scheme: light) {
         :root {
-          --bg: #0f1419;
-          --surface: #161d24;
-          --border: #2a3441;
-          --text: #e7edf4;
-          --muted: #9aa7b6;
-          --accent: #3b82f6;
-          --accent-hover: #2563eb;
+          --bg: #f8fafc;
+          --bg-elevated: #ffffff;
+          --surface: #ffffff;
+          --surface-hover: #f1f5f9;
+          --border: #e2e8f0;
+          --border-strong: #cbd5e1;
+          --text: #0f172a;
+          --text-secondary: #334155;
+          --muted: #475569;
+          --accent: #15803d;
+          --accent-hover: #166534;
           --accent-text: #ffffff;
-          --code-bg: #0b1015;
-          --focus: #60a5fa;
+          --accent-soft: rgba(21, 128, 61, 0.1);
+          --accent-border: rgba(21, 128, 61, 0.3);
+          --link: #0369a1;
+          --code-bg: #f1f5f9;
+          --focus: #0284c7;
+          --nav-bg: rgba(248, 250, 252, 0.85);
+          --shadow: 0 20px 50px rgba(15, 23, 42, 0.08);
         }
       }
 
-      * {
+      *,
+      *::before,
+      *::after {
         box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0.01ms !important;
+          animation-duration: 0.01ms !important;
+        }
       }
 
       body {
         margin: 0;
-        font-family:
-          system-ui,
-          -apple-system,
-          "Segoe UI",
-          Roboto,
-          Helvetica,
-          Arial,
-          sans-serif;
+        font-family: var(--sans);
+        font-size: 16px;
+        line-height: 1.6;
         background: var(--bg);
         color: var(--text);
-        line-height: 1.55;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: var(--link);
+        text-decoration: none;
+      }
+
+      a:hover {
+        text-decoration: underline;
       }
 
       a:focus-visible,
       button:focus-visible,
-      summary:focus-visible {
-        outline: 3px solid var(--focus);
+      summary:focus-visible,
+      [tabindex]:focus-visible {
+        outline: 2px solid var(--focus);
         outline-offset: 2px;
       }
 
-      .wrap {
-        max-width: 760px;
-        margin: 0 auto;
-        padding: clamp(1.5rem, 4vw, 3rem) 1.25rem 3.5rem;
+      code,
+      pre {
+        font-family: var(--mono);
       }
 
-      header {
-        margin-bottom: 2rem;
-      }
-
-      h1 {
-        margin: 0 0 0.5rem;
-        font-size: clamp(1.75rem, 4vw, 2.35rem);
-        letter-spacing: -0.02em;
-      }
-
-      .subtitle {
-        margin: 0;
-        color: var(--muted);
-        font-size: 1.05rem;
-      }
-
-      .card {
-        background: var(--surface);
+      code {
+        font-size: 0.88em;
+        background: var(--code-bg);
         border: 1px solid var(--border);
-        border-radius: var(--radius);
-        padding: clamp(1.25rem, 3vw, 1.75rem);
+        border-radius: 5px;
+        padding: 0.12em 0.4em;
+      }
+
+      pre code {
+        background: transparent;
+        border: 0;
+        padding: 0;
+        font-size: 0.88rem;
+      }
+
+      .container {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 0 1.25rem;
+      }
+
+      /* Top Navigation */
+      .site-nav {
+        position: sticky;
+        top: 0;
+        z-index: 50;
+        background: var(--nav-bg);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .nav-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        height: 60px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.55rem;
+        color: var(--text);
+        font-weight: 700;
+        font-size: 1.05rem;
+        letter-spacing: -0.02em;
+        text-decoration: none;
+      }
+
+      .brand:hover {
+        text-decoration: none;
+      }
+
+      .brand-mark {
+        width: 26px;
+        height: 26px;
+        border-radius: 7px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--accent);
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 1.35rem;
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+
+      .nav-links a {
+        color: var(--muted);
+        font-size: 0.92rem;
+        font-weight: 500;
+        transition: color 150ms ease;
+        text-decoration: none;
+      }
+
+      .nav-links a:hover {
+        color: var(--text);
+      }
+
+      /* Hero */
+      .hero {
+        padding: clamp(3rem, 7vw, 5.25rem) 0 clamp(2.5rem, 5vw, 4rem);
+        text-align: center;
+      }
+
+      .release-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.3rem 0.8rem;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+        color: var(--text);
+        font-size: 0.82rem;
+        font-weight: 600;
+        font-family: var(--mono);
         margin-bottom: 1.5rem;
       }
 
-      h2 {
-        margin: 0 0 0.75rem;
-        font-size: 1.2rem;
+      .release-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--accent);
       }
 
-      .status {
-        margin: 0 0 1rem;
-        font-size: 0.95rem;
+      .hero h1 {
+        margin: 0 auto 1.15rem;
+        max-width: 19ch;
+        font-size: clamp(2.1rem, 5vw, 3.45rem);
+        line-height: 1.12;
+        letter-spacing: -0.03em;
+        font-weight: 750;
+      }
+
+      .hero-sub {
+        margin: 0 auto 2rem;
+        max-width: 60ch;
+        font-size: clamp(1.02rem, 2vw, 1.18rem);
         color: var(--muted);
       }
 
-      .downloads {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-        gap: 0.75rem;
-        list-style: none;
-        padding: 0;
-        margin: 0;
-      }
-
-      .dl-item {
+      .hero-cta-group {
         display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 0.85rem;
       }
 
-      .dl-item[hidden] {
+      .cta-primary {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.7rem;
+        min-height: 52px;
+        padding: 0.8rem 1.55rem;
+        border-radius: 10px;
+        background: var(--accent);
+        color: var(--accent-text);
+        font-weight: 700;
+        font-size: 1rem;
+        text-decoration: none;
+        cursor: pointer;
+        border: 1px solid transparent;
+        box-shadow: 0 8px 24px rgba(34, 197, 94, 0.22);
+        transition:
+          background 150ms ease,
+          transform 150ms ease,
+          box-shadow 150ms ease;
+      }
+
+      .cta-primary:hover {
+        background: var(--accent-hover);
+        text-decoration: none;
+        transform: translateY(-1px);
+      }
+
+      .cta-badge {
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        font-weight: 600;
+        padding: 0.15rem 0.45rem;
+        border-radius: 6px;
+        background: rgba(0, 0, 0, 0.16);
+      }
+
+      .cta-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem 1rem;
+        font-size: 0.88rem;
+        color: var(--muted);
+      }
+
+      .cta-filename {
+        font-family: var(--mono);
+        font-size: 0.82rem;
+      }
+
+      .cta-secondary-link {
+        color: var(--link);
+        font-weight: 500;
+      }
+
+      /* Visual Preview Frame */
+      .preview-wrap {
+        margin: clamp(2.5rem, 5vw, 3.75rem) auto 0;
+        max-width: 960px;
+      }
+
+      .window-frame {
+        border-radius: 14px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-elevated);
+        box-shadow: var(--shadow);
+        overflow: hidden;
+        text-align: left;
+      }
+
+      .window-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0.65rem 1rem;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        color: var(--muted);
+      }
+
+      .window-dots {
+        display: flex;
+        gap: 6px;
+      }
+
+      .window-dots span {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--border-strong);
+      }
+
+      .window-title {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .window-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        color: var(--accent);
+      }
+
+      .screenshot-img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+
+      .screenshot-img[hidden] {
         display: none;
       }
 
-      .btn {
+      /* Fallback CSS App Mockup */
+      .mockup-grid {
+        display: grid;
+        grid-template-columns: 1.45fr 1fr;
+        min-height: 360px;
+      }
+
+      .mockup-grid[hidden] {
+        display: none;
+      }
+
+      .mockup-canvas {
+        position: relative;
+        padding: 1.5rem;
+        border-right: 1px solid var(--border);
+        background-color: var(--code-bg);
+        background-image: radial-gradient(var(--border) 1px, transparent 1px);
+        background-size: 18px 18px;
         display: flex;
         flex-direction: column;
-        justify-content: center;
-        width: 100%;
-        padding: 0.85rem 1rem;
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        background: var(--bg);
-        color: var(--text);
-        text-decoration: none;
+        justify-content: space-between;
+        gap: 1.25rem;
+      }
+
+      .pane-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        font-family: var(--mono);
+        font-size: 0.72rem;
         font-weight: 600;
-        transition:
-          background 0.12s ease,
-          border-color 0.12s ease;
-      }
-
-      .btn:hover {
-        border-color: var(--accent);
-      }
-
-      .btn-primary {
-        background: var(--accent);
-        border-color: var(--accent);
-        color: var(--accent-text);
-      }
-
-      .btn-primary:hover {
-        background: var(--accent-hover);
-        border-color: var(--accent-hover);
-      }
-
-      .btn-meta {
-        font-size: 0.82rem;
-        font-weight: 400;
-        opacity: 0.85;
-        margin-top: 0.2rem;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      }
-
-      .all-platforms {
-        margin-top: 1rem;
-        font-size: 0.95rem;
-      }
-
-      .all-platforms summary {
-        cursor: pointer;
-        color: var(--accent);
-        font-weight: 600;
-        display: inline-block;
-      }
-
-      .all-platforms .downloads {
-        margin-top: 0.75rem;
-      }
-
-      .fallback-row {
-        margin: 1rem 0 0;
-        font-size: 0.92rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
         color: var(--muted);
       }
 
-      .fallback-row a {
+      .canvas-nodes {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 1rem;
+        align-items: center;
+      }
+
+      .canvas-card {
+        padding: 0.85rem;
+        border-radius: 10px;
+        background: var(--surface);
+        border: 1px solid var(--border-strong);
+      }
+
+      .canvas-card.accent {
+        border-color: var(--accent-border);
+        background: linear-gradient(180deg, var(--accent-soft), var(--surface));
+      }
+
+      .canvas-card-title {
+        font-size: 0.85rem;
+        font-weight: 650;
+        margin: 0 0 0.25rem;
+      }
+
+      .canvas-card-sub {
+        font-size: 0.76rem;
+        color: var(--muted);
+        margin: 0;
+        font-family: var(--mono);
+      }
+
+      .canvas-footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        font-family: var(--mono);
+        font-size: 0.74rem;
+        color: var(--muted);
+      }
+
+      .crdt-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0.2rem 0.55rem;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--text-secondary);
+      }
+
+      .mockup-side {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .mockup-graph,
+      .mockup-mcp {
+        padding: 1.15rem 1.25rem;
+        flex: 1;
+      }
+
+      .mockup-graph {
+        border-bottom: 1px solid var(--border);
+      }
+
+      .graph-list {
+        list-style: none;
+        padding: 0;
+        margin: 0.75rem 0 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+      }
+
+      .graph-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 0.45rem 0.65rem;
+        border-radius: 7px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        font-size: 0.8rem;
+      }
+
+      .node-tag {
+        font-family: var(--mono);
+        font-size: 0.7rem;
+        padding: 0.1rem 0.4rem;
+        border-radius: 4px;
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        color: var(--link);
+      }
+
+      .mcp-log {
+        margin: 0.75rem 0 0;
+        padding: 0.75rem;
+        border-radius: 8px;
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        font-family: var(--mono);
+        font-size: 0.75rem;
+        line-height: 1.55;
+        color: var(--text-secondary);
+      }
+
+      .mcp-ok {
         color: var(--accent);
       }
 
-      .code-wrap {
+      /* Sections */
+      section.block {
+        padding: clamp(2.75rem, 6vw, 4.5rem) 0;
+        border-top: 1px solid var(--border);
+      }
+
+      .section-header {
+        margin-bottom: 2rem;
+      }
+
+      .section-eyebrow {
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--accent);
+        margin: 0 0 0.45rem;
+      }
+
+      .section-header h2 {
+        margin: 0 0 0.5rem;
+        font-size: clamp(1.5rem, 3vw, 2rem);
+        letter-spacing: -0.025em;
+      }
+
+      .section-header p {
+        margin: 0;
+        color: var(--muted);
+        max-width: 62ch;
+      }
+
+      /* Feature Pillars */
+      .pillars-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 1.15rem;
+      }
+
+      .pillar-card {
+        padding: 1.5rem;
+        border-radius: var(--radius);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        transition: border-color 150ms ease;
+      }
+
+      .pillar-card:hover {
+        border-color: var(--border-strong);
+      }
+
+      .pillar-icon {
+        width: 38px;
+        height: 38px;
+        border-radius: 9px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+        color: var(--accent);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 1rem;
+      }
+
+      .pillar-card h3 {
+        margin: 0 0 0.45rem;
+        font-size: 1.08rem;
+        letter-spacing: -0.01em;
+      }
+
+      .pillar-card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
+
+      /* Quickstart Tabs */
+      .quickstart-card {
+        border-radius: var(--radius);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        overflow: hidden;
+      }
+
+      .tablist {
+        display: flex;
+        gap: 0.25rem;
+        padding: 0.6rem 0.75rem 0;
+        background: var(--bg-elevated);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .tab-btn {
+        appearance: none;
+        background: transparent;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        color: var(--muted);
+        font-family: var(--sans);
+        font-size: 0.95rem;
+        font-weight: 600;
+        padding: 0.65rem 1rem;
+        min-height: 44px;
+        cursor: pointer;
+        transition:
+          color 150ms ease,
+          border-color 150ms ease;
+      }
+
+      .tab-btn:hover {
+        color: var(--text);
+      }
+
+      .tab-btn[aria-selected="true"] {
+        color: var(--text);
+        border-bottom-color: var(--accent);
+      }
+
+      .tabpanel {
+        padding: clamp(1.25rem, 3vw, 1.75rem);
+      }
+
+      .tabpanel[hidden] {
+        display: none;
+      }
+
+      .step-list {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 1rem;
+        list-style: none;
+        padding: 0;
+        margin: 0 0 1.5rem;
+      }
+
+      .step-item {
+        padding: 1rem;
+        border-radius: var(--radius-sm);
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+      }
+
+      .step-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+        color: var(--accent);
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        font-weight: 700;
+        margin-bottom: 0.6rem;
+      }
+
+      .step-item h3 {
+        margin: 0 0 0.3rem;
+        font-size: 0.98rem;
+      }
+
+      .step-item p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+
+      .snippet-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 1.25rem;
+      }
+
+      .snippet-label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        margin: 0 0 0.45rem;
+        font-size: 0.9rem;
+        font-weight: 600;
+        color: var(--text-secondary);
+      }
+
+      .snippet-hint {
+        font-size: 0.82rem;
+        font-weight: 400;
+        color: var(--muted);
+      }
+
+      .code-block {
         position: relative;
       }
 
-      pre {
+      .code-block pre {
         margin: 0;
-        padding: 1rem;
+        padding: 1rem 4.75rem 1rem 1rem;
+        border-radius: var(--radius-sm);
         background: var(--code-bg);
         border: 1px solid var(--border);
-        border-radius: 8px;
         overflow-x: auto;
-        font-size: 0.92rem;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        line-height: 1.55;
       }
 
       .copy-btn {
         position: absolute;
-        top: 0.5rem;
-        right: 0.5rem;
-        padding: 0.35rem 0.65rem;
-        font-size: 0.82rem;
-        font-weight: 600;
+        top: 0.55rem;
+        right: 0.55rem;
+        min-height: 32px;
+        padding: 0.3rem 0.65rem;
         border-radius: 6px;
-        border: 1px solid var(--border);
+        border: 1px solid var(--border-strong);
         background: var(--surface);
         color: var(--text);
+        font-family: var(--sans);
+        font-size: 0.8rem;
+        font-weight: 600;
         cursor: pointer;
+        transition:
+          border-color 150ms ease,
+          background 150ms ease;
       }
 
       .copy-btn:hover {
         border-color: var(--accent);
+        background: var(--surface-hover);
       }
 
-      .steps {
-        margin: 1rem 0 0;
-        padding-left: 1.25rem;
+      /* Downloads */
+      .downloads-status {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-bottom: 1.5rem;
+        padding: 0.85rem 1rem;
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        font-size: 0.92rem;
         color: var(--muted);
+      }
+
+      .downloads-status-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+        font-family: var(--mono);
+        font-size: 0.84rem;
+      }
+
+      .dl-groups {
+        display: grid;
+        gap: 1.25rem;
+      }
+
+      .dl-group {
+        border-radius: var(--radius);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        overflow: hidden;
+      }
+
+      .dl-group-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 0.9rem 1.25rem;
+        background: var(--bg-elevated);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .dl-group-head h3 {
+        margin: 0;
+        font-size: 1rem;
+      }
+
+      .dl-group-head span {
+        font-size: 0.84rem;
+        color: var(--muted);
+      }
+
+      .dl-rows {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+
+      .dl-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem 1rem;
+        padding: 0.85rem 1.25rem;
+        border-top: 1px solid var(--border);
+      }
+
+      .dl-row:first-child {
+        border-top: 0;
+      }
+
+      .dl-row.is-recommended {
+        background: var(--accent-soft);
+      }
+
+      .dl-info {
+        display: flex;
+        flex-direction: column;
+        gap: 0.15rem;
+      }
+
+      .dl-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        font-weight: 600;
         font-size: 0.95rem;
       }
 
-      .steps li + li {
-        margin-top: 0.35rem;
-      }
-
-      code {
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 0.9em;
-      }
-
-      footer {
-        color: var(--muted);
-        font-size: 0.88rem;
-      }
-
-      footer a {
+      .rec-tag {
+        font-family: var(--mono);
+        font-size: 0.7rem;
+        font-weight: 600;
+        padding: 0.1rem 0.45rem;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
         color: var(--accent);
+      }
+
+      .dl-file {
+        font-family: var(--mono);
+        font-size: 0.82rem;
+        color: var(--muted);
+      }
+
+      .dl-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+        min-height: 38px;
+        padding: 0.45rem 0.95rem;
+        border-radius: 8px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-elevated);
+        color: var(--text);
+        font-size: 0.88rem;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        transition:
+          border-color 150ms ease,
+          background 150ms ease;
+      }
+
+      .dl-btn:hover {
+        border-color: var(--accent);
+        background: var(--surface-hover);
+        text-decoration: none;
+      }
+
+      /* Unsigned binary callout */
+      .security-note {
+        margin-top: 1.25rem;
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        padding: 0.85rem 1.15rem;
+        font-size: 0.9rem;
+        color: var(--muted);
+      }
+
+      .security-note summary {
+        cursor: pointer;
+        font-weight: 600;
+        color: var(--text-secondary);
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+
+      .security-note summary::-webkit-details-marker {
+        display: none;
+      }
+
+      .security-note-body {
+        margin-top: 0.85rem;
+        padding-top: 0.85rem;
+        border-top: 1px solid var(--border);
+        display: grid;
+        gap: 0.65rem;
+      }
+
+      .security-note-body p {
+        margin: 0;
+      }
+
+      /* Footer */
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 2rem 0 2.75rem;
+        font-size: 0.9rem;
+        color: var(--muted);
+      }
+
+      .footer-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1.25rem;
+      }
+
+      .footer-links a {
+        color: var(--muted);
+        text-decoration: none;
+      }
+
+      .footer-links a:hover {
+        color: var(--text);
+        text-decoration: underline;
+      }
+
+      .footer-privacy {
+        margin: 0;
+      }
+
+      /* Responsive */
+      @media (max-width: 820px) {
+        .mockup-grid {
+          grid-template-columns: 1fr;
+        }
+        .mockup-canvas {
+          border-right: 0;
+          border-bottom: 1px solid var(--border);
+        }
+        .pillars-grid,
+        .step-list {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (max-width: 560px) {
+        .nav-links {
+          gap: 0.85rem;
+        }
+        .nav-links .hide-xs {
+          display: none;
+        }
+        .canvas-nodes {
+          grid-template-columns: 1fr;
+        }
+        .dl-row {
+          flex-direction: column;
+          align-items: flex-start;
+        }
+        .dl-btn {
+          width: 100%;
+        }
       }
     </style>
   </head>
   <body>
-    <div class="wrap">
-      <header>
-        <h1>cboard</h1>
-        <p class="subtitle">
-          Local-first knowledge graph, whiteboard, and MCP server backed by SQLite.
-        </p>
-      </header>
-
-      <main>
-        <section class="card" aria-labelledby="download-heading">
-          <h2 id="download-heading">Desktop app</h2>
-          <p id="release-status" class="status" aria-live="polite">
-            Choose the desktop installer for your operating system, or open the releases page.
-          </p>
-
-          <ul id="primary-downloads" class="downloads">
-            <li class="dl-item" data-os="windows">
-              <a
-                class="btn"
-                data-asset="cboard-windows-x86_64.msi"
-                href="https://github.com/codyn06/cboard/releases/latest"
-              >
-                <span>Windows installer (x86_64)</span>
-                <span class="btn-meta">cboard-windows-x86_64.msi</span>
-              </a>
-            </li>
-            <li class="dl-item" data-os="macos">
-              <a
-                class="btn"
-                data-asset="cboard-macos-aarch64.dmg"
-                href="https://github.com/codyn06/cboard/releases/latest"
-              >
-                <span>macOS installer (Apple Silicon)</span>
-                <span class="btn-meta">cboard-macos-aarch64.dmg</span>
-              </a>
-            </li>
-            <li class="dl-item" data-os="linux">
-              <a
-                class="btn"
-                data-asset="cboard-linux-x86_64.AppImage"
-                href="https://github.com/codyn06/cboard/releases/latest"
-              >
-                <span>Linux AppImage (x86_64)</span>
-                <span class="btn-meta">cboard-linux-x86_64.AppImage</span>
-              </a>
-            </li>
-          </ul>
-
-          <details id="other-platforms" class="all-platforms" hidden>
-            <summary>Other desktop installers</summary>
-            <ul id="secondary-downloads" class="downloads"></ul>
-          </details>
-
-          <p class="fallback-row">
-            Direct releases index:
-            <a id="releases-fallback" href="https://github.com/codyn06/cboard/releases/latest"
-              >github.com/codyn06/cboard/releases/latest</a
+    <nav class="site-nav" aria-label="Primary">
+      <div class="container nav-inner">
+        <a class="brand" href="#top">
+          <span class="brand-mark" aria-hidden="true">
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
             >
-          </p>
-        </section>
+              <rect x="3" y="3" width="8" height="8" rx="2"></rect>
+              <rect x="13" y="13" width="8" height="8" rx="2"></rect>
+              <path d="M11 7h4a2 2 0 0 1 2 2v4"></path>
+            </svg>
+          </span>
+          <span>CBoard</span>
+        </a>
+        <ul class="nav-links">
+          <li class="hide-xs"><a href="#features">Features</a></li>
+          <li><a href="#quickstart">MCP Quickstart</a></li>
+          <li><a href="#downloads">Downloads</a></li>
+          <li>
+            <a href="https://github.com/codyn06/cboard" rel="noopener noreferrer">GitHub</a>
+          </li>
+        </ul>
+      </div>
+    </nav>
 
-        <section class="card" aria-labelledby="cli-heading">
-          <h2 id="cli-heading">Headless CLI archives</h2>
-          <p class="status">
-            Standalone <code>cboard</code> binary for terminals, scripts, and headless environments.
-          </p>
-
-          <ul id="cli-downloads" class="downloads">
-            <li class="dl-item" data-os="windows">
-              <a
-                class="btn"
-                data-asset="cboard-windows-x86_64.zip"
-                href="https://github.com/codyn06/cboard/releases/latest"
-              >
-                <span>Windows CLI (x86_64)</span>
-                <span class="btn-meta">cboard-windows-x86_64.zip</span>
-              </a>
-            </li>
-            <li class="dl-item" data-os="macos">
-              <a
-                class="btn"
-                data-asset="cboard-macos-aarch64.tar.gz"
-                href="https://github.com/codyn06/cboard/releases/latest"
-              >
-                <span>macOS CLI (Apple Silicon)</span>
-                <span class="btn-meta">cboard-macos-aarch64.tar.gz</span>
-              </a>
-            </li>
-            <li class="dl-item" data-os="macos">
-              <a
-                class="btn"
-                data-asset="cboard-macos-x86_64.tar.gz"
-                href="https://github.com/codyn06/cboard/releases/latest"
-              >
-                <span>macOS CLI (Intel)</span>
-                <span class="btn-meta">cboard-macos-x86_64.tar.gz</span>
-              </a>
-            </li>
-            <li class="dl-item" data-os="linux">
-              <a
-                class="btn"
-                data-asset="cboard-linux-x86_64.tar.gz"
-                href="https://github.com/codyn06/cboard/releases/latest"
-              >
-                <span>Linux CLI (x86_64)</span>
-                <span class="btn-meta">cboard-linux-x86_64.tar.gz</span>
-              </a>
-            </li>
-          </ul>
-        </section>
-
-        <section class="card" aria-labelledby="quickstart-heading">
-          <h2 id="quickstart-heading">Quick start</h2>
-          <div class="code-wrap">
-            <pre><code id="quickstart-code">cboard serve --data-dir ./cboard-data</code></pre>
-            <button
-              id="copy-quickstart"
-              class="copy-btn"
-              type="button"
-              hidden
-              aria-label="Copy quick-start command"
-            >
-              Copy
-            </button>
+    <main id="top">
+      <section class="hero">
+        <div class="container">
+          <div class="release-pill" aria-live="polite">
+            <span class="release-dot" aria-hidden="true"></span>
+            <span id="hero-release-pill">Rust + SQLite · Latest release</span>
           </div>
-          <ol class="steps">
-            <li>
-              <strong>Desktop app:</strong> run the installer for your OS and launch CBoard. Closing
-              the window minimizes it to the system tray so the local MCP server stays available.
-            </li>
-            <li>
-              <strong>Headless CLI:</strong> extract the archive, place <code>cboard</code> on your
-              <code>PATH</code>, and run <code>cboard serve --data-dir &lt;path&gt;</code> (or omit
-              <code>--data-dir</code> to share the OS default database with the desktop app).
-            </li>
-            <li>Open the local URL in your browser or copy the MCP URL from the tray menu.</li>
-          </ol>
-        </section>
-      </main>
 
-      <footer>
-        <p>Runs locally on <code>127.0.0.1</code> with no external database required.</p>
-      </footer>
-    </div>
+          <h1>
+            Local-first whiteboards, knowledge graphs, and docs—built for humans and AI agents.
+          </h1>
+          <p class="hero-sub">
+            Powered by Rust and SQLite for instant offline speed, with a built-in MCP server for AI
+            agents and Loro CRDT sync for zero-friction collaboration.
+          </p>
+
+          <div class="hero-cta-group">
+            <a id="hero-cta" class="cta-primary" href="#downloads">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span id="hero-cta-label">Download CBoard</span>
+              <span id="hero-cta-version" class="cta-badge" hidden></span>
+            </a>
+
+            <div class="cta-meta">
+              <span id="hero-cta-filename" class="cta-filename"></span>
+              <a class="cta-secondary-link" href="#downloads">All platforms, CLI &amp; relay ↓</a>
+            </div>
+          </div>
+
+          <div class="preview-wrap">
+            <div class="window-frame">
+              <div class="window-bar">
+                <div class="window-dots" aria-hidden="true">
+                  <span></span>
+                  <span></span>
+                  <span></span>
+                </div>
+                <div class="window-title">CBoard — architecture.db · 127.0.0.1:3847</div>
+                <div class="window-status">
+                  <span class="release-dot" aria-hidden="true"></span>
+                  <span>MCP Ready</span>
+                </div>
+              </div>
+
+              <img
+                id="app-screenshot"
+                class="screenshot-img"
+                src="screenshot.png"
+                alt="CBoard desktop workspace showing a whiteboard, knowledge graph, and MCP panel"
+                hidden
+              />
+
+              <div id="app-mockup" class="mockup-grid" aria-label="CBoard workspace preview">
+                <div class="mockup-canvas">
+                  <div class="pane-label">Whiteboard Canvas · Loro CRDT</div>
+                  <div class="canvas-nodes">
+                    <div class="canvas-card accent">
+                      <p class="canvas-card-title">Local SQLite Store</p>
+                      <p class="canvas-card-sub">WAL · FTS5 · zero cloud lock-in</p>
+                    </div>
+                    <div class="canvas-card">
+                      <p class="canvas-card-title">AI Agent (MCP)</p>
+                      <p class="canvas-card-sub">23 tools · Streamable HTTP</p>
+                    </div>
+                    <div class="canvas-card">
+                      <p class="canvas-card-title">Docs &amp; ADRs</p>
+                      <p class="canvas-card-sub">Linked to graph nodes</p>
+                    </div>
+                    <div class="canvas-card">
+                      <p class="canvas-card-title">cboard-relay</p>
+                      <p class="canvas-card-sub">cboard://join · offline sync</p>
+                    </div>
+                  </div>
+                  <div class="canvas-footer">
+                    <span class="crdt-pill">2 peers converged · 0 conflicts</span>
+                    <span>offline-safe</span>
+                  </div>
+                </div>
+
+                <div class="mockup-side">
+                  <div class="mockup-graph">
+                    <div class="pane-label">Knowledge Graph</div>
+                    <ul class="graph-list">
+                      <li class="graph-row">
+                        <span>Local-first storage engine</span>
+                        <span class="node-tag">decision</span>
+                      </li>
+                      <li class="graph-row">
+                        <span>CRDT board convergence</span>
+                        <span class="node-tag">requirement</span>
+                      </li>
+                      <li class="graph-row">
+                        <span>Zero-config MCP endpoint</span>
+                        <span class="node-tag">evidence</span>
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div class="mockup-mcp">
+                    <div class="pane-label">MCP Streamable HTTP · /mcp</div>
+                    <div class="mcp-log">
+                      <div><span class="mcp-ok">200</span> query_graph("sync") → 4 nodes</div>
+                      <div><span class="mcp-ok">200</span> apply_ai_board_ops(+3 shapes)</div>
+                      <div><span class="mcp-ok">200</span> submit_contribution(decision)</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="features" class="block" aria-labelledby="features-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-eyebrow">Why CBoard</p>
+            <h2 id="features-heading">Built for speed, ownership, and agent workflows</h2>
+            <p>
+              One native binary replaces fragmented cloud whiteboards, scattered markdown notes, and
+              brittle agent context scripts.
+            </p>
+          </div>
+
+          <div class="pillars-grid">
+            <article class="pillar-card">
+              <div class="pillar-icon" aria-hidden="true">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+                  <path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"></path>
+                </svg>
+              </div>
+              <h3>100% Local-First (Rust + SQLite)</h3>
+              <p>
+                Instant startup, full offline support, and all data stored in a single local SQLite
+                database—no accounts or cloud lock-in.
+              </p>
+            </article>
+
+            <article class="pillar-card">
+              <div class="pillar-icon" aria-hidden="true">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <polyline points="4 17 10 11 4 5"></polyline>
+                  <line x1="12" y1="19" x2="20" y2="19"></line>
+                </svg>
+              </div>
+              <h3>AI-Native via MCP</h3>
+              <p>
+                Built-in Streamable HTTP MCP server (23 tools) so Claude, Cursor, or Codex can read
+                your knowledge graph, record notes, and draw directly on boards.
+              </p>
+            </article>
+
+            <article class="pillar-card">
+              <div class="pillar-icon" aria-hidden="true">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <circle cx="18" cy="5" r="3"></circle>
+                  <circle cx="6" cy="12" r="3"></circle>
+                  <circle cx="18" cy="19" r="3"></circle>
+                  <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                  <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                </svg>
+              </div>
+              <h3>Live + Offline Collaboration</h3>
+              <p>
+                Share any project with a <code>cboard://join</code> invite link. Powered by Loro
+                CRDTs—edit simultaneously or offline and converge automatically with zero manual
+                pulls.
+              </p>
+            </article>
+
+            <article class="pillar-card">
+              <div class="pillar-icon" aria-hidden="true">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="2" y="3" width="20" height="7" rx="2"></rect>
+                  <rect x="2" y="14" width="20" height="7" rx="2"></rect>
+                  <line x1="6" y1="6.5" x2="6.01" y2="6.5"></line>
+                  <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
+                </svg>
+              </div>
+              <h3>Open Source &amp; Self-Hostable</h3>
+              <p>
+                Free desktop app, CLI, and a lightweight <code>cboard-relay</code> binary you can
+                host on a $0/month VM.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="quickstart" class="block" aria-labelledby="quickstart-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-eyebrow">Quickstart</p>
+            <h2 id="quickstart-heading">Up and running in under a minute</h2>
+            <p>
+              Use the native desktop app for everyday visual work, or run the headless CLI for
+              terminals, scripts, and CI environments.
+            </p>
+          </div>
+
+          <div class="quickstart-card">
+            <div class="tablist" role="tablist" aria-label="Quickstart mode">
+              <button
+                id="tab-desktop"
+                class="tab-btn"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                aria-controls="panel-desktop"
+              >
+                Desktop App
+              </button>
+              <button
+                id="tab-cli"
+                class="tab-btn"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-cli"
+                tabindex="-1"
+              >
+                CLI + MCP
+              </button>
+            </div>
+
+            <div id="panel-desktop" class="tabpanel" role="tabpanel" aria-labelledby="tab-desktop">
+              <ol class="step-list">
+                <li class="step-item">
+                  <span class="step-num">1</span>
+                  <h3>Download</h3>
+                  <p>
+                    Grab the native installer for Windows (<code>.msi</code>), macOS
+                    (<code>.dmg</code>), or Linux (<code>.AppImage</code>).
+                  </p>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">2</span>
+                  <h3>Install</h3>
+                  <p>
+                    Run the installer. All projects, boards, and graph data live locally in SQLite
+                    with zero account setup.
+                  </p>
+                </li>
+                <li class="step-item">
+                  <span class="step-num">3</span>
+                  <h3>Launch</h3>
+                  <p>
+                    Open CBoard. Closing the window keeps it in the system tray so your local MCP
+                    server stays reachable at <code>127.0.0.1:3847/mcp</code>.
+                  </p>
+                </li>
+              </ol>
+
+              <div class="snippet-stack">
+                <div>
+                  <p class="snippet-label">
+                    <span>Connect an AI client to the Desktop App (<code>.mcp.json</code>)</span>
+                    <span class="snippet-hint">Desktop default port: 3847</span>
+                  </p>
+                  <div class="code-block">
+                    <pre><code id="code-desktop-mcp">{
+  "mcpServers": {
+    "cboard": {
+      "type": "http",
+      "url": "http://127.0.0.1:3847/mcp"
+    }
+  }
+}</code></pre>
+                    <button
+                      class="copy-btn"
+                      type="button"
+                      data-copy-target="code-desktop-mcp"
+                      aria-label="Copy Desktop App .mcp.json configuration"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="panel-cli" class="tabpanel" role="tabpanel" aria-labelledby="tab-cli" hidden>
+              <div class="snippet-stack">
+                <div>
+                  <p class="snippet-label">
+                    <span>1. Start the local HTTP + MCP server</span>
+                    <span class="snippet-hint"
+                      >CLI default port: 5393 (pass --port 3847 to match Desktop)</span
+                    >
+                  </p>
+                  <div class="code-block">
+                    <pre><code id="code-cli-serve">cboard serve --open</code></pre>
+                    <button
+                      class="copy-btn"
+                      type="button"
+                      data-copy-target="code-cli-serve"
+                      aria-label="Copy cboard serve command"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <p class="snippet-label">
+                    <span>2. Point Claude, Cursor, or Codex at <code>.mcp.json</code></span>
+                    <span class="snippet-hint">Uses Streamable HTTP at /mcp</span>
+                  </p>
+                  <div class="code-block">
+                    <pre><code id="code-cli-mcp">{
+  "mcpServers": {
+    "cboard": {
+      "type": "http",
+      "url": "http://127.0.0.1:5393/mcp"
+    }
+  }
+}</code></pre>
+                    <button
+                      class="copy-btn"
+                      type="button"
+                      data-copy-target="code-cli-mcp"
+                      aria-label="Copy CLI .mcp.json configuration"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="downloads" class="block" aria-labelledby="downloads-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-eyebrow">Downloads &amp; Verification</p>
+            <h2 id="downloads-heading">All platforms, CLI, and self-hosted relay</h2>
+            <p>
+              Direct binaries published from GitHub Actions with SHA-256 checksums for every
+              artifact.
+            </p>
+          </div>
+
+          <div class="downloads-status" aria-live="polite">
+            <span id="downloads-status-text"> Resolving latest release from GitHub… </span>
+            <div class="downloads-status-links">
+              <a
+                id="checksums-link"
+                href="https://github.com/codyn06/cboard/releases/latest/download/SHA256SUMS.txt"
+                rel="noopener noreferrer"
+                >SHA256SUMS.txt</a
+              >
+              <a
+                id="all-releases-link"
+                href="https://github.com/codyn06/cboard/releases"
+                rel="noopener noreferrer"
+                >All GitHub Releases →</a
+              >
+            </div>
+          </div>
+
+          <div class="dl-groups">
+            <div class="dl-group">
+              <div class="dl-group-head">
+                <h3>Desktop App</h3>
+                <span>Native Tauri app with system tray &amp; embedded UI</span>
+              </div>
+              <ul id="dl-desktop" class="dl-rows"></ul>
+            </div>
+
+            <div class="dl-group">
+              <div class="dl-group-head">
+                <h3>Headless CLI</h3>
+                <span>Standalone <code>cboard</code> binary for terminals &amp; automation</span>
+              </div>
+              <ul id="dl-cli" class="dl-rows"></ul>
+            </div>
+
+            <div class="dl-group">
+              <div class="dl-group-head">
+                <h3>Self-Hosted Relay</h3>
+                <span>Lightweight <code>cboard-relay</code> binary for CRDT sync</span>
+              </div>
+              <ul id="dl-relay" class="dl-rows"></ul>
+            </div>
+          </div>
+
+          <details class="security-note">
+            <summary>
+              <span>Unsigned binary notice (Windows SmartScreen &amp; macOS Gatekeeper)</span>
+              <span aria-hidden="true">▾</span>
+            </summary>
+            <div class="security-note-body">
+              <p>
+                Early open-source releases are built transparently on GitHub Actions without a paid
+                code-signing certificate. You can verify any download against
+                <code>SHA256SUMS.txt</code>.
+              </p>
+              <p>
+                <strong>Windows SmartScreen:</strong> If Windows Defender shows "Windows protected
+                your PC", click <strong>More info</strong> → <strong>Run anyway</strong>.
+              </p>
+              <p>
+                <strong>macOS Gatekeeper:</strong> After dragging <code>CBoard.app</code> into
+                <code>/Applications</code>, clear the quarantine attribute in Terminal:
+                <code>xattr -cr /Applications/CBoard.app</code>
+              </p>
+            </div>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-inner">
+        <div class="footer-links">
+          <a href="https://github.com/codyn06/cboard" rel="noopener noreferrer">GitHub Repo</a>
+          <a href="https://github.com/codyn06/cboard/releases" rel="noopener noreferrer"
+            >Releases</a
+          >
+          <a href="https://github.com/codyn06/cboard" rel="noopener noreferrer">License</a>
+        </div>
+        <p class="footer-privacy">
+          No telemetry. No accounts required. Your data stays on your device.
+        </p>
+      </div>
+    </footer>
 
     <script>
       (function () {
         "use strict";
 
-        const RELEASES = {
-          repo: "codyn06/cboard",
-          apiUrl: "https://api.github.com/repos/codyn06/cboard/releases/latest",
-          fallbackUrl: "https://github.com/codyn06/cboard/releases/latest",
-          desktopAssets: [
+        const REPO = "codyn06/cboard";
+        const API_URL = "https://api.github.com/repos/" + REPO + "/releases/latest";
+        const FALLBACK_DOWNLOAD_BASE = "https://github.com/" + REPO + "/releases/latest/download/";
+        const RELEASES_PAGE = "https://github.com/" + REPO + "/releases";
+
+        const ASSETS = {
+          desktop: [
             {
               os: "windows",
-              label: "Windows installer (x86_64)",
-              pattern: "cboard-windows-x86_64.msi",
+              label: "Windows Installer (x86_64)",
+              ctaLabel: "Download for Windows",
+              filename: "cboard-windows-x86_64.msi",
             },
             {
               os: "macos",
-              label: "macOS installer (Apple Silicon)",
-              pattern: "cboard-macos-aarch64.dmg",
+              label: "macOS Installer (Apple Silicon)",
+              ctaLabel: "Download for macOS",
+              filename: "cboard-macos-aarch64.dmg",
             },
             {
               os: "linux",
               label: "Linux AppImage (x86_64)",
-              pattern: "cboard-linux-x86_64.AppImage",
+              ctaLabel: "Download for Linux",
+              filename: "cboard-linux-x86_64.AppImage",
             },
           ],
-          cliAssets: [
+          cli: [
             {
               os: "windows",
               label: "Windows CLI (x86_64)",
-              pattern: "cboard-windows-x86_64.zip",
+              filename: "cboard-windows-x86_64.zip",
             },
             {
               os: "macos",
               label: "macOS CLI (Apple Silicon)",
-              pattern: "cboard-macos-aarch64.tar.gz",
+              filename: "cboard-macos-aarch64.tar.gz",
             },
             {
               os: "macos",
               label: "macOS CLI (Intel)",
-              pattern: "cboard-macos-x86_64.tar.gz",
+              filename: "cboard-macos-x86_64.tar.gz",
             },
             {
               os: "linux",
               label: "Linux CLI (x86_64)",
-              pattern: "cboard-linux-x86_64.tar.gz",
+              filename: "cboard-linux-x86_64.tar.gz",
+            },
+          ],
+          relay: [
+            {
+              os: "linux",
+              label: "Linux Relay (ARM64 / aarch64)",
+              filename: "cboard-relay-linux-aarch64.tar.gz",
+            },
+            {
+              os: "linux",
+              label: "Linux Relay (x86_64)",
+              filename: "cboard-relay-linux-x86_64.tar.gz",
             },
           ],
         };
@@ -452,115 +1594,134 @@
           return null;
         }
 
-        function buildItem(entry, href, isPrimary) {
-          const li = document.createElement("li");
-          li.className = "dl-item";
-          li.dataset.os = entry.os;
-          const a = document.createElement("a");
-          a.className = isPrimary ? "btn btn-primary" : "btn";
-          a.dataset.asset = entry.pattern;
-          a.href = href;
-          const title = document.createElement("span");
-          title.textContent = entry.label;
-          const meta = document.createElement("span");
-          meta.className = "btn-meta";
-          meta.textContent = entry.pattern;
-          a.appendChild(title);
-          a.appendChild(meta);
-          li.appendChild(a);
-          return li;
+        function fallbackAssetUrl(filename) {
+          return FALLBACK_DOWNLOAD_BASE + encodeURIComponent(filename);
         }
 
-        const detected = detectOS();
-        const primaryList = document.getElementById("primary-downloads");
-        const secondaryList = document.getElementById("secondary-downloads");
-        const otherDetails = document.getElementById("other-platforms");
-        const cliList = document.getElementById("cli-downloads");
-        const statusEl = document.getElementById("release-status");
-        const fallbackLink = document.getElementById("releases-fallback");
-        const copyBtn = document.getElementById("copy-quickstart");
-        const quickstartCode = document.getElementById("quickstart-code");
-
-        if (fallbackLink) {
-          fallbackLink.href = RELEASES.fallbackUrl;
-          fallbackLink.textContent = "github.com/" + RELEASES.repo + "/releases/latest";
+        function formatBytes(bytes) {
+          if (typeof bytes !== "number" || bytes <= 0) return "";
+          const mb = bytes / (1024 * 1024);
+          if (mb >= 1) return mb.toFixed(1) + " MB";
+          return Math.max(1, Math.round(bytes / 1024)) + " KB";
         }
 
-        function renderDownloads(urlByName, versionTag) {
-          if (!primaryList || !secondaryList || !otherDetails) return;
-          primaryList.textContent = "";
-          secondaryList.textContent = "";
+        const detectedOS = detectOS();
+        const heroPill = document.getElementById("hero-release-pill");
+        const heroCta = document.getElementById("hero-cta");
+        const heroCtaLabel = document.getElementById("hero-cta-label");
+        const heroCtaVersion = document.getElementById("hero-cta-version");
+        const heroCtaFilename = document.getElementById("hero-cta-filename");
+        const statusText = document.getElementById("downloads-status-text");
+        const checksumsLink = document.getElementById("checksums-link");
+        const allReleasesLink = document.getElementById("all-releases-link");
 
-          const primaryEntries = detected
-            ? RELEASES.desktopAssets.filter(function (a) {
-                return a.os === detected;
-              })
-            : RELEASES.desktopAssets;
-          const secondaryEntries = detected
-            ? RELEASES.desktopAssets.filter(function (a) {
-                return a.os !== detected;
-              })
-            : [];
+        function renderGroup(listId, entries, assetMap, highlightDetected) {
+          const list = document.getElementById(listId);
+          if (!list) return;
+          list.textContent = "";
 
-          primaryEntries.forEach(function (entry) {
-            const href = urlByName[entry.pattern] || RELEASES.fallbackUrl;
-            primaryList.appendChild(buildItem(entry, href, Boolean(detected)));
-          });
+          entries.forEach(function (entry) {
+            const matched = assetMap[entry.filename];
+            const href = (matched && matched.url) || fallbackAssetUrl(entry.filename);
+            const sizeLabel = matched && matched.size ? " · " + formatBytes(matched.size) : "";
+            const isRec = Boolean(highlightDetected && detectedOS && entry.os === detectedOS);
 
-          if (secondaryEntries.length > 0) {
-            secondaryEntries.forEach(function (entry) {
-              const href = urlByName[entry.pattern] || RELEASES.fallbackUrl;
-              secondaryList.appendChild(buildItem(entry, href, false));
-            });
-            otherDetails.hidden = false;
-          } else {
-            otherDetails.hidden = true;
-          }
+            const li = document.createElement("li");
+            li.className = isRec ? "dl-row is-recommended" : "dl-row";
 
-          if (cliList) {
-            cliList.textContent = "";
-            RELEASES.cliAssets.forEach(function (entry) {
-              const href = urlByName[entry.pattern] || RELEASES.fallbackUrl;
-              cliList.appendChild(buildItem(entry, href, false));
-            });
-          }
+            const info = document.createElement("div");
+            info.className = "dl-info";
 
-          if (statusEl) {
-            const osNames = {
-              windows: "Windows",
-              macos: "macOS",
-              linux: "Linux",
-            };
-            const osLabel = detected ? osNames[detected] : "all platforms";
-            statusEl.textContent = versionTag
-              ? "Latest release " + versionTag + " — showing desktop installer for " + osLabel + "."
-              : "Showing desktop installer for " +
-                osLabel +
-                ". Direct links fall back to the latest releases page.";
-          }
-        }
+            const title = document.createElement("span");
+            title.className = "dl-title";
+            title.textContent = entry.label;
 
-        renderDownloads({}, null);
+            if (isRec) {
+              const badge = document.createElement("span");
+              badge.className = "rec-tag";
+              badge.textContent = "Recommended";
+              title.appendChild(badge);
+            }
 
-        if (copyBtn && quickstartCode && navigator.clipboard) {
-          copyBtn.hidden = false;
-          copyBtn.addEventListener("click", function () {
-            navigator.clipboard
-              .writeText(quickstartCode.textContent || "")
-              .then(function () {
-                copyBtn.textContent = "Copied";
-                window.setTimeout(function () {
-                  copyBtn.textContent = "Copy";
-                }, 1500);
-              })
-              .catch(function () {
-                copyBtn.textContent = "Copy failed";
-              });
+            const file = document.createElement("span");
+            file.className = "dl-file";
+            file.textContent = entry.filename + sizeLabel;
+
+            info.appendChild(title);
+            info.appendChild(file);
+
+            const btn = document.createElement("a");
+            btn.className = "dl-btn";
+            btn.href = href;
+            btn.textContent = "Download";
+            btn.setAttribute("aria-label", "Download " + entry.label + " (" + entry.filename + ")");
+
+            li.appendChild(info);
+            li.appendChild(btn);
+            list.appendChild(li);
           });
         }
 
+        function renderAll(assetMap, tag, releaseHtmlUrl) {
+          const primaryDesktop = detectedOS
+            ? ASSETS.desktop.find(function (a) {
+                return a.os === detectedOS;
+              })
+            : null;
+
+          if (heroPill) {
+            heroPill.textContent = tag
+              ? "Latest release · " + tag
+              : "Rust + SQLite · Latest release";
+          }
+
+          if (heroCta && heroCtaLabel && heroCtaFilename) {
+            if (primaryDesktop) {
+              const matched = assetMap[primaryDesktop.filename];
+              heroCta.href = (matched && matched.url) || fallbackAssetUrl(primaryDesktop.filename);
+              heroCtaLabel.textContent = primaryDesktop.ctaLabel;
+              heroCtaFilename.textContent = primaryDesktop.filename;
+            } else {
+              heroCta.href = "#downloads";
+              heroCtaLabel.textContent = "Download CBoard";
+              heroCtaFilename.textContent = "Windows · macOS · Linux";
+            }
+          }
+
+          if (heroCtaVersion) {
+            if (tag) {
+              heroCtaVersion.textContent = tag;
+              heroCtaVersion.hidden = false;
+            } else {
+              heroCtaVersion.hidden = true;
+            }
+          }
+
+          renderGroup("dl-desktop", ASSETS.desktop, assetMap, true);
+          renderGroup("dl-cli", ASSETS.cli, assetMap, false);
+          renderGroup("dl-relay", ASSETS.relay, assetMap, false);
+
+          if (checksumsLink) {
+            const sum = assetMap["SHA256SUMS.txt"];
+            checksumsLink.href = (sum && sum.url) || fallbackAssetUrl("SHA256SUMS.txt");
+          }
+
+          if (allReleasesLink) {
+            allReleasesLink.href = releaseHtmlUrl || RELEASES_PAGE;
+          }
+
+          if (statusText) {
+            statusText.textContent = tag
+              ? "Showing direct downloads for release " + tag + "."
+              : "Direct links point to the latest GitHub Release assets.";
+          }
+        }
+
+        renderAll({}, null, RELEASES_PAGE);
+
+        // Fetch live GitHub release metadata (graceful fallback on rate-limit/offline)
         if (typeof fetch === "function") {
-          fetch(RELEASES.apiUrl, {
+          fetch(API_URL, {
             headers: { Accept: "application/vnd.github+json" },
           })
             .then(function (res) {
@@ -572,17 +1733,90 @@
               if (release && Array.isArray(release.assets)) {
                 release.assets.forEach(function (asset) {
                   if (asset && asset.name && asset.browser_download_url) {
-                    map[asset.name] = asset.browser_download_url;
+                    map[asset.name] = {
+                      url: asset.browser_download_url,
+                      size: asset.size,
+                    };
                   }
                 });
               }
               const tag = release && typeof release.tag_name === "string" ? release.tag_name : null;
-              renderDownloads(map, tag);
+              const htmlUrl =
+                release && typeof release.html_url === "string" ? release.html_url : RELEASES_PAGE;
+              renderAll(map, tag, htmlUrl);
             })
             .catch(function () {
-              // Keep static fallback links rendered above.
+              // Keep direct /releases/latest/download/<asset> fallback links.
             });
         }
+
+        // Screenshot auto-detection: show web-downloader/screenshot.png if present
+        const screenshotImg = document.getElementById("app-screenshot");
+        const appMockup = document.getElementById("app-mockup");
+        if (screenshotImg && appMockup) {
+          const probe = new Image();
+          probe.onload = function () {
+            screenshotImg.hidden = false;
+            appMockup.hidden = true;
+          };
+          probe.src = "screenshot.png";
+        }
+
+        // Interactive Quickstart Tabs (click + arrow keys)
+        const tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+        function activateTab(tab) {
+          tabs.forEach(function (t) {
+            const selected = t === tab;
+            t.setAttribute("aria-selected", selected ? "true" : "false");
+            t.tabIndex = selected ? 0 : -1;
+            const panelId = t.getAttribute("aria-controls");
+            const panel = panelId ? document.getElementById(panelId) : null;
+            if (panel) panel.hidden = !selected;
+          });
+        }
+
+        tabs.forEach(function (tab, idx) {
+          tab.addEventListener("click", function () {
+            activateTab(tab);
+          });
+          tab.addEventListener("keydown", function (e) {
+            let nextIdx = null;
+            if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+            else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+            else if (e.key === "Home") nextIdx = 0;
+            else if (e.key === "End") nextIdx = tabs.length - 1;
+            if (nextIdx !== null) {
+              e.preventDefault();
+              activateTab(tabs[nextIdx]);
+              tabs[nextIdx].focus();
+            }
+          });
+        });
+
+        // One-click Copy buttons
+        const copyButtons = document.querySelectorAll("[data-copy-target]");
+        copyButtons.forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            const targetId = btn.getAttribute("data-copy-target");
+            const codeEl = targetId ? document.getElementById(targetId) : null;
+            const text = codeEl ? codeEl.textContent || "" : "";
+            if (!navigator.clipboard || !text) return;
+            navigator.clipboard
+              .writeText(text)
+              .then(function () {
+                btn.textContent = "Copied";
+                window.setTimeout(function () {
+                  btn.textContent = "Copy";
+                }, 1500);
+              })
+              .catch(function () {
+                btn.textContent = "Failed";
+                window.setTimeout(function () {
+                  btn.textContent = "Copy";
+                }, 1500);
+              });
+          });
+        });
       })();
     </script>
   </body>
