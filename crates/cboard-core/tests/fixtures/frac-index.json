@@ -1,0 +1,220 @@
+{
+  "notes": "fractional-indexing@4.0.0 (npm) vectors: generateKeyBetween(a,b), generateNKeysBetween(a,b,n), 40 successive appends, 20 successive prepends.",
+  "between": [
+    {
+      "a": null,
+      "b": null,
+      "key": "a0"
+    },
+    {
+      "a": "a0",
+      "b": null,
+      "key": "a1"
+    },
+    {
+      "a": null,
+      "b": "a0",
+      "key": "Zz"
+    },
+    {
+      "a": "a0",
+      "b": "a1",
+      "key": "a0V"
+    },
+    {
+      "a": "a0",
+      "b": "a2",
+      "key": "a1"
+    },
+    {
+      "a": "a1",
+      "b": "a2",
+      "key": "a1V"
+    },
+    {
+      "a": "Zz",
+      "b": "a0",
+      "key": "ZzV"
+    },
+    {
+      "a": "a0V",
+      "b": "a1",
+      "key": "a0l"
+    },
+    {
+      "a": "a0",
+      "b": "a0V",
+      "key": "a0G"
+    },
+    {
+      "a": "az",
+      "b": "b00",
+      "key": "azV"
+    },
+    {
+      "a": "b00",
+      "b": "b01",
+      "key": "b00V"
+    }
+  ],
+  "n_keys": [
+    {
+      "a": null,
+      "b": null,
+      "n": 5,
+      "keys": [
+        "a0",
+        "a1",
+        "a2",
+        "a3",
+        "a4"
+      ]
+    },
+    {
+      "a": "a0",
+      "b": null,
+      "n": 4,
+      "keys": [
+        "a1",
+        "a2",
+        "a3",
+        "a4"
+      ]
+    },
+    {
+      "a": null,
+      "b": "a0",
+      "n": 4,
+      "keys": [
+        "Zw",
+        "Zx",
+        "Zy",
+        "Zz"
+      ]
+    },
+    {
+      "a": "a0",
+      "b": "a1",
+      "n": 6,
+      "keys": [
+        "a08",
+        "a0G",
+        "a0O",
+        "a0V",
+        "a0d",
+        "a0l"
+      ]
+    },
+    {
+      "a": "a0",
+      "b": "a0V",
+      "n": 3,
+      "keys": [
+        "a08",
+        "a0G",
+        "a0O"
+      ]
+    },
+    {
+      "a": "a0",
+      "b": "a1",
+      "n": 30,
+      "keys": [
+        "a02",
+        "a04",
+        "a06",
+        "a08",
+        "a0A",
+        "a0C",
+        "a0E",
+        "a0G",
+        "a0I",
+        "a0K",
+        "a0M",
+        "a0O",
+        "a0Q",
+        "a0S",
+        "a0U",
+        "a0V",
+        "a0X",
+        "a0Z",
+        "a0b",
+        "a0d",
+        "a0f",
+        "a0h",
+        "a0j",
+        "a0l",
+        "a0n",
+        "a0p",
+        "a0r",
+        "a0t",
+        "a0v",
+        "a0x"
+      ]
+    }
+  ],
+  "append_chain": [
+    "a0",
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5",
+    "a6",
+    "a7",
+    "a8",
+    "a9",
+    "aA",
+    "aB",
+    "aC",
+    "aD",
+    "aE",
+    "aF",
+    "aG",
+    "aH",
+    "aI",
+    "aJ",
+    "aK",
+    "aL",
+    "aM",
+    "aN",
+    "aO",
+    "aP",
+    "aQ",
+    "aR",
+    "aS",
+    "aT",
+    "aU",
+    "aV",
+    "aW",
+    "aX",
+    "aY",
+    "aZ",
+    "aa",
+    "ab",
+    "ac",
+    "ad"
+  ],
+  "prepend_chain": [
+    "a0",
+    "Zz",
+    "Zy",
+    "Zx",
+    "Zw",
+    "Zv",
+    "Zu",
+    "Zt",
+    "Zs",
+    "Zr",
+    "Zq",
+    "Zp",
+    "Zo",
+    "Zn",
+    "Zm",
+    "Zl",
+    "Zk",
+    "Zj",
+    "Zi",
+    "Zh"
+  ]
+}

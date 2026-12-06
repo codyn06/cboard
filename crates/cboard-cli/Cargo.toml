@@ -1,0 +1,9 @@
+[package]
+name = "cboard-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cboard"
+path = "src/main.rs"
