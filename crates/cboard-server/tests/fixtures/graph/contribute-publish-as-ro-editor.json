@@ -1,0 +1,58 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-pub",
+      "nodes": [
+        {
+          "ref": "p",
+          "type": "claim",
+          "title": "A public-flagged claim",
+          "body": "x",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ],
+          "public": true
+        }
+      ],
+      "edges": [
+        {
+          "type": "supports",
+          "from": "p",
+          "to": "<uuid#16>",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-pub",
+      "status": "applied",
+      "conflicts": [],
+      "warnings": [],
+      "nodeIds": ["<uuid#27>"],
+      "edgeIds": ["<uuid#28>"],
+      "graphRevision": 4
+    }
+  },
+  "notes": ""
+}

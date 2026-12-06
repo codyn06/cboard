@@ -1,0 +1,27 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/session",
+    "headers": {
+      "cookie": "cboard_session=<cookie>",
+      "x-cboard-csrf": "<csrf>",
+      "origin": "<web-origin>"
+    }
+  },
+  "response": {
+    "status": 405,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "METHOD_NOT_ALLOWED",
+        "message": "method not allowed"
+      }
+    }
+  },
+  "notes": ""
+}

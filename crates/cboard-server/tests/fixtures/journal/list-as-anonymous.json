@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/projects/<uuid:created-project>/journal",
+    "headers": {}
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "UNAUTHENTICATED",
+        "message": "a valid session is required"
+      }
+    }
+  },
+  "notes": "No session: 401."
+}

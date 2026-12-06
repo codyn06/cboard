@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "PUT",
+    "path": "/mcp",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 405,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "code": "METHOD_NOT_ALLOWED"
+    }
+  },
+  "notes": ""
+}

@@ -1,0 +1,45 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2025-06-18",
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 47,
+      "method": "tools/call",
+      "params": {
+        "name": "get_graph_node",
+        "arguments": {
+          "project_id": "<uuid:created-project>",
+          "node_id": "<uuid#4>"
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_format": "json",
+    "body": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"code\":\"not_found\",\"message\":\"Node not found\"}"
+          }
+        ],
+        "isError": true
+      },
+      "jsonrpc": "2.0",
+      "id": 47
+    }
+  },
+  "notes": ""
+}

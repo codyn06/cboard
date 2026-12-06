@@ -1,0 +1,44 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2025-06-18",
+      "authorization": "Bearer <token>"
+    },
+    "body": [
+      {
+        "jsonrpc": "2.0",
+        "id": 19,
+        "method": "ping"
+      },
+      {
+        "jsonrpc": "2.0",
+        "id": 20,
+        "method": "ping"
+      }
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_format": "json",
+    "body": [
+      {
+        "result": {},
+        "jsonrpc": "2.0",
+        "id": 19
+      },
+      {
+        "result": {},
+        "jsonrpc": "2.0",
+        "id": 20
+      }
+    ]
+  },
+  "notes": "Authenticated batch behaviour of the SDK transport."
+}

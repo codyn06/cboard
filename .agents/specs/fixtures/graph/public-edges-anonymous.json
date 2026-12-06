@@ -1,0 +1,43 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/projects/<uuid:public-project>/edges",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "edges": [
+        {
+          "id": "<uuid#41>",
+          "projectId": "<uuid:public-project>",
+          "revision": 1,
+          "type": "answers",
+          "from": "<uuid#39>",
+          "to": "<uuid#42>",
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "createdBy": "<uuid#40>",
+          "contributionId": "golden-pubproj",
+          "graphRevision": 1,
+          "createdAt": "<ts>"
+        }
+      ],
+      "revision": 1,
+      "truncated": false
+    }
+  },
+  "notes": ""
+}

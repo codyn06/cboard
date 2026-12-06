@@ -1,0 +1,819 @@
+//! Graph reads (packages/graph read.ts): query (ranked text search, traversal, listings), node,
+//! paths, changed_since, activity, edges, view pages. Every read is one snapshot, filtered by the
+//! visibility CTEs of `visibility.rs`. Results are the JSON objects the Node API returns.
+
+use super::search::{self, FtsQuery, Strict};
+use super::visibility::{edge_base, edge_candidates, graph_visibility};
+use super::*;
+use serde_json::{json, Map};
+
+#[derive(Debug, Default, Clone)]
+pub struct GraphQuery {
+    pub text: Option<String>,
+    pub types: Option<Vec<String>>,
+    pub layers: Option<Vec<String>>,
+    pub statuses: Option<Vec<String>>,
+    pub node_id: Option<String>,
+    pub depth: Option<i64>,
+    pub limit: Option<i64>,
+    pub cursor: Option<String>,
+    pub relations: Option<Vec<String>>,
+    pub direction: Option<String>,
+    pub include_inactive: bool,
+    /// Only heads written after this graph revision; not combinable with text or depth.
+    pub since: Option<i64>,
+    pub derivations: Option<Vec<String>>,
+    pub client_key: Option<String>,
+    pub namespace: Option<String>,
+    /// Also return edges with only one endpoint on this page.
+    pub incident_edges: bool,
+}
+
+const EDGE_PAGE_SIZE: usize = 300;
+const EDGE_PAGE_ROUNDS: usize = 10;
+const ACTIVITY_ID_CAP: usize = 25;
+const ACTIVITY_BATCH_SIZE: usize = 20;
+const READ_BUDGET: usize = 74000;
+
+/// A reader of one project. `read_context` is the access decision (project member): it unlocks
+/// repository-derived nodes, unpublished nodes and inactive revisions.
+pub struct Reader<'a> {
+    pub(crate) conn: &'a Connection,
+    pub(crate) pid: String,
+    pub(crate) ctx: bool,
+}
+
+/// One read snapshot: the base parameters and the graph head revision.
+pub(crate) struct Session<'a> {
+    pub conn: &'a Connection,
+    pub pid: String,
+    pub ctx: bool,
+    pub inc: bool,
+    pub revision: i64,
+}
+
+impl Session<'_> {
+    pub(crate) fn params(&self) -> Params {
+        vec![
+            (":pid", text(&self.pid)),
+            (":ctx", flag(self.ctx)),
+            (":inc", flag(self.inc)),
+        ]
+    }
+
+    pub(crate) fn rows<T>(
+        &self,
+        sql: &str,
+        extra: Params,
+        f: impl FnMut(&rusqlite::Row<'_>) -> GResult<T>,
+    ) -> GResult<Vec<T>> {
+        let mut p = self.params();
+        p.extend(extra);
+        query_all(self.conn, sql, &p, f)
+    }
+
+    fn edges(
+        &self,
+        ids: &[String],
+        relations: Option<&[String]>,
+        direction: &str,
+        frontier: Option<&[String]>,
+        incident: bool,
+        include_documents: bool,
+    ) -> GResult<Vec<Value>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ends = if incident { "OR" } else { "AND" };
+        let filter = |a: &str| {
+            format!(
+                "({a}.from_id IN (SELECT value FROM json_each(:ids)) {ends} {a}.to_id IN (SELECT value FROM json_each(:ids)))
+                 AND (:rels IS NULL OR {a}.type IN (SELECT value FROM json_each(:rels)))
+                 AND (:frontier IS NULL OR (:dir<>'in' AND {a}.from_id IN (SELECT value FROM json_each(:frontier)))
+                      OR (:dir<>'out' AND {a}.to_id IN (SELECT value FROM json_each(:frontier))))"
+            )
+        };
+        let sql =
+            edge_base(include_documents, filter, "0") + "SELECT * FROM e ORDER BY id LIMIT 601";
+        self.rows(
+            &sql,
+            vec![
+                (":ids", list(Some(ids))),
+                (":rels", list(relations)),
+                (":frontier", list(frontier)),
+                (":dir", text(direction)),
+            ],
+            edge_json,
+        )
+    }
+}
+
+/// Rows of `list` are measured once; the size is the size of the other fields plus each list's
+/// items and separating commas (what the serialized result would be).
+fn total_size(rest: &Value, lists: &[&[usize]]) -> usize {
+    bytes(rest)
+        + lists
+            .iter()
+            .map(|l| l.iter().sum::<usize>() + l.len().saturating_sub(1))
+            .sum::<usize>()
+}
+
+fn id_of(v: &Value) -> &str {
+    v["id"].as_str().unwrap_or("")
+}
+
+fn in_list(col: &str, param: &str) -> String {
+    format!("({param} IS NULL OR {col} IN (SELECT value FROM json_each({param})))")
+}
+
+fn layer_filter(type_col: &str) -> String {
+    format!(
+        "(:layers IS NULL OR {type_col} IN (SELECT type FROM graph_node_types WHERE layer IN (SELECT value FROM json_each(:layers))))"
+    )
+}
+
+fn has_docs(layers: Option<&[String]>) -> bool {
+    layers.is_some_and(|l| l.iter().any(|x| x == "documents"))
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(conn: &'a Connection, project_id: &str, read_context: bool) -> GResult<Self> {
+        Ok(Self {
+            conn,
+            pid: check_id(project_id)?,
+            ctx: read_context,
+        })
+    }
+
+    pub(crate) fn read<T>(
+        &self,
+        inactive: bool,
+        f: impl FnOnce(&Session<'_>) -> GResult<T>,
+    ) -> GResult<T> {
+        in_read_tx(self.conn, || {
+            if inactive && !self.ctx {
+                return Err(GraphError::api(
+                    403,
+                    "forbidden",
+                    "Inactive graph requires project membership",
+                ));
+            }
+            let revision: i64 = self
+                .conn
+                .query_row(
+                    "SELECT revision FROM graph_sequences WHERE project_id=?1",
+                    [&self.pid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            f(&Session {
+                conn: self.conn,
+                pid: self.pid.clone(),
+                ctx: self.ctx,
+                inc: inactive,
+                revision,
+            })
+        })
+    }
+
+    /// `GET .../query` / `query_graph`.
+    pub fn query_graph(&self, q: &GraphQuery) -> GResult<Value> {
+        self.read(q.include_inactive, |s| query(s, q))
+    }
+
+    /// A node with its incident edges (`edge_cursor` pages the edges by id).
+    pub fn get_node(
+        &self,
+        node_id: &str,
+        edge_cursor: Option<&str>,
+        include_inactive: bool,
+    ) -> GResult<Value> {
+        let node_id = check_id(node_id)?;
+        let ecur = edge_cursor.map(check_id).transpose()?;
+        self.read(include_inactive, |s| {
+            let extra = vec![(":nodeid", text(&node_id)), (":ecur", opt_text(ecur.as_deref()))];
+            let sql = graph_visibility(true, "1", "g.id=:nodeid", "", false) + "SELECT * FROM n WHERE id=:nodeid";
+            let node = s
+                .rows(&sql, extra.clone(), node_json)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| GraphError::api(404, "not_found", "Node not found"))?;
+            let filter = |a: &str| format!("({a}.from_id=:nodeid OR {a}.to_id=:nodeid) AND (:ecur IS NULL OR {a}.id>:ecur)");
+            let sql = edge_base(true, filter, "g.id=:nodeid")
+                + "SELECT * FROM e WHERE (from_id=:nodeid OR to_id=:nodeid) AND (:ecur IS NULL OR id>:ecur) ORDER BY id LIMIT 301";
+            let rows = s.rows(&sql, extra, edge_json)?;
+            let truncated = rows.len() > 300;
+            let mut edges: Vec<Value> = rows.into_iter().take(300).collect();
+            let mut sizes: Vec<usize> = edges.iter().map(bytes).collect();
+            let mut truncated_now = truncated;
+            let rest = |t: bool| json!({"node": node, "edges": [], "truncated": t});
+            while total_size(&rest(truncated_now), &[&sizes]) > READ_BUDGET && !edges.is_empty() {
+                edges.pop();
+                sizes.pop();
+                truncated_now = true;
+            }
+            let mut out = Map::new();
+            out.insert("node".into(), node);
+            let last = edges.last().map(|e| id_of(e).to_owned());
+            out.insert("edges".into(), Value::Array(edges));
+            out.insert("truncated".into(), truncated_now.into());
+            if let (true, Some(l)) = (truncated_now, last) {
+                out.insert("nextEdgeCursor".into(), l.into());
+            }
+            let out = Value::Object(out);
+            if bytes(&out) > 75000 {
+                return Err(GraphError::api(413, "node_too_large", "Node exceeds read budget"));
+            }
+            Ok(out)
+        })
+    }
+
+    /// Shortest path (breadth first, undirected) between two visible nodes.
+    pub fn paths(&self, from: &str, to: &str, max_depth: i64) -> GResult<Value> {
+        let (from, to) = (check_id(from)?, check_id(to)?);
+        bound(max_depth, 0, 6)?;
+        self.read(false, |s| {
+            let both = list(Some(&[from.clone(), to.clone()]));
+            let sql = graph_visibility(true, "1", "g.id IN (SELECT value FROM json_each(:ids))", "", false)
+                + "SELECT id FROM n WHERE id IN (SELECT value FROM json_each(:ids))";
+            let found = s.rows(&sql, vec![(":ids", both)], |r| Ok(r.get::<_, String>(0)?))?;
+            let distinct: std::collections::HashSet<_> = found.into_iter().collect();
+            if distinct.len() != if from == to { 1 } else { 2 } {
+                return Err(GraphError::api(404, "not_found", "Node not found"));
+            }
+            let mut seen = std::collections::HashSet::from([from.clone()]);
+            let mut parent: std::collections::HashMap<String, (String, Value)> = Default::default();
+            let mut frontier = vec![from.clone()];
+            let mut truncated = false;
+            let mut d = 0;
+            while d < max_depth && !seen.contains(&to) && !frontier.is_empty() {
+                let filter = |a: &str| {
+                    format!("{a}.from_id IN (SELECT value FROM json_each(:ids)) OR {a}.to_id IN (SELECT value FROM json_each(:ids))")
+                };
+                let sql = edge_base(true, filter, "g.id IN (SELECT value FROM json_each(:ids))")
+                    + "SELECT * FROM e WHERE from_id IN (SELECT value FROM json_each(:ids)) OR to_id IN (SELECT value FROM json_each(:ids)) ORDER BY id LIMIT 601";
+                let rows = s.rows(&sql, vec![(":ids", list(Some(&frontier)))], edge_json)?;
+                truncated |= rows.len() > 600;
+                let mut next = Vec::new();
+                for edge in rows.into_iter().take(600) {
+                    let (ef, et) = (edge["from"].as_str().unwrap_or("").to_owned(), edge["to"].as_str().unwrap_or("").to_owned());
+                    let prev = if frontier.contains(&ef) { ef.clone() } else { et.clone() };
+                    let other = if prev == ef { et } else { ef };
+                    if !seen.contains(&other) {
+                        if seen.len() >= 300 {
+                            truncated = true;
+                            continue;
+                        }
+                        seen.insert(other.clone());
+                        parent.insert(other.clone(), (prev, edge));
+                        next.push(other);
+                    }
+                }
+                frontier = next;
+                d += 1;
+            }
+            let (mut path, mut edges) = (Vec::<Value>::new(), Vec::<Value>::new());
+            if seen.contains(&to) {
+                let mut at = to.clone();
+                path.push(at.clone().into());
+                while at != from {
+                    let (p, e) = parent
+                        .get(&at)
+                        .ok_or_else(|| GraphError::api(500, "INVALID_PATH", "Invalid path state."))?;
+                    edges.insert(0, e.clone());
+                    at = p.clone();
+                    path.insert(0, at.clone().into());
+                }
+            }
+            let result = json!({"path": path, "edges": edges, "revision": s.revision, "truncated": truncated});
+            if bytes(&result) > 75000 {
+                return Ok(json!({"path": [], "edges": [], "revision": s.revision, "truncated": true}));
+            }
+            Ok(result)
+        })
+    }
+
+    /// Heads changed after `revision`, offset-paged over a fixed head snapshot.
+    pub fn changed_since(
+        &self,
+        revision: i64,
+        limit: i64,
+        cursor: Option<&str>,
+        layers: Option<&[String]>,
+    ) -> GResult<Value> {
+        bound(revision, 0, i64::MAX)?;
+        bound(limit, 1, 300)?;
+        let (mut offset, mut head) = (0_i64, None);
+        if let Some(c) = cursor {
+            let bad = || GraphError::api(400, "invalid_cursor", "Invalid change cursor");
+            let (h, o) = c.split_once(':').ok_or_else(bad)?;
+            let num = |s: &str| {
+                (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| s.parse::<i64>().ok())
+                    .flatten()
+            };
+            head = Some(num(h).ok_or_else(bad)?);
+            offset = num(o).ok_or_else(bad)?;
+        }
+        // Inactive revisions are part of a change feed (`$3` is true).
+        self.read(true, |s| {
+            if head.is_some_and(|h| h != s.revision) {
+                return Err(GraphError::api(409, "stale_cursor", "Graph changed; restart change scan"));
+            }
+            let marked_after = "EXISTS (SELECT 1 FROM graph_node_public mk WHERE mk.project_id={a}.project_id AND mk.node_id={a}.id AND mk.graph_revision>:rev)";
+            let edge_filter = |a: &str| format!("{a}.graph_revision>:rev");
+            let nodes = format!("g.graph_revision>:rev OR {}", marked_after.replace("{a}", "g"));
+            let base = graph_visibility(
+                has_docs(layers),
+                &edge_filter("g"),
+                &edge_candidates(edge_filter, &nodes, false),
+                "",
+                false,
+            );
+            let repo = |t: &str| {
+                format!("NOT EXISTS (SELECT 1 FROM graph_{t}_provenance p WHERE p.project_id=g.project_id AND p.id=g.id AND p.revision=g.revision AND json_extract(p.locator,'$.kind')='repo')")
+            };
+            let sql = format!(
+                "{base}SELECT 'node' AS kind, g.id AS id, g.revision AS revision, g.graph_revision AS graph_revision, g.lifecycle AS lifecycle
+                 FROM graph_nodes g JOIN n ON n.id=g.id WHERE g.project_id=:pid AND g.graph_revision>:rev AND (:ctx OR {rn})
+                 UNION ALL SELECT 'node', g.id, g.revision, mk.graph_revision, g.lifecycle
+                 FROM graph_nodes g JOIN graph_node_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision JOIN n ON n.id=g.id
+                 JOIN graph_node_public mk ON mk.project_id=g.project_id AND mk.node_id=g.id
+                 WHERE g.project_id=:pid AND NOT :ctx AND mk.graph_revision>:rev AND g.graph_revision<=:rev
+                 UNION ALL SELECT 'edge', g.id, g.revision, g.graph_revision, g.lifecycle
+                 FROM graph_edges g JOIN n a ON a.id=g.from_id JOIN n b ON b.id=g.to_id JOIN e ON e.id=g.id
+                 WHERE g.project_id=:pid AND g.graph_revision>:rev AND (:ctx OR {re})
+                 ORDER BY graph_revision, kind, id, revision LIMIT :lim OFFSET :off",
+                rn = repo("node"),
+                re = repo("edge"),
+            );
+            let rows = s.rows(
+                &sql,
+                vec![(":rev", int(revision)), (":lim", int(limit + 1)), (":off", int(offset))],
+                |r| {
+                    Ok(json!({
+                        "kind": r.get::<_, String>("kind")?,
+                        "id": r.get::<_, String>("id")?,
+                        "revision": r.get::<_, i64>("revision")?,
+                        "graphRevision": r.get::<_, i64>("graph_revision")?,
+                        "lifecycle": r.get::<_, String>("lifecycle")?,
+                    }))
+                },
+            )?;
+            let truncated = rows.len() as i64 > limit;
+            let changes: Vec<Value> = rows.into_iter().take(limit as usize).collect();
+            let boundary: i64 = if s.ctx {
+                s.conn
+                    .query_row("SELECT boundary_revision FROM graph_code_retention WHERE project_id=?1", [&s.pid], |r| r.get(0))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            let n = changes.len() as i64;
+            let mut out = json!({"changes": changes, "head": s.revision, "revision": s.revision, "truncated": truncated});
+            if revision < boundary {
+                out["retentionGap"] = json!({"boundaryRevision": boundary, "recover": "full_read"});
+            }
+            if truncated {
+                out["nextCursor"] = format!("{}:{}", s.revision, offset + n).into();
+            }
+            Ok(out)
+        })
+    }
+
+    /// Recent contributions with the visible nodes and edges they wrote. `actor_id` is the calling
+    /// principal: with project context it also sees its own contributions that changed nothing visible.
+    pub fn activity(
+        &self,
+        actor_id: Option<&str>,
+        limit: i64,
+        layers: Option<&[String]>,
+    ) -> GResult<Value> {
+        bound(limit, 1, 100)?;
+        self.read(false, |s| {
+            struct Item {
+                revision: i64,
+                id: String,
+                status: Option<String>,
+                created_at: String,
+                actor: String,
+            }
+            let mut out: Vec<Value> = Vec::new();
+            let mut before: Option<(String, String)> = None;
+            while out.len() < limit as usize {
+                let batch = s.rows(
+                    &format!(
+                        "SELECT c.id, c.created_at FROM graph_contributions c WHERE c.project_id=:pid
+                         AND (:bc IS NULL OR (c.created_at, c.id) < (:bc, :bid)) ORDER BY c.created_at DESC, c.id DESC LIMIT {ACTIVITY_BATCH_SIZE}"
+                    ),
+                    vec![
+                        (":bc", opt_text(before.as_ref().map(|b| b.0.as_str()))),
+                        (":bid", opt_text(before.as_ref().map(|b| b.1.as_str()))),
+                    ],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?;
+                if batch.is_empty() {
+                    break;
+                }
+                let ids: Vec<String> = batch.iter().map(|b| b.0.clone()).collect();
+                let cands = "activity_nodes AS MATERIALIZED (SELECT g.id AS id, g.revision AS revision, g.contribution_id AS contribution_id FROM graph_nodes g
+                       JOIN graph_node_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
+                       WHERE g.project_id=:pid AND g.contribution_id IN (SELECT value FROM json_each(:cids))),
+                     activity_edges AS MATERIALIZED (SELECT g.id AS id, g.revision AS revision, g.contribution_id AS contribution_id, g.from_id AS from_id, g.to_id AS to_id FROM graph_edges g
+                       JOIN graph_edge_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
+                       WHERE g.project_id=:pid AND g.contribution_id IN (SELECT value FROM json_each(:cids))), ";
+                let base = graph_visibility(
+                    has_docs(layers),
+                    "g.id IN (SELECT id FROM activity_edges)",
+                    "g.id IN (SELECT id FROM activity_nodes UNION SELECT from_id FROM activity_edges UNION SELECT to_id FROM activity_edges)",
+                    cands,
+                    false,
+                );
+                let cp = || vec![(":cids", list(Some(&ids)))];
+                let nodes = s.rows(
+                    &format!("{base}SELECT n.contribution_id AS cid, n.id AS id FROM n JOIN activity_nodes a ON a.id=n.id AND a.contribution_id=n.contribution_id ORDER BY n.id"),
+                    cp(),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?;
+                let edges = s.rows(
+                    &format!("{base}SELECT contribution_id AS cid, id FROM e ORDER BY id"),
+                    cp(),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?;
+                let items = s.rows(
+                    "SELECT c.id, c.graph_revision, c.created_at, json_extract(c.receipt,'$.status'), c.actor_id FROM graph_contributions c
+                     WHERE c.project_id=:pid AND c.id IN (SELECT value FROM json_each(:cids)) ORDER BY c.created_at DESC, c.id DESC",
+                    cp(),
+                    |r| {
+                        Ok(Item {
+                            id: r.get(0)?,
+                            revision: r.get(1)?,
+                            created_at: r.get(2)?,
+                            status: r.get(3)?,
+                            actor: r.get(4)?,
+                        })
+                    },
+                )?;
+                for it in items {
+                    let pick = |rows: &[(String, String)]| -> Vec<String> {
+                        rows.iter().filter(|(c, _)| *c == it.id).map(|(_, i)| i.clone()).collect()
+                    };
+                    let (all_n, all_e) = (pick(&nodes), pick(&edges));
+                    let own = s.ctx && actor_id.is_some_and(|a| a == it.actor);
+                    if !(own || !all_n.is_empty() || !all_e.is_empty()) {
+                        continue;
+                    }
+                    let truncated = all_n.len() > ACTIVITY_ID_CAP || all_e.len() > ACTIVITY_ID_CAP;
+                    let node_ids: Vec<String> = all_n.into_iter().take(ACTIVITY_ID_CAP).collect();
+                    let edge_ids: Vec<String> = all_e.into_iter().take(ACTIVITY_ID_CAP).collect();
+                    let applied = it.status.as_deref() == Some("applied");
+                    out.push(json!({
+                        "revision": it.revision,
+                        "contributionId": it.id,
+                        "status": it.status,
+                        "visibleChanges": node_ids.len() + edge_ids.len(),
+                        "nodeIds": node_ids,
+                        "edgeIds": edge_ids,
+                        "truncated": truncated,
+                        "createdAt": it.created_at,
+                        "summary": if applied { "Structurally checked/applied graph contribution" } else { "Contribution returned with conflicts" },
+                    }));
+                }
+                let last = batch.last().cloned();
+                if batch.len() < ACTIVITY_BATCH_SIZE {
+                    break;
+                }
+                before = last.map(|(id, at)| (at, id));
+            }
+            out.truncate(limit as usize);
+            Ok(json!({"revision": s.revision, "items": out}))
+        })
+    }
+
+    /// Edge heads in id order, paged first and filtered by visibility after (cost follows the page).
+    pub fn query_edges(
+        &self,
+        namespace: Option<&str>,
+        cursor: Option<&str>,
+        limit: i64,
+        include_inactive: bool,
+        since: Option<i64>,
+        layers: Option<&[String]>,
+    ) -> GResult<Value> {
+        bound(limit, 1, 300)?;
+        if let Some(s) = since {
+            bound(s, 0, i64::MAX)?;
+        }
+        let cursor = cursor.map(check_id).transpose()?;
+        self.read(include_inactive, |s| {
+            let mut rows: Vec<Value> = Vec::new();
+            let mut scanned = cursor.clone();
+            let mut more = true;
+            let mut round = 0;
+            while more && rows.len() <= limit as usize && round < EDGE_PAGE_ROUNDS {
+                round += 1;
+                let page = s.rows(
+                    &format!(
+                        "SELECT g.id FROM graph_edge_heads h JOIN graph_edges g ON g.project_id=h.project_id AND g.id=h.id AND g.revision=h.revision
+                         WHERE g.project_id=:pid AND (:ns IS NULL OR json_extract(g.properties,'$.contextNamespace')=:ns)
+                         AND (:scan IS NULL OR g.id>:scan) AND (:since IS NULL OR g.graph_revision>:since)
+                         AND (:inc OR g.lifecycle='active') ORDER BY g.id LIMIT {EDGE_PAGE_SIZE}"
+                    ),
+                    vec![(":ns", opt_text(namespace)), (":scan", opt_text(scanned.as_deref())), (":since", opt_int(since))],
+                    |r| Ok(r.get::<_, String>(0)?),
+                )?;
+                more = page.len() == EDGE_PAGE_SIZE;
+                let Some(last) = page.last().cloned() else { break };
+                scanned = Some(last);
+                let filter = |a: &str| format!("{a}.id IN (SELECT value FROM json_each(:ids))");
+                let sql = graph_visibility(has_docs(layers), &filter("g"), &edge_candidates(filter, "0", false), "", false)
+                    + "SELECT * FROM e ORDER BY id";
+                rows.extend(s.rows(&sql, vec![(":ids", list(Some(&page)))], edge_json)?);
+            }
+            let mut edges: Vec<Value> = Vec::new();
+            let mut size = 200;
+            for row in rows.iter().take(limit as usize) {
+                let b = bytes(row);
+                if size + b > READ_BUDGET {
+                    break;
+                }
+                size += b;
+                edges.push(row.clone());
+            }
+            if edges.is_empty() && !rows.is_empty() {
+                return Err(GraphError::api(413, "edge_too_large", "Edge exceeds read budget."));
+            }
+            let unscanned = more && rows.len() <= limit as usize;
+            let truncated = rows.len() > edges.len() || unscanned;
+            let next = if edges.len() < rows.len() { edges.last().map(|e| id_of(e).to_owned()) } else { scanned };
+            let mut out = json!({"edges": edges, "revision": s.revision, "truncated": truncated});
+            if let (true, Some(n)) = (truncated, next.filter(|n| !n.is_empty())) {
+                out["nextCursor"] = n.into();
+            }
+            Ok(out)
+        })
+    }
+
+    /// Document-view page of node types, latest first by (created_at, id) keyset.
+    pub fn view_page(&self, types: &[&str], cursor: Option<&str>) -> GResult<Value> {
+        let cursor = cursor.map(check_id).transpose()?;
+        let types: Vec<String> = types.iter().map(|t| (*t).to_owned()).collect();
+        self.read(false, |s| {
+            let sql = graph_visibility(true, "1", "g.type IN (SELECT value FROM json_each(:types)) OR g.id=:cursor", "", false)
+                + "SELECT * FROM n WHERE type IN (SELECT value FROM json_each(:types)) AND
+                   (:cursor IS NULL OR (created_at, id) < (SELECT created_at, id FROM n WHERE id=:cursor))
+                   ORDER BY created_at DESC, id DESC LIMIT 101";
+            let rows = s.rows(&sql, vec![(":types", list(Some(&types))), (":cursor", opt_text(cursor.as_deref()))], node_json)?;
+            let mut nodes: Vec<Value> = Vec::new();
+            let mut size = 200;
+            for n in rows.iter().take(100) {
+                let b = bytes(n);
+                if size + b > 50000 {
+                    break;
+                }
+                size += b;
+                nodes.push(n.clone());
+            }
+            let ids: Vec<String> = nodes.iter().map(|n| id_of(n).to_owned()).collect();
+            let all = s.edges(&ids, None, "both", None, true, true)?;
+            let mut result = json!({"nodes": nodes, "edges": [], "revision": s.revision, "truncated": rows.len() > nodes.len() || all.len() > 600});
+            for edge in all.iter().take(600) {
+                if bytes(&result) + bytes(edge) > READ_BUDGET {
+                    result["truncated"] = true.into();
+                    break;
+                }
+                if let Some(a) = result["edges"].as_array_mut() {
+                    a.push(edge.clone());
+                }
+            }
+            if nodes.is_empty() && !rows.is_empty() {
+                return Err(GraphError::api(413, "node_too_large", "Node exceeds view budget"));
+            }
+            if result["truncated"] == true {
+                if let Some(last) = ids.last() {
+                    result["nextCursor"] = last.clone().into();
+                }
+            }
+            Ok(result)
+        })
+    }
+}
+
+fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
+    let limit = bound(q.limit.unwrap_or(100), 1, 300)?;
+    let depth = bound(q.depth.unwrap_or(0), 0, 2)?;
+    let cursor = q.cursor.as_deref().map(check_id).transpose()?;
+    let node_id = q.node_id.as_deref().map(check_id).transpose()?;
+    let since = q.since.map(|v| bound(v, 0, i64::MAX)).transpose()?;
+    let text_q = q.text.as_deref().filter(|t| !t.is_empty());
+    if since.is_some() && (text_q.is_some() || depth > 0) {
+        return Err(GraphError::api(
+            400,
+            "invalid_since",
+            "since cannot combine with text or depth",
+        ));
+    }
+    let direction = q.direction.as_deref().unwrap_or("both");
+    if !["in", "out", "both"].contains(&direction) {
+        return Err(GraphError::api(
+            400,
+            "invalid_direction",
+            "Invalid direction",
+        ));
+    }
+    if text_q.is_some_and(|t| t.encode_utf16().count() > 1000) {
+        return Err(GraphError::api(400, "invalid_search", "Search too long"));
+    }
+    let neighbourhood = depth > 0;
+    let docs = has_docs(q.layers.as_deref());
+
+    let fts: Option<FtsQuery> = text_q.map(search::build);
+    let mut p: Params = vec![
+        (":types", list(q.types.as_deref())),
+        (":layers", list(q.layers.as_deref())),
+        (":statuses", list(q.statuses.as_deref())),
+        (":derivs", list(q.derivations.as_deref())),
+        (":ckey", opt_text(q.client_key.as_deref())),
+        (":ns", opt_text(q.namespace.as_deref())),
+        (":nodeid", opt_text(node_id.as_deref())),
+        (":cursor", opt_text(cursor.as_deref())),
+        (":since", opt_int(since)),
+        (":lim", int(limit + 1)),
+        (":depth", int(depth)),
+        (":dir", text(direction)),
+        (":rels", list(q.relations.as_deref())),
+        (":text", opt_text(text_q)),
+    ];
+    if let Some(f) = &fts {
+        p.push((
+            ":wq",
+            match &f.strict {
+                Strict::Expr(e) => text(e),
+                _ => Sql::Null,
+            },
+        ));
+        p.push((
+            ":negs",
+            match &f.strict {
+                Strict::NegationOnly(e) => text(e),
+                _ => Sql::Null,
+            },
+        ));
+        p.push((":aq", opt_text(f.any.as_deref())));
+        p.push((":nq", opt_text(f.not.as_deref())));
+        p.push((":triq", opt_text(f.tri.as_deref())));
+    }
+    let filters = |type_col: &str, layer_col: &str, with_ckey: bool| {
+        let mut f = format!(
+            "{} AND {} AND {} AND {} AND (:ns IS NULL OR namespace=:ns)",
+            in_list(type_col, ":types"),
+            in_list(layer_col, ":layers"),
+            in_list("status", ":statuses"),
+            in_list("derivation", ":derivs"),
+        );
+        if with_ckey {
+            f.push_str(" AND (:ckey IS NULL OR client_key=:ckey)");
+        }
+        f
+    };
+
+    let sql = if neighbourhood {
+        let base = graph_visibility(docs, "1", "1", "", true);
+        let seed_text = fts.as_ref().map_or("1".to_owned(), search::strict_match);
+        let seed_filters = format!(
+            "{} AND (:ckey IS NULL OR client_key=:ckey)",
+            filters("type", "layer", false)
+        );
+        format!(
+            "{base}, seed_candidates AS (SELECT id FROM n WHERE (:nodeid IS NOT NULL AND id=:nodeid)
+               OR (:nodeid IS NULL AND {seed_text} AND {seed_filters}) ORDER BY id LIMIT 101),
+             seeds AS (SELECT id FROM seed_candidates ORDER BY id LIMIT 100),
+             walk(id, depth) AS (SELECT id, 0 FROM seeds UNION
+               SELECT CASE WHEN e.from_id=w.id THEN e.to_id ELSE e.from_id END, w.depth+1
+               FROM walk w JOIN e ON ((:dir<>'in' AND e.from_id=w.id) OR (:dir<>'out' AND e.to_id=w.id))
+               WHERE w.depth<:depth AND (:rels IS NULL OR e.type IN (SELECT value FROM json_each(:rels))))
+             SELECT *, (SELECT count(*) FROM seed_candidates)>100 AS seeds_truncated FROM n
+             WHERE 1 AND {} AND id IN (SELECT id FROM walk) AND (:cursor IS NULL OR id>:cursor)
+             ORDER BY id LIMIT :lim",
+            filters("type", "layer", false)
+        )
+    } else {
+        let mut nf = format!(
+            "{} AND {} AND {} AND {} AND (:ckey IS NULL OR g.client_key=:ckey) AND (:ns IS NULL OR g.namespace=:ns) AND (:nodeid IS NULL OR g.id=:nodeid)",
+            in_list("g.type", ":types"),
+            layer_filter("g.type"),
+            in_list("g.status", ":statuses"),
+            in_list("g.derivation", ":derivs"),
+        );
+        if text_q.is_none() {
+            nf.push_str(" AND (:cursor IS NULL OR g.id>:cursor) AND (:since IS NULL OR g.graph_revision>:since)");
+        }
+        let base = graph_visibility(docs, "1", &nf, "", false);
+        match &fts {
+            Some(f) => search::ranked_sql(&base, f, cursor.is_some()),
+            None => format!(
+                "{base}SELECT *, 0 AS seeds_truncated FROM n WHERE {} AND (:nodeid IS NULL OR id=:nodeid)
+                 AND (:cursor IS NULL OR id>:cursor) AND (:since IS NULL OR graph_revision>:since) ORDER BY id LIMIT :lim",
+                filters("type", "layer", true)
+            ),
+        }
+    };
+
+    let mut seeds_truncated = false;
+    let mut rows: Vec<Value> = s.rows(&sql, p, |r| {
+        if r.as_ref().column_names().contains(&"seeds_truncated") {
+            seeds_truncated |= r.get::<_, i64>("seeds_truncated")? != 0;
+        }
+        node_json(r)
+    })?;
+    let truncated = rows.len() as i64 > limit;
+    let row_count = rows.len();
+    rows.truncate(limit as usize);
+    let mut nodes = rows;
+    let ids: Vec<String> = nodes.iter().map(|n| id_of(n).to_owned()).collect();
+    let frontier = node_id
+        .as_ref()
+        .filter(|_| depth == 0)
+        .map(|n| vec![n.clone()]);
+    let all = s.edges(
+        &ids,
+        q.relations.as_deref(),
+        direction,
+        frontier.as_deref(),
+        q.incident_edges,
+        docs,
+    )?;
+    let mut edges: Vec<Value> = all.iter().take(600).cloned().collect();
+    let mut truncated_now = truncated || all.len() > 600 || seeds_truncated;
+    let notice = seeds_truncated.then_some("Search seed limit reached; narrow the query.");
+    let (mut nsz, mut esz): (Vec<usize>, Vec<usize>) = (
+        nodes.iter().map(bytes).collect(),
+        edges.iter().map(bytes).collect(),
+    );
+    let rest = |t: bool| {
+        let mut m = json!({"nodes": [], "edges": [], "revision": s.revision, "readContext": s.ctx, "truncated": t});
+        if let Some(n) = notice {
+            m["notice"] = n.into();
+        }
+        m
+    };
+    while total_size(&rest(truncated_now), &[&nsz, &esz]) > READ_BUDGET
+        && (!edges.is_empty() || !nodes.is_empty())
+    {
+        truncated_now = true;
+        if q.incident_edges && nodes.len() > 1 {
+            nodes.pop();
+            nsz.pop();
+            let kept: std::collections::HashSet<&str> = nodes.iter().map(id_of).collect();
+            let keep: Vec<bool> = edges
+                .iter()
+                .map(|e| {
+                    kept.contains(e["from"].as_str().unwrap_or(""))
+                        || kept.contains(e["to"].as_str().unwrap_or(""))
+                })
+                .collect();
+            let mut it = keep.iter();
+            edges.retain(|_| *it.next().unwrap_or(&false));
+            let mut it = keep.iter();
+            esz.retain(|_| *it.next().unwrap_or(&false));
+        } else if !edges.is_empty() {
+            edges.pop();
+            esz.pop();
+        } else {
+            nodes.pop();
+            nsz.pop();
+        }
+    }
+    if nodes.is_empty() && row_count > 0 {
+        return Err(GraphError::api(
+            413,
+            "node_too_large",
+            "Node exceeds read budget",
+        ));
+    }
+    let kept: std::collections::HashSet<&str> = nodes.iter().map(id_of).collect();
+    edges.retain(|e| {
+        let (f, t) = has_from_to(&kept, e);
+        if q.incident_edges {
+            f || t
+        } else {
+            f && t
+        }
+    });
+    let next = (truncated_now && !nodes.is_empty())
+        .then(|| id_of(&nodes[row_count.min(nodes.len()).min(limit as usize) - 1]).to_owned());
+    let mut out = rest(truncated_now);
+    out["nodes"] = Value::Array(nodes);
+    out["edges"] = Value::Array(edges);
+    if let Some(n) = next {
+        out["nextCursor"] = n.into();
+    }
+    Ok(out)
+}
+
+fn has_from_to(kept: &std::collections::HashSet<&str>, e: &Value) -> (bool, bool) {
+    (
+        kept.contains(e["from"].as_str().unwrap_or("")),
+        kept.contains(e["to"].as_str().unwrap_or("")),
+    )
+}

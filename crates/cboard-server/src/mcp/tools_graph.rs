@@ -1,0 +1,539 @@
+//! The graph tools: the definitions served by `tools/list` (`tools.json`, the SDK's rendering of the
+//! zod schemas, verbatim from the golden fixture) and their handlers. A handler receives arguments
+//! already validated against the definition's `inputSchema` (`schema::validate`).
+
+use super::{
+    budget::{cut_text, fit_budget, fit_list, fits_budget, shrink_node_body, List, BUDGET},
+    fail_result, ok_result, tools_board, tools_journal, ToolFail,
+};
+use crate::{
+    app::AppState,
+    routes::graph::{submit, SubmitFail},
+};
+use base64::{
+    alphabet,
+    engine::{general_purpose::GeneralPurposeConfig, DecodePaddingMode, GeneralPurpose},
+    Engine,
+};
+use cboard_core::{
+    graph::registry::{registry, KNOWLEDGE_LAYERS},
+    policy::{Action, Surface},
+    text::utf16_len,
+};
+use cboard_storage::{
+    access::{self, Principal},
+    graph::{
+        contributions::get_contribution_status,
+        read::{GraphQuery, Reader},
+        GResult,
+    },
+};
+use serde_json::{json, Map, Value};
+use std::sync::{Arc, LazyLock};
+
+/// A tool result over this many bytes is replaced by a "narrow the request" notice.
+const RESULT_LIMIT: usize = 90_000;
+/// Board and journal results may be larger: 10 journal entries of 20,000 characters fit.
+const BOARD_RESULT_LIMIT: usize = 1024 * 1024;
+const SEARCH_BODY_LIMIT: usize = 300;
+const DEFAULT_QUERY_LIMIT: i64 = 20;
+
+static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("tools.json")).expect("tools.json is a JSON array")
+});
+
+static GUIDE: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(include_str!("guide.json")).expect("guide.json is JSON"));
+
+/// The tool objects of `tools/list`, in registration order.
+pub fn definitions() -> &'static [Value] {
+    &TOOLS
+}
+
+pub fn find(name: &str) -> Option<&'static Value> {
+    TOOLS.iter().find(|t| t["name"] == name)
+}
+
+pub(super) type Args = Map<String, Value>;
+pub(super) type Out = Result<Value, ToolFail>;
+
+pub(super) fn text(a: &Args, k: &str) -> Option<String> {
+    a.get(k)?.as_str().map(str::to_owned)
+}
+
+pub(super) fn uuid(a: &Args, k: &str) -> Option<String> {
+    text(a, k).map(|s| s.to_ascii_lowercase())
+}
+
+fn strings(a: &Args, k: &str) -> Option<Vec<String>> {
+    a.get(k)?.as_array().map(|v| {
+        v.iter()
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect()
+    })
+}
+
+pub(super) fn int(a: &Args, k: &str) -> Option<i64> {
+    a.get(k)?.as_i64()
+}
+
+fn flag(a: &Args, k: &str) -> bool {
+    a.get(k).and_then(Value::as_bool).unwrap_or(false)
+}
+
+pub(super) fn project(a: &Args) -> String {
+    text(a, "project_id").unwrap_or_default()
+}
+
+/// Runs blocking storage work off the async runtime.
+pub(super) async fn blocking<T: Send + 'static>(
+    st: &Arc<AppState>,
+    f: impl FnOnce(&AppState) -> Result<T, ToolFail> + Send + 'static,
+) -> Result<T, ToolFail> {
+    let st = Arc::clone(st);
+    tokio::task::spawn_blocking(move || f(&st))
+        .await
+        .map_err(ToolFail::internal)?
+}
+
+/// `authorize(graph.read)` and a reader at the access it decided.
+async fn read<T: Send + 'static>(
+    st: &Arc<AppState>,
+    principal: Principal,
+    project: String,
+    f: impl FnOnce(&Reader<'_>) -> GResult<T> + Send + 'static,
+) -> Result<T, ToolFail> {
+    blocking(st, move |st| {
+        let conn = st.db.reader()?;
+        let access = access::authorize(
+            &conn,
+            st.now(),
+            &principal,
+            &project,
+            Action::GraphRead,
+            None,
+        )?;
+        let reader = Reader::new(&conn, &access.id, access.read_context)?;
+        Ok(f(&reader)?)
+    })
+    .await
+}
+
+/// Runs a tool: validates `args` against its schema, then the handler. Always a `CallToolResult`.
+pub async fn call(st: &Arc<AppState>, principal: Principal, def: &Value, args: &Value) -> Value {
+    let name = def["name"].as_str().unwrap_or_default();
+    let a = match super::schema::validate(&def["inputSchema"], args) {
+        Ok(a) => a,
+        Err(issues) => {
+            let msg =
+                format!("Input validation error: Invalid arguments for tool {name}: {issues}");
+            return json!({"isError": true, "content": [{"type": "text", "text": msg}]});
+        }
+    };
+    let p = principal;
+    let out = match name {
+        "list_projects" => list_projects(st, p).await,
+        "whoami" => whoami(st, p).await,
+        "get_project" => get_project(st, p, a).await,
+        "query_graph" => query_graph(st, p, a).await,
+        "get_graph_node" => get_graph_node(st, p, a).await,
+        "query_graph_edges" => query_graph_edges(st, p, a).await,
+        "graph_paths" => graph_paths(st, p, a).await,
+        "graph_changed_since" => graph_changed_since(st, p, a).await,
+        "graph_activity" => graph_activity(st, p, a).await,
+        "submit_contribution" => submit_contribution(st, p, a).await,
+        "get_contribution_status" => contribution_status(st, p, a).await,
+        "graph_guide" => Ok(GUIDE.clone()),
+        "graph_health" => graph_health(st, p, a).await,
+        "render_view" => render_view(st, p, a).await,
+        "list_boards" => tools_board::list_boards(st, p, a).await,
+        "read_human_board" => tools_board::read_board(st, p, a, Surface::Human).await,
+        "read_ai_board" => tools_board::read_board(st, p, a, Surface::Ai).await,
+        "render_board_snapshot" => tools_board::render_board_snapshot(st, p, a).await,
+        "create_ai_board" => tools_board::create_ai_board(st, p, a).await,
+        "apply_ai_board_ops" => tools_board::apply_ai_board_ops(st, p, a).await,
+        "list_journal_entries" => tools_journal::list_journal_entries(st, p, a).await,
+        "add_journal_entry" => tools_journal::add_journal_entry(st, p, a).await,
+        "update_journal_entry" => tools_journal::update_journal_entry(st, p, a).await,
+        other => Err(ToolFail::internal(format!("tool {other} has no handler"))),
+    };
+    match out {
+        Ok(data) => ok_result(&data, result_limit(name)),
+        Err(f) => fail_result(&f),
+    }
+}
+
+fn result_limit(name: &str) -> usize {
+    const BOARD_TOOLS: [&str; 9] = [
+        "list_boards",
+        "read_human_board",
+        "read_ai_board",
+        "render_board_snapshot",
+        "create_ai_board",
+        "apply_ai_board_ops",
+        "list_journal_entries",
+        "add_journal_entry",
+        "update_journal_entry",
+    ];
+    if BOARD_TOOLS.contains(&name) {
+        BOARD_RESULT_LIMIT
+    } else {
+        RESULT_LIMIT
+    }
+}
+
+async fn list_projects(st: &Arc<AppState>, p: Principal) -> Out {
+    blocking(st, move |st| {
+        let conn = st.db.reader()?;
+        let list = access::list_projects(&conn, st.now(), &p)?;
+        Ok(Value::Array(list.iter().map(|x| x.to_json()).collect()))
+    })
+    .await
+}
+
+async fn whoami(st: &Arc<AppState>, p: Principal) -> Out {
+    blocking(st, move |st| {
+        let conn = st.db.reader()?;
+        Ok(access::whoami(&conn, st.now(), &p)?)
+    })
+    .await
+}
+
+async fn get_project(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let id = project(&a);
+    blocking(st, move |st| {
+        let conn = st.db.reader()?;
+        let access = access::authorize(&conn, st.now(), &p, &id, Action::GraphRead, None)?;
+        Ok(json!({"project": access.to_json(), "registry": registry()}))
+    })
+    .await
+}
+
+fn graph_query(a: &Args) -> GraphQuery {
+    GraphQuery {
+        text: text(a, "text"),
+        types: strings(a, "types"),
+        layers: strings(a, "layers"),
+        statuses: strings(a, "statuses"),
+        node_id: uuid(a, "node_id"),
+        depth: int(a, "depth"),
+        limit: int(a, "limit"),
+        cursor: uuid(a, "cursor"),
+        relations: strings(a, "relations"),
+        direction: text(a, "direction"),
+        include_inactive: flag(a, "include_inactive"),
+        since: int(a, "since"),
+        derivations: strings(a, "derivations"),
+        client_key: text(a, "client_key"),
+        namespace: text(a, "namespace"),
+        incident_edges: flag(a, "incident_edges"),
+    }
+}
+
+/// `searchGraph`: a plain text search (no traversal) covers the knowledge layers unless the caller
+/// scopes it; text-search bodies are trimmed; the result is fitted to the budget.
+async fn query_graph(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let mut q = graph_query(&a);
+    q.limit.get_or_insert(DEFAULT_QUERY_LIMIT);
+    let incident = q.incident_edges;
+    let searching = q.text.as_deref().is_some_and(|t| !t.is_empty());
+    if searching
+        && q.depth.unwrap_or(0) == 0
+        && q.layers.is_none()
+        && q.types.is_none()
+        && q.node_id.is_none()
+        && q.client_key.as_deref().is_none_or(str::is_empty)
+    {
+        q.layers = Some(KNOWLEDGE_LAYERS.iter().map(|l| (*l).to_owned()).collect());
+    }
+    let mut result = read(st, p, project(&a), move |r| r.query_graph(&q)).await?;
+    if searching {
+        for n in result["nodes"].as_array_mut().into_iter().flatten() {
+            let body = n["body"].as_str().unwrap_or_default();
+            if utf16_len(body) > SEARCH_BODY_LIMIT {
+                n["body"] = cut_text(body, SEARCH_BODY_LIMIT).to_owned().into();
+                n["bodyTruncated"] = true.into();
+            }
+        }
+    }
+    Ok(fit_budget(result, incident))
+}
+
+fn ids_of(result: &Value, key: &str) -> Vec<String> {
+    result[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| x["id"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+async fn get_graph_node(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let node = uuid(&a, "node_id").unwrap_or_default();
+    let (cursor, inactive) = (uuid(&a, "edge_cursor"), flag(&a, "include_inactive"));
+    let r = read(st, p, project(&a), move |r| {
+        r.get_node(&node, cursor.as_deref(), inactive)
+    })
+    .await?;
+    let ids = ids_of(&r, "edges");
+    let at = |n: usize| ids.get(n - 1).cloned().unwrap_or_default();
+    Ok(fit_list(
+        r,
+        &List {
+            key: "edges",
+            notice:
+                "Edges trimmed to fit the size budget; continue with nextEdgeCursor as edge_cursor.",
+            cursor_field: Some("nextEdgeCursor"),
+            cursor_at: Some(&at),
+            shrink: Some(&shrink_node_body),
+        },
+    ))
+}
+
+async fn query_graph_edges(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let (namespace, cursor, layers) = (
+        text(&a, "namespace"),
+        uuid(&a, "cursor"),
+        strings(&a, "layers"),
+    );
+    let (limit, inactive, since) = (
+        int(&a, "limit").unwrap_or(200),
+        flag(&a, "include_inactive"),
+        int(&a, "since"),
+    );
+    let r = read(st, p, project(&a), move |r| {
+        r.query_edges(
+            namespace.as_deref(),
+            cursor.as_deref(),
+            limit,
+            inactive,
+            since,
+            layers.as_deref(),
+        )
+    })
+    .await?;
+    let ids = ids_of(&r, "edges");
+    let at = |n: usize| ids.get(n - 1).cloned().unwrap_or_default();
+    Ok(fit_list(
+        r,
+        &List {
+            key: "edges",
+            notice:
+                "Edges trimmed to fit the size budget; continue with nextCursor or lower limit.",
+            cursor_field: Some("nextCursor"),
+            cursor_at: Some(&at),
+            shrink: None,
+        },
+    ))
+}
+
+async fn graph_paths(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let (from, to) = (
+        uuid(&a, "from").unwrap_or_default(),
+        uuid(&a, "to").unwrap_or_default(),
+    );
+    let depth = int(&a, "max_depth").unwrap_or(4);
+    let r = read(st, p, project(&a), move |r| r.paths(&from, &to, depth)).await?;
+    // A prefix of a path is not a path: over budget, answer with an empty one.
+    Ok(if fits_budget(&r, BUDGET) {
+        r
+    } else {
+        json!({"path": [], "edges": [], "revision": r["revision"], "truncated": true,
+               "notice": "A path was found but is too large to show inline; try a smaller max_depth."})
+    })
+}
+
+async fn graph_changed_since(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let revision = int(&a, "revision").unwrap_or(0);
+    let limit = int(&a, "limit").unwrap_or(100);
+    let (cursor, layers) = (text(&a, "cursor"), strings(&a, "layers"));
+    let offset = cursor
+        .as_deref()
+        .and_then(|c| c.split(':').nth(1))
+        .and_then(|o| o.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut r = read(st, p, project(&a), move |r| {
+        r.changed_since(revision, limit, cursor.as_deref(), layers.as_deref())
+    })
+    .await?;
+    if let Some(gap) = r
+        .get("retentionGap")
+        .and_then(|g| g["boundaryRevision"].as_i64())
+    {
+        r["retentionGap"]["message"] = format!(
+            "Code history before revision {gap} was compacted; do a full query_graph read."
+        )
+        .into();
+    }
+    let head = r["head"].as_i64().unwrap_or(0);
+    let at = |n: usize| format!("{head}:{}", offset + n);
+    Ok(fit_list(
+        r,
+        &List {
+            key: "changes",
+            notice: "Changes trimmed to fit the size budget; continue with nextCursor.",
+            cursor_field: Some("nextCursor"),
+            cursor_at: Some(&at),
+            shrink: None,
+        },
+    ))
+}
+
+async fn graph_activity(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let actor = match &p {
+        Principal::Agent(agent) => Some(agent.id.clone()),
+        Principal::Human { id } => Some(id.clone()),
+        Principal::Anonymous => None,
+    };
+    let limit = int(&a, "limit").unwrap_or(30);
+    let layers = strings(&a, "layers");
+    let r = read(st, p, project(&a), move |r| {
+        r.activity(actor.as_deref(), limit, layers.as_deref())
+    })
+    .await?;
+    Ok(fit_list(
+        r,
+        &List {
+            key: "items",
+            notice: "Older items dropped to fit the size budget; use a lower limit or layers.",
+            cursor_field: None,
+            cursor_at: None,
+            shrink: None,
+        },
+    ))
+}
+
+fn invalid_request(message: &str) -> ToolFail {
+    ToolFail::new("INVALID_REQUEST", message)
+}
+
+/// Exactly one of the plain or base64 form; the decoded JSON is validated by the contribution service.
+fn submitted(a: &Args) -> Result<Value, ToolFail> {
+    let (plain, encoded) = (
+        a.get("contribution"),
+        a.get("contribution_b64").and_then(Value::as_str),
+    );
+    match (plain, encoded) {
+        (Some(v), None) => Ok(v.clone()),
+        (Some(_), Some(_)) | (None, None) => Err(invalid_request(
+            "Pass exactly one of contribution or contribution_b64.",
+        )),
+        (None, Some(e)) => {
+            let body = e.trim_end_matches('=');
+            let padding = e.len() - body.len();
+            if padding > 2
+                || e.len() % 4 != 0
+                || !body
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+            {
+                return Err(invalid_request("contribution_b64 is not valid base64."));
+            }
+            // Node's Buffer decoder ignores stray trailing bits; so does this engine.
+            let engine = GeneralPurpose::new(
+                &alphabet::STANDARD,
+                GeneralPurposeConfig::new()
+                    .with_decode_allow_trailing_bits(true)
+                    .with_decode_padding_mode(DecodePaddingMode::Indifferent),
+            );
+            let bytes = engine
+                .decode(e)
+                .map_err(|_| invalid_request("contribution_b64 is not valid base64."))?;
+            serde_json::from_str(&String::from_utf8_lossy(&bytes))
+                .map_err(|_| invalid_request("contribution_b64 does not decode to JSON."))
+        }
+    }
+}
+
+async fn submit_contribution(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let raw = submitted(&a)?;
+    let id = project(&a);
+    blocking(st, move |st| {
+        submit(st, &p, &id, &raw).map_err(|e| match e {
+            SubmitFail::Access(e) => e.into(),
+            SubmitFail::Graph(e) => e.into(),
+        })
+    })
+    .await
+}
+
+async fn contribution_status(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let (id, contribution) = (project(&a), text(&a, "contribution_id").unwrap_or_default());
+    blocking(st, move |st| {
+        let conn = st.db.reader()?;
+        let access = access::authorize(&conn, st.now(), &p, &id, Action::GraphContribute, None)?;
+        let Principal::Agent(agent) = &p else {
+            return Err(ToolFail::new(
+                "FORBIDDEN",
+                "Agent contribution access required.",
+            ));
+        };
+        Ok(get_contribution_status(
+            &conn,
+            &access.id,
+            &contribution,
+            &agent.id,
+        )?)
+    })
+    .await
+}
+
+async fn graph_health(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let now = st.now();
+    read(st, p, project(&a), move |r| r.health(now)).await
+}
+
+async fn render_view(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let (view, cursor) = (text(&a, "view").unwrap_or_default(), uuid(&a, "cursor"));
+    read(st, p, project(&a), move |r| {
+        r.render_document(&view, cursor.as_deref())
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_graph_definitions_are_complete() {
+        let names: Vec<&str> = definitions()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names.len(), 23);
+        for t in definitions() {
+            assert!(t["inputSchema"]["type"] == "object", "{}", t["name"]);
+            assert!(
+                t["annotations"]["readOnlyHint"].is_boolean(),
+                "{}",
+                t["name"]
+            );
+        }
+        assert!(find("query_graph").is_some() && find("nope").is_none());
+    }
+
+    #[test]
+    fn mcp_graph_contribution_forms() {
+        let mut a = Args::new();
+        assert_eq!(
+            submitted(&a).unwrap_err().message,
+            "Pass exactly one of contribution or contribution_b64."
+        );
+        a.insert("contribution".into(), json!({"contributionId": "x"}));
+        assert_eq!(submitted(&a).unwrap(), json!({"contributionId": "x"}));
+        a.insert("contribution_b64".into(), "e30=".into());
+        assert_eq!(submitted(&a).unwrap_err().code, "INVALID_REQUEST");
+        a.remove("contribution");
+        assert_eq!(submitted(&a).unwrap(), json!({}));
+        for (bad, msg) in [
+            ("abc", "contribution_b64 is not valid base64."),
+            ("e30@", "contribution_b64 is not valid base64."),
+            ("e3==x", "contribution_b64 is not valid base64."),
+            ("aGVsbG8=", "contribution_b64 does not decode to JSON."),
+        ] {
+            a.insert("contribution_b64".into(), bad.into());
+            assert_eq!(submitted(&a).unwrap_err().message, msg, "{bad}");
+        }
+    }
+}

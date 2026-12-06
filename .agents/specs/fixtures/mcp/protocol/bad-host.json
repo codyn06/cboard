@@ -1,0 +1,29 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "host": "evil.example",
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 24,
+      "method": "ping"
+    }
+  },
+  "response": {
+    "status": 403,
+    "body_format": "json",
+    "body": {
+      "jsonrpc": "2.0",
+      "error": {
+        "code": -32000,
+        "message": "Invalid Host: evil.example"
+      },
+      "id": null
+    }
+  },
+  "notes": "Host allow-list (loopback by default)."
+}

@@ -1,0 +1,654 @@
+//! CLI argument parsing, environment variable reading, and OS default data-dir resolution.
+//! `cboard-cli` is the only crate in the workspace that reads environment variables or resolves
+//! OS directories.
+
+use std::path::PathBuf;
+
+pub const DEFAULT_HOST: &str = "127.0.0.1";
+pub const DEFAULT_PORT: u16 = 5393;
+
+pub const USAGE: &str = "usage:
+  cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--open]
+  cboard db migrate [--data-dir PATH]
+  cboard db import <FILE> [--data-dir PATH]
+  cboard sync share <PROJECT_ID> --relay <URL> [--admin-key KEY] [--data-dir PATH]
+  cboard sync join <INVITE_URI> [--data-dir PATH]
+  cboard sync status [--data-dir PATH]
+  cboard --version
+
+options:
+  --data-dir PATH   database and session key directory (env CBOARD_DATA_DIR, else OS default)
+  --port N          listen port (default 5393)
+  --host HOST       bind host (default 127.0.0.1)
+  --web-dir PATH    override embedded web bundle with a directory (env CBOARD_WEB_DIST)
+  --open            open the server URL in the default browser after startup
+  -V, --version     print version and exit
+  -h, --help        print help and exit";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Serve(ServeConfig),
+    DbMigrate(MigrateConfig),
+    DbImport(ImportConfig),
+    SyncShare(SyncShareConfig),
+    SyncJoin(SyncJoinConfig),
+    SyncStatus(SyncStatusConfig),
+    Version,
+    Help,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeConfig {
+    pub data_dir: PathBuf,
+    pub host: String,
+    pub port: u16,
+    pub web_dir: Option<PathBuf>,
+    pub open_browser: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrateConfig {
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportConfig {
+    pub input_path: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncShareConfig {
+    pub project_id: String,
+    pub relay_url: String,
+    pub admin_key: Option<String>,
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncJoinConfig {
+    pub invite_uri: String,
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncStatusConfig {
+    pub data_dir: PathBuf,
+}
+
+/// Parses CLI arguments using the current process environment.
+pub fn parse_args(args: &[String]) -> Result<Command, String> {
+    parse_args_with_env(args, |k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+}
+
+/// Parses CLI arguments with an injected environment lookup (for deterministic unit tests).
+pub fn parse_args_with_env(
+    args: &[String],
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let Some(first) = args.first().map(String::as_str) else {
+        return Err("missing command".into());
+    };
+    match first {
+        "-V" | "--version" => {
+            if args.len() > 1 {
+                return Err(format!("unexpected argument {}", args[1]));
+            }
+            Ok(Command::Version)
+        }
+        "-h" | "--help" => Ok(Command::Help),
+        "serve" => parse_serve(&args[1..], &env),
+        "db" => parse_db(&args[1..], &env),
+        "sync" => parse_sync(&args[1..], &env),
+        other => Err(format!("unknown command {other}")),
+    }
+}
+
+fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Command, String> {
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut host = DEFAULT_HOST.to_owned();
+    let mut port = DEFAULT_PORT;
+    let mut web_dir = env("CBOARD_WEB_DIST").map(PathBuf::from);
+    let mut open_browser = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        if arg == "--open" {
+            open_browser = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline_val) = split_flag(arg);
+        let next_val = |idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                if v.is_empty() {
+                    return Err(format!("{flag} needs a value"));
+                }
+                return Ok(v.to_owned());
+            }
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value"))
+        };
+        match flag {
+            "--data-dir" => {
+                let v = next_val(&mut i)?;
+                data_dir_flag = Some(PathBuf::from(v));
+            }
+            "--host" => {
+                host = next_val(&mut i)?;
+            }
+            "--port" => {
+                let v = next_val(&mut i)?;
+                port = v.parse::<u16>().map_err(|_| format!("bad port {v}"))?;
+            }
+            "--web-dir" | "--web-dist" => {
+                web_dir = Some(PathBuf::from(next_val(&mut i)?));
+            }
+            _ => return Err(format!("unknown option {arg}")),
+        }
+        i += 1;
+    }
+
+    Ok(Command::Serve(ServeConfig {
+        data_dir: resolve_data_dir(data_dir_flag, env),
+        host,
+        port,
+        web_dir,
+        open_browser,
+    }))
+}
+
+fn parse_db(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Command, String> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err("missing db subcommand (expected `migrate` or `import`)".into());
+    };
+    if sub == "-h" || sub == "--help" {
+        return Ok(Command::Help);
+    }
+    match sub {
+        "migrate" => parse_db_migrate(&args[1..], env),
+        "import" => parse_db_import(&args[1..], env),
+        _ => Err(format!("unknown db subcommand {sub}")),
+    }
+}
+
+fn parse_db_migrate(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (flag, inline_val) = split_flag(arg);
+        match flag {
+            "--data-dir" => {
+                let val = if let Some(v) = inline_val {
+                    if v.is_empty() {
+                        return Err(format!("{flag} needs a value"));
+                    }
+                    v.to_owned()
+                } else {
+                    i += 1;
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| format!("{flag} needs a value"))?
+                };
+                data_dir_flag = Some(PathBuf::from(val));
+            }
+            _ => return Err(format!("unknown option {arg}")),
+        }
+        i += 1;
+    }
+
+    Ok(Command::DbMigrate(MigrateConfig {
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn parse_db_import(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let mut input_path: Option<PathBuf> = None;
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (flag, inline_val) = split_flag(arg);
+        match flag {
+            "--data-dir" => {
+                let val = if let Some(v) = inline_val {
+                    if v.is_empty() {
+                        return Err(format!("{flag} needs a value"));
+                    }
+                    v.to_owned()
+                } else {
+                    i += 1;
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| format!("{flag} needs a value"))?
+                };
+                data_dir_flag = Some(PathBuf::from(val));
+            }
+            other if other.starts_with('-') => return Err(format!("unknown option {arg}")),
+            _ => {
+                if input_path.is_some() {
+                    return Err(format!("unexpected argument {arg}"));
+                }
+                input_path = Some(PathBuf::from(arg));
+            }
+        }
+        i += 1;
+    }
+
+    let input_path =
+        input_path.ok_or_else(|| "db import requires an input file path".to_owned())?;
+    Ok(Command::DbImport(ImportConfig {
+        input_path,
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn parse_sync(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Command, String> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err("missing sync subcommand (expected `share`, `join`, or `status`)".into());
+    };
+    if sub == "-h" || sub == "--help" {
+        return Ok(Command::Help);
+    }
+    match sub {
+        "share" => parse_sync_share(&args[1..], env),
+        "join" => parse_sync_join(&args[1..], env),
+        "status" => parse_sync_status(&args[1..], env),
+        _ => Err(format!("unknown sync subcommand {sub}")),
+    }
+}
+
+fn parse_sync_share(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let mut project_id: Option<String> = None;
+    let mut relay_url: Option<String> = None;
+    let mut admin_key: Option<String> = None;
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (flag, inline_val) = split_flag(arg);
+        let next_val = |idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                if v.is_empty() {
+                    return Err(format!("{flag} needs a value"));
+                }
+                return Ok(v.to_owned());
+            }
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value"))
+        };
+        match flag {
+            "--relay" => relay_url = Some(next_val(&mut i)?),
+            "--admin-key" => admin_key = Some(next_val(&mut i)?),
+            "--data-dir" => data_dir_flag = Some(PathBuf::from(next_val(&mut i)?)),
+            other if other.starts_with('-') => return Err(format!("unknown option {arg}")),
+            _ => {
+                if project_id.is_some() {
+                    return Err(format!("unexpected argument {arg}"));
+                }
+                project_id = Some(arg.to_owned());
+            }
+        }
+        i += 1;
+    }
+    let project_id = project_id.ok_or_else(|| "sync share requires a <project-id>".to_owned())?;
+    let relay_url = relay_url.ok_or_else(|| "sync share requires --relay <url>".to_owned())?;
+    Ok(Command::SyncShare(SyncShareConfig {
+        project_id,
+        relay_url,
+        admin_key,
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn parse_sync_join(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let mut invite_uri: Option<String> = None;
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (flag, inline_val) = split_flag(arg);
+        match flag {
+            "--data-dir" => {
+                let val = if let Some(v) = inline_val {
+                    if v.is_empty() {
+                        return Err(format!("{flag} needs a value"));
+                    }
+                    v.to_owned()
+                } else {
+                    i += 1;
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| format!("{flag} needs a value"))?
+                };
+                data_dir_flag = Some(PathBuf::from(val));
+            }
+            other if other.starts_with('-') => return Err(format!("unknown option {arg}")),
+            _ => {
+                if invite_uri.is_some() {
+                    return Err(format!("unexpected argument {arg}"));
+                }
+                invite_uri = Some(arg.to_owned());
+            }
+        }
+        i += 1;
+    }
+    let invite_uri = invite_uri.ok_or_else(|| "sync join requires an <invite-uri>".to_owned())?;
+    Ok(Command::SyncJoin(SyncJoinConfig {
+        invite_uri,
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn parse_sync_status(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (flag, inline_val) = split_flag(arg);
+        match flag {
+            "--data-dir" => {
+                let val = if let Some(v) = inline_val {
+                    if v.is_empty() {
+                        return Err(format!("{flag} needs a value"));
+                    }
+                    v.to_owned()
+                } else {
+                    i += 1;
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| format!("{flag} needs a value"))?
+                };
+                data_dir_flag = Some(PathBuf::from(val));
+            }
+            _ => return Err(format!("unknown option {arg}")),
+        }
+        i += 1;
+    }
+    Ok(Command::SyncStatus(SyncStatusConfig {
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn split_flag(arg: &str) -> (&str, Option<&str>) {
+    match arg.split_once('=') {
+        Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+        _ => (arg, None),
+    }
+}
+
+/// Resolves the data directory: `--data-dir` flag, else `CBOARD_DATA_DIR`, else OS default.
+pub fn resolve_data_dir(flag: Option<PathBuf>, env: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    if let Some(p) = flag.filter(|p| !p.as_os_str().is_empty()) {
+        return p;
+    }
+    if let Some(v) = env("CBOARD_DATA_DIR") {
+        return PathBuf::from(v);
+    }
+    os_default_data_dir(env)
+}
+
+fn os_default_data_dir(env: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = env("LOCALAPPDATA") {
+            return PathBuf::from(local).join("cboard");
+        }
+        if let Some(roaming) = env("APPDATA") {
+            return PathBuf::from(roaming).join("cboard");
+        }
+        if let Some(profile) = env("USERPROFILE") {
+            return PathBuf::from(profile).join(".cboard");
+        }
+        PathBuf::from("cboard-data")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = env("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("cboard");
+        }
+        PathBuf::from("cboard-data")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(xdg) = env("XDG_DATA_HOME") {
+            return PathBuf::from(xdg).join("cboard");
+        }
+        if let Some(home) = env("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("cboard");
+        }
+        PathBuf::from("cboard-data")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vec_s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_version_and_help() {
+        let none = |_: &str| None;
+        assert_eq!(
+            parse_args_with_env(&vec_s(&["--version"]), none).unwrap(),
+            Command::Version
+        );
+        assert_eq!(
+            parse_args_with_env(&vec_s(&["-V"]), none).unwrap(),
+            Command::Version
+        );
+        assert_eq!(
+            parse_args_with_env(&vec_s(&["--help"]), none).unwrap(),
+            Command::Help
+        );
+    }
+
+    #[test]
+    fn serve_flag_precedence_over_env_and_os_default() {
+        let env = |k: &str| match k {
+            "CBOARD_DATA_DIR" => Some("/env/data".into()),
+            "CBOARD_WEB_DIST" => Some("/env/web".into()),
+            _ => None,
+        };
+        let cmd = parse_args_with_env(
+            &vec_s(&[
+                "serve",
+                "--data-dir",
+                "/flag/data",
+                "--port=8080",
+                "--host",
+                "0.0.0.0",
+                "--web-dir",
+                "/flag/web",
+                "--open",
+            ]),
+            env,
+        )
+        .unwrap();
+        assert_eq!(
+            cmd,
+            Command::Serve(ServeConfig {
+                data_dir: PathBuf::from("/flag/data"),
+                host: "0.0.0.0".into(),
+                port: 8080,
+                web_dir: Some(PathBuf::from("/flag/web")),
+                open_browser: true,
+            })
+        );
+    }
+
+    #[test]
+    fn serve_falls_back_to_env_then_os_default() {
+        let with_env = |k: &str| match k {
+            "CBOARD_DATA_DIR" => Some("/env/data".into()),
+            "CBOARD_WEB_DIST" => Some("/env/web".into()),
+            _ => None,
+        };
+        let Command::Serve(cfg) = parse_args_with_env(&vec_s(&["serve"]), with_env).unwrap() else {
+            panic!("expected serve");
+        };
+        assert_eq!(cfg.data_dir, PathBuf::from("/env/data"));
+        assert_eq!(cfg.web_dir, Some(PathBuf::from("/env/web")));
+        assert_eq!(cfg.host, DEFAULT_HOST);
+        assert_eq!(cfg.port, DEFAULT_PORT);
+        assert!(!cfg.open_browser);
+
+        let os_env = |k: &str| match k {
+            "LOCALAPPDATA" => Some("C:\\Users\\test\\AppData\\Local".into()),
+            "XDG_DATA_HOME" => Some("/home/test/.local/share".into()),
+            "HOME" => Some("/home/test".into()),
+            _ => None,
+        };
+        let Command::Serve(cfg) = parse_args_with_env(&vec_s(&["serve"]), os_env).unwrap() else {
+            panic!("expected serve");
+        };
+        assert!(cfg.data_dir.ends_with("cboard"));
+        assert_eq!(cfg.web_dir, None);
+    }
+
+    #[test]
+    fn db_migrate_parses_data_dir() {
+        let env = |k: &str| (k == "CBOARD_DATA_DIR").then(|| "/from/env".to_owned());
+        assert_eq!(
+            parse_args_with_env(&vec_s(&["db", "migrate"]), env).unwrap(),
+            Command::DbMigrate(MigrateConfig {
+                data_dir: PathBuf::from("/from/env"),
+            })
+        );
+        assert_eq!(
+            parse_args_with_env(&vec_s(&["db", "migrate", "--data-dir=/from/flag"]), env).unwrap(),
+            Command::DbMigrate(MigrateConfig {
+                data_dir: PathBuf::from("/from/flag"),
+            })
+        );
+    }
+
+    #[test]
+    fn db_import_parses_file_and_data_dir() {
+        let env = |k: &str| (k == "CBOARD_DATA_DIR").then(|| "/from/env".to_owned());
+        assert_eq!(
+            parse_args_with_env(&vec_s(&["db", "import", "export.json"]), env).unwrap(),
+            Command::DbImport(ImportConfig {
+                input_path: PathBuf::from("export.json"),
+                data_dir: PathBuf::from("/from/env"),
+            })
+        );
+        assert_eq!(
+            parse_args_with_env(
+                &vec_s(&["db", "import", "--data-dir", "/custom", "export.json"]),
+                env
+            )
+            .unwrap(),
+            Command::DbImport(ImportConfig {
+                input_path: PathBuf::from("export.json"),
+                data_dir: PathBuf::from("/custom"),
+            })
+        );
+        assert!(parse_args_with_env(&vec_s(&["db", "import"]), env).is_err());
+    }
+
+    #[test]
+    fn sync_subcommands_parse_cleanly() {
+        let env = |k: &str| (k == "CBOARD_DATA_DIR").then(|| "/from/env".to_owned());
+        assert_eq!(
+            parse_args_with_env(
+                &vec_s(&[
+                    "sync",
+                    "share",
+                    "proj-1",
+                    "--relay",
+                    "https://relay.example.com",
+                    "--admin-key=secret"
+                ]),
+                env
+            )
+            .unwrap(),
+            Command::SyncShare(SyncShareConfig {
+                project_id: "proj-1".into(),
+                relay_url: "https://relay.example.com".into(),
+                admin_key: Some("secret".into()),
+                data_dir: PathBuf::from("/from/env"),
+            })
+        );
+        assert_eq!(
+            parse_args_with_env(
+                &vec_s(&[
+                    "sync",
+                    "join",
+                    "cboard://join?relay=http://127.0.0.1:4100&room=r&token=t",
+                    "--data-dir=/d"
+                ]),
+                env
+            )
+            .unwrap(),
+            Command::SyncJoin(SyncJoinConfig {
+                invite_uri: "cboard://join?relay=http://127.0.0.1:4100&room=r&token=t".into(),
+                data_dir: PathBuf::from("/d"),
+            })
+        );
+        assert_eq!(
+            parse_args_with_env(&vec_s(&["sync", "status"]), env).unwrap(),
+            Command::SyncStatus(SyncStatusConfig {
+                data_dir: PathBuf::from("/from/env"),
+            })
+        );
+        assert!(parse_args_with_env(&vec_s(&["sync", "share", "proj-1"]), env).is_err());
+        assert!(parse_args_with_env(&vec_s(&["sync", "join"]), env).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_port_and_unknown_options() {
+        let none = |_: &str| None;
+        assert!(parse_args_with_env(&vec_s(&["serve", "--port", "abc"]), none).is_err());
+        assert!(parse_args_with_env(&vec_s(&["serve", "--nope"]), none).is_err());
+        assert!(parse_args_with_env(&vec_s(&["db", "drop"]), none).is_err());
+    }
+}

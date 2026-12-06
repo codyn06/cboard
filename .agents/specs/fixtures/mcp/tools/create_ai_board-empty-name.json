@@ -1,0 +1,45 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2025-06-18",
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 94,
+      "method": "tools/call",
+      "params": {
+        "name": "create_ai_board",
+        "arguments": {
+          "project_id": "<uuid:created-project>",
+          "name": ""
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_format": "json",
+    "body": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Input validation error: Invalid arguments for tool create_ai_board: name: Too small: expected string to have >=1 characters"
+          }
+        ],
+        "isError": true
+      },
+      "jsonrpc": "2.0",
+      "id": 94
+    }
+  },
+  "notes": ""
+}

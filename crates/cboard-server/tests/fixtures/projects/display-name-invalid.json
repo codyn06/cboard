@@ -1,0 +1,30 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/account/display-name",
+    "headers": {
+      "cookie": "cboard_session=<cookie>",
+      "x-cboard-csrf": "<csrf>",
+      "origin": "<web-origin>"
+    },
+    "body": {
+      "display_name": ""
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "BAD_REQUEST",
+        "message": "display name must be 1 to 200 characters"
+      }
+    }
+  },
+  "notes": ""
+}

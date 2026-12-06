@@ -1,0 +1,30 @@
+{
+  "request": {
+    "method": "PATCH",
+    "path": "/v1/projects/<uuid:created-project>/journal/<uuid#4>",
+    "headers": {
+      "cookie": "cboard_session=<cookie>",
+      "x-cboard-csrf": "<csrf>",
+      "origin": "<web-origin>"
+    },
+    "body": {
+      "title": "x"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "NOT_FOUND",
+        "message": "not found"
+      }
+    }
+  },
+  "notes": ""
+}

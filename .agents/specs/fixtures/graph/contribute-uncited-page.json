@@ -1,0 +1,72 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-page2",
+      "nodes": [
+        {
+          "ref": "pgx",
+          "type": "document_page",
+          "title": "Uncited page",
+          "body": "No citations here at all",
+          "properties": {
+            "document": "prd",
+            "order": 3
+          },
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "type": "derived_from",
+          "from": "pgx",
+          "to": "<uuid#16>",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-page2",
+      "status": "applied",
+      "conflicts": [],
+      "warnings": [
+        {
+          "code": "UNCITED_PARAGRAPH",
+          "message": "1 paragraph(s) state no citation: #1 \"No citations here at all\". Cite a knowledge node with [[cite:<node-uuid>]] after each factual paragraph.",
+          "field": "nodes",
+          "item": 0
+        }
+      ],
+      "nodeIds": [
+        "<uuid#34>"
+      ],
+      "edgeIds": [
+        "<uuid#35>"
+      ],
+      "graphRevision": 6
+    }
+  },
+  "notes": "UNCITED_PARAGRAPH warning."
+}

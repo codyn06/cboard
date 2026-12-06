@@ -1,0 +1,71 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-weak",
+      "nodes": [
+        {
+          "ref": "t",
+          "type": "task",
+          "title": "Weakly linked task",
+          "body": "x",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ],
+          "status": "open"
+        }
+      ],
+      "edges": [
+        {
+          "type": "mentions",
+          "from": "t",
+          "to": "<uuid#18>",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-weak",
+      "status": "applied",
+      "conflicts": [],
+      "warnings": [
+        {
+          "code": "STATUS_UNKNOWN",
+          "message": "Status \"open\" is not in the task vocabulary: todo, doing, done, planned, deferred, dropped.",
+          "field": "nodes",
+          "item": 0
+        },
+        {
+          "code": "WEAK_RELATION",
+          "message": "\"mentions\" between task and decision is weak. Prefer a specific relation: answers, implements, tests, part_of, supports, contradicts, depends_on, derived_from or supersedes.",
+          "field": "edges",
+          "item": 0
+        }
+      ],
+      "nodeIds": ["<uuid#25>"],
+      "edgeIds": ["<uuid#26>"],
+      "graphRevision": 3
+    }
+  },
+  "notes": "Warning WEAK_RELATION."
+}

@@ -1,0 +1,30 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/projects",
+    "headers": {
+      "cookie": "cboard_session=<cookie>",
+      "x-cboard-csrf": "<csrf>",
+      "origin": "http://evil.example"
+    },
+    "body": {
+      "title": "x"
+    }
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "CROSS_SITE_REJECTED",
+        "message": "cross-site request refused"
+      }
+    }
+  },
+  "notes": "Origin outside the allow-list: 403 CROSS_SITE_REJECTED."
+}

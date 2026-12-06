@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/projects/<uuid:private-project>/tokens",
+    "headers": {
+      "cookie": "cboard_session=<cookie>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "your_role": "viewer",
+      "tokens": [
+        {
+          "id": "<uuid#12>",
+          "label": "x",
+          "scopes": ["graph:read"],
+          "created_at": "<ts>",
+          "expires_at": "<ts>",
+          "revoked_at": null,
+          "status": "active"
+        }
+      ]
+    }
+  },
+  "notes": ""
+}

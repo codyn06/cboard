@@ -1,0 +1,50 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-stale",
+      "revisions": [
+        {
+          "nodeId": "<uuid#17>",
+          "expectedRevision": 1,
+          "title": "Stale title",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-stale",
+      "status": "returned",
+      "conflicts": [
+        {
+          "code": "STALE_REVISION",
+          "message": "Node revision changed.",
+          "item": 0,
+          "currentRevision": 2
+        }
+      ],
+      "warnings": [],
+      "nodeIds": [],
+      "edgeIds": [],
+      "graphRevision": 7
+    }
+  },
+  "notes": "expectedRevision no longer the head: conflict."
+}

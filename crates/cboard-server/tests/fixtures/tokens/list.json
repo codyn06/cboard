@@ -1,0 +1,66 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/projects/<uuid:created-project>/tokens",
+    "headers": {
+      "cookie": "cboard_session=<cookie>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "your_role": "owner",
+      "tokens": [
+        {
+          "id": "<uuid#9>",
+          "label": "default days",
+          "scopes": ["graph:read"],
+          "created_at": "<ts>",
+          "expires_at": "<ts>",
+          "revoked_at": null,
+          "status": "active"
+        },
+        {
+          "id": "<uuid#8>",
+          "label": "golden board read",
+          "scopes": ["board:read"],
+          "created_at": "<ts>",
+          "expires_at": "<ts>",
+          "revoked_at": null,
+          "status": "active"
+        },
+        {
+          "id": "<uuid#7>",
+          "label": "golden ro",
+          "scopes": ["graph:read"],
+          "created_at": "<ts>",
+          "expires_at": "<ts>",
+          "revoked_at": null,
+          "status": "active"
+        },
+        {
+          "id": "<uuid#6>",
+          "label": "golden rw",
+          "scopes": [
+            "graph:read",
+            "graph:contribute",
+            "graph:context",
+            "board:read",
+            "board:write"
+          ],
+          "created_at": "<ts>",
+          "expires_at": "<ts>",
+          "revoked_at": null,
+          "status": "active"
+        }
+      ]
+    }
+  },
+  "notes": "status in active|expired|revoked."
+}

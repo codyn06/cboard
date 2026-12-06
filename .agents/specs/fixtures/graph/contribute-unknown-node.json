@@ -1,0 +1,49 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-unk",
+      "edges": [
+        {
+          "type": "supports",
+          "from": "<uuid#4>",
+          "to": "<uuid#16>",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-unk",
+      "status": "returned",
+      "conflicts": [
+        {
+          "code": "INVALID_RELATION",
+          "message": "Relationship endpoint unavailable.",
+          "item": 0
+        }
+      ],
+      "warnings": [],
+      "nodeIds": [],
+      "edgeIds": [],
+      "graphRevision": 3
+    }
+  },
+  "notes": ""
+}

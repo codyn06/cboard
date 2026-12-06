@@ -1,0 +1,23 @@
+{
+  "request": {
+    "path": "/ws/boards/<uuid:seed-human-board>"
+  },
+  "response": {
+    "frames": [
+      {
+        "dir": "out",
+        "msg": {
+          "type": "hello",
+          "protocol": 2,
+          "lastSeq": null
+        }
+      }
+    ],
+    "close": {
+      "code": 4400,
+      "reason": "invalid_frame"
+    },
+    "error": null
+  },
+  "notes": "protocol != 1: close 4400."
+}

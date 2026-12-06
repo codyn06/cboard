@@ -1,0 +1,49 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "contributionId": "golden-withdraw2",
+      "revisions": [
+        {
+          "nodeId": "<uuid#16>",
+          "expectedRevision": 1,
+          "lifecycle": "withdrawn",
+          "provenance": [
+            {
+              "kind": "url",
+              "ref": "https://example.org/golden"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "contributionId": "golden-withdraw2",
+      "status": "returned",
+      "conflicts": [
+        {
+          "code": "WITHDRAW_REASON",
+          "message": "Withdrawal requires a reason.",
+          "item": 0
+        }
+      ],
+      "warnings": [],
+      "nodeIds": [],
+      "edgeIds": [],
+      "graphRevision": 9
+    }
+  },
+  "notes": ""
+}

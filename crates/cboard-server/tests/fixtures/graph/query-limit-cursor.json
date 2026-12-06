@@ -1,0 +1,104 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/projects/<uuid:created-project>/query?limit=2",
+    "headers": {
+      "authorization": "Bearer <token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "nodes": [
+        {
+          "id": "<uuid#15>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "question",
+          "layer": "research",
+          "title": "What is the golden capture",
+          "body": "A question body",
+          "status": "open",
+          "aliases": [],
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "namespace": "default",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-basic",
+          "createdAt": "<ts>",
+          "graphRevision": 1,
+          "public": false
+        },
+        {
+          "id": "<uuid#16>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "claim",
+          "layer": "research",
+          "title": "Pelicans migrate along coastlines",
+          "body": "claim one",
+          "aliases": ["pelican migration"],
+          "properties": {
+            "n": {
+              "v": 1
+            }
+          },
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "namespace": "default",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-basic",
+          "createdAt": "<ts>",
+          "graphRevision": 1,
+          "public": false
+        }
+      ],
+      "edges": [
+        {
+          "id": "<uuid#20>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "answers",
+          "from": "<uuid#16>",
+          "to": "<uuid#15>",
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-basic",
+          "graphRevision": 1,
+          "createdAt": "<ts>"
+        }
+      ],
+      "revision": 9,
+      "readContext": true,
+      "truncated": true,
+      "nextCursor": "<uuid#16>"
+    }
+  },
+  "notes": "nextCursor pagination."
+}

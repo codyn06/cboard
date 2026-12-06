@@ -1,0 +1,26 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:public-project>/contributions",
+    "headers": {},
+    "body": {
+      "contributionId": "golden-anon",
+      "nodes": []
+    }
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "forbidden",
+        "message": "forbidden"
+      }
+    }
+  },
+  "notes": ""
+}

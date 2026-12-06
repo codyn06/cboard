@@ -1,0 +1,2258 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2025-06-18",
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 103,
+      "method": "tools/call",
+      "params": {
+        "name": "apply_ai_board_ops",
+        "arguments": {
+          "project_id": "<uuid:created-project>",
+          "board_id": "<uuid#58>",
+          "ops": [
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            },
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 1,
+                "height": 1
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_format": "json",
+    "body": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Input validation error: Invalid arguments for tool apply_ai_board_ops: ops: Too big: expected array to have <=200 items"
+          }
+        ],
+        "isError": true
+      },
+      "jsonrpc": "2.0",
+      "id": 103
+    }
+  },
+  "notes": ""
+}

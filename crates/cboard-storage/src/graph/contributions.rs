@@ -1,0 +1,1726 @@
+//! `submit_contribution`: the only writer of graph rows (packages/graph contributions.ts). One
+//! `BEGIN IMMEDIATE` transaction per call replaces SERIALIZABLE + advisory lock: it validates the
+//! whole batch, applies nothing when any conflict is found, and records the receipt either way
+//! (so a replay returns it). Authorization (member role, scopes, publish right) is decided by the
+//! caller and passed in [`Contributor`].
+
+use super::*;
+use crate::Db;
+use cboard_core::{
+    graph::{
+        contribution::{layer, parse_contribution, Contribution, NodeInput, Props, Revision},
+        documents::{
+            document_page_problems, is_uuid_shape, parse_citations, uncited_paragraphs, MAX_PAGES,
+        },
+        registry::{
+            is_knowledge_type, status_in_vocabulary, vocabulary, BODY_LIMIT,
+            DOCUMENT_PAGE_BODY_LIMIT,
+        },
+    },
+    seams::IdGen,
+    text::{norm_title, similarity},
+    time::Timestamp,
+};
+use serde_json::{json, Map};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+
+const MAX_BYTES: usize = 200_000;
+const MAX_ITEMS: usize = 200;
+/// `PROBABLE_DUPLICATE` (contributions.ts:62): the only similarity constant of duplicate detection.
+const PROBABLE_DUPLICATE: f64 = 0.88;
+
+/// The caller's authority over one project, already decided by the access layer.
+pub struct Contributor<'a> {
+    pub project_id: &'a str,
+    /// The agent principal id (stored as `created_by`/`actor_id`).
+    pub actor_id: &'a str,
+    /// Scopes of the agent's grant (`graph:contribute`, `graph:context`).
+    pub scopes: &'a [String],
+    /// The `graph.publish` decision for this principal (editor or higher and `graph:contribute`).
+    pub can_publish: bool,
+}
+
+#[derive(Clone)]
+struct Cur {
+    id: String,
+    revision: i64,
+    ty: String,
+    title: String,
+    body: String,
+    status: Option<String>,
+    aliases: Vec<String>,
+    properties: Props,
+    derivation: String,
+    lifecycle: String,
+    namespace: String,
+    client_key: Option<String>,
+    merged_into: Option<String>,
+    reason: Option<String>,
+}
+
+struct CurEdge {
+    id: String,
+    revision: i64,
+    ty: String,
+    from_id: String,
+    to_id: String,
+    properties: Props,
+    derivation: String,
+    lifecycle: String,
+    reason: Option<String>,
+}
+
+fn conflict(code: &str, message: &str, item: Option<usize>) -> Value {
+    let mut m = Map::new();
+    m.insert("code".into(), code.into());
+    m.insert("message".into(), message.into());
+    if let Some(i) = item {
+        m.insert("item".into(), i.into());
+    }
+    Value::Object(m)
+}
+
+fn warning(code: &str, message: String, field: &str, item: usize) -> Value {
+    json!({"code": code, "message": message, "field": field, "item": item})
+}
+
+fn digest(raw: &Value) -> String {
+    // serde_json maps are ordered by key, so the compact text is the canonical sorted form.
+    Sha256::digest(raw.to_string().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn returned(id: &str, conflicts: Vec<Value>, head: i64) -> Value {
+    json!({"contributionId": id, "status": "returned", "conflicts": conflicts, "warnings": [],
+           "nodeIds": [], "edgeIds": [], "graphRevision": head})
+}
+
+/// Receipts stored before warnings existed have no `warnings` key.
+fn stored(mut receipt: Value) -> Value {
+    if receipt.get("warnings").is_none() {
+        receipt["warnings"] = json!([]);
+    }
+    receipt
+}
+
+fn props_of(s: &str) -> GResult<Props> {
+    match serde_json::from_str::<Value>(s) {
+        Ok(Value::Object(m)) => Ok(m),
+        _ => Err(GraphError::api(
+            500,
+            "INVALID_STATE",
+            "Stored properties are not an object.",
+        )),
+    }
+}
+
+fn load_heads(conn: &Connection, pid: &str, ids: &[String]) -> GResult<Vec<Cur>> {
+    query_all(
+        conn,
+        "SELECT n.id, n.revision, n.type, n.title, n.body, n.status, n.aliases, n.properties, n.derivation, n.lifecycle,
+                n.namespace, n.client_key, n.merged_into, n.reason
+         FROM graph_node_heads h JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+         WHERE h.project_id=:pid AND h.id IN (SELECT value FROM json_each(:ids))",
+        &vec![(":pid", text(pid)), (":ids", list(Some(ids)))],
+        |r| {
+            let aliases: Vec<String> = serde_json::from_str(&r.get::<_, String>(6)?)
+                .map_err(|e| GraphError::api(500, "INVALID_STATE", e.to_string()))?;
+            Ok(Cur {
+                id: r.get(0)?,
+                revision: r.get(1)?,
+                ty: r.get(2)?,
+                title: r.get(3)?,
+                body: r.get(4)?,
+                status: r.get(5)?,
+                aliases,
+                properties: props_of(&r.get::<_, String>(7)?)?,
+                derivation: r.get(8)?,
+                lifecycle: r.get(9)?,
+                namespace: r.get(10)?,
+                client_key: r.get(11)?,
+                merged_into: r.get(12)?,
+                reason: r.get(13)?,
+            })
+        },
+    )
+}
+
+fn load_edge_heads(
+    conn: &Connection,
+    pid: &str,
+    ids: &[String],
+    by_node: bool,
+    active_only: bool,
+) -> GResult<Vec<CurEdge>> {
+    let cond = if by_node {
+        "(e.from_id IN (SELECT value FROM json_each(:ids)) OR e.to_id IN (SELECT value FROM json_each(:ids)))"
+    } else {
+        "e.id IN (SELECT value FROM json_each(:ids))"
+    };
+    let active = if active_only {
+        "AND e.lifecycle='active'"
+    } else {
+        ""
+    };
+    query_all(
+        conn,
+        &format!(
+            "SELECT e.id, e.revision, e.type, e.from_id, e.to_id, e.properties, e.derivation, e.lifecycle, e.reason
+             FROM graph_edge_heads h JOIN graph_edges e ON e.project_id=h.project_id AND e.id=h.id AND e.revision=h.revision
+             WHERE e.project_id=:pid AND {cond} {active}"
+        ),
+        &vec![(":pid", text(pid)), (":ids", list(Some(ids)))],
+        |r| {
+            Ok(CurEdge {
+                id: r.get(0)?,
+                revision: r.get(1)?,
+                ty: r.get(2)?,
+                from_id: r.get(3)?,
+                to_id: r.get(4)?,
+                properties: props_of(&r.get::<_, String>(5)?)?,
+                derivation: r.get(6)?,
+                lifecycle: r.get(7)?,
+                reason: r.get(8)?,
+            })
+        },
+    )
+}
+
+fn dedup(v: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    v.into_iter().filter(|x| seen.insert(x.clone())).collect()
+}
+
+fn js_string(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+        None => "undefined".to_owned(),
+    }
+}
+
+/// Same-type pairs (i < j) whose normalized titles are probable duplicates.
+fn similar_pairs(items: &[(String, String)]) -> HashSet<(usize, usize)> {
+    let mut out = HashSet::new();
+    for i in 0..items.len() {
+        for j in i + 1..items.len() {
+            if items[i].0 == items[j].0
+                && similarity(&items[i].1, &items[j].1) >= PROBABLE_DUPLICATE
+            {
+                out.insert((i, j));
+            }
+        }
+    }
+    out
+}
+
+fn overlap(a: &(&str, &[String]), b: &(&str, &[String])) -> bool {
+    let names = |x: &(&str, &[String])| -> Vec<String> {
+        std::iter::once(x.0)
+            .chain(x.1.iter().map(String::as_str))
+            .map(norm_title)
+            .collect()
+    };
+    let na = names(a);
+    names(b).iter().any(|s| na.contains(s))
+}
+
+struct Run<'a> {
+    conn: &'a Connection,
+    pid: &'a str,
+    scopes: &'a [String],
+    conflicts: Vec<Value>,
+    refs: HashMap<String, String>,
+    projected: HashMap<String, Cur>,
+}
+
+impl Run<'_> {
+    fn resolve(&self, id: &str) -> String {
+        self.refs
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.to_ascii_lowercase())
+    }
+
+    fn push(&mut self, code: &str, message: &str, item: Option<usize>) {
+        self.conflicts.push(conflict(code, message, item));
+    }
+
+    fn has_scope(&self, s: &str) -> bool {
+        self.scopes.iter().any(|x| x == s)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn validate_node(
+        &mut self,
+        ty: &str,
+        body: &str,
+        props: &Props,
+        record_bytes: usize,
+        item: usize,
+        duplicated: bool,
+    ) {
+        let page = ty == "document_page";
+        if record_bytes > if page { 40_000 } else { 32_000 } {
+            self.push(
+                "SIZE_LIMIT",
+                "Node exceeds the complete record budget.",
+                Some(item),
+            );
+        }
+        if !self.has_scope("graph:contribute")
+            && (layer(ty) != "project_context" || !self.has_scope("graph:context"))
+        {
+            self.push(
+                "SCOPE_DENIED",
+                "Contribution includes content outside the grant.",
+                Some(item),
+            );
+        }
+        if body.len()
+            > if page {
+                DOCUMENT_PAGE_BODY_LIMIT
+            } else {
+                BODY_LIMIT
+            }
+            || Value::Object(props.clone()).to_string().len() > 8192
+        {
+            self.push(
+                "SIZE_LIMIT",
+                "Node content exceeds its byte limit.",
+                Some(item),
+            );
+        }
+        if duplicated {
+            self.push(
+                "DUPLICATE_ENTITY",
+                "A probable duplicate exists; query authorized graph content before resubmitting.",
+                Some(item),
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn validate_edge(
+        &mut self,
+        ty: &str,
+        from: &str,
+        to: &str,
+        props: &Props,
+        raw_from: &str,
+        raw_to: &str,
+        item: usize,
+    ) {
+        let (f, t) = (
+            self.projected.get(&self.resolve(from)).cloned(),
+            self.projected.get(&self.resolve(to)).cloned(),
+        );
+        let (Some(f), Some(t)) = (f, t) else {
+            self.push(
+                "INVALID_RELATION",
+                "Relationship endpoint unavailable.",
+                Some(item),
+            );
+            return;
+        };
+        if !self.has_scope("graph:contribute")
+            && (layer(&f.ty) != "project_context" || layer(&t.ty) != "project_context")
+        {
+            self.push(
+                "SCOPE_DENIED",
+                "Relationship outside extractor scope.",
+                Some(item),
+            );
+        }
+        if ty == "tests"
+            && !(f.ty == "acceptance_criterion" && ["task", "requirement"].contains(&t.ty.as_str()))
+        {
+            self.push(
+                "INVALID_RELATION",
+                "tests requires criterion → task/requirement.",
+                Some(item),
+            );
+        }
+        let non_empty = |k: &str| {
+            props
+                .get(k)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        if ty == "amends"
+            && !(f.ty == "decision"
+                && t.ty == "decision"
+                && non_empty("scope")
+                && non_empty("rationale"))
+        {
+            self.push(
+                "INVALID_RELATION",
+                "amends requires decisions, scope and rationale.",
+                Some(item),
+            );
+        }
+        if ty == "calls" && (f.ty != "symbol" || t.ty != "symbol") {
+            self.push(
+                "INVALID_RELATION",
+                "calls requires symbol endpoints.",
+                Some(item),
+            );
+        }
+        if ty == "supersedes"
+            && ["status_update", "handoff_note"].contains(&f.ty.as_str())
+            && f.ty != t.ty
+        {
+            self.push(
+                "INVALID_RELATION",
+                "Status/handoff supersession must keep the same type.",
+                Some(item),
+            );
+        }
+        if t.ty == "document_page" && !(ty == "part_of" && f.ty == "document_page") {
+            self.push(
+                "INVALID_RELATION",
+                "Only a document page may be part_of another page; nothing else may point at a page.",
+                Some(item),
+            );
+        }
+        if raw_from == raw_to || self.resolve(from) == self.resolve(to) {
+            self.push(
+                "INVALID_RELATION",
+                "Self relationships are not allowed.",
+                Some(item),
+            );
+        }
+    }
+}
+
+fn node_record_bytes(n: &NodeInput) -> usize {
+    let mut m = Map::new();
+    m.insert("type".into(), n.node_type.clone().into());
+    m.insert("title".into(), n.title.clone().into());
+    m.insert("body".into(), n.body.clone().into());
+    m.insert("aliases".into(), n.aliases.clone().into());
+    m.insert("properties".into(), Value::Object(n.properties.clone()));
+    m.insert("provenance".into(), n.provenance.clone().into());
+    m.insert("derivation".into(), n.derivation.clone().into());
+    m.insert("namespace".into(), n.namespace.clone().into());
+    if let Some(s) = &n.status {
+        m.insert("status".into(), s.clone().into());
+    }
+    if let Some(s) = &n.client_key {
+        m.insert("clientKey".into(), s.clone().into());
+    }
+    if let Some(s) = &n.r#ref {
+        m.insert("ref".into(), s.clone().into());
+    }
+    Value::Object(m).to_string().len()
+}
+
+// shortcut: the record budget of a revised node counts the fields of the stored head (no DB-only
+// metadata such as created_at); upgrade if an exact byte parity with Node ever matters.
+fn cur_record_bytes(c: &Cur, provenance: &[Value]) -> usize {
+    json!({"id": c.id, "revision": c.revision, "type": c.ty, "title": c.title, "body": c.body, "status": c.status,
+           "aliases": c.aliases, "properties": c.properties, "derivation": c.derivation, "lifecycle": c.lifecycle,
+           "namespace": c.namespace, "client_key": c.client_key, "merged_into": c.merged_into, "reason": c.reason,
+           "provenance": provenance})
+    .to_string()
+    .len()
+}
+
+struct Probe {
+    key: String,
+    ty: String,
+    title: String,
+    aliases: Vec<String>,
+    id: String,
+}
+
+struct NodeWrite<'a> {
+    ty: &'a str,
+    title: &'a str,
+    body: &'a str,
+    aliases: &'a [String],
+    status: Option<&'a str>,
+    namespace: &'a str,
+    client_key: Option<&'a str>,
+    properties: &'a Props,
+    derivation: &'a str,
+    provenance: &'a [Value],
+    lifecycle: &'a str,
+    reason: Option<&'a str>,
+    merged_into: Option<&'a str>,
+}
+
+struct EdgeWrite<'a> {
+    ty: &'a str,
+    from: &'a str,
+    to: &'a str,
+    properties: &'a Props,
+    derivation: &'a str,
+    provenance: &'a [Value],
+    lifecycle: &'a str,
+    reason: Option<&'a str>,
+}
+
+struct Stamp<'a> {
+    pid: &'a str,
+    actor: &'a str,
+    contribution: &'a str,
+    graph_revision: i64,
+    now: &'a str,
+}
+
+fn write_node(
+    conn: &Connection,
+    st: &Stamp<'_>,
+    id: &str,
+    revision: i64,
+    n: &NodeWrite<'_>,
+) -> GResult<()> {
+    conn.execute(
+        "INSERT INTO graph_nodes(project_id,id,revision,type,title,body,aliases,status,namespace,client_key,properties,derivation,lifecycle,reason,merged_into,created_by,contribution_id,graph_revision,created_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+        rusqlite::params![
+            st.pid, id, revision, n.ty, n.title, n.body, Value::from(n.aliases.to_vec()).to_string(), n.status,
+            n.namespace, n.client_key, Value::Object(n.properties.clone()).to_string(), n.derivation, n.lifecycle,
+            n.reason, n.merged_into, st.actor, st.contribution, st.graph_revision, st.now
+        ],
+    )?;
+    for (i, p) in n.provenance.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO graph_node_provenance(project_id,id,revision,ordinal,locator) VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![st.pid, id, revision, i as i64, p.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+fn write_edge(
+    conn: &Connection,
+    st: &Stamp<'_>,
+    id: &str,
+    revision: i64,
+    e: &EdgeWrite<'_>,
+) -> GResult<()> {
+    conn.execute(
+        "INSERT INTO graph_edges(project_id,id,revision,type,from_id,to_id,properties,derivation,lifecycle,reason,created_by,contribution_id,graph_revision,created_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+        rusqlite::params![
+            st.pid, id, revision, e.ty, e.from, e.to, Value::Object(e.properties.clone()).to_string(), e.derivation,
+            e.lifecycle, e.reason, st.actor, st.contribution, st.graph_revision, st.now
+        ],
+    )?;
+    for (i, p) in e.provenance.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO graph_edge_provenance(project_id,id,revision,ordinal,locator) VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![st.pid, id, revision, i as i64, p.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+/// The contribution status (receipt) of one contribution made by `actor_id`.
+pub fn get_contribution_status(
+    conn: &Connection,
+    project_id: &str,
+    contribution_id: &str,
+    actor_id: &str,
+) -> GResult<Value> {
+    let r: Option<String> = conn
+        .query_row(
+            "SELECT receipt FROM graph_contributions WHERE project_id=?1 AND id=?2 AND actor_id=?3",
+            (project_id.to_ascii_lowercase(), contribution_id, actor_id),
+            |r| r.get(0),
+        )
+        .ok();
+    let receipt = r.ok_or_else(|| GraphError::api(404, "NOT_FOUND", "Contribution not found."))?;
+    Ok(stored(serde_json::from_str(&receipt).map_err(|e| {
+        GraphError::api(500, "INVALID_STATE", e.to_string())
+    })?))
+}
+
+/// Validates and (when conflict-free) applies a contribution. Returns the receipt object.
+/// A schema failure and an id reused with different content are returned without being stored.
+/// `Err(Db(CB451))` when the project is archived.
+pub fn submit_contribution(
+    db: &Db,
+    now: Timestamp,
+    ids: &dyn IdGen,
+    who: &Contributor<'_>,
+    raw: &Value,
+) -> GResult<Value> {
+    let request_digest = digest(raw);
+    let Ok(input) = parse_contribution(raw) else {
+        let id = raw
+            .get("contributionId")
+            .and_then(Value::as_str)
+            .unwrap_or("invalid");
+        let mut r = returned(
+            id,
+            vec![conflict(
+                "INVALID_SCHEMA",
+                "Contribution does not match the registry/schema or provenance requirements.",
+                None,
+            )],
+            0,
+        );
+        r["graphRevision"] = 0.into();
+        return Ok(r);
+    };
+    let conn = db.writer();
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match apply(&conn, now, ids, who, raw, &input, &request_digest) {
+        Ok(r) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(r)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn apply(
+    conn: &Connection,
+    now: Timestamp,
+    ids: &dyn IdGen,
+    who: &Contributor<'_>,
+    raw: &Value,
+    input: &Contribution,
+    request_digest: &str,
+) -> GResult<Value> {
+    let pid = who.project_id.to_ascii_lowercase();
+    let pid = pid.as_str();
+    let old: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT actor_id, digest, receipt FROM graph_contributions WHERE project_id=?1 AND id=?2",
+            (pid, &input.contribution_id),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    let head: i64 = conn
+        .query_row(
+            "SELECT revision FROM graph_sequences WHERE project_id=?1",
+            [pid],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if let Some((actor, dig, receipt)) = old {
+        if actor == who.actor_id && dig == request_digest {
+            return Ok(stored(serde_json::from_str(&receipt).map_err(|e| {
+                GraphError::api(500, "INVALID_STATE", e.to_string())
+            })?));
+        }
+        return Ok(returned(
+            &input.contribution_id,
+            vec![conflict(
+                "IDEMPOTENCY_KEY_REUSED",
+                "Contribution id is already used.",
+                None,
+            )],
+            head,
+        ));
+    }
+
+    let mut run = Run {
+        conn,
+        pid,
+        scopes: who.scopes,
+        conflicts: Vec::new(),
+        refs: HashMap::new(),
+        projected: HashMap::new(),
+    };
+    let count =
+        input.nodes.len() + input.edges.len() + input.revisions.len() + input.edge_revisions.len();
+    if count == 0 || count > MAX_ITEMS || raw.to_string().len() > MAX_BYTES {
+        run.push(
+            "SIZE_LIMIT",
+            "Contribution must contain 1–200 items and fit the byte budget.",
+            None,
+        );
+    }
+    if input.base_revision.is_some_and(|b| b != head) {
+        run.push("STALE_BASE", "Graph revision changed.", None);
+    }
+    let new_nodes: Vec<(&NodeInput, String)> = input
+        .nodes
+        .iter()
+        .map(|n| (n, ids.new_id().to_string()))
+        .collect();
+    for (node, id) in &new_nodes {
+        if let Some(r) = &node.r#ref {
+            if run.refs.contains_key(r) {
+                run.push(
+                    "INVALID_REFERENCE",
+                    "Duplicate temporary node reference.",
+                    None,
+                );
+            }
+            run.refs.insert(r.clone(), id.clone());
+        }
+    }
+    for edge in &input.edges {
+        for endpoint in [&edge.from, &edge.to] {
+            if !run.refs.contains_key(endpoint) && !is_uuid_shape(endpoint) {
+                run.push(
+                    "INVALID_RELATION",
+                    "Endpoint must be a UUID or a contribution reference.",
+                    None,
+                );
+            }
+        }
+    }
+
+    let endpoint_ids: Vec<String> = dedup(
+        input
+            .edges
+            .iter()
+            .flat_map(|e| [run.resolve(&e.from), run.resolve(&e.to)])
+            .chain(input.revisions.iter().map(|r| r.node_id.clone()))
+            .chain(input.revisions.iter().filter_map(|r| r.merged_into.clone()))
+            .chain(
+                input
+                    .edge_revisions
+                    .iter()
+                    .flat_map(|e| [e.from.clone(), e.to.clone()].into_iter().flatten()),
+            )
+            .filter(|id| is_uuid_shape(id)),
+    );
+    for c in load_heads(conn, pid, &endpoint_ids)? {
+        run.projected.insert(c.id.clone(), c);
+    }
+    for (node, id) in &new_nodes {
+        run.projected.insert(
+            id.clone(),
+            Cur {
+                id: id.clone(),
+                revision: 1,
+                ty: node.node_type.clone(),
+                title: node.title.clone(),
+                body: node.body.clone(),
+                status: node.status.clone(),
+                aliases: node.aliases.clone(),
+                properties: node.properties.clone(),
+                derivation: node.derivation.clone(),
+                lifecycle: "active".into(),
+                namespace: node.namespace.clone(),
+                client_key: node.client_key.clone(),
+                merged_into: None,
+                reason: None,
+            },
+        );
+    }
+
+    // Revisions of existing nodes.
+    let mut revisions: Vec<(Cur, &Revision)> = Vec::new();
+    for (i, rev) in input.revisions.iter().enumerate() {
+        let before = run.projected.get(&rev.node_id).cloned();
+        let Some(before) = before.filter(|_| !revisions.iter().any(|(b, _)| b.id == rev.node_id))
+        else {
+            run.push(
+                "INVALID_TARGET",
+                "Revision target unavailable or repeated.",
+                Some(i),
+            );
+            continue;
+        };
+        if before.revision != rev.expected_revision {
+            let mut c = conflict("STALE_REVISION", "Node revision changed.", Some(i));
+            c["currentRevision"] = before.revision.into();
+            run.conflicts.push(c);
+        }
+        if rev.lifecycle.as_deref() == Some("withdrawn")
+            && rev.reason.as_deref().is_none_or(|r| r.trim().is_empty())
+        {
+            run.push("WITHDRAW_REASON", "Withdrawal requires a reason.", Some(i));
+        }
+        if rev.lifecycle.as_deref() == Some("merged_into")
+            && rev
+                .merged_into
+                .as_ref()
+                .is_none_or(|m| *m == rev.node_id || !run.projected.contains_key(m))
+        {
+            run.push(
+                "INVALID_MERGE",
+                "A merge requires a different existing target in the same project.",
+                Some(i),
+            );
+        }
+        let final_lifecycle = rev.lifecycle.as_deref().unwrap_or(&before.lifecycle);
+        let final_redirect = rev.merged_into.as_ref().or(before.merged_into.as_ref());
+        if (final_lifecycle == "merged_into") != final_redirect.is_some() {
+            run.push(
+                "INVALID_MERGE",
+                "A redirect is valid only for a merged node.",
+                Some(i),
+            );
+        }
+        if before.lifecycle == "merged_into"
+            && rev.lifecycle.as_deref().is_some_and(|l| l != "merged_into")
+        {
+            run.push(
+                "INVALID_MERGE",
+                "Merged nodes retain their redirect.",
+                Some(i),
+            );
+        }
+        let after = Cur {
+            title: rev.title.clone().unwrap_or_else(|| before.title.clone()),
+            body: rev.body.clone().unwrap_or_else(|| before.body.clone()),
+            status: rev.status.clone().or_else(|| before.status.clone()),
+            aliases: rev
+                .aliases
+                .clone()
+                .unwrap_or_else(|| before.aliases.clone()),
+            properties: rev
+                .properties
+                .clone()
+                .unwrap_or_else(|| before.properties.clone()),
+            derivation: rev
+                .derivation
+                .clone()
+                .unwrap_or_else(|| before.derivation.clone()),
+            lifecycle: rev
+                .lifecycle
+                .clone()
+                .unwrap_or_else(|| before.lifecycle.clone()),
+            revision: before.revision + 1,
+            ..before.clone()
+        };
+        run.projected.insert(rev.node_id.clone(), after);
+        revisions.push((before, rev));
+    }
+    for (i, (before, rev)) in revisions.iter().enumerate() {
+        let final_lifecycle = rev
+            .lifecycle
+            .as_deref()
+            .unwrap_or(&before.lifecycle)
+            .to_owned();
+        let final_redirect = rev
+            .merged_into
+            .clone()
+            .or_else(|| before.merged_into.clone());
+        if let (true, Some(redirect)) = (final_lifecycle == "merged_into", final_redirect) {
+            let ok_target = run
+                .projected
+                .get(&redirect)
+                .is_some_and(|t| t.ty == before.ty && t.lifecycle == "active");
+            if !ok_target {
+                run.push(
+                    "INVALID_MERGE",
+                    "A merge requires an active target of the same type.",
+                    Some(i),
+                );
+            }
+            for edge in load_edge_heads(conn, pid, std::slice::from_ref(&before.id), true, true)? {
+                if edge.ty == "contradicts" && (edge.from_id == redirect || edge.to_id == redirect)
+                {
+                    run.push(
+                        "INVALID_MERGE",
+                        "Contradictory claims must remain separate.",
+                        Some(i),
+                    );
+                }
+                let redirected = |end: &str| {
+                    if end == before.id {
+                        redirect.clone()
+                    } else {
+                        end.to_owned()
+                    }
+                };
+                let explicit = input.edge_revisions.iter().any(|r| {
+                    r.edge_id == edge.id
+                        && r.expected_revision == edge.revision
+                        && r.edge_type.as_deref().unwrap_or(&edge.ty) == edge.ty
+                        && r.lifecycle.as_deref().unwrap_or(&edge.lifecycle) == "active"
+                        && r.from.as_deref().unwrap_or(&edge.from_id) == redirected(&edge.from_id)
+                        && r.to.as_deref().unwrap_or(&edge.to_id) == redirected(&edge.to_id)
+                });
+                if !explicit {
+                    run.push(
+                        "INVALID_MERGE",
+                        "Explicit edge revisions must preserve and redirect incident relationships.",
+                        Some(i),
+                    );
+                }
+            }
+        }
+    }
+
+    // One probe for every node against existing heads.
+    let mut probes: Vec<Probe> = new_nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (n, id))| Probe {
+            key: format!("n{i}"),
+            ty: n.node_type.clone(),
+            title: n.title.clone(),
+            aliases: n.aliases.clone(),
+            id: id.clone(),
+        })
+        .collect();
+    for (i, (_, rev)) in revisions.iter().enumerate() {
+        if let Some(a) = run.projected.get(&rev.node_id) {
+            probes.push(Probe {
+                key: format!("r{i}"),
+                ty: a.ty.clone(),
+                title: a.title.clone(),
+                aliases: a.aliases.clone(),
+                id: a.id.clone(),
+            });
+        }
+    }
+    let mut duplicated: HashSet<String> = HashSet::new();
+    for p in &probes {
+        let names: Vec<String> = std::iter::once(&p.title)
+            .chain(p.aliases.iter())
+            .map(|s| norm_title(s))
+            .collect();
+        let hit = query_all(
+            conn,
+            "SELECT 1 FROM graph_node_heads h JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+             WHERE n.project_id=:pid AND n.id<>:id AND n.type=:ty AND (
+               norm_title(n.title) IN (SELECT value FROM json_each(:names))
+               OR EXISTS (SELECT 1 FROM json_each(n.aliases) a WHERE norm_title(a.value) IN (SELECT value FROM json_each(:names)))
+               OR similarity(norm_title(n.title), :norm)>=:thr) LIMIT 1",
+            &vec![
+                (":pid", text(pid)),
+                (":id", text(&p.id)),
+                (":ty", text(&p.ty)),
+                (":names", list(Some(&names))),
+                (":norm", text(&norm_title(&p.title))),
+                (":thr", Sql::Real(PROBABLE_DUPLICATE)),
+            ],
+            |_| Ok(()),
+        )?;
+        if !hit.is_empty() {
+            duplicated.insert(p.key.clone());
+        }
+    }
+
+    let new_pairs = similar_pairs(
+        &new_nodes
+            .iter()
+            .map(|(n, _)| (n.node_type.clone(), norm_title(&n.title)))
+            .collect::<Vec<_>>(),
+    );
+    for (i, (node, id)) in new_nodes.iter().enumerate() {
+        run.validate_node(
+            &node.node_type,
+            &node.body,
+            &node.properties,
+            node_record_bytes(node),
+            i,
+            duplicated.contains(&format!("n{i}")),
+        );
+        if let Some(key) = &node.client_key {
+            let exists = conn
+                .query_row(
+                    "SELECT 1 FROM graph_identities WHERE project_id=?1 AND namespace=?2 AND client_key=?3",
+                    (pid, &node.namespace, key),
+                    |_| Ok(()),
+                )
+                .is_ok();
+            if exists {
+                run.push("DUPLICATE_ENTITY", "Client key already exists.", Some(i));
+            }
+        }
+        for (j, (other, other_id)) in new_nodes[..i].iter().enumerate() {
+            let same_key = node.client_key.is_some()
+                && node.namespace == other.namespace
+                && node.client_key == other.client_key;
+            let ov = node.node_type == other.node_type
+                && overlap(
+                    &(other.title.as_str(), &other.aliases),
+                    &(node.title.as_str(), &node.aliases),
+                );
+            if other_id != id && (same_key || ov || new_pairs.contains(&(j, i))) {
+                run.push(
+                    "DUPLICATE_ENTITY",
+                    "Contribution contains duplicate entities.",
+                    Some(i),
+                );
+            }
+        }
+    }
+    for (i, (_, rev)) in revisions.iter().enumerate() {
+        if let Some(after) = run.projected.get(&rev.node_id).cloned() {
+            let bytes = cur_record_bytes(&after, &rev.provenance);
+            run.validate_node(
+                &after.ty,
+                &after.body,
+                &after.properties,
+                bytes,
+                i,
+                duplicated.contains(&format!("r{i}")),
+            );
+        }
+    }
+    let changed: Vec<Cur> = new_nodes
+        .iter()
+        .map(|(_, id)| id.clone())
+        .chain(revisions.iter().map(|(_, r)| r.node_id.clone()))
+        .filter_map(|id| run.projected.get(&id).cloned())
+        .collect();
+    let changed_pairs = similar_pairs(
+        &changed
+            .iter()
+            .map(|n| (n.ty.clone(), norm_title(&n.title)))
+            .collect::<Vec<_>>(),
+    );
+    for i in 0..changed.len() {
+        for (j, other) in changed[..i].iter().enumerate() {
+            let cur = &changed[i];
+            if cur.ty != other.ty {
+                continue;
+            }
+            if overlap(
+                &(cur.title.as_str(), &cur.aliases),
+                &(other.title.as_str(), &other.aliases),
+            ) || changed_pairs.contains(&(j, i))
+            {
+                run.push(
+                    "DUPLICATE_ENTITY",
+                    "Final contribution state contains duplicate identities.",
+                    Some(i),
+                );
+            }
+        }
+    }
+
+    for (i, edge) in input.edges.iter().enumerate() {
+        let size = json!({"type": edge.edge_type, "from": edge.from, "to": edge.to, "provenance": edge.provenance,
+                          "derivation": edge.derivation, "properties": edge.properties}).to_string().len();
+        if size > 32000 {
+            run.push(
+                "SIZE_LIMIT",
+                "Edge exceeds the complete record budget.",
+                Some(i),
+            );
+        }
+        run.validate_edge(
+            &edge.edge_type,
+            &edge.from,
+            &edge.to,
+            &edge.properties,
+            &edge.from,
+            &edge.to,
+            i,
+        );
+    }
+    let mut old_edges: HashMap<String, CurEdge> = HashMap::new();
+    if !input.edge_revisions.is_empty() {
+        let eids: Vec<String> = input
+            .edge_revisions
+            .iter()
+            .map(|e| e.edge_id.clone())
+            .collect();
+        let found = load_edge_heads(conn, pid, &eids, false, false)?;
+        let more_ids: Vec<String> = found
+            .iter()
+            .flat_map(|e| [e.from_id.clone(), e.to_id.clone()])
+            .collect();
+        for e in found {
+            old_edges.insert(e.id.clone(), e);
+        }
+        for n in load_heads(conn, pid, &more_ids)? {
+            run.projected.entry(n.id.clone()).or_insert(n);
+        }
+    }
+    let mut seen_edges: HashSet<&str> = HashSet::new();
+    for (i, rev) in input.edge_revisions.iter().enumerate() {
+        let Some(old_edge) = old_edges
+            .get(&rev.edge_id)
+            .filter(|_| !seen_edges.contains(rev.edge_id.as_str()))
+        else {
+            run.push(
+                "INVALID_TARGET",
+                "Edge target unavailable or repeated.",
+                Some(i),
+            );
+            continue;
+        };
+        seen_edges.insert(&rev.edge_id);
+        if old_edge.revision != rev.expected_revision {
+            run.push("STALE_REVISION", "Edge revision changed.", Some(i));
+        }
+        if rev.lifecycle.as_deref() == Some("withdrawn")
+            && rev.reason.as_deref().is_none_or(|r| r.trim().is_empty())
+        {
+            run.push("WITHDRAW_REASON", "Withdrawal requires a reason.", Some(i));
+        }
+        let (ty, from, to) = (
+            rev.edge_type.clone().unwrap_or_else(|| old_edge.ty.clone()),
+            rev.from.clone().unwrap_or_else(|| old_edge.from_id.clone()),
+            rev.to.clone().unwrap_or_else(|| old_edge.to_id.clone()),
+        );
+        let props = rev
+            .properties
+            .clone()
+            .unwrap_or_else(|| old_edge.properties.clone());
+        run.validate_edge(&ty, &from, &to, &props, &from, &to, i);
+    }
+
+    // New status notes explicitly retire their predecessor.
+    for (node, id) in new_nodes
+        .iter()
+        .filter(|(n, _)| ["status_update", "handoff_note"].contains(&n.node_type.as_str()))
+    {
+        let current = query_all(
+            conn,
+            "SELECT n.id FROM graph_node_heads h JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+             WHERE h.project_id=:pid AND n.type=:ty AND n.lifecycle='active'",
+            &vec![(":pid", text(pid)), (":ty", text(&node.node_type))],
+            |r| Ok(r.get::<_, String>(0)?),
+        )?;
+        for previous in current {
+            let edge = input.edges.iter().any(|e| {
+                e.edge_type == "supersedes"
+                    && run.resolve(&e.from) == *id
+                    && run.resolve(&e.to) == previous
+            });
+            let rev = input
+                .revisions
+                .iter()
+                .any(|r| r.node_id == previous && r.lifecycle.as_deref() == Some("superseded"));
+            if !edge || !rev {
+                run.push(
+                    "SUPERSESSION_REQUIRED",
+                    "A new status/handoff note must explicitly supersede active predecessors.",
+                    None,
+                );
+            }
+        }
+    }
+
+    let page_warnings = document_rules(&mut run, input, &new_nodes)?;
+    let publish = publish_rules(&run, who, input, &new_nodes);
+    let mut warnings = authoring_warnings(&run, input, &new_nodes);
+    warnings.extend(page_warnings);
+    warnings.extend(publish.1);
+
+    let applied = run.conflicts.is_empty();
+    let next = head + 1;
+    let mut node_ids: Vec<String> = Vec::new();
+    let mut edge_ids: Vec<String> = Vec::new();
+    let ts = now.to_string();
+    if applied {
+        let st = Stamp {
+            pid,
+            actor: who.actor_id,
+            contribution: &input.contribution_id,
+            graph_revision: next,
+            now: &ts,
+        };
+        for (node, id) in &new_nodes {
+            conn.execute(
+                "INSERT INTO graph_node_heads(project_id,id,revision) VALUES(?1,?2,1)",
+                (pid, id),
+            )?;
+            write_node(
+                conn,
+                &st,
+                id,
+                1,
+                &NodeWrite {
+                    ty: &node.node_type,
+                    title: &node.title,
+                    body: &node.body,
+                    aliases: &node.aliases,
+                    status: node.status.as_deref(),
+                    namespace: &node.namespace,
+                    client_key: node.client_key.as_deref(),
+                    properties: &node.properties,
+                    derivation: &node.derivation,
+                    provenance: &node.provenance,
+                    lifecycle: "active",
+                    reason: None,
+                    merged_into: None,
+                },
+            )?;
+            if let Some(k) = &node.client_key {
+                conn.execute(
+                    "INSERT INTO graph_identities(project_id,id,namespace,client_key) VALUES(?1,?2,?3,?4)",
+                    (pid, id, &node.namespace, k),
+                )?;
+            }
+            node_ids.push(id.clone());
+        }
+        for (before, rev) in &revisions {
+            conn.execute(
+                "UPDATE graph_node_heads SET revision=revision+1 WHERE project_id=?1 AND id=?2 AND revision=?3",
+                (pid, &before.id, before.revision),
+            )?;
+            let lifecycle = rev.lifecycle.as_deref().unwrap_or(&before.lifecycle);
+            write_node(
+                conn,
+                &st,
+                &before.id,
+                before.revision + 1,
+                &NodeWrite {
+                    ty: &before.ty,
+                    title: rev.title.as_deref().unwrap_or(&before.title),
+                    body: rev.body.as_deref().unwrap_or(&before.body),
+                    aliases: rev.aliases.as_deref().unwrap_or(&before.aliases),
+                    status: rev.status.as_deref().or(before.status.as_deref()),
+                    namespace: &before.namespace,
+                    client_key: before.client_key.as_deref(),
+                    properties: rev.properties.as_ref().unwrap_or(&before.properties),
+                    derivation: rev.derivation.as_deref().unwrap_or(&before.derivation),
+                    provenance: &rev.provenance,
+                    lifecycle,
+                    reason: rev.reason.as_deref().or(before.reason.as_deref()),
+                    merged_into: rev.merged_into.as_deref().or(before.merged_into.as_deref()),
+                },
+            )?;
+            node_ids.push(before.id.clone());
+        }
+        for (id, value) in &publish.0 {
+            if *value {
+                conn.execute(
+                    "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by,set_at,graph_revision) VALUES(?1,?2,'agent',?3,?4,?5) ON CONFLICT DO NOTHING",
+                    (pid, id, who.actor_id, &ts, next),
+                )?;
+            } else {
+                conn.execute(
+                    "DELETE FROM graph_node_public WHERE project_id=?1 AND node_id=?2",
+                    (pid, id),
+                )?;
+            }
+        }
+        for edge in &input.edges {
+            let id = ids.new_id().to_string();
+            conn.execute(
+                "INSERT INTO graph_edge_heads(project_id,id,revision) VALUES(?1,?2,1)",
+                (pid, &id),
+            )?;
+            write_edge(
+                conn,
+                &st,
+                &id,
+                1,
+                &EdgeWrite {
+                    ty: &edge.edge_type,
+                    from: &run.resolve(&edge.from),
+                    to: &run.resolve(&edge.to),
+                    properties: &edge.properties,
+                    derivation: &edge.derivation,
+                    provenance: &edge.provenance,
+                    lifecycle: "active",
+                    reason: None,
+                },
+            )?;
+            edge_ids.push(id);
+        }
+        for rev in &input.edge_revisions {
+            let prev = old_edges
+                .get(&rev.edge_id)
+                .ok_or_else(|| GraphError::api(500, "INVALID_STATE", "Missing validated edge."))?;
+            conn.execute(
+                "UPDATE graph_edge_heads SET revision=revision+1 WHERE project_id=?1 AND id=?2 AND revision=?3",
+                (pid, &prev.id, prev.revision),
+            )?;
+            let reason = rev
+                .reason
+                .as_deref()
+                .or(prev.reason.as_deref())
+                .filter(|r| !r.is_empty());
+            write_edge(
+                conn,
+                &st,
+                &prev.id,
+                prev.revision + 1,
+                &EdgeWrite {
+                    ty: rev.edge_type.as_deref().unwrap_or(&prev.ty),
+                    from: rev.from.as_deref().unwrap_or(&prev.from_id),
+                    to: rev.to.as_deref().unwrap_or(&prev.to_id),
+                    properties: rev.properties.as_ref().unwrap_or(&prev.properties),
+                    derivation: rev.derivation.as_deref().unwrap_or(&prev.derivation),
+                    provenance: &rev.provenance,
+                    lifecycle: rev.lifecycle.as_deref().unwrap_or(&prev.lifecycle),
+                    reason,
+                },
+            )?;
+            edge_ids.push(prev.id.clone());
+        }
+        conn.execute(
+            "INSERT INTO graph_sequences(project_id,revision) VALUES(?1,?2) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision",
+            (pid, next),
+        )?;
+    }
+    let receipt = json!({
+        "contributionId": input.contribution_id,
+        "status": if applied { "applied" } else { "returned" },
+        "conflicts": run.conflicts,
+        "warnings": warnings,
+        "nodeIds": node_ids,
+        "edgeIds": edge_ids,
+        "graphRevision": if applied { next } else { head },
+    });
+    conn.execute(
+        "INSERT INTO graph_contributions(project_id,id,actor_id,digest,receipt,graph_revision,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        rusqlite::params![pid, input.contribution_id, who.actor_id, request_digest, receipt.to_string(), receipt["graphRevision"].as_i64(), ts],
+    )?;
+    Ok(receipt)
+}
+
+/// Publish gate: the optional `public` flag on new nodes and revisions. Returns the mark ops to
+/// apply and the PUBLIC_NOT_ALLOWED warnings for flags that were ignored.
+fn publish_rules(
+    run: &Run<'_>,
+    who: &Contributor<'_>,
+    input: &Contribution,
+    new_nodes: &[(&NodeInput, String)],
+) -> (Vec<(String, bool)>, Vec<Value>) {
+    struct Ask {
+        field: &'static str,
+        item: usize,
+        id: String,
+        value: bool,
+        hand_written: bool,
+    }
+    let hand = |ty: &str, prov: &[Value]| {
+        layer(ty) != "project_context" && !prov.iter().any(|p| p["kind"] == "repo")
+    };
+    let mut asked: Vec<Ask> = Vec::new();
+    let (mut ops, mut warnings): (Vec<(String, bool)>, Vec<Value>) = (Vec::new(), Vec::new());
+    for (item, (node, id)) in new_nodes.iter().enumerate() {
+        if let Some(v) = node.public {
+            asked.push(Ask {
+                field: "nodes",
+                item,
+                id: id.clone(),
+                value: v,
+                hand_written: hand(&node.node_type, &node.provenance),
+            });
+        }
+    }
+    let not_publishable = "Repository-derived and project_context nodes cannot be marked public; the flag was ignored.";
+    for (item, r) in input.revisions.iter().enumerate() {
+        match run.projected.get(&r.node_id).map(|c| c.ty.as_str()) {
+            None => {
+                if r.public.is_some() {
+                    warnings.push(warning(
+                        "PUBLIC_NOT_ALLOWED",
+                        "The revision target is unknown; the public flag was ignored.".into(),
+                        "revisions",
+                        item,
+                    ));
+                }
+            }
+            Some(ty) if !hand(ty, &r.provenance) => {
+                // A revision that makes a node repo-derived removes its mark.
+                ops.push((r.node_id.clone(), false));
+                if r.public == Some(true) {
+                    warnings.push(warning(
+                        "PUBLIC_NOT_ALLOWED",
+                        not_publishable.into(),
+                        "revisions",
+                        item,
+                    ));
+                }
+            }
+            Some(_) => {
+                if let Some(v) = r.public {
+                    asked.push(Ask {
+                        field: "revisions",
+                        item,
+                        id: r.node_id.clone(),
+                        value: v,
+                        hand_written: true,
+                    });
+                }
+            }
+        }
+    }
+    for a in asked {
+        if who.can_publish && (a.hand_written || !a.value) {
+            ops.push((a.id, a.value));
+        } else {
+            let msg = if who.can_publish {
+                not_publishable
+            } else {
+                "Marking nodes public needs an editor-or-higher membership and the graph:contribute scope; the flag was ignored."
+            };
+            warnings.push(warning("PUBLIC_NOT_ALLOWED", msg.into(), a.field, a.item));
+        }
+    }
+    (ops, warnings)
+}
+
+/// Reviewer rules for document_page nodes (ADR 0002): conflicts are appended to `run`, warnings returned.
+#[allow(clippy::too_many_lines)]
+fn document_rules(
+    run: &mut Run<'_>,
+    input: &Contribution,
+    new_nodes: &[(&NodeInput, String)],
+) -> GResult<Vec<Value>> {
+    let mut warnings = Vec::new();
+    let mut checked: Vec<(String, &'static str, usize)> = Vec::new();
+    for (i, (node, id)) in new_nodes.iter().enumerate() {
+        if node.node_type == "document_page" {
+            checked.push((id.clone(), "nodes", i));
+        }
+    }
+    for (i, r) in input.revisions.iter().enumerate() {
+        if run
+            .projected
+            .get(&r.node_id)
+            .is_some_and(|c| c.ty == "document_page")
+            && (r.body.is_some() || r.properties.is_some())
+        {
+            checked.push((r.node_id.clone(), "revisions", i));
+        }
+    }
+    let pages: Vec<(String, &'static str, usize, Cur)> = checked
+        .into_iter()
+        .filter_map(|(id, f, i)| {
+            run.projected
+                .get(&id)
+                .filter(|p| p.lifecycle == "active")
+                .map(|p| (id.clone(), f, i, p.clone()))
+        })
+        .collect();
+    let projected_ty = |run: &Run<'_>, id: &str| run.projected.get(id).map(|c| c.ty.clone());
+    let is_page_edge = |run: &Run<'_>, ty: &str, from: &str, to: &str| {
+        ty == "part_of"
+            && projected_ty(run, from).as_deref() == Some("document_page")
+            && projected_ty(run, to).as_deref() == Some("document_page")
+    };
+    let part_of: Vec<(String, String)> = input
+        .edges
+        .iter()
+        .filter(|e| {
+            is_page_edge(
+                run,
+                &e.edge_type,
+                &run.resolve(&e.from),
+                &run.resolve(&e.to),
+            )
+        })
+        .map(|e| (run.resolve(&e.from), run.resolve(&e.to)))
+        .collect();
+
+    let cited = dedup(
+        pages
+            .iter()
+            .flat_map(|(_, _, _, p)| parse_citations(&p.body).0),
+    );
+    let mut known: HashMap<String, (String, String)> = HashMap::new();
+    if !cited.is_empty() {
+        for c in load_heads(run.conn, run.pid, &cited)? {
+            known.insert(c.id.clone(), (c.ty, c.lifecycle));
+        }
+        for id in &cited {
+            if let (Some(now), true) = (run.projected.get(id), known.contains_key(id)) {
+                known.insert(id.clone(), (now.ty.clone(), now.lifecycle.clone()));
+            }
+        }
+    }
+    let mut derived: HashSet<String> = HashSet::new();
+    let page_ids: Vec<String> = pages.iter().map(|p| p.0.clone()).collect();
+    if !page_ids.is_empty() {
+        for e in load_edge_heads(run.conn, run.pid, &page_ids, true, true)? {
+            if e.ty == "derived_from" && page_ids.contains(&e.from_id) {
+                derived.insert(format!("{}>{}", e.from_id, e.to_id));
+            }
+        }
+        for e in input.edges.iter().filter(|e| e.edge_type == "derived_from") {
+            derived.insert(format!("{}>{}", run.resolve(&e.from), run.resolve(&e.to)));
+        }
+    }
+    for (id, field, item, page) in &pages {
+        for problem in document_page_problems(&page.properties) {
+            run.push("INVALID_DOCUMENT_PAGE", &problem, Some(*item));
+        }
+        let (ids, malformed) = parse_citations(&page.body);
+        for token in malformed {
+            run.push(
+                "INVALID_CITATION",
+                &format!("Citation \"[[cite:{token}]]\" must hold a node UUID. A node created in this contribution has no id yet: cite it by revising the page after this contribution applies."),
+                Some(*item),
+            );
+        }
+        let mut missing: Vec<String> = Vec::new();
+        for cite in &ids {
+            match known.get(cite) {
+                None => run.push(
+                    "INVALID_CITATION",
+                    &format!("Cited node {cite} does not exist in this project."),
+                    Some(*item),
+                ),
+                Some((_, lc)) if lc != "active" => run.push(
+                    "INVALID_CITATION",
+                    &format!("Cited node {cite} is {lc}, not active."),
+                    Some(*item),
+                ),
+                Some((ty, _)) if ty == "document_page" => {
+                    run.push(
+                        "INVALID_CITATION",
+                        &format!(
+                            "Cited node {cite} is a document page; cite knowledge nodes only."
+                        ),
+                        Some(*item),
+                    );
+                }
+                Some(_) if !derived.contains(&format!("{id}>{cite}")) => missing.push(cite.clone()),
+                Some(_) => {}
+            }
+        }
+        if !missing.is_empty() {
+            warnings.push(warning(
+                "CITATION_EDGE_MISSING",
+                format!(
+                    "Page cites {} node(s) without a derived_from edge from the page: {}. Add derived_from edges so graph traversal finds the page.",
+                    missing.len(),
+                    missing.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+                ),
+                field,
+                *item,
+            ));
+        }
+        let uncited = uncited_paragraphs(&page.body);
+        if !uncited.is_empty() {
+            warnings.push(warning(
+                "UNCITED_PARAGRAPH",
+                format!(
+                    "{} paragraph(s) state no citation: {}. Cite a knowledge node with [[cite:<node-uuid>]] after each factual paragraph.",
+                    uncited.len(),
+                    uncited.iter().take(3).map(|(i, t)| format!("#{i} \"{t}\"")).collect::<Vec<_>>().join("; ")
+                ),
+                field,
+                *item,
+            ));
+        }
+    }
+
+    // Depth (a subpage has no subpages) and caps, over the final state of the touched documents.
+    let docs = dedup(
+        pages
+            .iter()
+            .map(|p| js_string(p.3.properties.get("document"))),
+    );
+    if docs.is_empty() && part_of.is_empty() {
+        return Ok(warnings);
+    }
+    let mut in_doc: Vec<(String, String)> = query_all(
+        run.conn,
+        "SELECT n.id, json_extract(n.properties,'$.document') FROM graph_node_heads h
+         JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+         WHERE h.project_id=:pid AND n.type='document_page' AND n.lifecycle='active'
+           AND json_extract(n.properties,'$.document') IN (SELECT value FROM json_each(:docs))",
+        &vec![(":pid", text(run.pid)), (":docs", list(Some(&docs)))],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )?;
+    for (id, _, _, page) in &pages {
+        let d = js_string(page.properties.get("document"));
+        match in_doc.iter_mut().find(|(i, _)| i == id) {
+            Some(x) => x.1 = d,
+            None => in_doc.push((id.clone(), d)),
+        }
+    }
+    let relevant = dedup(
+        in_doc
+            .iter()
+            .map(|(i, _)| i.clone())
+            .chain(part_of.iter().flat_map(|(c, p)| [c.clone(), p.clone()])),
+    );
+    let links = query_all(
+        run.conn,
+        "SELECT e.id, e.from_id, e.to_id FROM graph_edge_heads h JOIN graph_edges e ON e.project_id=h.project_id AND e.id=h.id AND e.revision=h.revision
+         WHERE e.project_id=:pid AND e.type='part_of' AND e.lifecycle='active'
+           AND (e.from_id IN (SELECT value FROM json_each(:ids)) OR e.to_id IN (SELECT value FROM json_each(:ids)))
+           AND EXISTS (SELECT 1 FROM graph_node_heads fh JOIN graph_nodes f ON f.project_id=fh.project_id AND f.id=fh.id AND f.revision=fh.revision
+                       WHERE fh.project_id=e.project_id AND fh.id=e.from_id AND f.type='document_page')
+           AND EXISTS (SELECT 1 FROM graph_node_heads th JOIN graph_nodes t ON t.project_id=th.project_id AND t.id=th.id AND t.revision=th.revision
+                       WHERE th.project_id=e.project_id AND th.id=e.to_id AND t.type='document_page')",
+        &vec![(":pid", text(run.pid)), (":ids", list(Some(&relevant)))],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+    )?;
+    let revised: HashSet<&str> = input
+        .edge_revisions
+        .iter()
+        .map(|e| e.edge_id.as_str())
+        .collect();
+    let mut parent_of: HashMap<String, String> = HashMap::new();
+    for (id, from, to) in links {
+        if !revised.contains(id.as_str()) {
+            parent_of.insert(from, to);
+        }
+    }
+    for (c, p) in &part_of {
+        parent_of.insert(c.clone(), p.clone());
+    }
+    for (i, e) in input.edges.iter().enumerate() {
+        let (child, parent) = (run.resolve(&e.from), run.resolve(&e.to));
+        if is_page_edge(run, &e.edge_type, &child, &parent)
+            && (parent_of.contains_key(&parent) || parent_of.values().any(|v| *v == child))
+        {
+            run.push(
+                "INVALID_RELATION",
+                "Document pages nest one level: a subpage cannot have subpages.",
+                Some(i),
+            );
+        }
+    }
+    for doc in &docs {
+        let members: Vec<&String> = in_doc
+            .iter()
+            .filter(|(_, d)| d == doc)
+            .map(|(i, _)| i)
+            .collect();
+        let top = members
+            .iter()
+            .filter(|id| !parent_of.contains_key(**id))
+            .count();
+        let first = pages
+            .iter()
+            .find(|p| js_string(p.3.properties.get("document")) == *doc);
+        let (field, item) = first.map_or(("nodes", 0), |p| (p.1, p.2));
+        if top > MAX_PAGES {
+            warnings.push(warning(
+                "DOCUMENT_PAGE_CAP",
+                format!("Document \"{doc}\" has {top} top-level pages; the convention allows {MAX_PAGES}. Merge pages or move some under a parent."),
+                field,
+                item,
+            ));
+        }
+        let mut children: Vec<(String, usize)> = Vec::new();
+        for id in &members {
+            if let Some(parent) = parent_of.get(*id) {
+                match children.iter_mut().find(|(p, _)| p == parent) {
+                    Some(c) => c.1 += 1,
+                    None => children.push((parent.clone(), 1)),
+                }
+            }
+        }
+        for (parent, count) in children {
+            if count > MAX_PAGES {
+                warnings.push(warning(
+                    "DOCUMENT_PAGE_CAP",
+                    format!("Page {parent} of document \"{doc}\" has {count} subpages; the convention allows {MAX_PAGES}."),
+                    field,
+                    item,
+                ));
+            }
+        }
+    }
+    Ok(warnings)
+}
+
+/// Non-blocking authoring guidance (guide.ts). Never affects whether a contribution applies.
+fn authoring_warnings(
+    run: &Run<'_>,
+    input: &Contribution,
+    new_nodes: &[(&NodeInput, String)],
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    let touched: HashSet<String> = input
+        .edges
+        .iter()
+        .flat_map(|e| [run.resolve(&e.from), run.resolve(&e.to)])
+        .collect();
+    for (i, (node, id)) in new_nodes.iter().enumerate() {
+        if !is_knowledge_type(&node.node_type) && node.node_type != "document_page" {
+            continue;
+        }
+        if !touched.contains(id) {
+            out.push(warning(
+                "ORPHAN_NODE",
+                format!(
+                    "New {} \"{}\" has no edge in this contribution. Link it to an existing node with a specific relation (answers, implements, tests, part_of, supports, supersedes...).",
+                    node.node_type, node.title
+                ),
+                "nodes",
+                i,
+            ));
+        }
+        if node.node_type != "document_page"
+            && !status_in_vocabulary(&node.node_type, node.status.as_deref())
+        {
+            out.push(warning(
+                "STATUS_UNKNOWN",
+                format!(
+                    "Status \"{}\" is not in the {} vocabulary: {}.",
+                    node.status.as_deref().unwrap_or("undefined"),
+                    node.node_type,
+                    vocabulary(&node.node_type).unwrap_or(&[]).join(", ")
+                ),
+                "nodes",
+                i,
+            ));
+        }
+    }
+    for (i, rev) in input.revisions.iter().enumerate() {
+        if let (Some(after), Some(status)) =
+            (run.projected.get(&rev.node_id), rev.status.as_deref())
+        {
+            if is_knowledge_type(&after.ty) && !status_in_vocabulary(&after.ty, Some(status)) {
+                out.push(warning(
+                    "STATUS_UNKNOWN",
+                    format!(
+                        "Status \"{status}\" is not in the {} vocabulary: {}.",
+                        after.ty,
+                        vocabulary(&after.ty).unwrap_or(&[]).join(", ")
+                    ),
+                    "revisions",
+                    i,
+                ));
+            }
+        }
+    }
+    let weak = |out: &mut Vec<Value>,
+                field: &str,
+                i: usize,
+                ty: Option<&str>,
+                from: Option<&str>,
+                to: Option<&str>| {
+        if ty != Some("mentions") {
+            return;
+        }
+        let (Some(from), Some(to)) = (from, to) else {
+            return;
+        };
+        if let (Some(f), Some(t)) = (
+            run.projected.get(&run.resolve(from)),
+            run.projected.get(&run.resolve(to)),
+        ) {
+            if is_knowledge_type(&f.ty) && is_knowledge_type(&t.ty) {
+                out.push(warning(
+                    "WEAK_RELATION",
+                    format!(
+                        "\"mentions\" between {} and {} is weak. Prefer a specific relation: answers, implements, tests, part_of, supports, contradicts, depends_on, derived_from or supersedes.",
+                        f.ty, t.ty
+                    ),
+                    field,
+                    i,
+                ));
+            }
+        }
+    };
+    for (i, e) in input.edges.iter().enumerate() {
+        weak(
+            &mut out,
+            "edges",
+            i,
+            Some(&e.edge_type),
+            Some(&e.from),
+            Some(&e.to),
+        );
+    }
+    for (i, e) in input.edge_revisions.iter().enumerate() {
+        weak(
+            &mut out,
+            "edgeRevisions",
+            i,
+            e.edge_type.as_deref(),
+            e.from.as_deref(),
+            e.to.as_deref(),
+        );
+    }
+    out
+}

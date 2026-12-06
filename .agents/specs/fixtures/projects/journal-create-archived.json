@@ -1,0 +1,31 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/projects/<uuid:throwaway-project>/journal",
+    "headers": {
+      "cookie": "cboard_session=<cookie>",
+      "x-cboard-csrf": "<csrf>",
+      "origin": "<web-origin>"
+    },
+    "body": {
+      "kind": "note",
+      "title": "late"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "PROJECT_ARCHIVED",
+        "message": "project is archived"
+      }
+    }
+  },
+  "notes": "CB451 archived guard => 409 PROJECT_ARCHIVED."
+}

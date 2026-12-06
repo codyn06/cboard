@@ -1,0 +1,615 @@
+{
+  "request": {
+    "path": "/ws/boards/<uuid:seed-human-board>",
+    "steps": "hello, then 4 waves of 30 single-element ops batches sent back to back (waiting for all 30 acks per wave)"
+  },
+  "response": {
+    "ack_summary": [
+      {
+        "clientOpId": "rl-1",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-2",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-3",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-4",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-5",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-6",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-7",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-8",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-9",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-10",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-11",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-12",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-13",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-14",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-15",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-16",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-17",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-18",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-19",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-20",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-21",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-22",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-23",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-24",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-25",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-26",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-27",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-28",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-29",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-30",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-31",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-32",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-33",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-34",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-35",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-36",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-37",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-38",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-39",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-40",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-41",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-42",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-43",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-44",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-45",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-46",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-47",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-48",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-49",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-50",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-51",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-52",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-53",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-54",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-55",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-56",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-57",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-58",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-59",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-60",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-61",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-62",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-63",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-64",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-65",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-66",
+        "accepted": 1,
+        "rejected": []
+      },
+      {
+        "clientOpId": "rl-67",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-68",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-69",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-70",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-71",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-72",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-73",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-74",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-75",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-76",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-77",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-78",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-79",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-80",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-81",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-82",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-83",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-84",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-85",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-86",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-87",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-88",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-89",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-90",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-91",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-92",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-93",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-94",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-95",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-96",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-97",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-98",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-99",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-100",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-101",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-102",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-103",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-104",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-105",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-106",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-107",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-108",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-109",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-110",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-111",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-112",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-113",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-114",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-115",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-116",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-117",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-118",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-119",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      },
+      {
+        "clientOpId": "rl-120",
+        "accepted": 0,
+        "rejected": ["rate_limited"]
+      }
+    ],
+    "close": {
+      "code": 1005,
+      "reason": ""
+    }
+  },
+  "notes": "Token bucket 30 batches/s, burst 60: later batches are acked with every element rejected rate_limited (current:null), nothing written."
+}

@@ -1,0 +1,44 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/projects/<uuid:created-project>/documents/prd/pages/<uuid#34>",
+    "headers": {
+      "authorization": "Bearer <token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "revision": 9,
+      "document": {
+        "slug": "prd",
+        "title": "PRD"
+      },
+      "page": {
+        "id": "<uuid#34>",
+        "title": "Uncited page",
+        "body": "No citations here at all",
+        "order": 3,
+        "overview": false,
+        "stale": false,
+        "lastWritten": "<ts>",
+        "graphRevision": 6
+      },
+      "citations": [],
+      "stale": [],
+      "parent": null,
+      "children": [],
+      "prev": {
+        "id": "<uuid#30>",
+        "title": "Second page"
+      },
+      "next": null
+    }
+  },
+  "notes": ""
+}

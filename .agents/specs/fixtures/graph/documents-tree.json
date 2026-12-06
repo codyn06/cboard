@@ -1,0 +1,87 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/projects/<uuid:created-project>/documents",
+    "headers": {
+      "authorization": "Bearer <token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "revision": 9,
+      "truncated": false,
+      "documents": [
+        {
+          "slug": "prd",
+          "title": "PRD",
+          "core": true,
+          "stale": true,
+          "lastWritten": "<ts>",
+          "pages": [
+            {
+              "id": "<uuid#29>",
+              "title": "Overview page",
+              "order": 1,
+              "overview": false,
+              "stale": true,
+              "lastWritten": "<ts>",
+              "graphRevision": 5,
+              "children": []
+            },
+            {
+              "id": "<uuid#30>",
+              "title": "Second page",
+              "order": 2,
+              "overview": false,
+              "stale": true,
+              "lastWritten": "<ts>",
+              "graphRevision": 5,
+              "children": []
+            },
+            {
+              "id": "<uuid#34>",
+              "title": "Uncited page",
+              "order": 3,
+              "overview": false,
+              "stale": false,
+              "lastWritten": "<ts>",
+              "graphRevision": 6,
+              "children": []
+            }
+          ]
+        },
+        {
+          "slug": "research",
+          "title": "Research",
+          "core": true,
+          "stale": false,
+          "lastWritten": null,
+          "pages": []
+        },
+        {
+          "slug": "plan",
+          "title": "Plan",
+          "core": true,
+          "stale": false,
+          "lastWritten": null,
+          "pages": []
+        },
+        {
+          "slug": "handoff",
+          "title": "Handoff",
+          "core": true,
+          "stale": false,
+          "lastWritten": null,
+          "pages": []
+        }
+      ]
+    }
+  },
+  "notes": ""
+}

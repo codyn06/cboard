@@ -1,0 +1,25 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/projects/<uuid:created-project>/query?text=pelcans",
+    "headers": {
+      "authorization": "Bearer <token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "nodes": [],
+      "edges": [],
+      "revision": 9,
+      "readContext": true,
+      "truncated": false
+    }
+  },
+  "notes": "Trigram similarity tier."
+}

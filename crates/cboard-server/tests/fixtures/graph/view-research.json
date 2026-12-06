@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/projects/<uuid:created-project>/views/research",
+    "headers": {
+      "authorization": "Bearer <token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "markdown": "# RESEARCH\n\nStructurally checked/applied; not factually verified.\n\nGraph revision: 9\n\n<a id=\"node-<uuid#36>\"></a>\n## Totally unrelated merge candidate xyz\n\nType: claim\n\nto merge\n\n- supports: [node](#node-<uuid#16>) — https://example.org/golden\n\nSources: https://example.org/golden\n\n<a id=\"node-<uuid#17>\"></a>\n## Quartz sampling needs calibration\n\nType: claim · recorded\n\nclaim two, revised\n\n- supports: [node](#node-<uuid#16>) — https://example.org/golden\n- derived\\_from: [node](#node-<uuid#29>) — https://example.org/golden\n- derived\\_from: [node](#node-<uuid#30>) — https://example.org/golden\n\nSources: https://example.org/golden\n\n<a id=\"node-<uuid#27>\"></a>\n## A public-flagged claim\n\nType: claim\n\nx\n\n- supports: [node](#node-<uuid#16>) — https://example.org/golden\n\nSources: https://example.org/golden\n\n<a id=\"node-<uuid#16>\"></a>\n## Pelicans migrate along coastlines\n\nType: claim\n\nclaim one\n\n- answers: [node](#node-<uuid#15>) — https://example.org/golden\n- supports: [node](#node-<uuid#17>) — https://example.org/golden\n- supports: [node](#node-<uuid#27>) — https://example.org/golden\n- derived\\_from: [node](#node-<uuid#29>) — https://example.org/golden\n- derived\\_from: [node](#node-<uuid#34>) — https://example.org/golden\n- supports: [node](#node-<uuid#36>) — https://example.org/golden\n\nSources: https://example.org/golden\n\n<a id=\"node-<uuid#15>\"></a>\n## What is the golden capture\n\nType: question · open\n\nA question body\n\n- answers: [node](#node-<uuid#16>) — https://example.org/golden\n- answers: [node](#node-<uuid#18>) — https://example.org/golden\n\nSources: https://example.org/golden\n\n",
+      "truncated": false,
+      "revision": 9
+    }
+  },
+  "notes": ""
+}

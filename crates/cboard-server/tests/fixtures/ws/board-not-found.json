@@ -1,0 +1,23 @@
+{
+  "request": {
+    "path": "/ws/boards/<missing>"
+  },
+  "response": {
+    "frames": [
+      {
+        "dir": "out",
+        "msg": {
+          "type": "hello",
+          "protocol": 1,
+          "lastSeq": null
+        }
+      }
+    ],
+    "close": {
+      "code": 4404,
+      "reason": "no_access"
+    },
+    "error": null
+  },
+  "notes": "Close 4404."
+}

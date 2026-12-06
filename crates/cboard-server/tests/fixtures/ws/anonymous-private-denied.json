@@ -1,0 +1,23 @@
+{
+  "request": {
+    "path": "/ws/boards/<uuid:seed-human-board>"
+  },
+  "response": {
+    "frames": [
+      {
+        "dir": "out",
+        "msg": {
+          "type": "hello",
+          "protocol": 1,
+          "lastSeq": null
+        }
+      }
+    ],
+    "close": {
+      "code": 4401,
+      "reason": "no_access"
+    },
+    "error": null
+  },
+  "notes": "Anonymous on a private project: close 4401/4403."
+}

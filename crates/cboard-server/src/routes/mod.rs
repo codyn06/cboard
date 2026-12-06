@@ -1,0 +1,125 @@
+//! Route table and handlers of ticket 3a. Handlers validate input exactly where the Node server
+//! did (id segments, then content type, then size, then JSON, then fields) and then call storage.
+
+mod account;
+pub(crate) mod boards;
+pub(crate) mod graph;
+mod journal;
+mod projects;
+mod sync;
+mod tokens;
+
+use crate::{
+    app::{Call, Reply},
+    errors::{ApiError, ApiResult},
+};
+use axum::http::Method;
+use cboard_core::ids::Id;
+use serde_json::{Map, Value};
+
+/// Cap of the small JSON bodies (project create/rename/visibility, display name, tokens, node visibility).
+pub(crate) const SMALL_BODY: usize = 16 * 1024;
+
+pub enum Route<'a> {
+    Session,
+    Logout,
+    DisplayName,
+    ProjectCreate,
+    ProjectArchive(&'a str),
+    ProjectRestore(&'a str),
+    ProjectRename(&'a str),
+    ProjectVisibility(&'a str),
+    ProjectDelete(&'a str),
+    NodeVisibility(&'a str, &'a str),
+    Members(&'a str),
+    TokenList(&'a str),
+    TokenIssue(&'a str),
+    TokenRevoke(&'a str, &'a str),
+    JournalList(&'a str),
+    JournalCreate(&'a str),
+    JournalUpdate(&'a str, &'a str),
+    JournalDelete(&'a str, &'a str),
+    JournalDone(&'a str, &'a str),
+    SyncStatus(&'a str),
+    SyncShare(&'a str),
+    SyncJoin,
+}
+
+/// The mounted routes. Everything else (`/v1/auth/config`, `/v1/device/*`, `/v1/oauth/*`, the
+/// dropped evidence-loop routes) is not here and answers 404.
+pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
+    use Route::*;
+    Some(match (method.as_str(), segs) {
+        ("GET", ["v1", "session"]) => Session,
+        ("POST", ["v1", "session", "logout"]) => Logout,
+        ("POST", ["v1", "account", "display-name"]) => DisplayName,
+        ("POST", ["v1", "projects"]) => ProjectCreate,
+        ("DELETE", ["v1", "projects", p]) => ProjectDelete(p),
+        ("POST", ["v1", "projects", p, "archive"]) => ProjectArchive(p),
+        ("POST", ["v1", "projects", p, "restore"]) => ProjectRestore(p),
+        ("POST", ["v1", "projects", p, "rename"]) => ProjectRename(p),
+        ("POST", ["v1", "projects", p, "visibility"]) => ProjectVisibility(p),
+        ("PUT", ["v1", "projects", p, "nodes", n, "visibility"]) => NodeVisibility(p, n),
+        ("GET", ["v1", "projects", p, "members"]) => Members(p),
+        ("GET", ["v1", "projects", p, "tokens"]) => TokenList(p),
+        ("POST", ["v1", "projects", p, "tokens"]) => TokenIssue(p),
+        ("POST", ["v1", "projects", p, "tokens", t, "revoke"]) => TokenRevoke(p, t),
+        ("GET", ["v1", "projects", p, "journal"]) => JournalList(p),
+        ("POST", ["v1", "projects", p, "journal"]) => JournalCreate(p),
+        ("PATCH", ["v1", "projects", p, "journal", e]) => JournalUpdate(p, e),
+        ("DELETE", ["v1", "projects", p, "journal", e]) => JournalDelete(p, e),
+        ("POST", ["v1", "projects", p, "journal", e, "done"]) => JournalDone(p, e),
+        ("GET", ["v1", "projects", p, "sync"]) => SyncStatus(p),
+        ("POST", ["v1", "projects", p, "sync", "share"]) => SyncShare(p),
+        ("POST", ["v1", "sync", "join"]) => SyncJoin,
+        _ => return None,
+    })
+}
+
+pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
+    use Route::*;
+    match route {
+        Session => account::session(call).await,
+        Logout => account::logout(call),
+        DisplayName => account::display_name(call).await,
+        ProjectCreate => projects::create(call).await,
+        ProjectArchive(p) => projects::archive(call, p).await,
+        ProjectRestore(p) => projects::restore(call, p).await,
+        ProjectRename(p) => projects::rename(call, p).await,
+        ProjectVisibility(p) => projects::visibility(call, p).await,
+        ProjectDelete(p) => projects::delete(call, p).await,
+        NodeVisibility(p, n) => projects::node_visibility(call, p, n).await,
+        Members(p) => account::members(call, p).await,
+        TokenList(p) => tokens::list(call, p).await,
+        TokenIssue(p) => tokens::issue(call, p).await,
+        TokenRevoke(p, t) => tokens::revoke(call, p, t).await,
+        JournalList(p) => journal::list(call, p).await,
+        JournalCreate(p) => journal::create(call, p).await,
+        JournalUpdate(p, e) => journal::update(call, p, e).await,
+        JournalDelete(p, e) => journal::remove(call, p, e).await,
+        JournalDone(p, e) => journal::done(call, p, e).await,
+        SyncStatus(p) => sync::status(call, p).await,
+        SyncShare(p) => sync::share(call, p).await,
+        SyncJoin => sync::join(call).await,
+    }
+}
+
+/// `uuidSegment`: a path id must be a canonical RFC 4122 UUID (v4 or v7); returned in lower case.
+pub(crate) fn uuid_segment(value: &str, name: &str) -> ApiResult<String> {
+    Id::parse_rfc4122(value)
+        .map(|id| id.to_string())
+        .map_err(|_| ApiError::bad_request(format!("{name} must be a UUID")))
+}
+
+/// A string field, or `""` when absent or not a string (the Node parsers' `typeof` checks).
+pub(crate) fn str_field<'v>(body: &'v Value, key: &str) -> &'v str {
+    body.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// `jsonObject`: journal and node-visibility bodies must be objects.
+pub(crate) fn json_object(v: Value) -> ApiResult<Map<String, Value>> {
+    match v {
+        Value::Object(m) => Ok(m),
+        _ => Err(ApiError::bad_request("body must be a JSON object")),
+    }
+}

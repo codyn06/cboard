@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Download cboard</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f8f9fb;
+        --surface: #ffffff;
+        --border: #d8dee6;
+        --text: #161b22;
+        --muted: #525d6a;
+        --accent: #1d4ed8;
+        --accent-hover: #1e40af;
+        --accent-text: #ffffff;
+        --code-bg: #eef2f7;
+        --focus: #2563eb;
+        --radius: 10px;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f1419;
+          --surface: #161d24;
+          --border: #2a3441;
+          --text: #e7edf4;
+          --muted: #9aa7b6;
+          --accent: #3b82f6;
+          --accent-hover: #2563eb;
+          --accent-text: #ffffff;
+          --code-bg: #0b1015;
+          --focus: #60a5fa;
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family:
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          Roboto,
+          Helvetica,
+          Arial,
+          sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.55;
+      }
+
+      a:focus-visible,
+      button:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid var(--focus);
+        outline-offset: 2px;
+      }
+
+      .wrap {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: clamp(1.5rem, 4vw, 3rem) 1.25rem 3.5rem;
+      }
+
+      header {
+        margin-bottom: 2rem;
+      }
+
+      h1 {
+        margin: 0 0 0.5rem;
+        font-size: clamp(1.75rem, 4vw, 2.35rem);
+        letter-spacing: -0.02em;
+      }
+
+      .subtitle {
+        margin: 0;
+        color: var(--muted);
+        font-size: 1.05rem;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: clamp(1.25rem, 3vw, 1.75rem);
+        margin-bottom: 1.5rem;
+      }
+
+      h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.2rem;
+      }
+
+      .status {
+        margin: 0 0 1rem;
+        font-size: 0.95rem;
+        color: var(--muted);
+      }
+
+      .downloads {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: 0.75rem;
+        list-style: none;
+        padding: 0;
+        margin: 0;
+      }
+
+      .dl-item {
+        display: flex;
+      }
+
+      .dl-item[hidden] {
+        display: none;
+      }
+
+      .btn {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        width: 100%;
+        padding: 0.85rem 1rem;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        text-decoration: none;
+        font-weight: 600;
+        transition:
+          background 0.12s ease,
+          border-color 0.12s ease;
+      }
+
+      .btn:hover {
+        border-color: var(--accent);
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-text);
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+
+      .btn-meta {
+        font-size: 0.82rem;
+        font-weight: 400;
+        opacity: 0.85;
+        margin-top: 0.2rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      .all-platforms {
+        margin-top: 1rem;
+        font-size: 0.95rem;
+      }
+
+      .all-platforms summary {
+        cursor: pointer;
+        color: var(--accent);
+        font-weight: 600;
+        display: inline-block;
+      }
+
+      .all-platforms .downloads {
+        margin-top: 0.75rem;
+      }
+
+      .fallback-row {
+        margin: 1rem 0 0;
+        font-size: 0.92rem;
+        color: var(--muted);
+      }
+
+      .fallback-row a {
+        color: var(--accent);
+      }
+
+      .code-wrap {
+        position: relative;
+      }
+
+      pre {
+        margin: 0;
+        padding: 1rem;
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow-x: auto;
+        font-size: 0.92rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      .copy-btn {
+        position: absolute;
+        top: 0.5rem;
+        right: 0.5rem;
+        padding: 0.35rem 0.65rem;
+        font-size: 0.82rem;
+        font-weight: 600;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        cursor: pointer;
+      }
+
+      .copy-btn:hover {
+        border-color: var(--accent);
+      }
+
+      .steps {
+        margin: 1rem 0 0;
+        padding-left: 1.25rem;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
+
+      .steps li + li {
+        margin-top: 0.35rem;
+      }
+
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.9em;
+      }
+
+      footer {
+        color: var(--muted);
+        font-size: 0.88rem;
+      }
+
+      footer a {
+        color: var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1>cboard</h1>
+        <p class="subtitle">
+          Local-first knowledge graph, whiteboard, and MCP server backed by SQLite.
+        </p>
+      </header>
+
+      <main>
+        <section class="card" aria-labelledby="download-heading">
+          <h2 id="download-heading">Desktop app</h2>
+          <p id="release-status" class="status" aria-live="polite">
+            Choose the desktop installer for your operating system, or open the releases page.
+          </p>
+
+          <ul id="primary-downloads" class="downloads">
+            <li class="dl-item" data-os="windows">
+              <a
+                class="btn"
+                data-asset="cboard-windows-x86_64.msi"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>Windows installer (x86_64)</span>
+                <span class="btn-meta">cboard-windows-x86_64.msi</span>
+              </a>
+            </li>
+            <li class="dl-item" data-os="macos">
+              <a
+                class="btn"
+                data-asset="cboard-macos-aarch64.dmg"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>macOS installer (Apple Silicon)</span>
+                <span class="btn-meta">cboard-macos-aarch64.dmg</span>
+              </a>
+            </li>
+            <li class="dl-item" data-os="linux">
+              <a
+                class="btn"
+                data-asset="cboard-linux-x86_64.AppImage"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>Linux AppImage (x86_64)</span>
+                <span class="btn-meta">cboard-linux-x86_64.AppImage</span>
+              </a>
+            </li>
+          </ul>
+
+          <details id="other-platforms" class="all-platforms" hidden>
+            <summary>Other desktop installers</summary>
+            <ul id="secondary-downloads" class="downloads"></ul>
+          </details>
+
+          <p class="fallback-row">
+            Direct releases index:
+            <a id="releases-fallback" href="https://github.com/codyn06/cboard/releases/latest"
+              >github.com/codyn06/cboard/releases/latest</a
+            >
+          </p>
+        </section>
+
+        <section class="card" aria-labelledby="cli-heading">
+          <h2 id="cli-heading">Headless CLI archives</h2>
+          <p class="status">
+            Standalone <code>cboard</code> binary for terminals, scripts, and headless environments.
+          </p>
+
+          <ul id="cli-downloads" class="downloads">
+            <li class="dl-item" data-os="windows">
+              <a
+                class="btn"
+                data-asset="cboard-windows-x86_64.zip"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>Windows CLI (x86_64)</span>
+                <span class="btn-meta">cboard-windows-x86_64.zip</span>
+              </a>
+            </li>
+            <li class="dl-item" data-os="macos">
+              <a
+                class="btn"
+                data-asset="cboard-macos-aarch64.tar.gz"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>macOS CLI (Apple Silicon)</span>
+                <span class="btn-meta">cboard-macos-aarch64.tar.gz</span>
+              </a>
+            </li>
+            <li class="dl-item" data-os="macos">
+              <a
+                class="btn"
+                data-asset="cboard-macos-x86_64.tar.gz"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>macOS CLI (Intel)</span>
+                <span class="btn-meta">cboard-macos-x86_64.tar.gz</span>
+              </a>
+            </li>
+            <li class="dl-item" data-os="linux">
+              <a
+                class="btn"
+                data-asset="cboard-linux-x86_64.tar.gz"
+                href="https://github.com/codyn06/cboard/releases/latest"
+              >
+                <span>Linux CLI (x86_64)</span>
+                <span class="btn-meta">cboard-linux-x86_64.tar.gz</span>
+              </a>
+            </li>
+          </ul>
+        </section>
+
+        <section class="card" aria-labelledby="quickstart-heading">
+          <h2 id="quickstart-heading">Quick start</h2>
+          <div class="code-wrap">
+            <pre><code id="quickstart-code">cboard serve --data-dir ./cboard-data</code></pre>
+            <button
+              id="copy-quickstart"
+              class="copy-btn"
+              type="button"
+              hidden
+              aria-label="Copy quick-start command"
+            >
+              Copy
+            </button>
+          </div>
+          <ol class="steps">
+            <li>
+              <strong>Desktop app:</strong> run the installer for your OS and launch CBoard. Closing
+              the window minimizes it to the system tray so the local MCP server stays available.
+            </li>
+            <li>
+              <strong>Headless CLI:</strong> extract the archive, place <code>cboard</code> on your
+              <code>PATH</code>, and run <code>cboard serve --data-dir &lt;path&gt;</code> (or omit
+              <code>--data-dir</code> to share the OS default database with the desktop app).
+            </li>
+            <li>Open the local URL in your browser or copy the MCP URL from the tray menu.</li>
+          </ol>
+        </section>
+      </main>
+
+      <footer>
+        <p>Runs locally on <code>127.0.0.1</code> with no external database required.</p>
+      </footer>
+    </div>
+
+    <script>
+      (function () {
+        "use strict";
+
+        const RELEASES = {
+          repo: "codyn06/cboard",
+          apiUrl: "https://api.github.com/repos/codyn06/cboard/releases/latest",
+          fallbackUrl: "https://github.com/codyn06/cboard/releases/latest",
+          desktopAssets: [
+            {
+              os: "windows",
+              label: "Windows installer (x86_64)",
+              pattern: "cboard-windows-x86_64.msi",
+            },
+            {
+              os: "macos",
+              label: "macOS installer (Apple Silicon)",
+              pattern: "cboard-macos-aarch64.dmg",
+            },
+            {
+              os: "linux",
+              label: "Linux AppImage (x86_64)",
+              pattern: "cboard-linux-x86_64.AppImage",
+            },
+          ],
+          cliAssets: [
+            {
+              os: "windows",
+              label: "Windows CLI (x86_64)",
+              pattern: "cboard-windows-x86_64.zip",
+            },
+            {
+              os: "macos",
+              label: "macOS CLI (Apple Silicon)",
+              pattern: "cboard-macos-aarch64.tar.gz",
+            },
+            {
+              os: "macos",
+              label: "macOS CLI (Intel)",
+              pattern: "cboard-macos-x86_64.tar.gz",
+            },
+            {
+              os: "linux",
+              label: "Linux CLI (x86_64)",
+              pattern: "cboard-linux-x86_64.tar.gz",
+            },
+          ],
+        };
+
+        function detectOS() {
+          const raw =
+            (navigator.userAgentData && navigator.userAgentData.platform) ||
+            navigator.platform ||
+            navigator.userAgent ||
+            "";
+          const lower = String(raw).toLowerCase();
+          if (lower.includes("win")) return "windows";
+          if (lower.includes("mac")) return "macos";
+          if (lower.includes("linux") && !lower.includes("android")) return "linux";
+          return null;
+        }
+
+        function buildItem(entry, href, isPrimary) {
+          const li = document.createElement("li");
+          li.className = "dl-item";
+          li.dataset.os = entry.os;
+          const a = document.createElement("a");
+          a.className = isPrimary ? "btn btn-primary" : "btn";
+          a.dataset.asset = entry.pattern;
+          a.href = href;
+          const title = document.createElement("span");
+          title.textContent = entry.label;
+          const meta = document.createElement("span");
+          meta.className = "btn-meta";
+          meta.textContent = entry.pattern;
+          a.appendChild(title);
+          a.appendChild(meta);
+          li.appendChild(a);
+          return li;
+        }
+
+        const detected = detectOS();
+        const primaryList = document.getElementById("primary-downloads");
+        const secondaryList = document.getElementById("secondary-downloads");
+        const otherDetails = document.getElementById("other-platforms");
+        const cliList = document.getElementById("cli-downloads");
+        const statusEl = document.getElementById("release-status");
+        const fallbackLink = document.getElementById("releases-fallback");
+        const copyBtn = document.getElementById("copy-quickstart");
+        const quickstartCode = document.getElementById("quickstart-code");
+
+        if (fallbackLink) {
+          fallbackLink.href = RELEASES.fallbackUrl;
+          fallbackLink.textContent = "github.com/" + RELEASES.repo + "/releases/latest";
+        }
+
+        function renderDownloads(urlByName, versionTag) {
+          if (!primaryList || !secondaryList || !otherDetails) return;
+          primaryList.textContent = "";
+          secondaryList.textContent = "";
+
+          const primaryEntries = detected
+            ? RELEASES.desktopAssets.filter(function (a) {
+                return a.os === detected;
+              })
+            : RELEASES.desktopAssets;
+          const secondaryEntries = detected
+            ? RELEASES.desktopAssets.filter(function (a) {
+                return a.os !== detected;
+              })
+            : [];
+
+          primaryEntries.forEach(function (entry) {
+            const href = urlByName[entry.pattern] || RELEASES.fallbackUrl;
+            primaryList.appendChild(buildItem(entry, href, Boolean(detected)));
+          });
+
+          if (secondaryEntries.length > 0) {
+            secondaryEntries.forEach(function (entry) {
+              const href = urlByName[entry.pattern] || RELEASES.fallbackUrl;
+              secondaryList.appendChild(buildItem(entry, href, false));
+            });
+            otherDetails.hidden = false;
+          } else {
+            otherDetails.hidden = true;
+          }
+
+          if (cliList) {
+            cliList.textContent = "";
+            RELEASES.cliAssets.forEach(function (entry) {
+              const href = urlByName[entry.pattern] || RELEASES.fallbackUrl;
+              cliList.appendChild(buildItem(entry, href, false));
+            });
+          }
+
+          if (statusEl) {
+            const osNames = {
+              windows: "Windows",
+              macos: "macOS",
+              linux: "Linux",
+            };
+            const osLabel = detected ? osNames[detected] : "all platforms";
+            statusEl.textContent = versionTag
+              ? "Latest release " + versionTag + " — showing desktop installer for " + osLabel + "."
+              : "Showing desktop installer for " +
+                osLabel +
+                ". Direct links fall back to the latest releases page.";
+          }
+        }
+
+        renderDownloads({}, null);
+
+        if (copyBtn && quickstartCode && navigator.clipboard) {
+          copyBtn.hidden = false;
+          copyBtn.addEventListener("click", function () {
+            navigator.clipboard
+              .writeText(quickstartCode.textContent || "")
+              .then(function () {
+                copyBtn.textContent = "Copied";
+                window.setTimeout(function () {
+                  copyBtn.textContent = "Copy";
+                }, 1500);
+              })
+              .catch(function () {
+                copyBtn.textContent = "Copy failed";
+              });
+          });
+        }
+
+        if (typeof fetch === "function") {
+          fetch(RELEASES.apiUrl, {
+            headers: { Accept: "application/vnd.github+json" },
+          })
+            .then(function (res) {
+              if (!res.ok) throw new Error("HTTP " + res.status);
+              return res.json();
+            })
+            .then(function (release) {
+              const map = {};
+              if (release && Array.isArray(release.assets)) {
+                release.assets.forEach(function (asset) {
+                  if (asset && asset.name && asset.browser_download_url) {
+                    map[asset.name] = asset.browser_download_url;
+                  }
+                });
+              }
+              const tag = release && typeof release.tag_name === "string" ? release.tag_name : null;
+              renderDownloads(map, tag);
+            })
+            .catch(function () {
+              // Keep static fallback links rendered above.
+            });
+        }
+      })();
+    </script>
+  </body>
+</html>

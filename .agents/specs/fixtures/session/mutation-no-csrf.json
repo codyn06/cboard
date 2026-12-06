@@ -1,0 +1,29 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/projects",
+    "headers": {
+      "cookie": "cboard_session=<cookie>",
+      "origin": "<web-origin>"
+    },
+    "body": {
+      "title": "x"
+    }
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "CSRF_REJECTED",
+        "message": "missing or invalid x-cboard-csrf header"
+      }
+    }
+  },
+  "notes": "Cookie without x-cboard-csrf: see status/code."
+}

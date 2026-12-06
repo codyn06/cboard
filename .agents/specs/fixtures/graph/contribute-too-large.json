@@ -1,0 +1,26 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>",
+      "content-type": "application/json"
+    },
+    "raw_body": "<210044 bytes>"
+  },
+  "response": {
+    "status": 413,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "SIZE_LIMIT",
+        "message": "Contribution too large."
+      }
+    }
+  },
+  "notes": "> 200000 bytes: 413 SIZE_LIMIT."
+}

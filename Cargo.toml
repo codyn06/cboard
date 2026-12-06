@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cboard-core",
+    "crates/cboard-storage",
+    "crates/cboard-sync",
+    "crates/cboard-relay",
+    "crates/cboard-server",
+    "crates/cboard-cli",
+    "crates/cboard-desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+cboard-core = { path = "crates/cboard-core" }
+thiserror = "2"
+unicode-normalization = "0.1"
+uuid = { version = "1", features = ["v7"] }
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+rusqlite = { version = "0.37", features = ["bundled", "functions"] }
+serde_json = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal", "time", "sync"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+loro = "1.19"
+tower = { version = "0.5", features = ["util"] }
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+form_urlencoded = "1"
+percent-encoding = "2"
+getrandom = "0.4"
+rust-embed = { version = "8", features = ["debug-embed"] }
+tempfile = "3"

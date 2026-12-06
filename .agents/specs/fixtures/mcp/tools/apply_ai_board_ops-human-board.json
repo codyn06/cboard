@@ -1,0 +1,58 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2025-06-18",
+      "authorization": "Bearer <token>"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 100,
+      "method": "tools/call",
+      "params": {
+        "name": "apply_ai_board_ops",
+        "arguments": {
+          "project_id": "<uuid:created-project>",
+          "board_id": "<uuid:human-board>",
+          "ops": [
+            {
+              "op": "create",
+              "base_version": 0,
+              "element": {
+                "type": "rectangle",
+                "x": 1,
+                "y": 1,
+                "width": 5,
+                "height": 5
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_format": "json",
+    "body": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"code\":\"forbidden\",\"message\":\"forbidden\"}"
+          }
+        ],
+        "isError": true
+      },
+      "jsonrpc": "2.0",
+      "id": 100
+    }
+  },
+  "notes": ""
+}

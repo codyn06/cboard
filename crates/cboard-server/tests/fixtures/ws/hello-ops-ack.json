@@ -1,0 +1,320 @@
+{
+  "request": {
+    "path": "/ws/boards/<uuid:human-board>",
+    "headers": {
+      "origin": "<web-origin>",
+      "cookie": "cboard_session=<cookie>"
+    }
+  },
+  "response": {
+    "frames": [
+      {
+        "dir": "out",
+        "msg": {
+          "type": "hello",
+          "protocol": 1,
+          "lastSeq": null
+        }
+      },
+      {
+        "dir": "in",
+        "msg": {
+          "type": "snapshot",
+          "protocol": 1,
+          "boardId": "<uuid:human-board>",
+          "surface": "human",
+          "mode": "edit",
+          "seq": 0,
+          "elements": [],
+          "meta": {}
+        }
+      },
+      {
+        "dir": "out",
+        "msg": {
+          "type": "ops",
+          "clientOpId": "op-1",
+          "elements": [
+            {
+              "id": "el-1",
+              "type": "rectangle",
+              "x": 10,
+              "y": 20,
+              "width": 100,
+              "height": 50,
+              "angle": 0,
+              "strokeColor": "#1e1e1e",
+              "backgroundColor": "transparent",
+              "fillStyle": "solid",
+              "strokeWidth": 2,
+              "strokeStyle": "solid",
+              "roughness": 1,
+              "opacity": 100,
+              "groupIds": [],
+              "frameId": null,
+              "roundness": null,
+              "boundElements": null,
+              "link": null,
+              "locked": false,
+              "seed": 1,
+              "version": 1,
+              "versionNonce": 7,
+              "index": "a0",
+              "isDeleted": false,
+              "updated": 1
+            },
+            {
+              "id": "el-2",
+              "type": "rectangle",
+              "x": 300,
+              "y": 20,
+              "width": 100,
+              "height": 50,
+              "angle": 0,
+              "strokeColor": "#1e1e1e",
+              "backgroundColor": "transparent",
+              "fillStyle": "solid",
+              "strokeWidth": 2,
+              "strokeStyle": "solid",
+              "roughness": 1,
+              "opacity": 100,
+              "groupIds": [],
+              "frameId": null,
+              "roundness": null,
+              "boundElements": null,
+              "link": null,
+              "locked": false,
+              "seed": 1,
+              "version": 1,
+              "versionNonce": 7,
+              "index": "a1",
+              "isDeleted": false,
+              "updated": 1
+            }
+          ]
+        }
+      },
+      {
+        "dir": "in",
+        "msg": {
+          "type": "ack",
+          "clientOpId": "op-1",
+          "seq": 2,
+          "accepted": [
+            {
+              "id": "el-1",
+              "version": 1
+            },
+            {
+              "id": "el-2",
+              "version": 1
+            }
+          ],
+          "rejected": []
+        }
+      },
+      {
+        "dir": "out",
+        "msg": {
+          "type": "ops",
+          "clientOpId": "op-2",
+          "elements": [
+            {
+              "id": "el-1",
+              "type": "rectangle",
+              "x": 10,
+              "y": 20,
+              "width": 100,
+              "height": 50,
+              "angle": 0,
+              "strokeColor": "#1e1e1e",
+              "backgroundColor": "transparent",
+              "fillStyle": "solid",
+              "strokeWidth": 2,
+              "strokeStyle": "solid",
+              "roughness": 1,
+              "opacity": 100,
+              "groupIds": [],
+              "frameId": null,
+              "roundness": null,
+              "boundElements": null,
+              "link": null,
+              "locked": false,
+              "seed": 1,
+              "version": 1,
+              "versionNonce": 9,
+              "index": "a0",
+              "isDeleted": false,
+              "updated": 1
+            }
+          ]
+        }
+      },
+      {
+        "dir": "in",
+        "msg": {
+          "type": "ack",
+          "clientOpId": "op-2",
+          "seq": 2,
+          "accepted": [],
+          "rejected": [
+            {
+              "id": "el-1",
+              "reason": "stale",
+              "current": {
+                "x": 10,
+                "y": 20,
+                "id": "el-1",
+                "link": null,
+                "seed": 1,
+                "type": "rectangle",
+                "angle": 0,
+                "index": "a0",
+                "width": 100,
+                "height": 50,
+                "locked": false,
+                "frameId": null,
+                "opacity": 100,
+                "updated": 1,
+                "version": 1,
+                "groupIds": [],
+                "fillStyle": "solid",
+                "isDeleted": false,
+                "roughness": 1,
+                "roundness": null,
+                "strokeColor": "#1e1e1e",
+                "strokeStyle": "solid",
+                "strokeWidth": 2,
+                "versionNonce": 7,
+                "boundElements": null,
+                "backgroundColor": "transparent"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "dir": "out",
+        "msg": {
+          "type": "ops",
+          "clientOpId": "op-3",
+          "elements": [
+            {
+              "id": "el-1",
+              "type": "rectangle",
+              "x": 55,
+              "y": 20,
+              "width": 100,
+              "height": 50,
+              "angle": 0,
+              "strokeColor": "#1e1e1e",
+              "backgroundColor": "transparent",
+              "fillStyle": "solid",
+              "strokeWidth": 2,
+              "strokeStyle": "solid",
+              "roughness": 1,
+              "opacity": 100,
+              "groupIds": [],
+              "frameId": null,
+              "roundness": null,
+              "boundElements": null,
+              "link": null,
+              "locked": false,
+              "seed": 1,
+              "version": 2,
+              "versionNonce": 11,
+              "index": "a0",
+              "isDeleted": false,
+              "updated": 1
+            }
+          ]
+        }
+      },
+      {
+        "dir": "in",
+        "msg": {
+          "type": "ack",
+          "clientOpId": "op-3",
+          "seq": 3,
+          "accepted": [
+            {
+              "id": "el-1",
+              "version": 2
+            }
+          ],
+          "rejected": []
+        }
+      },
+      {
+        "dir": "out",
+        "msg": {
+          "type": "ops",
+          "clientOpId": "op-4",
+          "elements": [
+            {
+              "id": "el-3",
+              "type": "rectangle",
+              "x": 10,
+              "y": 20,
+              "width": -1,
+              "height": 50,
+              "angle": 0,
+              "strokeColor": "#1e1e1e",
+              "backgroundColor": "transparent",
+              "fillStyle": "solid",
+              "strokeWidth": 2,
+              "strokeStyle": "solid",
+              "roughness": 1,
+              "opacity": 100,
+              "groupIds": [],
+              "frameId": null,
+              "roundness": null,
+              "boundElements": null,
+              "link": null,
+              "locked": false,
+              "seed": 1,
+              "version": 1,
+              "versionNonce": 7,
+              "index": "a0",
+              "isDeleted": false,
+              "updated": 1
+            }
+          ]
+        }
+      },
+      {
+        "dir": "in",
+        "msg": {
+          "type": "ack",
+          "clientOpId": "op-4",
+          "seq": 4,
+          "accepted": [
+            {
+              "id": "el-3",
+              "version": 1
+            }
+          ],
+          "rejected": []
+        }
+      },
+      {
+        "dir": "out",
+        "msg": {
+          "type": "ping"
+        }
+      },
+      {
+        "dir": "in",
+        "msg": {
+          "type": "pong"
+        }
+      }
+    ],
+    "close": {
+      "code": 1005,
+      "reason": ""
+    },
+    "error": null
+  },
+  "notes": "Owner session: hello->snapshot, ops->ack (accepted/stale), ping->pong. el-1 v1 again with a new nonce is a same-version conflict (stale/tie)."
+}

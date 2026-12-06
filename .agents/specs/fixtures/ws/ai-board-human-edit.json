@@ -1,0 +1,88 @@
+{
+  "request": {
+    "path": "/ws/boards/<uuid:ai-board>"
+  },
+  "response": {
+    "frames": [
+      {
+        "dir": "out",
+        "msg": {
+          "type": "hello",
+          "protocol": 1,
+          "lastSeq": null
+        }
+      },
+      {
+        "dir": "in",
+        "msg": {
+          "type": "snapshot",
+          "protocol": 1,
+          "boardId": "<uuid:ai-board>",
+          "surface": "ai",
+          "mode": "edit",
+          "seq": 0,
+          "elements": [],
+          "meta": {}
+        }
+      },
+      {
+        "dir": "out",
+        "msg": {
+          "type": "ops",
+          "clientOpId": "ai-human",
+          "elements": [
+            {
+              "id": "ai-human-el",
+              "type": "rectangle",
+              "x": 10,
+              "y": 20,
+              "width": 100,
+              "height": 50,
+              "angle": 0,
+              "strokeColor": "#1e1e1e",
+              "backgroundColor": "transparent",
+              "fillStyle": "solid",
+              "strokeWidth": 2,
+              "strokeStyle": "solid",
+              "roughness": 1,
+              "opacity": 100,
+              "groupIds": [],
+              "frameId": null,
+              "roundness": null,
+              "boundElements": null,
+              "link": null,
+              "locked": false,
+              "seed": 1,
+              "version": 1,
+              "versionNonce": 7,
+              "index": "a0",
+              "isDeleted": false,
+              "updated": 1
+            }
+          ]
+        }
+      },
+      {
+        "dir": "in",
+        "msg": {
+          "type": "ack",
+          "clientOpId": "ai-human",
+          "seq": 1,
+          "accepted": [
+            {
+              "id": "ai-human-el",
+              "version": 1
+            }
+          ],
+          "rejected": []
+        }
+      }
+    ],
+    "close": {
+      "code": 1005,
+      "reason": ""
+    },
+    "error": null
+  },
+  "notes": "Humans can edit the AI board over the socket (meta.authorKind human)."
+}

@@ -1,0 +1,532 @@
+//! Standalone zero-knowledge-friendly Loro CRDT + blob relay server for cboard.
+//! Designed to run on a single small Linux VM (e.g. Oracle Cloud Always Free) backed by WAL SQLite.
+
+use axum::{
+    body::{Body, Bytes},
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        DefaultBodyLimit, Path, State,
+    },
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
+    Router,
+};
+use futures_util::{SinkExt, StreamExt};
+use loro::{ExportMode, LoroDoc, VersionVector};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::mpsc;
+
+pub const MAX_BLOB_BYTES: usize = 5 * 1024 * 1024;
+pub const ROOM_BLOB_QUOTA_BYTES: i64 = 50 * 1024 * 1024;
+pub const MAX_WS_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+/// Binary WS frame tags shared with `cboard-sync`.
+pub const TAG_VV: u8 = 0x01;
+pub const TAG_UPDATE: u8 = 0x02;
+
+#[derive(Debug, Clone)]
+pub struct RelayConfig {
+    pub db_path: PathBuf,
+    pub admin_key: Option<String>,
+}
+
+struct RoomState {
+    doc: LoroDoc,
+    next_seq: i64,
+    peers: HashMap<u64, mpsc::UnboundedSender<Message>>,
+}
+
+struct AppState {
+    db: Mutex<Connection>,
+    admin_key: Option<String>,
+    rooms: Mutex<HashMap<String, Arc<Mutex<RoomState>>>>,
+    next_conn_id: AtomicU64,
+}
+
+fn now_iso() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let dt = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    let fmt = time::macros::format_description!(
+        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+    );
+    dt.format(fmt)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00.000Z".to_owned())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn random_hex(len_bytes: usize) -> Result<String, String> {
+    let mut buf = vec![0u8; len_bytes];
+    getrandom::fill(&mut buf).map_err(|e| format!("randomness error: {e}"))?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    raw.strip_prefix("Bearer ").map(str::trim)
+}
+
+fn init_db(path: &PathBuf) -> Result<Connection, String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+    }
+    let conn = Connection::open(path).map_err(|e| format!("cannot open relay db: {e}"))?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))
+        .map_err(|e| e.to_string())?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(|e| e.to_string())?;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(|e| e.to_string())?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(|e| e.to_string())?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS rooms (
+           room_id TEXT PRIMARY KEY,
+           token_hash TEXT NOT NULL,
+           created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS room_updates (
+           room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+           seq INTEGER NOT NULL,
+           peer_id INTEGER NOT NULL,
+           update_blob BLOB NOT NULL,
+           created_at TEXT NOT NULL,
+           PRIMARY KEY (room_id, seq)
+         );
+         CREATE TABLE IF NOT EXISTS room_blobs (
+           room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+           sha256 TEXT NOT NULL,
+           mime TEXT NOT NULL,
+           byte_size INTEGER NOT NULL,
+           data BLOB NOT NULL,
+           created_at TEXT NOT NULL,
+           PRIMARY KEY (room_id, sha256)
+         );",
+    )
+    .map_err(|e| format!("relay schema init failed: {e}"))?;
+    Ok(conn)
+}
+
+pub fn build_router(cfg: RelayConfig) -> Result<Router, String> {
+    let conn = init_db(&cfg.db_path)?;
+    let state = Arc::new(AppState {
+        db: Mutex::new(conn),
+        admin_key: cfg.admin_key.filter(|k| !k.is_empty()),
+        rooms: Mutex::new(HashMap::new()),
+        next_conn_id: AtomicU64::new(1),
+    });
+
+    Ok(Router::new()
+        .route("/healthz", get(healthz))
+        .route("/rooms", post(create_room))
+        .route("/ws/rooms/{room_id}", get(ws_room))
+        .route(
+            "/rooms/{room_id}/blobs/{sha256}",
+            put(put_blob)
+                .get(get_blob)
+                .layer(DefaultBodyLimit::max(MAX_BLOB_BYTES)),
+        )
+        .with_state(state))
+}
+
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await
+}
+
+fn verify_room_token(st: &AppState, room_id: &str, headers: &HeaderMap) -> Result<(), StatusCode> {
+    let Some(token) = bearer_token(headers) else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    let hash = sha256_hex(token.as_bytes());
+    let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT token_hash FROM rooms WHERE room_id = ?1",
+            [room_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    match stored {
+        Some(expected) if expected == hash => Ok(()),
+        Some(_) => Err(StatusCode::UNAUTHORIZED),
+        None => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+fn get_or_load_room(st: &AppState, room_id: &str) -> Result<Arc<Mutex<RoomState>>, StatusCode> {
+    {
+        let rooms = st.rooms.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(r) = rooms.get(room_id) {
+            return Ok(Arc::clone(r));
+        }
+    }
+    let (doc, max_seq) = {
+        let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
+        let doc = LoroDoc::new();
+        let mut stmt = conn
+            .prepare("SELECT seq, update_blob FROM room_updates WHERE room_id = ?1 ORDER BY seq")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let rows = stmt
+            .query_map([room_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let mut max_seq = 0i64;
+        for row in rows {
+            let (seq, blob) = row.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let _ = doc.import(&blob);
+            max_seq = max_seq.max(seq);
+        }
+        (doc, max_seq)
+    };
+    let mut rooms = st.rooms.lock().unwrap_or_else(|p| p.into_inner());
+    let room = rooms
+        .entry(room_id.to_owned())
+        .or_insert_with(|| {
+            Arc::new(Mutex::new(RoomState {
+                doc,
+                next_seq: max_seq + 1,
+                peers: HashMap::new(),
+            }))
+        })
+        .clone();
+    Ok(room)
+}
+
+fn json_res(status: StatusCode, value: serde_json::Value) -> Response {
+    let bytes = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
+    let mut res = Response::new(Body::from(bytes));
+    *res.status_mut() = status;
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    res
+}
+
+async fn healthz() -> Response {
+    json_res(StatusCode::OK, json!({ "ok": true }))
+}
+
+async fn create_room(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Some(admin_key) = &st.admin_key {
+        if bearer_token(&headers) != Some(admin_key.as_str()) {
+            return json_res(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": "invalid admin key" }),
+            );
+        }
+    }
+    let Ok(room_id) = random_hex(16) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(share_token) = random_hex(32) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let token_hash = sha256_hex(share_token.as_bytes());
+    let now = now_iso();
+    {
+        let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
+        if conn
+            .execute(
+                "INSERT INTO rooms(room_id, token_hash, created_at) VALUES (?1, ?2, ?3)",
+                params![room_id, token_hash, now],
+            )
+            .is_err()
+        {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+    json_res(
+        StatusCode::CREATED,
+        json!({
+            "room_id": room_id,
+            "share_token": share_token,
+        }),
+    )
+}
+
+async fn ws_room(
+    State(st): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(code) = verify_room_token(&st, &room_id, &headers) {
+        return code.into_response();
+    }
+    let room = match get_or_load_room(&st, &room_id) {
+        Ok(r) => r,
+        Err(code) => return code.into_response(),
+    };
+    let conn_id = st.next_conn_id.fetch_add(1, Ordering::SeqCst);
+    ws.max_message_size(MAX_WS_FRAME_BYTES)
+        .on_upgrade(move |socket| handle_socket(st, room_id, room, conn_id, socket))
+}
+
+async fn handle_socket(
+    st: Arc<AppState>,
+    room_id: String,
+    room: Arc<Mutex<RoomState>>,
+    conn_id: u64,
+    socket: WebSocket,
+) {
+    let (mut sink, mut stream) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+    {
+        let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
+        r.peers.insert(conn_id, tx.clone());
+    }
+
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if sink.send(msg).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    while let Some(Ok(msg)) = stream.next().await {
+        match msg {
+            Message::Binary(data) => {
+                if data.is_empty() {
+                    continue;
+                }
+                let tag = data[0];
+                let payload = &data[1..];
+                match tag {
+                    TAG_VV => {
+                        let peer_vv = VersionVector::decode(payload).unwrap_or_default();
+                        let (relay_vv, missing) = {
+                            let r = room.lock().unwrap_or_else(|p| p.into_inner());
+                            let relay_vv = r.doc.oplog_vv().encode();
+                            let missing = r
+                                .doc
+                                .export(ExportMode::updates(&peer_vv))
+                                .unwrap_or_default();
+                            (relay_vv, missing)
+                        };
+                        let mut vv_frame = Vec::with_capacity(1 + relay_vv.len());
+                        vv_frame.push(TAG_VV);
+                        vv_frame.extend_from_slice(&relay_vv);
+                        let _ = tx.send(Message::Binary(Bytes::from(vv_frame)));
+                        if !missing.is_empty() {
+                            let mut upd_frame = Vec::with_capacity(1 + missing.len());
+                            upd_frame.push(TAG_UPDATE);
+                            upd_frame.extend_from_slice(&missing);
+                            let _ = tx.send(Message::Binary(Bytes::from(upd_frame)));
+                        }
+                    }
+                    TAG_UPDATE => {
+                        if payload.is_empty() {
+                            continue;
+                        }
+                        // Validate Loro binary frame before persisting so corrupt bytes never
+                        // consume a sequence number or pollute `room_updates`.
+                        let probe = LoroDoc::new();
+                        if probe.import(payload).is_err() {
+                            continue;
+                        }
+                        let recipients = {
+                            let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
+                            let seq = r.next_seq;
+                            let persisted = {
+                                let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
+                                conn.execute(
+                                    "INSERT INTO room_updates
+                                       (room_id, seq, peer_id, update_blob, created_at)
+                                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                                    params![room_id, seq, conn_id as i64, payload, now_iso()],
+                                )
+                            };
+                            if persisted.is_err() {
+                                continue;
+                            }
+                            r.next_seq += 1;
+                            if r.doc.import(payload).is_err() {
+                                continue;
+                            }
+                            r.peers
+                                .iter()
+                                .filter(|(&id, _)| id != conn_id)
+                                .map(|(_, s)| s.clone())
+                                .collect::<Vec<_>>()
+                        };
+                        let frame = Message::Binary(data);
+                        for peer in recipients {
+                            let _ = peer.send(frame.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Message::Text(text) => {
+                // Ephemeral presence JSON frames: relay to other connected peers without persisting.
+                let recipients: Vec<mpsc::UnboundedSender<Message>> = {
+                    let r = room.lock().unwrap_or_else(|p| p.into_inner());
+                    r.peers
+                        .iter()
+                        .filter(|(&id, _)| id != conn_id)
+                        .map(|(_, s)| s.clone())
+                        .collect()
+                };
+                let frame = Message::Text(text);
+                for peer in recipients {
+                    let _ = peer.send(frame.clone());
+                }
+            }
+            Message::Close(_) => break,
+            Message::Ping(_) | Message::Pong(_) => {}
+        }
+    }
+
+    {
+        let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
+        r.peers.remove(&conn_id);
+    }
+    writer.abort();
+}
+
+async fn put_blob(
+    State(st): State<Arc<AppState>>,
+    Path((room_id, sha256)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(code) = verify_room_token(&st, &room_id, &headers) {
+        return code.into_response();
+    }
+    let sha = sha256.to_ascii_lowercase();
+    if !is_sha256_hex(&sha) {
+        return json_res(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid sha256" }),
+        );
+    }
+    if body.is_empty() || body.len() > MAX_BLOB_BYTES {
+        return json_res(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({ "error": "blob size out of range (1B..5MB)" }),
+        );
+    }
+    if sha256_hex(&body) != sha {
+        return json_res(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "sha256 digest mismatch" }),
+        );
+    }
+    let mime = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or(s).trim())
+        .filter(|m| matches!(*m, "image/png" | "image/jpeg" | "image/webp" | "image/gif"))
+        .unwrap_or("application/octet-stream");
+
+    let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM room_blobs WHERE room_id = ?1 AND sha256 = ?2)",
+            params![room_id, sha],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if !exists {
+        let used: i64 = conn
+            .query_row(
+                "SELECT coalesce(sum(byte_size), 0) FROM room_blobs WHERE room_id = ?1",
+                [&room_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if used + body.len() as i64 > ROOM_BLOB_QUOTA_BYTES {
+            return json_res(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({ "error": "room blob quota exceeded (50 MB)" }),
+            );
+        }
+        if conn
+            .execute(
+                "INSERT OR IGNORE INTO room_blobs(room_id, sha256, mime, byte_size, data, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![room_id, sha, mime, body.len() as i64, body.as_ref(), now_iso()],
+            )
+            .is_err()
+        {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+    json_res(
+        StatusCode::OK,
+        json!({ "sha256": sha, "byte_size": body.len() }),
+    )
+}
+
+async fn get_blob(
+    State(st): State<Arc<AppState>>,
+    Path((room_id, sha256)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = verify_room_token(&st, &room_id, &headers) {
+        return code.into_response();
+    }
+    let sha = sha256.to_ascii_lowercase();
+    if !is_sha256_hex(&sha) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let row: Option<(String, Vec<u8>)> = {
+        let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
+        conn.query_row(
+            "SELECT mime, data FROM room_blobs WHERE room_id = ?1 AND sha256 = ?2",
+            params![room_id, sha],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    };
+    let Some((mime, data)) = row else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut res = Response::new(Body::from(data));
+    if let Ok(ct) = HeaderValue::from_str(&mime) {
+        res.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    res
+}

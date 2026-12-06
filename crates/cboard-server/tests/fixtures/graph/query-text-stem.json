@@ -1,0 +1,55 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/projects/<uuid:created-project>/query?text=migrating",
+    "headers": {
+      "authorization": "Bearer <token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "nodes": [
+        {
+          "id": "<uuid#16>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "claim",
+          "layer": "research",
+          "title": "Pelicans migrate along coastlines",
+          "body": "claim one",
+          "aliases": ["pelican migration"],
+          "properties": {
+            "n": {
+              "v": 1
+            }
+          },
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "namespace": "default",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-basic",
+          "createdAt": "<ts>",
+          "graphRevision": 1,
+          "public": false
+        }
+      ],
+      "edges": [],
+      "revision": 9,
+      "readContext": true,
+      "truncated": false
+    }
+  },
+  "notes": "English stemming."
+}

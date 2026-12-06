@@ -1,0 +1,289 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/graph/projects/<uuid:created-project>/query?node_id=<uuid#15>&depth=2&direction=both&relations=answers,supports",
+    "headers": {
+      "authorization": "Bearer <token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "nodes": [
+        {
+          "id": "<uuid#15>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "question",
+          "layer": "research",
+          "title": "What is the golden capture",
+          "body": "A question body",
+          "status": "open",
+          "aliases": [],
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "namespace": "default",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-basic",
+          "createdAt": "<ts>",
+          "graphRevision": 1,
+          "public": false
+        },
+        {
+          "id": "<uuid#16>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "claim",
+          "layer": "research",
+          "title": "Pelicans migrate along coastlines",
+          "body": "claim one",
+          "aliases": ["pelican migration"],
+          "properties": {
+            "n": {
+              "v": 1
+            }
+          },
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "namespace": "default",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-basic",
+          "createdAt": "<ts>",
+          "graphRevision": 1,
+          "public": false
+        },
+        {
+          "id": "<uuid#17>",
+          "projectId": "<uuid:created-project>",
+          "revision": 2,
+          "type": "claim",
+          "layer": "research",
+          "title": "Quartz sampling needs calibration",
+          "body": "claim two, revised",
+          "status": "recorded",
+          "aliases": [],
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "namespace": "default",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-rev",
+          "createdAt": "<ts>",
+          "graphRevision": 7,
+          "public": false
+        },
+        {
+          "id": "<uuid#18>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "decision",
+          "layer": "planning",
+          "title": "Capture goldens from Node",
+          "body": "decided",
+          "status": "accepted",
+          "aliases": [],
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "namespace": "default",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-basic",
+          "createdAt": "<ts>",
+          "graphRevision": 1,
+          "public": false
+        },
+        {
+          "id": "<uuid#27>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "claim",
+          "layer": "research",
+          "title": "A public-flagged claim",
+          "body": "x",
+          "aliases": [],
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "namespace": "default",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-pub",
+          "createdAt": "<ts>",
+          "graphRevision": 4,
+          "public": true
+        },
+        {
+          "id": "<uuid#36>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "claim",
+          "layer": "research",
+          "title": "Totally unrelated merge candidate xyz",
+          "body": "to merge",
+          "aliases": [],
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "namespace": "default",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-merge-src",
+          "createdAt": "<ts>",
+          "graphRevision": 9,
+          "public": false
+        }
+      ],
+      "edges": [
+        {
+          "id": "<uuid#20>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "answers",
+          "from": "<uuid#16>",
+          "to": "<uuid#15>",
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-basic",
+          "graphRevision": 1,
+          "createdAt": "<ts>"
+        },
+        {
+          "id": "<uuid#21>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "supports",
+          "from": "<uuid#17>",
+          "to": "<uuid#16>",
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-basic",
+          "graphRevision": 1,
+          "createdAt": "<ts>"
+        },
+        {
+          "id": "<uuid#22>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "answers",
+          "from": "<uuid#18>",
+          "to": "<uuid#15>",
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-basic",
+          "graphRevision": 1,
+          "createdAt": "<ts>"
+        },
+        {
+          "id": "<uuid#28>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "supports",
+          "from": "<uuid#27>",
+          "to": "<uuid#16>",
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-pub",
+          "graphRevision": 4,
+          "createdAt": "<ts>"
+        },
+        {
+          "id": "<uuid#38>",
+          "projectId": "<uuid:created-project>",
+          "revision": 1,
+          "type": "supports",
+          "from": "<uuid#36>",
+          "to": "<uuid#16>",
+          "properties": {},
+          "provenance": [
+            {
+              "ref": "https://example.org/golden",
+              "kind": "url"
+            }
+          ],
+          "derivation": "extracted",
+          "lifecycle": "active",
+          "createdBy": "<uuid#37>",
+          "contributionId": "golden-merge-src",
+          "graphRevision": 9,
+          "createdAt": "<ts>"
+        }
+      ],
+      "revision": 9,
+      "readContext": true,
+      "truncated": false
+    }
+  },
+  "notes": ""
+}

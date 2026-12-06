@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/projects/<uuid:created-project>/tokens",
+    "headers": {
+      "cookie": "cboard_session=<cookie>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "your_role": "owner",
+      "tokens": []
+    }
+  },
+  "notes": "{your_role, tokens:[]}."
+}

@@ -1,0 +1,28 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/dev/session",
+    "headers": {
+      "origin": "<web-origin>"
+    },
+    "body": {
+      "principal_id": "<uuid:owner>"
+    }
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "UNAUTHENTICATED",
+        "message": "a valid session is required"
+      }
+    }
+  },
+  "notes": ""
+}

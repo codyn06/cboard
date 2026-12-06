@@ -1,0 +1,26 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/graph/projects/<uuid:created-project>/contributions",
+    "headers": {
+      "authorization": "Bearer <token>",
+      "content-type": "application/json"
+    },
+    "raw_body": "{oops"
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    },
+    "body_format": "json",
+    "body": {
+      "error": {
+        "code": "INVALID_JSON",
+        "message": "Invalid JSON."
+      }
+    }
+  },
+  "notes": "400 INVALID_JSON."
+}

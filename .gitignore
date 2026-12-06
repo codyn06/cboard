@@ -5,6 +5,7 @@ build/
 .next/
 coverage/
 *.tsbuildinfo
+/target
 
 # Local environment and secrets
 .env
@@ -34,3 +35,7 @@ packages/code-context/kit/
 .local/
 .cboard/latest-version.json
 .cboard/brief-cache.json
+
+# Local export files
+cboard-export.json
+*.export.json
