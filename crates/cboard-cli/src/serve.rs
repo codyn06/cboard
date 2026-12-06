@@ -141,7 +141,8 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
 
     let mut server_cfg = ServerConfig::new(Arc::new(db), key, user);
     server_cfg.allowed_origins = allowed_origins(&cfg.host, actual_port);
-    server_cfg.web_dist = Some(cfg.web_dir);
+    server_cfg.web_dist = cfg.web_dir;
+    server_cfg.embed_web = true;
     let app = build_app(server_cfg).map_err(|e| e.to_string())?;
 
     let url = format_url(&cfg.host, actual_port);

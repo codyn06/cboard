@@ -33,8 +33,10 @@ pub struct ServerConfig {
     pub local_user: String,
     /// Exact `Origin` values accepted on mutating requests, for example `http://127.0.0.1:5393`.
     pub allowed_origins: Vec<String>,
-    /// The built web bundle. `None` serves the API only.
+    /// Optional filesystem override for the built web bundle.
     pub web_dist: Option<PathBuf>,
+    /// When `web_dist` is `None`, serve the compiled-in embedded web bundle instead of API-only.
+    pub embed_web: bool,
     pub session_ttl_secs: i64,
     /// Add `Secure` to the session cookie (the server itself speaks plain HTTP).
     pub secure_cookies: bool,
@@ -54,6 +56,7 @@ impl ServerConfig {
             local_user,
             allowed_origins: Vec::new(),
             web_dist: None,
+            embed_web: false,
             session_ttl_secs: session::DEFAULT_TTL_SECS,
             secure_cookies: false,
             clock: Arc::new(SystemClock),
@@ -280,11 +283,11 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             session::MAX_TTL_SECS
         )));
     }
-    let web = cfg
-        .web_dist
-        .map(WebRoot::open)
-        .transpose()
-        .map_err(StartupError)?;
+    let web = match cfg.web_dist {
+        Some(dir) => Some(WebRoot::open(dir).map_err(StartupError)?),
+        None if cfg.embed_web => Some(WebRoot::embedded().map_err(StartupError)?),
+        None => None,
+    };
     let state = Arc::new(AppState {
         db: cfg.db,
         key,

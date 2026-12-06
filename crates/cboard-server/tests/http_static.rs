@@ -169,6 +169,88 @@ async fn http_static_api_only_mode_has_no_bundle() {
 }
 
 #[tokio::test]
+async fn http_static_serves_embedded_bundle() {
+    use cboard_core::seams::Clock;
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Arc::new(cboard_storage::Db::open(tmp.path().join("embed.db")).unwrap());
+    cboard_storage::migrate::migrate(&db).unwrap();
+    let user = cboard_server::ensure_local_user(
+        &db,
+        &cboard_core::seams::SystemIdGen,
+        cboard_core::seams::SystemClock.now(),
+    )
+    .unwrap();
+    let mut cfg = ServerConfig::new(db, vec![1u8; 32], user);
+    cfg.embed_web = true;
+    let router = build_app(cfg).unwrap();
+
+    use tower::ServiceExt;
+    let res = router
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        res.headers().get("content-type").unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(res.headers().get("cache-control").unwrap(), "no-cache");
+    assert_eq!(res.headers().get_all("set-cookie").iter().count(), 1);
+    let body = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&body)
+            .to_ascii_lowercase()
+            .contains("<!doctype html>"),
+        "expected embedded index.html"
+    );
+
+    // SPA fallback for extensionless route works on embedded bundle.
+    let spa = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/projects/demo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(spa.status(), 200);
+    assert_eq!(
+        spa.headers().get("content-type").unwrap(),
+        "text/html; charset=utf-8"
+    );
+
+    // Missing file with extension is 404, not index.html.
+    let missing = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/assets/does-not-exist.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+
+    // Reserved prefixes stay JSON/API.
+    let health = router
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health.status(), 200);
+}
+
+#[tokio::test]
 async fn http_startup_rejects_weak_keys_and_ttls() {
     let db = Arc::new(cboard_storage::Db::open_in_memory().unwrap());
     let weak = ServerConfig::new(db.clone(), vec![1u8; 8], "u".into());

@@ -6,7 +6,6 @@ use std::path::PathBuf;
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 5393;
-pub const DEFAULT_WEB_DIR: &str = "apps/web/dist/site";
 
 pub const USAGE: &str = "usage:
   cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--open]
@@ -17,7 +16,7 @@ options:
   --data-dir PATH   database and session key directory (env CBOARD_DATA_DIR, else OS default)
   --port N          listen port (default 5393)
   --host HOST       bind host (default 127.0.0.1)
-  --web-dir PATH    built web bundle directory (env CBOARD_WEB_DIST, default apps/web/dist/site)
+  --web-dir PATH    override embedded web bundle with a directory (env CBOARD_WEB_DIST)
   --open            open the server URL in the default browser after startup
   -V, --version     print version and exit
   -h, --help        print help and exit";
@@ -35,7 +34,7 @@ pub struct ServeConfig {
     pub data_dir: PathBuf,
     pub host: String,
     pub port: u16,
-    pub web_dir: PathBuf,
+    pub web_dir: Option<PathBuf>,
     pub open_browser: bool,
 }
 
@@ -75,9 +74,7 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
     let mut data_dir_flag: Option<PathBuf> = None;
     let mut host = DEFAULT_HOST.to_owned();
     let mut port = DEFAULT_PORT;
-    let mut web_dir = env("CBOARD_WEB_DIST")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_WEB_DIR));
+    let mut web_dir = env("CBOARD_WEB_DIST").map(PathBuf::from);
     let mut open_browser = false;
 
     let mut i = 0;
@@ -117,7 +114,7 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
                 port = v.parse::<u16>().map_err(|_| format!("bad port {v}"))?;
             }
             "--web-dir" | "--web-dist" => {
-                web_dir = PathBuf::from(next_val(&mut i)?);
+                web_dir = Some(PathBuf::from(next_val(&mut i)?));
             }
             _ => return Err(format!("unknown option {arg}")),
         }
@@ -287,7 +284,7 @@ mod tests {
                 data_dir: PathBuf::from("/flag/data"),
                 host: "0.0.0.0".into(),
                 port: 8080,
-                web_dir: PathBuf::from("/flag/web"),
+                web_dir: Some(PathBuf::from("/flag/web")),
                 open_browser: true,
             })
         );
@@ -304,7 +301,7 @@ mod tests {
             panic!("expected serve");
         };
         assert_eq!(cfg.data_dir, PathBuf::from("/env/data"));
-        assert_eq!(cfg.web_dir, PathBuf::from("/env/web"));
+        assert_eq!(cfg.web_dir, Some(PathBuf::from("/env/web")));
         assert_eq!(cfg.host, DEFAULT_HOST);
         assert_eq!(cfg.port, DEFAULT_PORT);
         assert!(!cfg.open_browser);
@@ -319,6 +316,7 @@ mod tests {
             panic!("expected serve");
         };
         assert!(cfg.data_dir.ends_with("cboard"));
+        assert_eq!(cfg.web_dir, None);
     }
 
     #[test]

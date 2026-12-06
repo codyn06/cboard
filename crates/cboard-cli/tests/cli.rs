@@ -215,6 +215,60 @@ fn serve_cold_start_under_one_second_and_persists_session_secret() {
 }
 
 #[test]
+fn serve_uses_embedded_web_bundle_by_default_from_any_cwd() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("standalone-data");
+
+    let mut child = Command::new(bin())
+        .current_dir(tmp.path())
+        .env_remove("CBOARD_WEB_DIST")
+        .args([
+            "serve",
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "0",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn cboard serve with embedded web bundle");
+
+    let stdout = child.stdout.take().expect("stdout piped");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read startup line");
+    let _guard = ChildGuard(child);
+
+    let host_port = line
+        .strip_prefix("cboard listening on http://")
+        .unwrap_or_else(|| panic!("unexpected startup line: {line:?}"))
+        .split_whitespace()
+        .next()
+        .expect("host:port in startup line")
+        .to_owned();
+
+    let (status, _, health_body) = http_get(&host_port, "/healthz", None);
+    assert_eq!(status, 200);
+    assert_eq!(health_body, r#"{"ok":true}"#);
+
+    let (status, headers, index_body) = http_get(&host_port, "/", None);
+    assert_eq!(status, 200);
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("content-type: text/html; charset=utf-8"),
+        "headers: {headers}"
+    );
+    assert!(
+        index_body.to_ascii_lowercase().contains("<!doctype html>"),
+        "expected embedded index.html"
+    );
+}
+
+#[test]
 fn serve_fails_clearly_when_web_dir_missing() {
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().join("data");

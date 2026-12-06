@@ -19,9 +19,14 @@ pub fn is_reserved(path: &str) -> bool {
             .any(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')))
 }
 
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../apps/web/dist/site"]
+struct EmbeddedWeb;
+
 #[derive(Debug)]
-pub struct WebRoot {
-    dir: PathBuf,
+pub enum WebRoot {
+    Dir(PathBuf),
+    Embedded,
 }
 
 impl WebRoot {
@@ -40,22 +45,27 @@ impl WebRoot {
                 dir.display()
             ));
         }
-        Ok(Self { dir })
+        Ok(Self::Dir(dir))
+    }
+
+    /// Uses the compiled-in `apps/web/dist/site` bundle. Fails clearly if `index.html` was absent
+    /// when the binary was built.
+    pub fn embedded() -> Result<Self, String> {
+        if EmbeddedWeb::get("index.html").is_none() {
+            return Err(
+                "embedded web bundle has no index.html; build it with `npm run build:web` before compiling"
+                    .into(),
+            );
+        }
+        Ok(Self::Embedded)
     }
 
     /// The file for a URL path, or None when it is outside the bundle or not a file.
-    fn resolve(&self, url_path: &str) -> Option<PathBuf> {
-        let decoded = percent_decode_str(url_path).decode_utf8().ok()?;
-        if decoded.contains('\0') || decoded.contains('\\') {
-            return None;
-        }
-        let rel = Path::new(decoded.trim_start_matches('/'));
-        if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
-            return None;
-        }
+    fn resolve_dir(dir: &Path, url_path: &str) -> Option<PathBuf> {
+        let rel = safe_rel_path(url_path)?;
         // Canonicalizing resolves symlinks: a link out of the bundle is refused.
-        let full = self.dir.join(rel).canonicalize().ok()?;
-        (full.starts_with(&self.dir) && full.is_file()).then_some(full)
+        let full = dir.join(rel).canonicalize().ok()?;
+        (full.starts_with(dir) && full.is_file()).then_some(full)
     }
 
     /// Serves one request. `index` is true when the answer is `index.html` (the caller mints the
@@ -69,23 +79,43 @@ impl WebRoot {
             return Err(ApiError::method_not_allowed());
         }
         let last = url_path.rsplit('/').next().unwrap_or("");
-        let file = match self.resolve(url_path) {
-            Some(f) if !last.is_empty() => f,
-            _ if last.is_empty() || !last.contains('.') => self.dir.join("index.html"),
-            _ => return Err(ApiError::not_found("no such file")),
+        let (bytes, mime, is_index) = match self {
+            Self::Dir(dir) => {
+                let file = match Self::resolve_dir(dir, url_path) {
+                    Some(f) if !last.is_empty() => f,
+                    _ if last.is_empty() || !last.contains('.') => dir.join("index.html"),
+                    _ => return Err(ApiError::not_found("no such file")),
+                };
+                let is_index = file == dir.join("index.html");
+                let mime = content_type(&file);
+                let bytes = tokio::fs::read(&file).await.map_err(ApiError::internal)?;
+                (bytes, mime, is_index)
+            }
+            Self::Embedded => {
+                let key = if !last.is_empty() {
+                    safe_rel_key(url_path).filter(|k| EmbeddedWeb::get(k).is_some())
+                } else {
+                    None
+                };
+                let key = match key {
+                    Some(k) => k,
+                    None if last.is_empty() || !last.contains('.') => "index.html".to_owned(),
+                    None => return Err(ApiError::not_found("no such file")),
+                };
+                let asset =
+                    EmbeddedWeb::get(&key).ok_or_else(|| ApiError::not_found("no such file"))?;
+                let is_index = key == "index.html";
+                let mime = content_type(Path::new(&key));
+                (asset.data.into_owned(), mime, is_index)
+            }
         };
-        let is_index = file == self.dir.join("index.html");
-        let bytes = tokio::fs::read(&file).await.map_err(ApiError::internal)?;
         let mut res = Response::new(if *method == Method::HEAD {
             Body::empty()
         } else {
             Body::from(bytes.clone())
         });
         let h = res.headers_mut();
-        h.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(content_type(&file)),
-        );
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
         h.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
         h.insert(
             header::X_CONTENT_TYPE_OPTIONS,
@@ -102,6 +132,31 @@ impl WebRoot {
         );
         Ok((res, is_index))
     }
+}
+
+fn safe_rel_path(url_path: &str) -> Option<PathBuf> {
+    let decoded = percent_decode_str(url_path).decode_utf8().ok()?;
+    if decoded.contains('\0') || decoded.contains('\\') {
+        return None;
+    }
+    let rel = Path::new(decoded.trim_start_matches('/'));
+    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    Some(rel.to_path_buf())
+}
+
+fn safe_rel_key(url_path: &str) -> Option<String> {
+    let rel = safe_rel_path(url_path)?;
+    let parts: Option<Vec<&str>> = rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect();
+    let key = parts?.join("/");
+    (!key.is_empty()).then_some(key)
 }
 
 fn content_type(file: &Path) -> &'static str {
