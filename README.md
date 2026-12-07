@@ -1,4 +1,4 @@
-# CBoard
+# cboard
 
 Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite for humans and AI agents.
 
@@ -7,7 +7,7 @@ Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite f
 - **Live + Offline Collaboration.** Share any project with a `cboard://join` invite link powered by Loro CRDTs and the lightweight self-hostable `cboard-relay` binary.
 - **Code layer for any language.** `npx @codyn06/cboard sync` adds symbols and imports from your repository to the graph.
 
-**[Download CBoard → https://codyn06.github.io/cboard/](https://codyn06.github.io/cboard/)**
+**[Download cboard → https://codyn06.github.io/cboard/](https://codyn06.github.io/cboard/)**
 
 ![Example project graph with typed nodes and relationships](docs/images/project-graph.png)
 
@@ -16,7 +16,7 @@ Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite f
 ### Desktop App
 
 1. Download the native installer for Windows (`.msi`), macOS (`.dmg`), or Linux (`.AppImage`) from [codyn06.github.io/cboard](https://codyn06.github.io/cboard/) or [GitHub Releases](https://github.com/codyn06/cboard/releases/latest).
-2. Install and launch **CBoard**, then open a project. Closing the window minimizes it to the system tray so the built-in MCP server stays available at `http://127.0.0.1:3847/mcp`.
+2. Install and launch **cboard**, then open a project. Closing the window minimizes it to the system tray so the built-in MCP server stays available at `http://127.0.0.1:3847/mcp`.
 3. Point your MCP client (`.mcp.json`) at `http://127.0.0.1:3847/mcp` (zero-token localhost access, automatically scoped to the project open in the window).
 
 ### Headless CLI + MCP

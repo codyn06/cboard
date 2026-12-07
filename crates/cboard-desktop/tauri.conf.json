@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "CBoard",
+  "productName": "cboard",
   "version": "0.1.0",
   "identifier": "com.codyn06.cboard",
   "build": {

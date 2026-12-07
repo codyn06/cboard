@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! CBoard Tauri v2 desktop wrapper around the embedded `cboard-server`.
+//! cboard Tauri v2 desktop wrapper around the embedded `cboard-server`.
 
 mod runtime;
 
@@ -56,7 +56,7 @@ fn main() {
 
             let window =
                 WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(parsed_url))
-                    .title("CBoard")
+                    .title("cboard")
                     .inner_size(1280.0, 820.0)
                     .center()
                     .build()?;
@@ -70,7 +70,7 @@ fn main() {
                 }
             });
 
-            let open_item = MenuItem::with_id(app, MENU_OPEN, "Open CBoard", true, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, MENU_OPEN, "Open cboard", true, None::<&str>)?;
             let copy_mcp_item =
                 MenuItem::with_id(app, MENU_COPY_MCP, "Copy MCP URL", true, None::<&str>)?;
             let open_browser_item = MenuItem::with_id(
@@ -93,7 +93,7 @@ fn main() {
 
             TrayIconBuilder::with_id(TRAY_ID)
                 .icon(tray_icon)
-                .tooltip("CBoard")
+                .tooltip("cboard")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -131,7 +131,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("failed to build CBoard desktop app");
+        .expect("failed to build cboard desktop app");
 
     app.run(move |app_handle, event| match event {
         RunEvent::ExitRequested { api, code, .. } => {
