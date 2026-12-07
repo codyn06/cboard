@@ -245,7 +245,7 @@ async fn dispatch(
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": true}, "prompts": {"listChanged": true}},
-                "serverInfo": {"name": "cboard", "version": "0.1.0"},
+                "serverInfo": {"name": "cboard", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": INSTRUCTIONS_TEXT,
             }))
         }
