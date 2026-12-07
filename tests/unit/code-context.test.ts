@@ -13,7 +13,6 @@ import {
   GraphHttpError,
   GraphToolError,
 } from "../../packages/code-context/src/api.js";
-import { contributionSchema } from "../../packages/graph/src/types.js";
 import type {
   Contribution,
   NodeInput,
@@ -21,6 +20,16 @@ import type {
   Snapshot,
 } from "../../packages/code-context/src/model.js";
 import { withHeads } from "./heads-mock.js";
+
+function withServerDefaults(c: Contribution) {
+  return {
+    ...c,
+    nodes: c.nodes.map((n) => ({
+      ...n,
+      aliases: [] as string[],
+    })),
+  };
+}
 const provenance = [
   {
     kind: "repo" as const,
@@ -160,7 +169,7 @@ describe("code context batching and reconciliation", () => {
       body: "x".repeat(900),
     }));
     for (const group of chunks(nodes, envelope)) {
-      const parsed = contributionSchema.parse(envelope(group));
+      const parsed = withServerDefaults(envelope(group));
       expect(Buffer.byteLength(JSON.stringify(parsed))).toBeLessThanOrEqual(200000);
     }
   });

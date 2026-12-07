@@ -16,7 +16,6 @@
   "references": [
     { "path": "../../packages/contracts" },
     { "path": "../../packages/ink" },
-    { "path": "../../packages/graph" },
     { "path": "../../packages/board-protocol" }
   ]
 }

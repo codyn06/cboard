@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import cytoscape, { type Core } from "cytoscape";
 import fcose from "cytoscape-fcose";
-import type { GraphNode, GraphEdge, GraphResult } from "@cboard/graph";
 import { CanvasNav, canvasNavKey, wheelNavigator } from "../shell/CanvasNav.js";
 import { Icon } from "../shell/Icon.js";
 import { useCommand } from "../shell/commands.js";
@@ -20,8 +19,8 @@ import {
   typeTone,
 } from "./cards.js";
 import { useTheme } from "../lib/theme.js";
-import { graphGet, message } from "./api.js";
-import type { ApiClient, MemberRole } from "../lib/http.js";
+import { graphGet, message, type GraphNode, type GraphEdge, type GraphResult } from "./api.js";
+import type { ApiClient } from "../lib/http.js";
 import { matchNodes, neighbourhood, neighbours } from "./focus.js";
 import "./graph.css";
 
@@ -213,12 +212,9 @@ export function GraphView(props: {
   api: ApiClient;
   /** The project is public: only then does a node's mark matter (publish gate #192). */
   isPublic: boolean;
-  selfId: string | null;
-  ownerId: string | null;
   archived: boolean;
 }) {
-  const { projectId, nodeId, focus, api, isPublic, selfId, ownerId, archived } = props;
-  const [role, setRole] = useState<MemberRole | null>(null);
+  const { projectId, nodeId, focus, api, isPublic, archived } = props;
   const [visibilityError, setVisibilityError] = useState("");
   const [visibilityPending, setVisibilityPending] = useState(false);
   const [registry, setRegistry] = useState<Registry>({ nodeTypes: [], relations: [] });
@@ -293,25 +289,6 @@ export function GraphView(props: {
       live = false;
     };
   }, [projectId]);
-
-  // The role decides whether the visibility toggle shows; the server decides what is allowed.
-  // Unknown role (not a member, or the call failed): only the owner may edit.
-  useEffect(() => {
-    setRole(null);
-    if (!isPublic || selfId === null) return;
-    let live = true;
-    api.accessTokens(projectId).then(
-      (r) => {
-        if (live) setRole(r.your_role);
-      },
-      () => {
-        if (live) setRole(ownerId === selfId ? "owner" : null);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [api, projectId, isPublic, selfId, ownerId]);
 
   useEffect(() => {
     setVisibilityError("");
@@ -1347,7 +1324,7 @@ export function GraphView(props: {
                   Close details
                 </button>
               </div>
-              {isPublic && role ? (
+              {isPublic ? (
                 <div className="graph-visibility" role="group" aria-label="Visibility">
                   <span className="app-pill" data-tone={selected.public ? "public" : "private"}>
                     {selected.public
@@ -1356,7 +1333,7 @@ export function GraphView(props: {
                         ? "Members only (code is never public)"
                         : "Members only"}
                   </span>
-                  {!codeNode && !archived && role !== "viewer" ? (
+                  {!codeNode && !archived ? (
                     <button
                       type="button"
                       className="app-button app-button-s"

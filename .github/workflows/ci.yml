@@ -1,15 +1,9 @@
-# Every PR gets the fast check and workflow lint; PRs into production also get the full tests.
+# Every PR and push to main gets the fast checks, secret scan, Rust checks, and workflow lint.
 name: ci
 
 on:
   pull_request:
-  # Run the checks (optionally the full suite) on any branch: gh workflow run ci.yml --ref <branch> -f full=true
   workflow_dispatch:
-    inputs:
-      full:
-        description: Also run the PostgreSQL and Playwright suites.
-        type: boolean
-        default: false
   push:
     branches: [main]
 
@@ -27,8 +21,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    with:
-      full: ${{ github.base_ref == 'production' || inputs.full == true }}
 
   workflow-lint:
     name: workflow lint

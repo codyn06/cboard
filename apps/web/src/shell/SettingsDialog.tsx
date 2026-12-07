@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
-import { ApiError, type ApiClient, type MemberRole, type Session } from "../lib/http.js";
+import { ApiError, type ApiClient, type Session } from "../lib/http.js";
 import { useTheme, type ThemePreference } from "../lib/theme.js";
 import { Icon } from "./Icon.js";
 
@@ -29,13 +29,7 @@ function problemOf(e: unknown, op: Op): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-const REMOVED = [
-  "Graph nodes and edges",
-  "Contributions",
-  "Whiteboards",
-  "Agent tokens",
-  "Invitations",
-];
+const REMOVED = ["Graph nodes and edges", "Contributions", "Whiteboards", "Journal entries"];
 
 const THEMES: { value: ThemePreference; label: string }[] = [
   { value: "light", label: "Light" },
@@ -111,11 +105,8 @@ export function SettingsDialog(props: {
   onChanged: (change: LifecycleChange) => void;
   /** The session name or the project's name/visibility changed: reload them. */
   onRefresh: () => void;
-  onShare: (() => void) | null;
-  onTokens: (() => void) | null;
 }) {
   const { api, open, project, session } = props;
-  const projectId = project?.id ?? null;
   const dialog = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>("menu");
@@ -124,10 +115,6 @@ export function SettingsDialog(props: {
   const inFlight = useRef(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
-  const [role, setRole] = useState<MemberRole | null>(null);
-  // Looking up the viewer's role: "forbidden" (403) means not an admin; "error" is anything else.
-  const [lookup, setLookup] = useState<"loading" | "ok" | "forbidden" | "error">("loading");
-  const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(false);
   const editingRef = useRef(false);
   const [draft, setDraft] = useState("");
@@ -153,32 +140,6 @@ export function SettingsDialog(props: {
       d.showModal();
     } else if (!open && d.open) d.close();
   }, [open]);
-
-  // Admins can rename; only the members call tells an admin from an editor. Keyed on the person, not
-  // the session object, so a refresh after a save does not reset the role.
-  const principal = session?.principal_id ?? null;
-  useEffect(() => {
-    setRole(null);
-    setLookup("loading");
-    if (!open || !projectId || !principal) {
-      setLookup("forbidden");
-      return;
-    }
-    let live = true;
-    api.members(projectId).then(
-      (m) => {
-        if (!live) return;
-        setRole(m.your_role);
-        setLookup("ok");
-      },
-      (e: unknown) => {
-        if (live) setLookup(e instanceof ApiError && e.status === 403 ? "forbidden" : "error");
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [api, open, projectId, principal, attempt]);
 
   // Move focus into the new step: the checked theme or the first project control for the opening
   // section, else the first control of the step.
@@ -277,8 +238,7 @@ export function SettingsDialog(props: {
   ) : null;
 
   const archived = project?.archived ?? false;
-  const canRename =
-    !!project && !archived && (project.isOwner || role === "owner" || role === "admin");
+  const canRename = !!project && !archived && project.isOwner;
   const title = project?.title ?? "";
   const trimmedName = nameDraft.trim();
   const trimmedTitle = draft.trim();
@@ -331,11 +291,9 @@ export function SettingsDialog(props: {
               Save
             </button>
           </div>
-          <span className="app-muted">Shown to other members. 1 to 200 characters.</span>
+          <span className="app-muted">1 to 200 characters.</span>
         </form>
-      ) : (
-        <p className="app-muted">Sign in to set a display name.</p>
-      )}
+      ) : null}
     </section>
   );
 
@@ -426,24 +384,7 @@ export function SettingsDialog(props: {
         )}
         {archived ? (
           <span className="app-muted">Archived projects are read-only. Restore it to rename.</span>
-        ) : canRename || project.isOwner ? null : lookup === "loading" ? (
-          <span className="app-muted">Checking permissions…</span>
-        ) : lookup === "error" ? (
-          <span className="app-muted">
-            Permissions could not be checked.{" "}
-            <button
-              type="button"
-              className="app-button app-button-s"
-              onClick={() => {
-                setAttempt((n) => n + 1);
-              }}
-            >
-              Retry
-            </button>
-          </span>
-        ) : (
-          <span className="app-muted">Only the owner or an admin can rename the project.</span>
-        )}
+        ) : null}
       </div>
 
       <div className="app-settings-field">
@@ -530,33 +471,6 @@ export function SettingsDialog(props: {
           <span className="app-muted">Only the project owner can change visibility.</span>
         ) : null}
       </div>
-
-      {props.onShare || props.onTokens ? (
-        <div className="app-settings-links">
-          {props.onShare ? (
-            <button
-              type="button"
-              className="app-button app-touch"
-              aria-haspopup="dialog"
-              onClick={props.onShare}
-            >
-              <Icon name="share" />
-              Share project
-            </button>
-          ) : null}
-          {props.onTokens ? (
-            <button
-              type="button"
-              className="app-button app-touch"
-              aria-haspopup="dialog"
-              onClick={props.onTokens}
-            >
-              <Icon name="agents" />
-              Agent tokens
-            </button>
-          ) : null}
-        </div>
-      ) : null}
 
       {project.isOwner ? (
         archived ? (

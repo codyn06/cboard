@@ -11,9 +11,6 @@ import { DOC_KINDS, DOC_LABEL, navigate, to, type AppRoute } from "./route.js";
 export interface PaletteContext {
   projectId: string | null;
   projects: { id: string; title: string }[];
-  signedIn: boolean;
-  onSignIn: () => void;
-  onSignOut: () => void;
   onShortcuts: () => void;
   onSettings: () => void;
 }
@@ -213,9 +210,6 @@ export function CommandPalette(props: PaletteContext & { open: boolean; onClose:
         keywords: "theme dark rename visibility display name",
         run: props.onSettings,
       },
-      props.signedIn
-        ? { id: "a-out", group: "Account", label: "Sign out", icon: "close", run: props.onSignOut }
-        : { id: "a-in", group: "Account", label: "Sign in", icon: "share", run: props.onSignIn },
     );
     const q = query.trim();
     const shown = q ? all.filter((i) => matches(i, q)) : all;

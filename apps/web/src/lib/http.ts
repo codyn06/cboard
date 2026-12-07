@@ -6,72 +6,9 @@ export interface Session {
   session_id: string;
   expires_at: string;
   csrf_token: string;
-  /** Present for Supabase accounts (#29); null for development sessions. */
   email?: string | null;
   /** The person's chosen name; null until they set one. */
   display_name?: string | null;
-}
-
-/** Public sign-in settings (GET /v1/auth/config); null when Supabase sign-in is off. */
-export interface AuthConfig {
-  supabase_url: string;
-  publishable_key: string;
-  email_signin: boolean;
-  dev_login: boolean;
-}
-
-export type MemberRole = "owner" | "admin" | "editor" | "viewer";
-export type TokenScope =
-  "graph:read" | "graph:contribute" | "graph:context" | "board:read" | "board:write";
-export interface AccessToken {
-  id: string;
-  label: string;
-  scopes: TokenScope[];
-  created_at: string;
-  expires_at: string;
-  revoked_at: string | null;
-  status: "active" | "expired" | "revoked";
-}
-export interface Members {
-  your_role: MemberRole;
-  members: {
-    user_id: string;
-    role: MemberRole;
-    email: string | null;
-    display_name?: string | null;
-  }[];
-  invitations: {
-    id: string;
-    email: string;
-    role: MemberRole;
-    created_at: string;
-    expires_at: string;
-  }[];
-}
-
-/** An MCP client connected through OAuth (#34). */
-export interface OAuthConnection {
-  id: string;
-  client_id: string;
-  client_name: string;
-  project_id: string;
-  project_title: string;
-  scopes: TokenScope[];
-  created_at: string;
-  expires_at: string;
-  revoked_at: string | null;
-  status: "active" | "expired" | "revoked";
-}
-
-export interface DeviceProject {
-  id: string;
-  title: string;
-  role: MemberRole;
-}
-export interface DeviceLookup {
-  user_code: string;
-  status: "pending" | "approved" | "denied" | "consumed" | "expired";
-  expires_at: string;
 }
 
 export type JournalSide = "human" | "ai";
@@ -213,23 +150,6 @@ export class ApiClient {
     });
   }
 
-  /** Development-only minting (packages/api README); there is no production login yet. */
-  async devLogin(principalId: string, mintToken: string): Promise<Session> {
-    const response = await this.post(
-      "/v1/dev/session",
-      JSON.stringify({ principal_id: principalId }),
-      {
-        "content-type": "application/json",
-        "x-cboard-dev-mint-token": mintToken,
-      },
-    );
-    const body = await json(response);
-    if (response.status !== 201) throw errorOf(response.status, body);
-    const session = body as Session;
-    this.csrf = session.csrf_token;
-    return session;
-  }
-
   /** The current session, or null when there is none. */
   async session(): Promise<Session | null> {
     const { status, body } = await this.get("/v1/session");
@@ -240,95 +160,31 @@ export class ApiClient {
     return session;
   }
 
-  /** Supabase sign-in settings, or null when the server has none (development). */
-  async authConfig(): Promise<AuthConfig | null> {
-    const { status, body } = await this.get("/v1/auth/config");
-    if (status === 404) return null;
-    if (status !== 200) throw errorOf(status, body);
-    return body as AuthConfig;
+  /** Currently active open project on the server (used by local MCP). */
+  async getActiveProject(): Promise<string | null> {
+    const body = await this.getOk<{ project_id: string | null }>("/v1/session/active-project");
+    return body.project_id;
   }
 
-  /** Exchanges a Supabase access token for the cboard session cookie (invite-only). */
-  async exchange(accessToken: string): Promise<Session> {
-    const response = await this.post(
-      "/v1/auth/session",
-      JSON.stringify({ access_token: accessToken }),
-      { "content-type": "application/json" },
-    );
-    const body = await json(response);
-    if (response.status !== 201) throw errorOf(response.status, body);
-    const session = body as Session;
-    this.csrf = session.csrf_token;
-    return session;
+  async setActiveProject(projectId: string | null): Promise<void> {
+    await this.postOk<{ project_id: string | null }>("/v1/session/active-project", {
+      project_id: projectId,
+    });
   }
 
-  /** Projects the viewer can read (members, plus public ones). */
+  /** Projects the local owner can read. */
   async listProjects(): Promise<ProjectSummary[]> {
     const { status, body } = await this.get("/v1/graph/projects");
     if (status !== 200) throw new Error(`Projects could not be loaded (${String(status)}).`);
     return (body as { projects: ProjectSummary[] }).projects;
   }
 
-  /** Creates a project the signed-in person owns (#77). */
+  /** Creates a project the local user owns (#77). */
   createProject(input: {
     title: string;
     visibility: ProjectVisibility;
   }): Promise<{ id: string; title: string; visibility: ProjectVisibility }> {
     return this.postOk("/v1/projects", input);
-  }
-
-  /** Projects a device login may be approved for (#132): the viewer's memberships with roles. */
-  async deviceProjects(): Promise<DeviceProject[]> {
-    return (await this.getOk<{ projects: DeviceProject[] }>("/v1/device/projects")).projects;
-  }
-
-  createDeviceProject(input: {
-    title: string;
-    visibility?: ProjectVisibility;
-  }): Promise<{ id: string; title: string; visibility: ProjectVisibility }> {
-    return this.postOk("/v1/device/projects", input);
-  }
-
-  deviceLookup(userCode: string): Promise<DeviceLookup> {
-    return this.postOk("/v1/device/lookup", { user_code: userCode });
-  }
-
-  deviceApprove(input: {
-    user_code: string;
-    project_id: string;
-    days: number;
-    scopes: TokenScope[];
-  }): Promise<{ project_id: string; scopes: TokenScope[]; expires_at: string }> {
-    return this.postOk("/v1/device/approve", input);
-  }
-
-  async deviceDeny(userCode: string): Promise<void> {
-    await this.postOk("/v1/device/deny", { user_code: userCode });
-  }
-
-  /** The person's OAuth connections, or null when the server has MCP OAuth off (404). */
-  async oauthConnections(): Promise<OAuthConnection[] | null> {
-    const { status, body } = await this.get("/v1/oauth/grants");
-    if (status === 404) return null;
-    if (status !== 200) throw errorOf(status, body);
-    return (body as { grants: OAuthConnection[] }).grants;
-  }
-
-  createOAuthConnection(input: {
-    client_id: string;
-    client_name: string;
-    project_id: string;
-    scopes: TokenScope[];
-  }): Promise<{ id: string; expires_at: string }> {
-    return this.postOk("/v1/oauth/grants", input);
-  }
-
-  async revokeOAuthConnection(id: string): Promise<void> {
-    await this.postOk(`/v1/oauth/grants/${encodeURIComponent(id)}/revoke`);
-  }
-
-  members(project: string): Promise<Members> {
-    return this.getOk(`/v1/projects/${encodeURIComponent(project)}/members`);
   }
 
   /** Renames a project; owner or admin, not while archived. Returns the stored title. */
@@ -395,53 +251,6 @@ export class ApiClient {
     const parsed = await json(response);
     if (response.status !== 200 && response.status !== 201) throw errorOf(response.status, parsed);
     return parsed as T;
-  }
-
-  invite(
-    project: string,
-    email: string,
-    role: Exclude<MemberRole, "owner">,
-  ): Promise<{
-    invitation: Members["invitations"][number];
-    /** Supabase account for the address: created now, already there, or not managed here. */
-    account: "created" | "exists" | "unmanaged";
-  }> {
-    return this.postOk(`/v1/projects/${project}/invitations`, { email, role });
-  }
-
-  async revokeInvitation(project: string, invitation: string): Promise<void> {
-    await this.postOk(`/v1/projects/${project}/invitations/${invitation}/revoke`);
-  }
-
-  async setMemberRole(
-    project: string,
-    user: string,
-    role: Exclude<MemberRole, "owner">,
-  ): Promise<void> {
-    await this.postOk(`/v1/projects/${project}/members/${user}/role`, { role });
-  }
-
-  async removeMember(project: string, user: string): Promise<void> {
-    await this.postOk(`/v1/projects/${project}/members/${user}/remove`);
-  }
-
-  /** The signed-in member's own personal access tokens for a project (#33). */
-  accessTokens(project: string): Promise<{ your_role: MemberRole; tokens: AccessToken[] }> {
-    return this.getOk(`/v1/projects/${encodeURIComponent(project)}/tokens`);
-  }
-
-  /** Issues a token; the secret is in the response only, never again. */
-  issueAccessToken(
-    project: string,
-    input: { label: string; scopes: TokenScope[]; days: number },
-  ): Promise<Omit<AccessToken, "status" | "revoked_at"> & { token: string }> {
-    return this.postOk(`/v1/projects/${encodeURIComponent(project)}/tokens`, input);
-  }
-
-  async revokeAccessToken(project: string, token: string): Promise<void> {
-    await this.postOk(
-      `/v1/projects/${encodeURIComponent(project)}/tokens/${encodeURIComponent(token)}/revoke`,
-    );
   }
 
   /** One page of a project's journal, newest first; `next_cursor` is null on the last page. */
@@ -515,11 +324,6 @@ export class ApiClient {
     const parsed = await json(response);
     if (response.status !== 200) throw errorOf(response.status, parsed);
     return parsed as T;
-  }
-
-  async logout(): Promise<void> {
-    await this.post("/v1/session/logout", "{}", { "content-type": "application/json" });
-    this.csrf = null;
   }
 
   async workspaces(): Promise<string[]> {

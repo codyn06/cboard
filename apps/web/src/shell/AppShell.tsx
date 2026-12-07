@@ -1,11 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiClient, type AuthConfig, type Session } from "../lib/http.js";
-import { MembersDialog } from "./MembersDialog.js";
+import { ApiClient, type Session } from "../lib/http.js";
 import { NewProjectDialog } from "./NewProjectDialog.js";
 import { SettingsDialog, type LifecycleChange, type SettingsSection } from "./SettingsDialog.js";
 import { landingProject, partition, readLastProject, rememberProject } from "./lifecycle.js";
-import { TokensDialog } from "./TokensDialog.js";
-import { SignIn } from "./SignIn.js";
 import { DocumentsView } from "../docs/DocumentsView.js";
 import { GraphView } from "../graph/GraphView.js";
 import { JournalView } from "../journal/JournalView.js";
@@ -63,19 +60,13 @@ export function AppShell() {
   const [crumb, setCrumb] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [membersOpen, setMembersOpen] = useState(false);
-  const [tokensOpen, setTokensOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("account");
-  const [authConfig, setAuthConfig] = useState<AuthConfig | null | undefined>(undefined);
-  const loginDialog = useRef<HTMLDialogElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
 
   const refresh = useCallback(() => {
-    // Both answers are applied together so a stale-URL redirect never sees a new session with an
-    // old project list.
     void Promise.all([
       api.listProjects().then(
         (list): Projects => ({ state: "ready", projects: list }),
@@ -88,15 +79,8 @@ export function AppShell() {
     });
   }, [api]);
   useEffect(refresh, [refresh]);
-  useEffect(() => {
-    api.authConfig().then(setAuthConfig, () => {
-      setAuthConfig(null);
-    });
-  }, [api]);
 
   // `/` (or any unknown path) opens the graph of the last-used active project, else the first one.
-  // A signed-in visitor whose URL names a project that is gone or not theirs lands there too
-  // (#92); guests keep the sign-in path to a private link.
   const list = useMemo(() => (projects.state === "ready" ? projects.projects : []), [projects]);
   const landing = landingProject(list, readLastProject());
   const missing =
@@ -105,11 +89,11 @@ export function AppShell() {
     route.projectId !== null &&
     !list.some((p) => p.id === route.projectId);
   useEffect(() => {
-    if (route.projectId === null || (missing && session)) {
+    if (route.projectId === null || missing) {
       if (landing) navigate(to(landing, "graph"), { replace: true });
       else if (missing) navigate(to("", "graph"), { replace: true });
     }
-  }, [route.projectId, missing, session, landing]);
+  }, [route.projectId, missing, landing]);
 
   // Each navigation closes the phone/tablet menu and clears the view's breadcrumb.
   const where = `${route.projectId ?? ""}/${route.surface}`;
@@ -161,13 +145,11 @@ export function AppShell() {
   const project = list.find((p) => p.id === route.projectId) ?? null;
   const projectId = route.projectId;
   const { active: activeProjects, archived: archivedProjects } = partition(list);
-  const isOwner = !!project && !!session && project.owner_id === session.principal_id;
+  const isOwner = !!project;
   useEffect(() => {
     if (project && !project.archived) rememberProject(project.id);
   }, [project]);
 
-  // Share project / Agent tokens opened from Settings return to it (Project section) when closed.
-  const backToSettings = useRef(false);
   const openSettings = (section: SettingsSection) => {
     setSettingsSection(section);
     setSettingsOpen(true);
@@ -185,13 +167,7 @@ export function AppShell() {
   };
   const current = SURFACES.find((s) => s.surface === route.surface) ?? SURFACES[1];
   const viewLabel = route.surface === "docs" ? DOC_LABEL[route.doc] : current?.label;
-  // Views remount when the project or the signed-in person changes, so they reload with the
-  // right permissions.
-  const viewKey = `${projectId ?? ""}:${session?.principal_id ?? "guest"}`;
-
-  const signOut = () => {
-    void api.logout().then(refresh);
-  };
+  const viewKey = projectId ?? "";
 
   return (
     <div className="app" data-surface={route.surface} data-menu={menuOpen ? "open" : "closed"}>
@@ -303,44 +279,14 @@ export function AppShell() {
             <span className="app-nav-label">Settings</span>
           </button>
           <div className="app-account">
-            {session ? (
-              <>
-                <span className="app-avatar" aria-hidden="true">
-                  {(session.display_name ?? session.email ?? session.principal_id)
-                    .slice(0, 2)
-                    .toUpperCase()}
-                </span>
-                <span className="app-account-text">
-                  <span>Signed in</span>
-                  <span className="app-muted" title={session.email ?? session.principal_id}>
-                    {session.display_name ??
-                      session.email ??
-                      `${session.principal_id.slice(0, 8)}…`}
-                  </span>
-                </span>
-                <button type="button" className="app-button app-button-s" onClick={signOut}>
-                  Sign out
-                </button>
-              </>
-            ) : session === null ? (
-              <>
-                <span className="app-account-text">
-                  <span>Guest</span>
-                  <span className="app-muted">Public projects only</span>
-                </span>
-                <button
-                  type="button"
-                  className="app-button app-button-s"
-                  onClick={() => loginDialog.current?.showModal()}
-                >
-                  Sign in
-                </button>
-              </>
-            ) : null}
+            <span className="app-avatar" aria-hidden="true">
+              {(session?.display_name ?? "You").slice(0, 2).toUpperCase()}
+            </span>
+            <span className="app-account-text">
+              <span>Local workspace</span>
+              <span className="app-muted">{session?.display_name ?? "You"}</span>
+            </span>
           </div>
-          <a className="app-legacy-link" href="/legacy">
-            Evidence workspace (legacy)
-          </a>
         </div>
       </aside>
       <button
@@ -394,34 +340,6 @@ export function AppShell() {
             <span className="app-jump-label">Search or jump to…</span>
             <kbd className="app-kbd app-jump-kbd">Ctrl /</kbd>
           </button>
-          {authConfig && session && project ? (
-            <button
-              type="button"
-              className="app-button app-share"
-              aria-haspopup="dialog"
-              aria-label="Share project"
-              onClick={() => {
-                setMembersOpen(true);
-              }}
-            >
-              <Icon name="share" />
-              <span className="app-share-label">Share project</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="app-button app-share"
-              disabled
-              title={
-                authConfig === null
-                  ? "Sharing: needs Supabase sign-in on this server"
-                  : "Sign in and open a project to share it"
-              }
-            >
-              <Icon name="share" />
-              <span className="app-share-label">Share project</span>
-            </button>
-          )}
           {isOwner ? (
             <button
               type="button"
@@ -436,27 +354,12 @@ export function AppShell() {
               <span className="app-share-label">Project settings</span>
             </button>
           ) : null}
-          {session && project ? (
-            <button
-              type="button"
-              className="app-button app-share"
-              aria-haspopup="dialog"
-              aria-label="Agent tokens"
-              onClick={() => {
-                setTokensOpen(true);
-              }}
-            >
-              <Icon name="agents" />
-              <span className="app-share-label">Agent tokens</span>
-            </button>
-          ) : null}
         </header>
         {project?.archived ? (
           <div role="status" className="app-banner">
             <p>
               <strong>This project is archived.</strong> It is read-only: nothing can be added or
               changed until it is restored.
-              {isOwner ? "" : " Ask the project owner to restore it."}
             </p>
             {isOwner ? (
               <button
@@ -479,13 +382,9 @@ export function AppShell() {
             </p>
           ) : !projectId ? (
             <div className="app-empty">
-              <h2>{projects.state === "loading" ? "Loading…" : "No projects to show yet"}</h2>
+              <h2>{projects.state === "loading" ? "Loading…" : "No projects yet"}</h2>
               {projects.state === "ready" ? (
-                <p>
-                  {session
-                    ? "You are not a member of any project."
-                    : "Public projects appear here without signing in. Sign in to see yours."}
-                </p>
+                <p>Create a project from the sidebar to get started.</p>
               ) : null}
             </div>
           ) : route.surface === "graph" ? (
@@ -496,8 +395,6 @@ export function AppShell() {
               focus={route.focus}
               api={api}
               isPublic={project?.visibility === "public"}
-              selfId={session?.principal_id ?? null}
-              ownerId={project?.owner_id ?? null}
               archived={project?.archived ?? false}
             />
           ) : route.surface === "docs" ? (
@@ -508,7 +405,6 @@ export function AppShell() {
               api={api}
               projectId={projectId}
               selfId={session?.principal_id ?? null}
-              ownerId={project?.owner_id ?? null}
               archived={project?.archived ?? false}
             />
           ) : (
@@ -518,9 +414,7 @@ export function AppShell() {
                 api={api}
                 projectId={projectId}
                 boardId={route.boardId}
-                signedIn={session === undefined ? null : session !== null}
                 onCrumb={setCrumb}
-                onSignIn={() => loginDialog.current?.showModal()}
               />
             </Suspense>
           )}
@@ -550,9 +444,6 @@ export function AppShell() {
         }}
         projectId={projectId}
         projects={list}
-        signedIn={!!session}
-        onSignIn={() => loginDialog.current?.showModal()}
-        onSignOut={signOut}
         onShortcuts={() => {
           setShortcutsOpen(true);
         }}
@@ -566,35 +457,6 @@ export function AppShell() {
           setShortcutsOpen(false);
         }}
       />
-      <dialog
-        ref={loginDialog}
-        className="app-dialog"
-        aria-label="Sign in"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) e.currentTarget.close();
-        }}
-      >
-        <button
-          type="button"
-          className="app-icon-button app-dialog-close"
-          aria-label="Close"
-          onClick={() => loginDialog.current?.close()}
-        >
-          <Icon name="close" />
-        </button>
-        {authConfig === undefined ? (
-          <p className="app-muted">Loading…</p>
-        ) : (
-          <SignIn
-            api={api}
-            config={authConfig}
-            onSession={() => {
-              loginDialog.current?.close();
-              refresh();
-            }}
-          />
-        )}
-      </dialog>
       {session ? (
         <NewProjectDialog
           api={api}
@@ -617,23 +479,6 @@ export function AppShell() {
           }}
         />
       ) : null}
-      {project ? (
-        <MembersDialog
-          api={api}
-          projectId={project.id}
-          projectTitle={project.title}
-          archived={project.archived}
-          selfId={session?.principal_id ?? null}
-          open={membersOpen}
-          onClose={() => {
-            setMembersOpen(false);
-            if (backToSettings.current) {
-              backToSettings.current = false;
-              openSettings("project");
-            }
-          }}
-        />
-      ) : null}
       <SettingsDialog
         api={api}
         session={session}
@@ -645,41 +490,7 @@ export function AppShell() {
         }}
         onChanged={onLifecycle}
         onRefresh={refresh}
-        onShare={
-          authConfig && session && project
-            ? () => {
-                backToSettings.current = true;
-                setSettingsOpen(false);
-                setMembersOpen(true);
-              }
-            : null
-        }
-        onTokens={
-          session && project
-            ? () => {
-                backToSettings.current = true;
-                setSettingsOpen(false);
-                setTokensOpen(true);
-              }
-            : null
-        }
       />
-      {project && session ? (
-        <TokensDialog
-          api={api}
-          projectId={project.id}
-          projectTitle={project.title}
-          archived={project.archived}
-          open={tokensOpen}
-          onClose={() => {
-            setTokensOpen(false);
-            if (backToSettings.current) {
-              backToSettings.current = false;
-              openSettings("project");
-            }
-          }}
-        />
-      ) : null}
     </div>
   );
 }

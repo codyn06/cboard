@@ -90,9 +90,7 @@ export function BoardsView(props: {
   api: ApiClient;
   projectId: string;
   boardId: string | null;
-  signedIn: boolean | null;
   onCrumb: (crumb: string | null) => void;
-  onSignIn: () => void;
 }) {
   const { api, projectId, boardId, onCrumb } = props;
   const [load, setLoad] = useState<Load>({ state: "loading" });
@@ -204,15 +202,6 @@ export function BoardsView(props: {
             })}
           </ul>
         </nav>
-        {props.signedIn === false ? (
-          <p className="boards-guest">
-            Viewing as a guest.{" "}
-            <button type="button" className="boards-text-button" onClick={props.onSignIn}>
-              Sign in
-            </button>{" "}
-            to edit boards you are a member of.
-          </p>
-        ) : null}
       </aside>
 
       <section className="boards-stage" aria-label="Board">

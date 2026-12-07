@@ -9,37 +9,22 @@
   "include": ["*.ts"],
   "references": [
     {
-      "path": "../../packages/access"
-    },
-    {
       "path": "../../packages/code-context"
     },
     {
       "path": "../../packages/contracts"
     },
     {
-      "path": "../../packages/operation-service"
-    },
-    {
       "path": "../../prototypes/ink-core"
     },
     {
-      "path": "../../packages/api"
-    },
-    {
       "path": "../../packages/ink"
-    },
-    {
-      "path": "../../packages/ingest"
     },
     {
       "path": "../../apps/web"
     },
     {
       "path": "../../packages/board-protocol"
-    },
-    {
-      "path": "../../apps/server"
     }
   ]
 }

@@ -8,17 +8,14 @@ import {
   type JournalEntry,
   type JournalKind,
   type JournalSide,
-  type MemberRole,
 } from "../lib/http.js";
 import "./journal.css";
 
 interface Props {
   api: ApiClient;
   projectId: string;
-  /** The signed-in person's id, or null for a guest. */
+  /** The local user's id. */
   selfId: string | null;
-  /** Project owner: the fallback role when the member list is not available. */
-  ownerId: string | null;
   archived: boolean;
 }
 
@@ -32,7 +29,6 @@ const KIND_TONE: Record<JournalKind, string> = {
   idea: "amber",
   note: "blue",
 };
-const WRITERS: MemberRole[] = ["owner", "admin", "editor"];
 const when = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const failure = (e: unknown, fallback: string) =>
@@ -468,7 +464,7 @@ function Entry({
   );
 }
 
-export function JournalView({ api, projectId, selfId, ownerId, archived }: Props) {
+export function JournalView({ api, projectId, selfId, archived }: Props) {
   const [side, setSide] = useState<JournalSide>("human");
   const [kind, setKind] = useState<JournalKind | "all">("all");
   const [entries, setEntries] = useState<JournalEntry[]>([]);
@@ -478,40 +474,10 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const [role, setRole] = useState<MemberRole | null>(null);
-  const [emails, setEmails] = useState<Record<string, string>>({});
   const request = useRef(0);
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   // Unsaved composer and edit text, kept above the tab switch (not persisted across reloads).
   const drafts = useRef(new Map<string, Draft>());
-
-  // The role decides whether the composer shows; the server decides what is allowed. Unknown role
-  // (the role call failed): only the owner writes.
-  useEffect(() => {
-    let live = true;
-    if (selfId === null) return;
-    api.accessTokens(projectId).then(
-      (r) => {
-        if (live) setRole(r.your_role);
-      },
-      () => {
-        if (live) setRole(ownerId === selfId ? "owner" : null);
-      },
-    );
-    // Names for other authors: the member list is for owners and admins only, so this may fail.
-    api.members(projectId).then(
-      (m) => {
-        if (live)
-          setEmails(
-            Object.fromEntries(m.members.flatMap((x) => (x.email ? [[x.user_id, x.email]] : []))),
-          );
-      },
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
-  }, [api, projectId, selfId, ownerId]);
 
   const load = useCallback(
     async (cursor?: string) => {
@@ -539,12 +505,11 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
     [api, projectId, side, kind],
   );
   useEffect(() => {
-    // Guests have no journal access: no request, only the sign-in note.
-    if (selfId !== null) void load();
-  }, [load, selfId]);
+    void load();
+  }, [load]);
   const listHeading = useRef<HTMLHeadingElement>(null);
 
-  const canWrite = selfId !== null && role !== null && WRITERS.includes(role) && !archived;
+  const canWrite = !archived;
   const mutate = async (work: () => Promise<void>, message: string) => {
     setBusy(true);
     try {
@@ -560,16 +525,9 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
   const authorOf = (e: JournalEntry) =>
     e.author_kind === "agent"
       ? "AI agent"
-      : e.author_id === selfId
+      : selfId === null || e.author_id === selfId
         ? "You"
-        : (emails[e.author_id] ?? "A project member");
-
-  if (selfId === null)
-    return (
-      <div className="jr-view">
-        <p className="jr-note app-muted">Sign in to read the journal.</p>
-      </div>
-    );
+        : "A project member";
   const onTabKey = (e: React.KeyboardEvent, index: number) => {
     const to =
       e.key === "ArrowRight"
@@ -664,9 +622,7 @@ export function JournalView({ api, projectId, selfId, ownerId, archived }: Props
             </section>
           ) : (
             <p className="jr-note app-muted">
-              {archived
-                ? "This project is archived, so the journal is read-only."
-                : "You have read-only access to the journal. Editors, admins and the owner can write."}
+              This project is archived, so the journal is read-only.
             </p>
           )
         ) : (

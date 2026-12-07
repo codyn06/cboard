@@ -2,40 +2,13 @@
   "files": [],
   "references": [
     {
-      "path": "packages/access"
-    },
-    {
-      "path": "packages/graph"
-    },
-    {
-      "path": "packages/mcp"
-    },
-    {
       "path": "packages/code-context"
     },
     {
       "path": "scripts"
     },
     {
-      "path": "apps/server"
-    },
-    {
       "path": "packages/contracts"
-    },
-    {
-      "path": "packages/authorization"
-    },
-    {
-      "path": "packages/postgres"
-    },
-    {
-      "path": "packages/operation-service"
-    },
-    {
-      "path": "packages/ingest"
-    },
-    {
-      "path": "packages/api"
     },
     {
       "path": "packages/ink"
@@ -47,22 +20,10 @@
       "path": "apps/web"
     },
     {
-      "path": "tests/integration"
-    },
-    {
       "path": "tests/unit"
     },
     {
-      "path": "tests/browser"
-    },
-    {
       "path": "packages/board-protocol"
-    },
-    {
-      "path": "packages/board-sync"
-    },
-    {
-      "path": "packages/board-snapshot"
     }
   ]
 }
