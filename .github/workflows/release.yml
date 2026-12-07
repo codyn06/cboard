@@ -276,42 +276,42 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
-            const tag = process.env.RELEASE_TAG;
-            const version = tag.replace(/^v/, "");
-            const repo = process.env.REPO;
-            const base = `https://github.com/${repo}/releases/download/${tag}`;
-            const candidates = [
-              ["windows-x86_64", "cboard-windows-x86_64.msi", "cboard-windows-x86_64.msi.sig"],
-              ["darwin-aarch64", "cboard-macos-aarch64.app.tar.gz", "cboard-macos-aarch64.app.tar.gz.sig"],
-              ["linux-x86_64", "cboard-linux-x86_64.AppImage", "cboard-linux-x86_64.AppImage.sig"],
-            ];
-            const platforms = {};
-            for (const [key, file, sigFile] of candidates) {
-              const filePath = path.join("dist", file);
-              const sigPath = path.join("dist", sigFile);
-              if (fs.existsSync(filePath) && fs.existsSync(sigPath)) {
-                platforms[key] = {
-                  signature: fs.readFileSync(sigPath, "utf8").trim(),
-                  url: `${base}/${file}`,
-                };
-              }
+          node <<'EOF'
+          const fs = require("fs");
+          const path = require("path");
+          const tag = process.env.RELEASE_TAG;
+          const version = tag.replace(/^v/, "");
+          const repo = process.env.REPO;
+          const base = `https://github.com/${repo}/releases/download/${tag}`;
+          const candidates = [
+            ["windows-x86_64", "cboard-windows-x86_64.msi", "cboard-windows-x86_64.msi.sig"],
+            ["darwin-aarch64", "cboard-macos-aarch64.app.tar.gz", "cboard-macos-aarch64.app.tar.gz.sig"],
+            ["linux-x86_64", "cboard-linux-x86_64.AppImage", "cboard-linux-x86_64.AppImage.sig"],
+          ];
+          const platforms = {};
+          for (const [key, file, sigFile] of candidates) {
+            const filePath = path.join("dist", file);
+            const sigPath = path.join("dist", sigFile);
+            if (fs.existsSync(filePath) && fs.existsSync(sigPath)) {
+              platforms[key] = {
+                signature: fs.readFileSync(sigPath, "utf8").trim(),
+                url: `${base}/${file}`,
+              };
             }
-            if (Object.keys(platforms).length === 0) {
-              console.log("No signed updater artifacts found; skipping latest.json");
-              process.exit(0);
-            }
-            const manifest = {
-              version,
-              notes: `cboard ${tag}`,
-              pub_date: new Date().toISOString(),
-              platforms,
-            };
-            fs.writeFileSync(path.join("dist", "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
-            console.log(fs.readFileSync(path.join("dist", "latest.json"), "utf8"));
-          '
+          }
+          if (Object.keys(platforms).length === 0) {
+            console.log("No signed updater artifacts found; skipping latest.json");
+            process.exit(0);
+          }
+          const manifest = {
+            version,
+            notes: `cboard ${tag}`,
+            pub_date: new Date().toISOString(),
+            platforms,
+          };
+          fs.writeFileSync(path.join("dist", "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
+          console.log(fs.readFileSync(path.join("dist", "latest.json"), "utf8"));
+          EOF
 
       - name: Upload combined dry-run bundle
         if: github.event_name == 'workflow_dispatch'

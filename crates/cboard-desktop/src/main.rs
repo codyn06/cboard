@@ -271,9 +271,9 @@ async fn install_update(
     let install_result = update
         .download_and_install(
             move |chunk_length, content_length| {
-                let total_downloaded =
-                    progress_downloaded.fetch_add(chunk_length as u64, Ordering::Relaxed)
-                        + chunk_length as u64;
+                let total_downloaded = progress_downloaded
+                    .fetch_add(chunk_length as u64, Ordering::Relaxed)
+                    + chunk_length as u64;
                 let _ = progress_app.emit(
                     EVENT_UPDATE_PROGRESS,
                     UpdateProgress {
@@ -305,9 +305,7 @@ async fn install_update(
                     }
                 }
                 Err(restart_err) => {
-                    err_msg = format!(
-                        "{err_msg} (failed to restart local server: {restart_err})"
-                    );
+                    err_msg = format!("{err_msg} (failed to restart local server: {restart_err})");
                 }
             }
         }

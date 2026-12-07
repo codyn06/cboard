@@ -31,7 +31,9 @@ pub struct DesktopPrefs {
 pub fn load_desktop_prefs(path: &Path) -> DesktopPrefs {
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<DesktopPrefs>(raw.trim_start_matches('\u{feff}')).ok())
+        .and_then(|raw| {
+            serde_json::from_str::<DesktopPrefs>(raw.trim_start_matches('\u{feff}')).ok()
+        })
         .unwrap_or_default()
 }
 
