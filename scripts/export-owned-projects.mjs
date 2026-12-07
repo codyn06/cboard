@@ -95,7 +95,7 @@ function normalizeRow(row, tsFields, uuidFields = [], uuidArrayFields = [], byte
   return out;
 }
 
-async function exportProject(client, projectRow) {
+async function exportProject(client, projectRow, canReadElementLog) {
   const projectId = projectRow.id;
   const project = normalizeRow(projectRow, ["archived_at"], ["id", "owner_id"]);
 
@@ -240,15 +240,18 @@ async function exportProject(client, projectRow) {
         ORDER BY e.board_id, e.seq`,
       [projectId],
     ),
-    client.query(
-      `SELECT l.board_id, l.element_id, l.seq, l.version, l.editor_kind, l.editor_id,
-              l.is_deleted, l.data, l.logged_at
-         FROM public.whiteboard_element_log l
-         JOIN public.whiteboards b ON b.id = l.board_id
-        WHERE b.project_id = $1
-        ORDER BY l.board_id, l.seq`,
-      [projectId],
-    ),
+    // Runtime DB roles lack SELECT on whiteboard_element_log; cboard db import rebuilds it via SQLite triggers.
+    canReadElementLog
+      ? client.query(
+          `SELECT l.board_id, l.element_id, l.seq, l.version, l.editor_kind, l.editor_id,
+                  l.is_deleted, l.data, l.logged_at
+             FROM public.whiteboard_element_log l
+             JOIN public.whiteboards b ON b.id = l.board_id
+            WHERE b.project_id = $1
+            ORDER BY l.board_id, l.seq`,
+          [projectId],
+        )
+      : Promise.resolve({ rows: [] }),
     client.query(
       `SELECT f.board_id, f.sha256, f.mime, f.byte_size, f.data, f.created_by,
               f.author_kind, f.created_at
@@ -392,9 +395,14 @@ async function main() {
       [owner.id],
     );
 
+    const logPrivRes = await client.query(
+      `SELECT has_table_privilege('public.whiteboard_element_log', 'SELECT') AS allowed`,
+    );
+    const canReadElementLog = Boolean(logPrivRes.rows[0]?.allowed);
+
     const projects = [];
     for (const row of projectsRes.rows) {
-      projects.push(await exportProject(client, row));
+      projects.push(await exportProject(client, row, canReadElementLog));
     }
 
     await client.query("COMMIT");
