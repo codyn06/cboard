@@ -4,7 +4,11 @@
 use crate::{config::ServeConfig, migrate::DB_FILE};
 use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
 use cboard_server::{build_app, ensure_local_user, serve, ServerConfig};
-use cboard_storage::{migrate::migrate, Db};
+use cboard_storage::{
+    access::{self, Principal},
+    migrate::migrate,
+    Db,
+};
 use std::{io::Write, path::Path, sync::Arc, time::Instant};
 
 const SESSION_KEY_FILE: &str = "session.key";
@@ -119,6 +123,39 @@ async fn shutdown_signal() {
     }
 }
 
+/// Resolves `--project <id-or-name>` against owned/readable projects (including archived).
+pub fn resolve_project(db: &Db, user: &str, query: &str) -> Result<String, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err("--project requires a non-empty project ID or title".into());
+    }
+    let now = SystemClock.now();
+    let principal = Principal::Human {
+        id: user.to_owned(),
+    };
+    let conn = db.reader().map_err(|e| e.to_string())?;
+    let projects = access::list_projects(&conn, now, &principal).map_err(|e| e.to_string())?;
+    let q_lower = trimmed.to_ascii_lowercase();
+    if let Some(p) = projects.iter().find(|p| p.id == q_lower) {
+        return Ok(p.id.clone());
+    }
+    let matches: Vec<_> = projects
+        .iter()
+        .filter(|p| p.title.eq_ignore_ascii_case(trimmed))
+        .collect();
+    match matches.len() {
+        0 => Err(format!("project not found: {trimmed}")),
+        1 => Ok(matches[0].id.clone()),
+        _ => {
+            let ids: Vec<&str> = matches.iter().map(|p| p.id.as_str()).collect();
+            Err(format!(
+                "ambiguous project title \"{trimmed}\"; matching IDs: {}. Pass one by UUID.",
+                ids.join(", ")
+            ))
+        }
+    }
+}
+
 /// CLI entrypoint for `cboard serve`.
 pub async fn run(cfg: ServeConfig) -> Result<(), String> {
     let started = Instant::now();
@@ -129,6 +166,10 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
     migrate(&db).map_err(|e| e.to_string())?;
     let user = ensure_local_user(&db, &SystemIdGen as &dyn IdGen, SystemClock.now())
         .map_err(|e| e.to_string())?;
+    let initial_active_project = match cfg.project.as_deref() {
+        Some(q) => Some(resolve_project(&db, &user, q)?),
+        None => None,
+    };
     let key = session_key(&cfg.data_dir)?;
 
     let listener = tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port))
@@ -143,6 +184,7 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
     server_cfg.allowed_origins = allowed_origins(&cfg.host, actual_port);
     server_cfg.web_dist = cfg.web_dir;
     server_cfg.embed_web = true;
+    server_cfg.initial_active_project = initial_active_project;
     let app = build_app(server_cfg).map_err(|e| e.to_string())?;
 
     let url = format_url(&cfg.host, actual_port);
@@ -178,5 +220,65 @@ mod tests {
     fn formats_ipv4_and_ipv6_urls() {
         assert_eq!(format_url("127.0.0.1", 5393), "http://127.0.0.1:5393");
         assert_eq!(format_url("::1", 5393), "http://[::1]:5393");
+    }
+
+    #[test]
+    fn resolve_project_matches_id_title_archived_and_rejects_ambiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("t.db")).unwrap();
+        migrate(&db).unwrap();
+        let now = SystemClock.now();
+        let user = ensure_local_user(&db, &SystemIdGen as &dyn IdGen, now).unwrap();
+
+        let p1 =
+            cboard_storage::projects::create(&db, &SystemIdGen, now, &user, "Alpha App", "private")
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let p2 = cboard_storage::projects::create(
+            &db,
+            &SystemIdGen,
+            now,
+            &user,
+            "Archived One",
+            "private",
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        cboard_storage::projects::archive(&db, &SystemIdGen, now, &user, &p2).unwrap();
+
+        // Exact ID and uppercase ID match.
+        assert_eq!(resolve_project(&db, &user, &p1).unwrap(), p1);
+        assert_eq!(
+            resolve_project(&db, &user, &p1.to_ascii_uppercase()).unwrap(),
+            p1
+        );
+        // Case-insensitive title match.
+        assert_eq!(resolve_project(&db, &user, "  alpha app ").unwrap(), p1);
+        // Archived project match.
+        assert_eq!(resolve_project(&db, &user, "archived one").unwrap(), p2);
+        // Not found / empty.
+        assert!(resolve_project(&db, &user, "").is_err());
+        assert!(resolve_project(&db, &user, "nope").is_err());
+
+        // Ambiguous title.
+        let p3 =
+            cboard_storage::projects::create(&db, &SystemIdGen, now, &user, "Dup Title", "private")
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let p4 =
+            cboard_storage::projects::create(&db, &SystemIdGen, now, &user, "dup title", "private")
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let err = resolve_project(&db, &user, "Dup Title").unwrap_err();
+        assert!(err.contains("ambiguous"), "{err}");
+        assert!(err.contains(&p3) && err.contains(&p4), "{err}");
     }
 }

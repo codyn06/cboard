@@ -1,21 +1,7 @@
 [
   {
-    "name": "list_projects",
-    "inputSchema": {
-      "type": "object",
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {}
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": false
-    }
-  },
-  {
     "name": "whoami",
-    "description": "Describe the calling token: project, role, scopes, expiresAt, daysRemaining and readOnly. Needs a valid token, no scope.",
+    "description": "Describe the active open project and local user. Requires a project to be open in cboard.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -35,18 +21,12 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "cursor": {
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         }
       },
-      "required": ["project_id"],
       "additionalProperties": false
     },
     "annotations": {
@@ -63,11 +43,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "board_id": {
           "type": "string",
           "format": "uuid",
@@ -90,7 +65,7 @@
           "maximum": 200
         }
       },
-      "required": ["project_id", "board_id"],
+      "required": ["board_id"],
       "additionalProperties": false
     },
     "annotations": {
@@ -107,11 +82,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "board_id": {
           "type": "string",
           "format": "uuid",
@@ -134,7 +104,7 @@
           "maximum": 200
         }
       },
-      "required": ["project_id", "board_id"],
+      "required": ["board_id"],
       "additionalProperties": false
     },
     "annotations": {
@@ -151,11 +121,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "board_id": {
           "type": "string",
           "format": "uuid",
@@ -167,7 +132,7 @@
           "const": "svg"
         }
       },
-      "required": ["project_id", "board_id"],
+      "required": ["board_id"],
       "additionalProperties": false
     },
     "annotations": {
@@ -184,11 +149,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "name": {
           "type": "string",
           "minLength": 1,
@@ -204,7 +164,7 @@
           }
         }
       },
-      "required": ["project_id", "name"],
+      "required": ["name"],
       "additionalProperties": false
     },
     "annotations": {
@@ -221,11 +181,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "board_id": {
           "type": "string",
           "format": "uuid",
@@ -317,7 +272,7 @@
           }
         }
       },
-      "required": ["project_id", "board_id", "ops"],
+      "required": ["board_id", "ops"],
       "additionalProperties": false
     },
     "annotations": {
@@ -334,11 +289,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "journal": {
           "type": "string",
           "enum": ["human", "ai"]
@@ -363,7 +313,6 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         }
       },
-      "required": ["project_id"],
       "additionalProperties": false
     },
     "annotations": {
@@ -380,11 +329,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "kind": {
           "type": "string",
           "enum": ["did", "plan", "idea", "note"]
@@ -408,7 +352,7 @@
           }
         }
       },
-      "required": ["project_id", "kind", "title"],
+      "required": ["kind", "title"],
       "additionalProperties": false
     },
     "annotations": {
@@ -425,11 +369,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "entry_id": {
           "type": "string",
           "format": "uuid",
@@ -457,7 +396,7 @@
           "type": "boolean"
         }
       },
-      "required": ["project_id", "entry_id"],
+      "required": ["entry_id"],
       "additionalProperties": false
     },
     "annotations": {
@@ -472,14 +411,7 @@
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
-      },
-      "required": ["project_id"]
+      "properties": {}
     },
     "annotations": {
       "readOnlyHint": true,
@@ -495,11 +427,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "text": {
           "type": "string",
           "maxLength": 2000
@@ -582,8 +509,7 @@
         "incident_edges": {
           "type": "boolean"
         }
-      },
-      "required": ["project_id"]
+      }
     },
     "annotations": {
       "readOnlyHint": true,
@@ -599,11 +525,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "node_id": {
           "type": "string",
           "format": "uuid",
@@ -618,7 +539,7 @@
           "type": "boolean"
         }
       },
-      "required": ["project_id", "node_id"]
+      "required": ["node_id"]
     },
     "annotations": {
       "readOnlyHint": true,
@@ -634,11 +555,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "namespace": {
           "type": "string",
           "maxLength": 200
@@ -670,8 +586,7 @@
             "type": "string"
           }
         }
-      },
-      "required": ["project_id"]
+      }
     },
     "annotations": {
       "readOnlyHint": true,
@@ -686,11 +601,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "from": {
           "type": "string",
           "format": "uuid",
@@ -708,7 +618,7 @@
           "maximum": 6
         }
       },
-      "required": ["project_id", "from", "to"]
+      "required": ["from", "to"]
     },
     "annotations": {
       "readOnlyHint": true,
@@ -724,11 +634,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "revision": {
           "type": "integer",
           "minimum": 0,
@@ -751,7 +656,7 @@
           }
         }
       },
-      "required": ["project_id", "revision"]
+      "required": ["revision"]
     },
     "annotations": {
       "readOnlyHint": true,
@@ -767,11 +672,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "limit": {
           "default": 30,
           "type": "integer",
@@ -785,8 +685,7 @@
             "type": "string"
           }
         }
-      },
-      "required": ["project_id"]
+      }
     },
     "annotations": {
       "readOnlyHint": true,
@@ -802,11 +701,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "contribution": {
           "type": "object",
           "properties": {
@@ -1663,8 +1557,7 @@
           "type": "string",
           "maxLength": 400000
         }
-      },
-      "required": ["project_id"]
+      }
     },
     "annotations": {
       "readOnlyHint": false,
@@ -1679,17 +1572,12 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "contribution_id": {
           "type": "string",
           "maxLength": 200
         }
       },
-      "required": ["project_id", "contribution_id"]
+      "required": ["contribution_id"]
     },
     "annotations": {
       "readOnlyHint": true,
@@ -1719,14 +1607,7 @@
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
-      },
-      "required": ["project_id"]
+      "properties": {}
     },
     "annotations": {
       "readOnlyHint": true,
@@ -1742,11 +1623,6 @@
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "project_id": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "view": {
           "type": "string",
           "pattern": "^[a-z0-9-]+$"
@@ -1757,7 +1633,7 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         }
       },
-      "required": ["project_id", "view"]
+      "required": ["view"]
     },
     "annotations": {
       "readOnlyHint": true,

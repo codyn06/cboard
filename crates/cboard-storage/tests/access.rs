@@ -388,3 +388,43 @@ fn access_list_projects_shows_what_each_principal_may_read() {
     );
     let _ = their_private;
 }
+
+#[test]
+fn local_agent_authorizes_owned_project_without_token() {
+    let l = Local::new();
+    let mine = l.project("mine");
+    let local_agent = Principal::LocalAgent {
+        id: "00000000-0000-7000-8000-000000000001".into(),
+        user_id: l.user.clone(),
+    };
+    let read = az(&l, &local_agent, &mine, Action::GraphRead).unwrap();
+    assert!(read.read_context);
+    assert!(az(&l, &local_agent, &mine, Action::GraphContribute).is_ok());
+    assert!(az(&l, &local_agent, &mine, Action::GraphPublish).is_ok());
+    assert!(az(&l, &local_agent, &mine, Action::BoardRead).is_ok());
+    assert_eq!(
+        status(authorize(
+            &l.db.writer(),
+            l.now(),
+            &local_agent,
+            &mine,
+            Action::BoardWrite,
+            Some(Surface::Human),
+        )),
+        (403, "forbidden")
+    );
+    assert!(authorize(
+        &l.db.writer(),
+        l.now(),
+        &local_agent,
+        &mine,
+        Action::BoardWrite,
+        Some(Surface::Ai),
+    )
+    .is_ok());
+    assert_eq!(
+        local_agent.agent_id(),
+        Some("00000000-0000-7000-8000-000000000001")
+    );
+    assert_eq!(local_agent.agent_scopes().unwrap().len(), 5);
+}

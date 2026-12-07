@@ -8,7 +8,7 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 5393;
 
 pub const USAGE: &str = "usage:
-  cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--open]
+  cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--project ID_OR_NAME] [--open]
   cboard db migrate [--data-dir PATH]
   cboard db import <FILE> [--data-dir PATH]
   cboard sync share <PROJECT_ID> --relay <URL> [--admin-key KEY] [--data-dir PATH]
@@ -17,13 +17,14 @@ pub const USAGE: &str = "usage:
   cboard --version
 
 options:
-  --data-dir PATH   database and session key directory (env CBOARD_DATA_DIR, else OS default)
-  --port N          listen port (default 5393)
-  --host HOST       bind host (default 127.0.0.1)
-  --web-dir PATH    override embedded web bundle with a directory (env CBOARD_WEB_DIST)
-  --open            open the server URL in the default browser after startup
-  -V, --version     print version and exit
-  -h, --help        print help and exit";
+  --data-dir PATH       database and session key directory (env CBOARD_DATA_DIR, else OS default)
+  --port N              listen port (default 5393)
+  --host HOST           bind host (default 127.0.0.1)
+  --web-dir PATH        override embedded web bundle with a directory (env CBOARD_WEB_DIST)
+  --project ID_OR_NAME  pin the active open project for MCP clients at startup
+  --open                open the server URL in the default browser after startup
+  -V, --version         print version and exit
+  -h, --help            print help and exit";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -43,6 +44,7 @@ pub struct ServeConfig {
     pub host: String,
     pub port: u16,
     pub web_dir: Option<PathBuf>,
+    pub project: Option<String>,
     pub open_browser: bool,
 }
 
@@ -109,6 +111,7 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
     let mut host = DEFAULT_HOST.to_owned();
     let mut port = DEFAULT_PORT;
     let mut web_dir = env("CBOARD_WEB_DIST").map(PathBuf::from);
+    let mut project: Option<String> = None;
     let mut open_browser = false;
 
     let mut i = 0;
@@ -150,6 +153,13 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
             "--web-dir" | "--web-dist" => {
                 web_dir = Some(PathBuf::from(next_val(&mut i)?));
             }
+            "--project" => {
+                let v = next_val(&mut i)?;
+                if v.trim().is_empty() {
+                    return Err("--project needs a value".into());
+                }
+                project = Some(v);
+            }
             _ => return Err(format!("unknown option {arg}")),
         }
         i += 1;
@@ -160,6 +170,7 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
         host,
         port,
         web_dir,
+        project,
         open_browser,
     }))
 }
@@ -520,9 +531,37 @@ mod tests {
                 host: "0.0.0.0".into(),
                 port: 8080,
                 web_dir: Some(PathBuf::from("/flag/web")),
+                project: None,
                 open_browser: true,
             })
         );
+    }
+
+    #[test]
+    fn serve_parses_project_flag() {
+        let none = |_: &str| None;
+        let Command::Serve(cfg) =
+            parse_args_with_env(&vec_s(&["serve", "--project", "My Project"]), none).unwrap()
+        else {
+            panic!("expected serve");
+        };
+        assert_eq!(cfg.project.as_deref(), Some("My Project"));
+
+        let Command::Serve(cfg) = parse_args_with_env(
+            &vec_s(&["serve", "--project=019a0000-0000-7000-8000-000000000001"]),
+            none,
+        )
+        .unwrap() else {
+            panic!("expected serve");
+        };
+        assert_eq!(
+            cfg.project.as_deref(),
+            Some("019a0000-0000-7000-8000-000000000001")
+        );
+
+        assert!(parse_args_with_env(&vec_s(&["serve", "--project"]), none).is_err());
+        assert!(parse_args_with_env(&vec_s(&["serve", "--project="]), none).is_err());
+        assert!(parse_args_with_env(&vec_s(&["serve", "--project", "   "]), none).is_err());
     }
 
     #[test]

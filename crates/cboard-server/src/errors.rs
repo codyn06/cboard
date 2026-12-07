@@ -153,36 +153,6 @@ pub fn map_lifecycle(e: DbError) -> ApiError {
     }
 }
 
-/// Token issue: `mapDbError` (migration 010).
-pub fn map_token_issue(e: DbError) -> ApiError {
-    match e {
-        DbError::Coded {
-            code: DbCode::Forbidden,
-            ..
-        } => ApiError::new(403, "FORBIDDEN", "not allowed for your role"),
-        DbError::Coded {
-            code: DbCode::BadInput,
-            ..
-        } => ApiError::bad_request("invalid token request"),
-        DbError::Coded {
-            code: DbCode::Conflict,
-            ..
-        } => ApiError::new(409, "CONFLICT", "too many active tokens"),
-        other => map_other(other),
-    }
-}
-
-/// Token list: only members may list.
-pub fn map_token_list(e: DbError) -> ApiError {
-    match e {
-        DbError::Coded {
-            code: DbCode::Forbidden,
-            ..
-        } => ApiError::new(403, "FORBIDDEN", "not a member of this project"),
-        other => map_other(other),
-    }
-}
-
 /// Anything not mapped by the caller: archived backstop or an internal error.
 pub fn map_other(e: DbError) -> ApiError {
     match e {

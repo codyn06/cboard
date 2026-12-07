@@ -56,6 +56,7 @@ export function AppShell() {
   const route = useRoute();
   const [projects, setProjects] = useState<Projects>({ state: "loading" });
   const [session, setSession] = useState<Session | null | undefined>(undefined);
+  const [serverActive, setServerActive] = useState<string | null | undefined>(undefined);
   const [menuOpen, setMenuOpen] = useState(false);
   const [crumb, setCrumb] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -65,6 +66,8 @@ export function AppShell() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("account");
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
+  const lastSyncedRef = useRef<string | null | undefined>(undefined);
+  const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const refresh = useCallback(() => {
     void Promise.all([
@@ -73,27 +76,34 @@ export function AppShell() {
         (e: unknown): Projects => ({ state: "error", message: message(e) }),
       ),
       api.session().catch(() => null),
-    ]).then(([list, current]) => {
+      api.getActiveProject().catch(() => null),
+    ]).then(([list, current, activeId]) => {
       setProjects(list);
       setSession(current);
+      setServerActive(activeId);
     });
   }, [api]);
   useEffect(refresh, [refresh]);
 
-  // `/` (or any unknown path) opens the graph of the last-used active project, else the first one.
+  // `/` (or any unknown path) opens the server-pinned project, else the last-used active project.
   const list = useMemo(() => (projects.state === "ready" ? projects.projects : []), [projects]);
-  const landing = landingProject(list, readLastProject());
+  const landing =
+    (serverActive !== undefined && serverActive !== null
+      ? list.find((p) => p.id === serverActive)?.id
+      : undefined) ?? landingProject(list, readLastProject());
   const missing =
     projects.state === "ready" &&
+    serverActive !== undefined &&
     session !== undefined &&
     route.projectId !== null &&
     !list.some((p) => p.id === route.projectId);
   useEffect(() => {
+    if (projects.state !== "ready" || serverActive === undefined || session === undefined) return;
     if (route.projectId === null || missing) {
       if (landing) navigate(to(landing, "graph"), { replace: true });
       else if (missing) navigate(to("", "graph"), { replace: true });
     }
-  }, [route.projectId, missing, landing]);
+  }, [projects.state, serverActive, session, route.projectId, missing, landing]);
 
   // Each navigation closes the phone/tablet menu and clears the view's breadcrumb.
   const where = `${route.projectId ?? ""}/${route.surface}`;
@@ -149,6 +159,19 @@ export function AppShell() {
   useEffect(() => {
     if (project && !project.archived) rememberProject(project.id);
   }, [project]);
+  useEffect(() => {
+    if (!session || projects.state !== "ready" || serverActive === undefined) return;
+    if ((route.projectId === null || missing) && landing !== null) return;
+    if (lastSyncedRef.current === undefined) {
+      lastSyncedRef.current = serverActive;
+    }
+    const target = project ? project.id : null;
+    if (lastSyncedRef.current === target) return;
+    lastSyncedRef.current = target;
+    syncQueueRef.current = syncQueueRef.current
+      .then(() => api.setActiveProject(target))
+      .catch(() => undefined);
+  }, [api, session, projects.state, serverActive, route.projectId, missing, landing, project]);
 
   const openSettings = (section: SettingsSection) => {
     setSettingsSection(section);

@@ -5,7 +5,7 @@
 
 use super::{
     budget::cut_text,
-    tools_graph::{blocking, int, project, text, uuid, Args, Out},
+    tools_graph::{active_project, blocking, int, text, uuid, Args, Out},
     ToolFail,
 };
 use crate::{app::AppState, ws::notify_board_changed};
@@ -28,7 +28,7 @@ fn not_found() -> AccessError {
 }
 
 pub async fn list_boards(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let (id, cursor) = (project(&a), uuid(&a, "cursor"));
+    let (id, cursor) = (active_project(st)?, uuid(&a, "cursor"));
     blocking(st, move |st| {
         let conn = st.db.reader()?;
         let access = access::authorize(&conn, st.now(), &p, &id, Action::BoardRead, None)?;
@@ -101,7 +101,10 @@ fn digest(elements: &[Value]) -> Vec<Value> {
 }
 
 pub async fn read_board(st: &Arc<AppState>, p: Principal, a: Args, surface: Surface) -> Out {
-    let (id, board_id) = (project(&a), text(&a, "board_id").unwrap_or_default());
+    let (id, board_id) = (
+        active_project(st)?,
+        text(&a, "board_id").unwrap_or_default(),
+    );
     let (cursor, element_id) = (text(&a, "cursor"), text(&a, "element_id"));
     let limit = int(&a, "limit").unwrap_or(100);
     blocking(st, move |st| {
@@ -142,7 +145,10 @@ pub async fn read_board(st: &Arc<AppState>, p: Principal, a: Args, surface: Surf
 /// Authorises and reads the scene, then answers that no renderer is built in (the browser draws
 /// boards; read_*_board has the scene and its digest).
 pub async fn render_board_snapshot(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let (id, board_id) = (project(&a), text(&a, "board_id").unwrap_or_default());
+    let (id, board_id) = (
+        active_project(st)?,
+        text(&a, "board_id").unwrap_or_default(),
+    );
     blocking(st, move |st| {
         let conn = st.db.reader()?;
         let access = access::authorize(&conn, st.now(), &p, &id, Action::BoardRead, None)?;
@@ -157,7 +163,7 @@ pub async fn render_board_snapshot(st: &Arc<AppState>, p: Principal, a: Args) ->
 }
 
 pub async fn create_ai_board(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = project(&a);
+    let id = active_project(st)?;
     // zod trims the name before it checks its length.
     let name = js_trim(&text(&a, "name").unwrap_or_default()).to_owned();
     if name.is_empty() {
@@ -182,11 +188,11 @@ pub async fn create_ai_board(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
             let now = st.now();
             let access =
                 access::authorize(conn, now, &p, &id, Action::BoardWrite, Some(Surface::Ai))?;
-            let Principal::Agent(agent) = &p else {
+            let Some(agent_id) = p.agent_id().map(str::to_owned) else {
                 return Err(AccessError::new(403, "forbidden").into());
             };
             let board = agent_boards::create_ai_board(
-                conn, now, &new_id, &access.id, &name, &sources, &agent.id,
+                conn, now, &new_id, &access.id, &name, &sources, &agent_id,
             )?;
             Ok::<_, ToolFail>(board.to_json())
         })
@@ -197,7 +203,7 @@ pub async fn create_ai_board(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
 }
 
 pub async fn apply_ai_board_ops(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = project(&a).to_ascii_lowercase();
+    let id = active_project(st)?.to_ascii_lowercase();
     let notify_pid = id.clone();
     let board_id = text(&a, "board_id").unwrap_or_default();
     let ops = agent_boards::parse_ops(a.get("ops").unwrap_or(&Value::Null))?;
@@ -208,14 +214,14 @@ pub async fn apply_ai_board_ops(st: &Arc<AppState>, p: Principal, a: Args) -> Ou
             let now = st.now();
             let board = agent_boards::board(conn, &id, &key)?.ok_or_else(not_found)?;
             access::authorize(conn, now, &p, &id, Action::BoardWrite, Some(board.surface))?;
-            let Principal::Agent(agent) = &p else {
+            let Some(agent_id) = p.agent_id().map(str::to_owned) else {
                 return Err(AccessError::new(403, "HUMAN_BOARD_READ_ONLY").into());
             };
             if board.surface != Surface::Ai {
                 return Err(AccessError::new(403, "HUMAN_BOARD_READ_ONLY").into());
             }
             Ok::<_, ToolFail>(agent_boards::apply_ops(
-                conn, now, &board, &agent.id, &ops, &mapped, &*st.ids,
+                conn, now, &board, &agent_id, &ops, &mapped, &*st.ids,
             )?)
         })
     })

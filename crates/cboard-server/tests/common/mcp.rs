@@ -259,6 +259,17 @@ pub fn fail(r: &Resp) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
 }
 
+/// Sets the active open project on the server (`POST /v1/session/active-project`).
+pub async fn set_active(app: &mut TestApp, project_id: Option<&str>) {
+    let r = app
+        .post(
+            "/v1/session/active-project",
+            json!({ "project_id": project_id }),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+}
+
 /// `fail(r)["code"]`.
 pub fn code(r: &Resp) -> String {
     fail(r)["code"].as_str().unwrap_or_default().to_owned()

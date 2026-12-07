@@ -1,29 +1,23 @@
-//! `POST /mcp` and `POST /mcp/p/<project>`: the Streamable HTTP transport (stateless, JSON responses,
-//! no SSE, no session id) and the JSON-RPC layer of the MCP SDK it replaces. Order of checks as in
-//! packages/mcp/src/index.ts: Host/Origin, token, method, (tokenless: body limits, protected
-//! tools, batches), then the SDK's header and message checks.
+//! `POST /mcp`: stateless Streamable HTTP transport (JSON responses, no SSE, no session id)
+//! for the local active-project MCP endpoint. No bearer tokens are required; localhost `Host` and
+//! `Origin` checks guard against cross-origin DNS-rebinding from external browser tabs.
 
-use super::{auth, prompts, tools_graph, INSTRUCTIONS_TEXT};
-use crate::{
-    app::AppState,
-    errors::{json_response, ApiError},
-    routes::graph::{challenge_response, guard},
-};
+use super::{prompts, tools_graph, INSTRUCTIONS_TEXT};
+use crate::{app::AppState, errors::json_response, routes::graph::guard};
 use axum::{
-    body::{to_bytes, Body, Bytes},
+    body::{to_bytes, Body},
     http::{header, request::Parts, HeaderMap, HeaderValue, Method, Response, StatusCode},
 };
-use cboard_core::graph::contribution::is_zod_uuid;
 use cboard_storage::access::Principal;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
-/// Largest tokenless body.
-pub const ANONYMOUS_BODY_LIMIT: usize = 1024 * 1024;
-/// The SDK reads authenticated bodies with raw-body's default limit.
+/// Fixed UUID identifying the local tokenless MCP agent across restarts.
+pub const LOCAL_MCP_AGENT_ID: &str = "00000000-0000-7000-8000-000000000001";
+/// Maximum `/mcp` request body size (4 MiB).
 const BODY_LIMIT: usize = 4 * 1024 * 1024;
-/// Longest a tokenless body may take to arrive.
-pub const ANONYMOUS_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest a `/mcp` request body may take to arrive before returning 408.
+pub const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const SUPPORTED_VERSIONS: [&str; 5] = [
     "2025-11-25",
@@ -40,14 +34,9 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const TRANSPORT_ERROR: i64 = -32000;
 
-/// The project of an MCP path: `Some(None)` for `/mcp`, `Some(Some(id))` for `/mcp/p/<uuid>` (lower
-/// case), `None` for anything else (`/mcp/` and `/mcp/p/nope` are not MCP endpoints).
-pub fn route(path: &str) -> Option<Option<String>> {
-    if path == "/mcp" {
-        return Some(None);
-    }
-    let id = path.strip_prefix("/mcp/p/")?;
-    is_zod_uuid(id).then(|| Some(id.to_ascii_lowercase()))
+/// Only `/mcp` is served; `/mcp/p/<uuid>` and trailing slashes are not MCP endpoints.
+pub fn route(path: &str) -> bool {
+    path == "/mcp"
 }
 
 /// An error of the SDK transport: a JSON-RPC error with a null id.
@@ -68,66 +57,37 @@ fn sdk_json(status: u16, body: &Value) -> Response<Body> {
     res
 }
 
-fn api_error(status: u16, code: &'static str, message: &str) -> Response<Body> {
-    challenge_response(ApiError::new(status, code, message))
+fn transport_error(status: u16, code: &'static str, message: &str) -> Response<Body> {
+    json_response(
+        status,
+        &json!({ "error": { "code": code, "message": message } }),
+        &[],
+    )
 }
 
-enum Input {
-    Parsed(Value),
-    Raw(Bytes),
-}
-
-pub async fn respond(
-    st: &Arc<AppState>,
-    parts: &Parts,
-    body: Body,
-    project: Option<String>,
-) -> Response<Body> {
+pub async fn respond(st: &Arc<AppState>, parts: &Parts, body: Body) -> Response<Body> {
     if let Some(refusal) = guard(&parts.headers, &st.allowed_origins) {
         return refusal;
     }
-    let principal = match auth::resolve(st, &parts.headers, project).await {
-        Ok(p) => p,
-        Err(e) => return challenge_response(e),
-    };
     if parts.method != Method::POST {
         return json_response(405, &json!({"code": "METHOD_NOT_ALLOWED"}), &[]);
     }
-    let input = if principal == Principal::Anonymous {
-        // A tokenless caller may only read public projects: the body is read here (bounded in
-        // size and time) to see which tool it calls.
-        let declared = declared_length(&parts.headers);
-        if declared.is_some_and(|n| n > ANONYMOUS_BODY_LIMIT) {
-            return api_error(413, "SIZE_LIMIT", "Too large.");
+    if declared_length(&parts.headers).is_some_and(|n| n > BODY_LIMIT) {
+        return transport_error(413, "SIZE_LIMIT", "Too large.");
+    }
+    let read = to_bytes(body, BODY_LIMIT);
+    let bytes = match tokio::time::timeout(st.mcp_body_timeout, read).await {
+        Err(_) => {
+            return transport_error(408, "REQUEST_TIMEOUT", "Request body took too long.");
         }
-        let read = to_bytes(body, ANONYMOUS_BODY_LIMIT);
-        let bytes = match tokio::time::timeout(st.mcp_body_timeout, read).await {
-            Err(_) => return api_error(408, "REQUEST_TIMEOUT", "Request body took too long."),
-            // shortcut: any read failure is reported as too large (as app::Call::raw_body does).
-            Ok(Err(_)) => return api_error(413, "SIZE_LIMIT", "Too large."),
-            Ok(Ok(b)) => b,
-        };
-        let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
-            return api_error(400, "INVALID_JSON", "Invalid JSON.");
-        };
-        if auth::calls_protected_tool(&parsed) {
-            return api_error(401, "invalid_token", "invalid_token");
-        }
-        // One message per tokenless request.
-        if parsed.is_array() {
-            return api_error(400, "BATCH_NOT_ALLOWED", "Send one message per request.");
-        }
-        Input::Parsed(parsed)
-    } else {
-        if declared_length(&parts.headers).is_some_and(|n| n > BODY_LIMIT) {
-            return api_error(413, "SIZE_LIMIT", "Too large.");
-        }
-        match to_bytes(body, BODY_LIMIT).await {
-            Ok(b) => Input::Raw(b),
-            Err(_) => return api_error(413, "SIZE_LIMIT", "Too large."),
-        }
+        Ok(Err(_)) => return transport_error(413, "SIZE_LIMIT", "Too large."),
+        Ok(Ok(b)) => b,
     };
-    post(st, principal, &parts.headers, input).await
+    let principal = Principal::LocalAgent {
+        id: LOCAL_MCP_AGENT_ID.to_owned(),
+        user_id: st.local_user.clone(),
+    };
+    post(st, principal, &parts.headers, &bytes).await
 }
 
 fn declared_length(headers: &HeaderMap) -> Option<usize> {
@@ -182,7 +142,7 @@ async fn post(
     st: &Arc<AppState>,
     principal: Principal,
     headers: &HeaderMap,
-    input: Input,
+    bytes: &[u8],
 ) -> Response<Body> {
     let accept = header_text(headers, header::ACCEPT);
     if !(accept.contains("application/json") && accept.contains("text/event-stream")) {
@@ -199,12 +159,9 @@ async fn post(
             "Unsupported Media Type: Content-Type must be application/json",
         );
     }
-    let body = match input {
-        Input::Parsed(v) => v,
-        Input::Raw(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(v) => v,
-            Err(_) => return sdk_error(400, PARSE_ERROR, "Parse error: Invalid JSON"),
-        },
+    let body: Value = match serde_json::from_slice(bytes) {
+        Ok(v) => v,
+        Err(_) => return sdk_error(400, PARSE_ERROR, "Parse error: Invalid JSON"),
     };
     let batch = body.is_array();
     let raw: Vec<Value> = match body {
@@ -316,19 +273,16 @@ mod tests {
     #[test]
     fn mcp_graph_routes() {
         let id = "019A4000-0000-7000-8000-0000000000AA";
-        assert_eq!(route("/mcp"), Some(None));
-        assert_eq!(
-            route(&format!("/mcp/p/{id}")),
-            Some(Some(id.to_ascii_lowercase()))
-        );
+        assert!(route("/mcp"));
         for p in [
-            "/mcp/",
-            "/mcp/p/",
-            "/mcp/p/nope",
-            "/mcpx",
-            "/mcp/p/019a4000-0000-7000-8000-0000000000aa/",
+            format!("/mcp/p/{id}"),
+            "/mcp/".to_owned(),
+            "/mcp/p/".to_owned(),
+            "/mcp/p/nope".to_owned(),
+            "/mcpx".to_owned(),
+            "/mcp/p/019a4000-0000-7000-8000-0000000000aa/".to_owned(),
         ] {
-            assert_eq!(route(p), None, "{p}");
+            assert!(!route(&p), "{p}");
         }
     }
 

@@ -1,7 +1,10 @@
 //! Project create, settings, lifecycle, account and the node publish gate.
 
 mod common;
-use cboard_core::{ids::Id, seams::SystemIdGen};
+use cboard_core::{
+    ids::Id,
+    seams::{Clock, SystemIdGen},
+};
 use cboard_storage::graph::contributions::{submit_contribution, Contributor};
 use common::*;
 use serde_json::json;
@@ -136,7 +139,6 @@ async fn http_projects_archive_restore_and_the_guard() {
     app.play_ok("projects/rename-archived").await;
     app.play_ok("projects/visibility-archived").await;
     app.play_ok("projects/journal-create-archived").await;
-    app.play_ok("projects/token-issue-archived").await;
     app.play_ok("projects/restore").await;
     let r = app
         .post(&format!("/v1/projects/{id}/restore"), json!({}))
@@ -181,11 +183,17 @@ async fn http_projects_delete_needs_an_archived_project_and_its_name() {
         json!({"kind": "note", "title": "n"}),
     )
     .await;
-    app.post(
-        &format!("/v1/projects/{id}/tokens"),
-        json!({"label": "t", "scopes": ["graph:read"]}),
+    cboard_storage::tokens::issue(
+        &app.db,
+        &cboard_core::seams::SystemIdGen,
+        app.clock.now(),
+        &app.user,
+        &id,
+        "t",
+        &["graph:read".to_owned()],
+        30,
     )
-    .await;
+    .unwrap();
     app.play_ok("projects/archive-for-delete").await;
     app.play_ok("projects/delete-wrong-name").await;
     app.play_ok("projects/delete-bad-body").await;

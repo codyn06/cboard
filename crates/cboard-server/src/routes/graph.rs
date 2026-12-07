@@ -505,7 +505,8 @@ pub(crate) fn submit(
             None,
         )
         .map_err(SubmitFail::Access)?;
-        let Principal::Agent(agent) = principal else {
+        let (Some(actor_id), Some(agent_scopes)) = (principal.agent_id(), principal.agent_scopes())
+        else {
             return Err(SubmitFail::Graph(GraphError::api(
                 403,
                 "FORBIDDEN",
@@ -519,8 +520,8 @@ pub(crate) fn submit(
                 Err(AccessError::Denied { .. }) => false,
                 Err(e) => return Err(SubmitFail::Access(e)),
             };
-        let scopes: Vec<String> = agent.scopes.iter().map(|s| s.as_str().to_owned()).collect();
-        (agent.id.clone(), scopes, can_publish)
+        let scopes: Vec<String> = agent_scopes.iter().map(|s| s.as_str().to_owned()).collect();
+        (actor_id.to_owned(), scopes, can_publish)
     };
     let who = Contributor {
         project_id: project,

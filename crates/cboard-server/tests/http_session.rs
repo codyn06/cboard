@@ -273,10 +273,108 @@ async fn http_members_list_is_spec_defined() {
     assert_eq!(unknown.status, 404);
     assert_eq!(app.get("/v1/projects/zzz/members").await.status, 400);
     // Invite, role and remove routes are not mounted.
-    for path in ["invitations", "members/x/role", "members/x/remove"] {
+    for path in [
+        "invitations",
+        "members/x/role",
+        "members/x/remove",
+        "tokens",
+    ] {
         let r = app
             .post(&format!("/v1/projects/{p}/{path}"), json!({}))
             .await;
         assert_eq!(r.status, 404, "{path}");
     }
+    assert_eq!(
+        app.get(&format!("/v1/projects/{p}/tokens")).await.status,
+        404
+    );
+}
+
+#[tokio::test]
+async fn http_session_active_project_roundtrip_and_cleanup() {
+    let mut app = TestApp::new();
+    app.login().await;
+    let p1 = app.project("Active One").await;
+    let p2 = app.project("Active Two").await;
+
+    let initial = app.get("/v1/session/active-project").await;
+    assert_eq!(
+        (initial.status, initial.json()),
+        (200, json!({"project_id": null}))
+    );
+
+    // Uppercase UUID normalizes to lowercase.
+    let upper = p1.to_ascii_uppercase();
+    let set = app
+        .post("/v1/session/active-project", json!({"project_id": upper}))
+        .await;
+    assert_eq!((set.status, set.json()), (200, json!({"project_id": p1})));
+    assert_eq!(
+        app.get("/v1/session/active-project").await.json(),
+        json!({"project_id": p1})
+    );
+
+    // Invalid UUID and unknown project fail cleanly without changing active project.
+    assert_eq!(
+        app.post(
+            "/v1/session/active-project",
+            json!({"project_id": "not-a-uuid"})
+        )
+        .await
+        .status,
+        400
+    );
+    assert_eq!(
+        app.post(
+            "/v1/session/active-project",
+            json!({"project_id": cboard_core::ids::Id::new_v7().to_string()})
+        )
+        .await
+        .status,
+        404
+    );
+    assert_eq!(
+        app.get("/v1/session/active-project").await.json(),
+        json!({"project_id": p1})
+    );
+
+    // Archived projects can be opened/selected as active.
+    assert_eq!(
+        app.post(&format!("/v1/projects/{p2}/archive"), json!({}))
+            .await
+            .status,
+        200
+    );
+    let archived = app
+        .post("/v1/session/active-project", json!({"project_id": p2}))
+        .await;
+    assert_eq!(
+        (archived.status, archived.json()),
+        (200, json!({"project_id": p2}))
+    );
+
+    // Deleting the active project clears active_project_id automatically.
+    let del = app
+        .send(app.request(
+            "DELETE",
+            &format!("/v1/projects/{p2}"),
+            Some(&json!({"confirmName": "Active Two"})),
+        ))
+        .await;
+    assert_eq!(del.status, 200);
+    assert_eq!(
+        app.get("/v1/session/active-project").await.json(),
+        json!({"project_id": null})
+    );
+
+    // Explicit clear with null works.
+    app.post("/v1/session/active-project", json!({"project_id": p1}))
+        .await;
+    let cleared = app
+        .post("/v1/session/active-project", json!({"project_id": null}))
+        .await;
+    assert_eq!(
+        (cleared.status, cleared.json()),
+        (200, json!({"project_id": null}))
+    );
 }

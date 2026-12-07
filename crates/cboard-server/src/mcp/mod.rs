@@ -1,8 +1,6 @@
-//! Stateless Streamable HTTP MCP (ticket 4a): `/mcp` and `/mcp/p/:project_id`, hand-rolled JSON-RPC
-//! (spec 8.3 item 21), the graph tools and the `orient`/`record` prompts. 4b adds the board and
-//! journal tools to the same registry (`tools.json`, `tools_graph::call`).
+//! Stateless Streamable HTTP MCP (`/mcp`), hand-rolled JSON-RPC for the active open project,
+//! providing graph, board, and journal tools plus `orient`/`record` prompts.
 
-pub mod auth;
 pub mod budget;
 pub mod prompts;
 pub mod schema;

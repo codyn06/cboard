@@ -21,6 +21,15 @@ const WRITE_SCOPES: [Scope; 3] = [
     Scope::BoardWrite,
 ];
 
+/// Full scope set granted to the local tokenless MCP agent.
+pub const ALL_SCOPES: [Scope; 5] = [
+    Scope::GraphRead,
+    Scope::GraphContribute,
+    Scope::GraphContext,
+    Scope::BoardRead,
+    Scope::BoardWrite,
+];
+
 /// The Node `AccessError` (an HTTP status plus a stable code) or a typed database error.
 #[derive(Debug, thiserror::Error)]
 pub enum AccessError {
@@ -71,8 +80,15 @@ pub struct Agent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
     Anonymous,
-    Human { id: String },
+    Human {
+        id: String,
+    },
     Agent(Agent),
+    /// Tokenless local MCP agent acting on behalf of the single local user.
+    LocalAgent {
+        id: String,
+        user_id: String,
+    },
 }
 
 impl Principal {
@@ -80,7 +96,23 @@ impl Principal {
         match self {
             Self::Anonymous => PrincipalKind::Anonymous,
             Self::Human { .. } => PrincipalKind::Human,
-            Self::Agent(_) => PrincipalKind::Agent,
+            Self::Agent(_) | Self::LocalAgent { .. } => PrincipalKind::Agent,
+        }
+    }
+
+    pub fn agent_id(&self) -> Option<&str> {
+        match self {
+            Self::Agent(a) => Some(&a.id),
+            Self::LocalAgent { id, .. } => Some(id),
+            Self::Anonymous | Self::Human { .. } => None,
+        }
+    }
+
+    pub fn agent_scopes(&self) -> Option<&[Scope]> {
+        match self {
+            Self::Agent(a) => Some(&a.scopes),
+            Self::LocalAgent { .. } => Some(&ALL_SCOPES),
+            Self::Anonymous | Self::Human { .. } => None,
         }
     }
 }
@@ -259,6 +291,10 @@ pub fn authorize(
     let mut scopes: Vec<Scope> = Vec::new();
     let mut user_id: Option<String> = match principal {
         Principal::Human { id } => Some(id.clone()),
+        Principal::LocalAgent { user_id, .. } => {
+            scopes = ALL_SCOPES.to_vec();
+            Some(user_id.clone())
+        }
         _ => None,
     };
     if let Principal::Agent(a) = principal {

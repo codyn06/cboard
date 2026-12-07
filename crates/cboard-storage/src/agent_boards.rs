@@ -360,22 +360,14 @@ struct Rejected {
 }
 
 impl Rejected {
-    fn push(
-        &mut self,
-        project: &str,
-        board: &str,
-        op_index: usize,
-        id: &str,
-        reason: &str,
-        row: Option<&Row>,
-    ) {
+    fn push(&mut self, board: &str, op_index: usize, id: &str, reason: &str, row: Option<&Row>) {
         let current = row.map(element);
         let size = current.as_ref().map_or(0, |c| c.to_string().len());
         if current.is_some() && (self.included.contains(id) || self.bytes + size > CURRENT_BYTES) {
             self.list.push(json!({
                 "op_index": op_index, "id": id, "reason": reason, "current": null,
                 "current_omitted": true,
-                "read_current": {"tool": "read_ai_board", "project_id": project, "board_id": board, "element_id": id},
+                "read_current": {"tool": "read_ai_board", "board_id": board, "element_id": id},
             }));
         } else {
             self.bytes += size;
@@ -445,14 +437,7 @@ pub fn apply_ops(
             )
             .optional()?;
         let mut reject = |reason: &str| {
-            rejected.push(
-                &board.project_id,
-                &board.id,
-                op_index,
-                &element_id,
-                reason,
-                existing.as_ref(),
-            );
+            rejected.push(&board.id, op_index, &element_id, reason, existing.as_ref());
         };
         if !matches!(op, Op::Create { .. }) && existing.is_none() {
             reject("NOT_FOUND");

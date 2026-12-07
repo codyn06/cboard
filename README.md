@@ -3,7 +3,7 @@
 Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite for humans and AI agents.
 
 - **100% Local-First (Rust + SQLite).** Instant startup, full offline support, and all projects, boards, and graph nodes stored in a single local SQLite database—no accounts or cloud lock-in.
-- **AI-Native via MCP.** Built-in Streamable HTTP MCP server (23 tools) so Claude, Cursor, or Codex can orient from the knowledge graph, record decisions, and draw on AI whiteboards.
+- **AI-Native via MCP.** Built-in Streamable HTTP MCP server (22 tools) so Claude, Cursor, or Codex can orient from the knowledge graph, record decisions, and draw on AI whiteboards in the currently open project—no tokens required.
 - **Live + Offline Collaboration.** Share any project with a `cboard://join` invite link powered by Loro CRDTs and the lightweight self-hostable `cboard-relay` binary.
 - **Code layer for any language.** `npx @codyn06/cboard sync` adds symbols and imports from your repository to the graph.
 
@@ -16,8 +16,8 @@ Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite f
 ### Desktop App
 
 1. Download the native installer for Windows (`.msi`), macOS (`.dmg`), or Linux (`.AppImage`) from [codyn06.github.io/cboard](https://codyn06.github.io/cboard/) or [GitHub Releases](https://github.com/codyn06/cboard/releases/latest).
-2. Install and launch **CBoard**. Closing the window minimizes it to the system tray so the built-in MCP server stays available at `http://127.0.0.1:3847/mcp`.
-3. Point your MCP client (`.mcp.json`) at `http://127.0.0.1:3847/mcp`.
+2. Install and launch **CBoard**, then open a project. Closing the window minimizes it to the system tray so the built-in MCP server stays available at `http://127.0.0.1:3847/mcp`.
+3. Point your MCP client (`.mcp.json`) at `http://127.0.0.1:3847/mcp` (zero-token localhost access, automatically scoped to the project open in the window).
 
 ### Headless CLI + MCP
 
@@ -25,9 +25,11 @@ Extract the `cboard` binary for your platform, place it on your `PATH`, and star
 
 ```sh
 cboard serve --open
+# Or pin a specific active project for headless MCP usage (ID or title):
+cboard serve --project "My Project"
 ```
 
-Connect Claude, Cursor, or Codex via `.mcp.json`:
+Connect Claude, Cursor, or Codex via `.mcp.json` (no auth headers needed):
 
 ```json
 {

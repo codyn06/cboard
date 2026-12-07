@@ -83,6 +83,7 @@ fn who(principal: &Principal) -> Result<(Surface, &'static str, String), AccessE
     match principal {
         Principal::Human { id } => Ok((Surface::Human, "human", id.to_ascii_lowercase())),
         Principal::Agent(a) => Ok((Surface::Ai, "agent", a.id.to_ascii_lowercase())),
+        Principal::LocalAgent { id, .. } => Ok((Surface::Ai, "agent", id.to_ascii_lowercase())),
         Principal::Anonymous => Err(AccessError::new(404, "not_found")),
     }
 }

@@ -6,9 +6,13 @@ use crate::{
     errors::{map_lifecycle, ApiError, ApiResult},
 };
 use axum::http::header;
-use cboard_core::text::{js_trim, utf16_len};
+use cboard_core::{
+    ids::Id,
+    text::{js_trim, utf16_len},
+};
 use cboard_storage::{access::member_role, users};
-use serde_json::json;
+use rusqlite::OptionalExtension;
+use serde_json::{json, Value};
 
 /// `GET /v1/session`: the dispatcher already minted the cookie when there was none.
 pub async fn session(call: &mut Call) -> ApiResult<Reply> {
@@ -37,6 +41,57 @@ pub fn logout(call: &mut Call) -> ApiResult<Reply> {
         .headers
         .push((header::SET_COOKIE, call.st.clear_cookie()));
     Ok(reply)
+}
+
+/// `GET /v1/session/active-project`: returns `{ "project_id": "<uuid>" | null }`.
+pub fn active_project_get(call: &Call) -> ApiResult<Reply> {
+    let current = call
+        .st
+        .active_project_id
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    Ok(Reply::ok(json!({ "project_id": current })))
+}
+
+/// `POST /v1/session/active-project`: accepts `{ "project_id": "<uuid>" | null }`.
+pub async fn active_project_set(call: &mut Call) -> ApiResult<Reply> {
+    let body = call.json_body(SMALL_BODY).await?;
+    let Some(obj) = body.as_object() else {
+        return Err(ApiError::bad_request("body must be a JSON object"));
+    };
+    let next = match obj.get("project_id") {
+        Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let parsed = Id::parse_rfc4122(s)
+                .map(|id| id.to_string())
+                .map_err(|_| ApiError::bad_request("project_id must be a UUID or null"))?;
+            let exists = blocking(&call.st, move |st| {
+                let id = parsed;
+                let found = st.read(|conn| {
+                    conn.query_row("SELECT 1 FROM projects WHERE id = ?1", [&id], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .optional()
+                    .map_err(ApiError::from)
+                })?;
+                if found.is_none() {
+                    return Err(ApiError::not_found("project not found"));
+                }
+                Ok(id)
+            })
+            .await?;
+            Some(exists)
+        }
+        _ => return Err(ApiError::bad_request("project_id must be a UUID or null")),
+    };
+    let mut guard = call
+        .st
+        .active_project_id
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = next.clone();
+    Ok(Reply::ok(json!({ "project_id": next })))
 }
 
 /// `POST /v1/account/display-name`

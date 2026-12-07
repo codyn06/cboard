@@ -2,8 +2,7 @@
   "mcpServers": {
     "cboard": {
       "type": "http",
-      "url": "${CBOARD_GRAPH_URL:-https://cboard-fij7.onrender.com}/mcp",
-      "headersHelper": "node scripts/graph-up.js --headers"
+      "url": "http://127.0.0.1:3847/mcp"
     }
   }
 }

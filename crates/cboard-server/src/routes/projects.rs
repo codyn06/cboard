@@ -108,6 +108,16 @@ pub async fn delete(call: &mut Call, project: &str) -> ApiResult<Reply> {
     })
     .await?;
     call.st.sync.stop_room(&notify_pid);
+    {
+        let mut guard = call
+            .st
+            .active_project_id
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.as_deref() == Some(notify_pid.as_str()) {
+            *guard = None;
+        }
+    }
     Ok(Reply::ok(json!({"ok": true})))
 }
 

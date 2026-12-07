@@ -28,6 +28,7 @@ use cboard_storage::{
         GResult,
     },
 };
+use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Value};
 use std::sync::{Arc, LazyLock};
 
@@ -81,8 +82,16 @@ fn flag(a: &Args, k: &str) -> bool {
     a.get(k).and_then(Value::as_bool).unwrap_or(false)
 }
 
-pub(super) fn project(a: &Args) -> String {
-    text(a, "project_id").unwrap_or_default()
+/// Returned when an MCP client calls a project-scoped tool with no open project.
+pub const NO_ACTIVE_PROJECT_MSG: &str =
+    "No project is currently open in cboard. Open a project in the cboard window first.";
+
+pub(super) fn active_project(st: &AppState) -> Result<String, ToolFail> {
+    st.active_project_id
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or_else(|| ToolFail::new("NO_ACTIVE_PROJECT", NO_ACTIVE_PROJECT_MSG))
 }
 
 /// Runs blocking storage work off the async runtime.
@@ -132,7 +141,6 @@ pub async fn call(st: &Arc<AppState>, principal: Principal, def: &Value, args: &
     };
     let p = principal;
     let out = match name {
-        "list_projects" => list_projects(st, p).await,
         "whoami" => whoami(st, p).await,
         "get_project" => get_project(st, p, a).await,
         "query_graph" => query_graph(st, p, a).await,
@@ -182,25 +190,35 @@ fn result_limit(name: &str) -> usize {
     }
 }
 
-async fn list_projects(st: &Arc<AppState>, p: Principal) -> Out {
+async fn whoami(st: &Arc<AppState>, _p: Principal) -> Out {
+    let id = active_project(st)?;
     blocking(st, move |st| {
         let conn = st.db.reader()?;
-        let list = access::list_projects(&conn, st.now(), &p)?;
-        Ok(Value::Array(list.iter().map(|x| x.to_json()).collect()))
+        let Some(title) = conn
+            .query_row("SELECT title FROM projects WHERE id = ?1", [&id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+        else {
+            return Err(ToolFail::new("NO_ACTIVE_PROJECT", NO_ACTIVE_PROJECT_MSG));
+        };
+        let user = cboard_storage::users::get(&conn, &st.local_user)?;
+        let display_name = user
+            .as_ref()
+            .and_then(|u| u["display_name"].as_str())
+            .map(str::to_owned);
+        Ok(json!({
+            "project": { "id": id, "title": title },
+            "user": { "id": st.local_user, "display_name": display_name },
+            "role": "owner",
+            "readOnly": false,
+        }))
     })
     .await
 }
 
-async fn whoami(st: &Arc<AppState>, p: Principal) -> Out {
-    blocking(st, move |st| {
-        let conn = st.db.reader()?;
-        Ok(access::whoami(&conn, st.now(), &p)?)
-    })
-    .await
-}
-
-async fn get_project(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = project(&a);
+async fn get_project(st: &Arc<AppState>, p: Principal, _a: Args) -> Out {
+    let id = active_project(st)?;
     blocking(st, move |st| {
         let conn = st.db.reader()?;
         let access = access::authorize(&conn, st.now(), &p, &id, Action::GraphRead, None)?;
@@ -246,7 +264,8 @@ async fn query_graph(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     {
         q.layers = Some(KNOWLEDGE_LAYERS.iter().map(|l| (*l).to_owned()).collect());
     }
-    let mut result = read(st, p, project(&a), move |r| r.query_graph(&q)).await?;
+    let id = active_project(st)?;
+    let mut result = read(st, p, id, move |r| r.query_graph(&q)).await?;
     if searching {
         for n in result["nodes"].as_array_mut().into_iter().flatten() {
             let body = n["body"].as_str().unwrap_or_default();
@@ -269,9 +288,10 @@ fn ids_of(result: &Value, key: &str) -> Vec<String> {
 }
 
 async fn get_graph_node(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let id = active_project(st)?;
     let node = uuid(&a, "node_id").unwrap_or_default();
     let (cursor, inactive) = (uuid(&a, "edge_cursor"), flag(&a, "include_inactive"));
-    let r = read(st, p, project(&a), move |r| {
+    let r = read(st, p, id, move |r| {
         r.get_node(&node, cursor.as_deref(), inactive)
     })
     .await?;
@@ -291,6 +311,7 @@ async fn get_graph_node(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
 }
 
 async fn query_graph_edges(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let id = active_project(st)?;
     let (namespace, cursor, layers) = (
         text(&a, "namespace"),
         uuid(&a, "cursor"),
@@ -301,7 +322,7 @@ async fn query_graph_edges(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
         flag(&a, "include_inactive"),
         int(&a, "since"),
     );
-    let r = read(st, p, project(&a), move |r| {
+    let r = read(st, p, id, move |r| {
         r.query_edges(
             namespace.as_deref(),
             cursor.as_deref(),
@@ -328,12 +349,13 @@ async fn query_graph_edges(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
 }
 
 async fn graph_paths(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let id = active_project(st)?;
     let (from, to) = (
         uuid(&a, "from").unwrap_or_default(),
         uuid(&a, "to").unwrap_or_default(),
     );
     let depth = int(&a, "max_depth").unwrap_or(4);
-    let r = read(st, p, project(&a), move |r| r.paths(&from, &to, depth)).await?;
+    let r = read(st, p, id, move |r| r.paths(&from, &to, depth)).await?;
     // A prefix of a path is not a path: over budget, answer with an empty one.
     Ok(if fits_budget(&r, BUDGET) {
         r
@@ -344,6 +366,7 @@ async fn graph_paths(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
 }
 
 async fn graph_changed_since(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let id = active_project(st)?;
     let revision = int(&a, "revision").unwrap_or(0);
     let limit = int(&a, "limit").unwrap_or(100);
     let (cursor, layers) = (text(&a, "cursor"), strings(&a, "layers"));
@@ -352,7 +375,7 @@ async fn graph_changed_since(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
         .and_then(|c| c.split(':').nth(1))
         .and_then(|o| o.parse::<usize>().ok())
         .unwrap_or(0);
-    let mut r = read(st, p, project(&a), move |r| {
+    let mut r = read(st, p, id, move |r| {
         r.changed_since(revision, limit, cursor.as_deref(), layers.as_deref())
     })
     .await?;
@@ -380,14 +403,16 @@ async fn graph_changed_since(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
 }
 
 async fn graph_activity(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let id = active_project(st)?;
     let actor = match &p {
         Principal::Agent(agent) => Some(agent.id.clone()),
+        Principal::LocalAgent { id, .. } => Some(id.clone()),
         Principal::Human { id } => Some(id.clone()),
         Principal::Anonymous => None,
     };
     let limit = int(&a, "limit").unwrap_or(30);
     let layers = strings(&a, "layers");
-    let r = read(st, p, project(&a), move |r| {
+    let r = read(st, p, id, move |r| {
         r.activity(actor.as_deref(), limit, layers.as_deref())
     })
     .await?;
@@ -446,8 +471,8 @@ fn submitted(a: &Args) -> Result<Value, ToolFail> {
 }
 
 async fn submit_contribution(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let id = active_project(st)?;
     let raw = submitted(&a)?;
-    let id = project(&a);
     blocking(st, move |st| {
         submit(st, &p, &id, &raw).map_err(|e| match e {
             SubmitFail::Access(e) => e.into(),
@@ -458,11 +483,14 @@ async fn submit_contribution(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
 }
 
 async fn contribution_status(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let (id, contribution) = (project(&a), text(&a, "contribution_id").unwrap_or_default());
+    let (id, contribution) = (
+        active_project(st)?,
+        text(&a, "contribution_id").unwrap_or_default(),
+    );
     blocking(st, move |st| {
         let conn = st.db.reader()?;
         let access = access::authorize(&conn, st.now(), &p, &id, Action::GraphContribute, None)?;
-        let Principal::Agent(agent) = &p else {
+        let Some(agent_id) = p.agent_id().map(str::to_owned) else {
             return Err(ToolFail::new(
                 "FORBIDDEN",
                 "Agent contribution access required.",
@@ -472,20 +500,22 @@ async fn contribution_status(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
             &conn,
             &access.id,
             &contribution,
-            &agent.id,
+            &agent_id,
         )?)
     })
     .await
 }
 
-async fn graph_health(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+async fn graph_health(st: &Arc<AppState>, p: Principal, _a: Args) -> Out {
+    let id = active_project(st)?;
     let now = st.now();
-    read(st, p, project(&a), move |r| r.health(now)).await
+    read(st, p, id, move |r| r.health(now)).await
 }
 
 async fn render_view(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+    let id = active_project(st)?;
     let (view, cursor) = (text(&a, "view").unwrap_or_default(), uuid(&a, "cursor"));
-    read(st, p, project(&a), move |r| {
+    read(st, p, id, move |r| {
         r.render_document(&view, cursor.as_deref())
     })
     .await
@@ -501,9 +531,24 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 23);
+        assert_eq!(names.len(), 22);
+        assert!(!names.contains(&"list_projects"));
         for t in definitions() {
             assert!(t["inputSchema"]["type"] == "object", "{}", t["name"]);
+            assert!(
+                t["inputSchema"]["properties"]
+                    .as_object()
+                    .is_none_or(|p| !p.contains_key("project_id")),
+                "{}: project_id property must be removed",
+                t["name"]
+            );
+            assert!(
+                t["inputSchema"]["required"]
+                    .as_array()
+                    .is_none_or(|r| !r.iter().any(|v| v == "project_id")),
+                "{}: project_id required entry must be removed",
+                t["name"]
+            );
             assert!(
                 t["annotations"]["readOnlyHint"].is_boolean(),
                 "{}",

@@ -7,7 +7,6 @@ pub(crate) mod graph;
 mod journal;
 mod projects;
 mod sync;
-mod tokens;
 
 use crate::{
     app::{Call, Reply},
@@ -23,6 +22,8 @@ pub(crate) const SMALL_BODY: usize = 16 * 1024;
 pub enum Route<'a> {
     Session,
     Logout,
+    ActiveProjectGet,
+    ActiveProjectSet,
     DisplayName,
     ProjectCreate,
     ProjectArchive(&'a str),
@@ -32,9 +33,6 @@ pub enum Route<'a> {
     ProjectDelete(&'a str),
     NodeVisibility(&'a str, &'a str),
     Members(&'a str),
-    TokenList(&'a str),
-    TokenIssue(&'a str),
-    TokenRevoke(&'a str, &'a str),
     JournalList(&'a str),
     JournalCreate(&'a str),
     JournalUpdate(&'a str, &'a str),
@@ -45,13 +43,15 @@ pub enum Route<'a> {
     SyncJoin,
 }
 
-/// The mounted routes. Everything else (`/v1/auth/config`, `/v1/device/*`, `/v1/oauth/*`, the
-/// dropped evidence-loop routes) is not here and answers 404.
+/// The mounted routes. Everything else (`/v1/auth/config`, `/v1/device/*`, `/v1/oauth/*`,
+/// `/v1/projects/:id/tokens*`) is not here and answers 404.
 pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
     use Route::*;
     Some(match (method.as_str(), segs) {
         ("GET", ["v1", "session"]) => Session,
         ("POST", ["v1", "session", "logout"]) => Logout,
+        ("GET", ["v1", "session", "active-project"]) => ActiveProjectGet,
+        ("POST", ["v1", "session", "active-project"]) => ActiveProjectSet,
         ("POST", ["v1", "account", "display-name"]) => DisplayName,
         ("POST", ["v1", "projects"]) => ProjectCreate,
         ("DELETE", ["v1", "projects", p]) => ProjectDelete(p),
@@ -61,9 +61,6 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("POST", ["v1", "projects", p, "visibility"]) => ProjectVisibility(p),
         ("PUT", ["v1", "projects", p, "nodes", n, "visibility"]) => NodeVisibility(p, n),
         ("GET", ["v1", "projects", p, "members"]) => Members(p),
-        ("GET", ["v1", "projects", p, "tokens"]) => TokenList(p),
-        ("POST", ["v1", "projects", p, "tokens"]) => TokenIssue(p),
-        ("POST", ["v1", "projects", p, "tokens", t, "revoke"]) => TokenRevoke(p, t),
         ("GET", ["v1", "projects", p, "journal"]) => JournalList(p),
         ("POST", ["v1", "projects", p, "journal"]) => JournalCreate(p),
         ("PATCH", ["v1", "projects", p, "journal", e]) => JournalUpdate(p, e),
@@ -81,6 +78,8 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
     match route {
         Session => account::session(call).await,
         Logout => account::logout(call),
+        ActiveProjectGet => account::active_project_get(call),
+        ActiveProjectSet => account::active_project_set(call).await,
         DisplayName => account::display_name(call).await,
         ProjectCreate => projects::create(call).await,
         ProjectArchive(p) => projects::archive(call, p).await,
@@ -90,9 +89,6 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         ProjectDelete(p) => projects::delete(call, p).await,
         NodeVisibility(p, n) => projects::node_visibility(call, p, n).await,
         Members(p) => account::members(call, p).await,
-        TokenList(p) => tokens::list(call, p).await,
-        TokenIssue(p) => tokens::issue(call, p).await,
-        TokenRevoke(p, t) => tokens::revoke(call, p, t).await,
         JournalList(p) => journal::list(call, p).await,
         JournalCreate(p) => journal::create(call, p).await,
         JournalUpdate(p, e) => journal::update(call, p, e).await,

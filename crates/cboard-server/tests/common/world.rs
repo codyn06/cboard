@@ -27,12 +27,19 @@ pub async fn create(app: &mut TestApp, body: Value) -> String {
 }
 
 pub async fn issue(app: &mut TestApp, project: &str, scopes: &[&str], days: u32) -> String {
-    let body = json!({"label": "golden", "scopes": scopes, "days": days});
-    let r = app
-        .post(&format!("/v1/projects/{project}/tokens"), body)
-        .await;
-    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
-    r.json()["token"].as_str().unwrap().to_owned()
+    let scopes: Vec<String> = scopes.iter().map(|s| (*s).to_owned()).collect();
+    let issued = cboard_storage::tokens::issue(
+        &app.db,
+        &cboard_core::seams::SystemIdGen,
+        app.clock.now(),
+        &app.user,
+        project,
+        "golden",
+        &scopes,
+        i64::from(days),
+    )
+    .unwrap();
+    issued["token"].as_str().unwrap().to_owned()
 }
 
 /// A request without the session: a bearer token (or none), any body, optionally with a declared length.

@@ -23,7 +23,11 @@ use cboard_core::{
 use cboard_storage::{users, Db, DbError};
 use rusqlite::Connection;
 use serde_json::Value;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 
 pub struct ServerConfig {
     pub db: Arc<Db>,
@@ -44,8 +48,10 @@ pub struct ServerConfig {
     pub ids: Arc<dyn IdGen>,
     /// Board WebSocket timers and limits.
     pub board_sync: ws::SyncOptions,
-    /// How long a tokenless `/mcp` body may take to arrive (then 408).
+    /// How long a `/mcp` body may take to arrive (then 408).
     pub mcp_body_timeout: Duration,
+    /// Optional project pinned at startup (`cboard serve --project`).
+    pub initial_active_project: Option<String>,
 }
 
 impl ServerConfig {
@@ -62,7 +68,8 @@ impl ServerConfig {
             clock: Arc::new(SystemClock),
             ids: Arc::new(SystemIdGen),
             board_sync: ws::SyncOptions::default(),
-            mcp_body_timeout: crate::mcp::transport::ANONYMOUS_BODY_TIMEOUT,
+            mcp_body_timeout: crate::mcp::transport::BODY_TIMEOUT,
+            initial_active_project: None,
         }
     }
 
@@ -99,6 +106,8 @@ pub struct AppState {
     pub(crate) boards: ws::Hub,
     pub sync: Arc<cboard_sync::SyncManager>,
     pub(crate) mcp_body_timeout: Duration,
+    /// Currently open project in the UI (or pinned via CLI), scoped for local MCP tools.
+    pub active_project_id: Arc<RwLock<Option<String>>>,
 }
 
 /// Who a browser request is (board-sync identity.ts).
@@ -289,6 +298,7 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
         None if cfg.embed_web => Some(WebRoot::embedded().map_err(StartupError)?),
         None => None,
     };
+    let initial_active = cfg.initial_active_project.map(|s| s.to_ascii_lowercase());
     let state = Arc::new_cyclic(|weak: &std::sync::Weak<AppState>| {
         let weak_cb = weak.clone();
         let on_board_changed: cboard_sync::BoardChangedFn = Arc::new(move |board_id: String| {
@@ -317,6 +327,7 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             boards: ws::Hub::new(cfg.board_sync),
             sync,
             mcp_body_timeout: cfg.mcp_body_timeout,
+            active_project_id: Arc::new(RwLock::new(initial_active)),
         }
     });
     if tokio::runtime::Handle::try_current().is_ok() {
@@ -385,8 +396,8 @@ pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<B
     if path.starts_with(cboard_core::board::WS_PATH_PREFIX) {
         return ws::upgrade(st, parts).await;
     }
-    if let Some(project) = crate::mcp::route(&path) {
-        return crate::mcp::respond(st, &parts, body, project).await;
+    if crate::mcp::route(&path) {
+        return crate::mcp::respond(st, &parts, body).await;
     }
     // The rest of /mcp and /ws is reserved so the SPA fallback never answers it.
     if is_reserved(&path) {

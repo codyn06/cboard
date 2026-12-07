@@ -1,21 +1,21 @@
-//! `/mcp` and `/mcp/p/<id>` with the graph tools (ticket 4a). The golden MCP fixtures are replayed
-//! against the real router: first the protocol cases, then every graph tool over the scenario of the
-//! REST tests (`common::world`). A tool result carries its payload as JSON text; both sides are
-//! parsed before the shape comparison. The board and journal tools are in mcp_board.rs and
-//! mcp_journal.rs.
+//! Zero-token, active-project-scoped `/mcp` protocol and graph tool tests.
 
 mod common;
 use axum::{
     body::{Body, Bytes},
     http::{header, Request},
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use common::{mcp::*, world::*, *};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
-/// The tools of `tools/list`, in the captured order: identity, boards, journal, then the graph.
-const TOOLS: [&str; 23] = [
-    "list_projects",
+const NO_ACTIVE_PROJECT_MSG: &str =
+    "No project is currently open in cboard. Open a project in the cboard window first.";
+
+/// The 22 tools of `tools/list` (no `list_projects`).
+const TOOLS: [&str; 22] = [
     "whoami",
     "list_boards",
     "read_human_board",
@@ -40,198 +40,249 @@ const TOOLS: [&str; 23] = [
     "render_view",
 ];
 
-/// `tools/list`: all 23 tools, each equal to the captured one (description, schema, annotations),
-/// in the captured order.
-fn check_tool_list(name: &str, resp: &Resp) {
-    let captured = unplaceholder(&fixture(name)["response"]["body"]["result"]["tools"]);
-    let served = resp.json()["result"]["tools"].clone();
-    let names: Vec<&str> = served
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names.len(), 23, "{name}");
-    assert_eq!(names, TOOLS, "{name}");
-    assert_eq!(served, captured, "{name}");
+fn post_mcp(
+    host: &str,
+    origin: Option<&str>,
+    accept: &str,
+    content_type: Option<&str>,
+    body: &str,
+) -> Request<Body> {
+    let mut b = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::HOST, host)
+        .header(header::ACCEPT, accept);
+    if let Some(o) = origin {
+        b = b.header(header::ORIGIN, o);
+    }
+    if let Some(ct) = content_type {
+        b = b.header(header::CONTENT_TYPE, ct);
+    }
+    b.body(Body::from(body.to_owned())).unwrap()
 }
 
 #[tokio::test]
-async fn mcp_graph_protocol_fixtures() {
+async fn mcp_graph_protocol_and_security() {
     let mut w = World::new().await;
-    let rw = w.rw.clone();
-    for name in [
-        "initialize",
-        "initialize-old-version",
-        "initialize-project-url",
-        "ping",
-        "notification-initialized",
-        "batch-authenticated",
-        "prompts-list",
-        "prompts-get-orient",
-        "prompts-get-record",
-        "prompts-get-invalid",
-        "prompts-get-unknown",
-        "tools-call-unknown-tool",
-        "tools-call-bad-arguments",
-        "unknown-method",
-        "resources-list",
-        "not-a-jsonrpc-message",
-        "invalid-json-authenticated",
-        "missing-accept-header",
-        "get-method",
-        "put-method",
-        "delete-method",
-        "bad-origin",
-        "project-url-token-other-project",
-    ] {
-        replay_exact(
-            &mut w.app,
-            &format!("mcp/protocol/{name}"),
-            Auth::Token(&rw),
-        )
-        .await;
-    }
-    // Anonymous callers: the same list, public reads, no batches, size and syntax errors.
-    for name in [
-        "initialize-anonymous",
-        "project-url-anonymous",
-        "batch-anonymous",
-        "invalid-json-anonymous",
-        "anonymous-body-too-large",
-        "bad-host",
-    ] {
-        replay_exact(&mut w.app, &format!("mcp/protocol/{name}"), Auth::None).await;
-    }
-    // Credentials that are no token.
-    let bogus = format!("cbp_{}", "x".repeat(43));
-    replay_exact(&mut w.app, "mcp/protocol/bad-token", Auth::Token(&bogus)).await;
-    replay_exact(
+
+    // Initialize works with zero Authorization header.
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}});
+    let r = rpc(&mut w.app, None, init.clone()).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json()["result"]["protocolVersion"], "2025-11-25");
+
+    // Ping, notifications/initialized, resources/list, and batches work without tokens.
+    let r = rpc(
         &mut w.app,
-        "mcp/protocol/malformed-authorization",
-        Auth::Raw("Bearer nope"),
+        None,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
     )
     .await;
-    // tools/list is the captured list: 23 tools.
-    let r = replay_tools_list(&mut w, "mcp/protocol/tools-list", Auth::Token(&rw)).await;
-    check_tool_list("mcp/protocol/tools-list", &r);
-    let r = replay_tools_list(&mut w, "mcp/protocol/tools-list-anonymous", Auth::None).await;
-    check_tool_list("mcp/protocol/tools-list-anonymous", &r);
-}
-
-/// Sends a fixture and requires only its status (the body is compared by the caller).
-async fn replay_tools_list(w: &mut World, name: &str, auth: Auth<'_>) -> Resp {
-    let req = build(&mut w.app, name, &auth, |_| {});
-    let r = w.app.send(req).await;
     assert_eq!(r.status, 200);
-    r
-}
+    assert_eq!(r.json()["result"], json!({}));
 
-#[tokio::test]
-async fn mcp_graph_method_and_token_order() {
-    let mut w = World::new().await;
-    // A bad token is refused before the method is looked at; any other method is 405.
-    let bogus = format!("cbp_{}", "x".repeat(43));
-    let get = |tok: Option<&str>| {
-        let mut b = Request::builder()
-            .method("GET")
-            .uri("/mcp")
-            .header(header::HOST, HOST);
-        if let Some(t) = tok {
-            b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
-        }
-        b.body(Body::empty()).unwrap()
-    };
-    let r = w.app.send(get(Some(&bogus))).await;
-    assert_eq!(r.status, 401);
-    assert_eq!(
-        r.header("www-authenticate"),
-        Some("Bearer realm=\"cboard\"")
-    );
-    let r = w.app.send(get(None)).await;
+    let r = rpc(
+        &mut w.app,
+        None,
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+    assert_eq!(r.status, 202);
+    assert!(r.body.is_empty());
+
+    let r = rpc(
+        &mut w.app,
+        None,
+        json!([
+            {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            {"jsonrpc": "2.0", "id": 2, "method": "resources/list"}
+        ]),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    let batch = r.json();
+    assert_eq!(batch.as_array().unwrap().len(), 2);
+    assert_eq!(batch[1]["error"]["code"], -32601);
+
+    // tools/list returns 22 tools, excludes list_projects, and has no project_id parameters.
+    let r = rpc(
+        &mut w.app,
+        None,
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    let tools = r.json()["result"]["tools"].as_array().unwrap().clone();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names.len(), 22);
+    assert_eq!(names, TOOLS);
+    assert!(!names.contains(&"list_projects"));
+    for t in &tools {
+        let props = t["inputSchema"]["properties"].as_object();
+        assert!(
+            props.is_none_or(|p| !p.contains_key("project_id")),
+            "{} must not have project_id property",
+            t["name"]
+        );
+        let req = t["inputSchema"]["required"].as_array();
+        assert!(
+            req.is_none_or(|r| !r.iter().any(|v| v == "project_id")),
+            "{} must not require project_id",
+            t["name"]
+        );
+    }
+
+    // prompts/list and prompts/get work without project_id.
+    let r = rpc(
+        &mut w.app,
+        None,
+        json!({"jsonrpc": "2.0", "id": 4, "method": "prompts/list"}),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    let prompts = r.json()["result"]["prompts"].as_array().unwrap().clone();
+    assert_eq!(prompts.len(), 2);
+    for p in &prompts {
+        let args = p["arguments"].as_array().unwrap();
+        assert!(
+            !args.iter().any(|a| a["name"] == "project_id"),
+            "prompt {} must not have project_id",
+            p["name"]
+        );
+    }
+    let r = rpc(
+        &mut w.app,
+        None,
+        json!({"jsonrpc": "2.0", "id": 5, "method": "prompts/get", "params": {"name": "orient", "arguments": {"topic": "graph"}}}),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(r.json()["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("topic \"graph\""));
+
+    let r = rpc(
+        &mut w.app,
+        None,
+        json!({"jsonrpc": "2.0", "id": 6, "method": "prompts/get", "params": {"name": "record", "arguments": {"kind": "decision"}}}),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(r.json()["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("decision"));
+
+    // Legacy project-scoped MCP URLs and unknown subpaths return 404.
+    let p_url = format!("/mcp/p/{}", w.p);
+    for path in [&p_url, "/mcp/", "/mcp/p/nope", "/mcpx"] {
+        let r = w.app.get(path).await;
+        assert_eq!(r.status, 404, "{path}");
+        let r = w
+            .app
+            .send(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header(header::HOST, HOST)
+                    .header(header::ACCEPT, "application/json, text/event-stream")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(init.to_string()))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(r.status, 404, "POST {path}");
+    }
+
+    // DNS rebinding guard: non-loopback Host and non-loopback Origin are rejected with 403.
+    let r = w
+        .app
+        .send(post_mcp(
+            "evil.example:5393",
+            None,
+            "application/json, text/event-stream",
+            Some("application/json"),
+            &init.to_string(),
+        ))
+        .await;
+    assert_eq!(r.status, 403);
+
+    let r = w
+        .app
+        .send(post_mcp(
+            HOST,
+            Some("https://evil.example"),
+            "application/json, text/event-stream",
+            Some("application/json"),
+            &init.to_string(),
+        ))
+        .await;
+    assert_eq!(r.status, 403);
+
+    // GET /mcp returns 405; bad Content-Type -> 415; missing Accept -> 406.
+    let r = w
+        .app
+        .send(
+            Request::builder()
+                .method("GET")
+                .uri("/mcp")
+                .header(header::HOST, HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
     assert_eq!(
         (r.status, r.json()),
         (405, json!({"code": "METHOD_NOT_ALLOWED"}))
     );
-    // Other paths are not MCP.
-    for path in ["/mcp/", "/mcp/p/nope", "/mcpx"] {
-        let r = w.app.get(path).await;
-        assert_eq!(r.status, 404, "{path}");
-    }
-    // Wrong content type and a missing Accept are the SDK's errors (415, 406).
-    let rw = w.rw.clone();
-    let send = |ct: Option<&str>, accept: &str| {
-        let mut b = Request::builder()
-            .method("POST")
-            .uri("/mcp")
-            .header(header::HOST, HOST)
-            .header(header::AUTHORIZATION, format!("Bearer {rw}"))
-            .header(header::ACCEPT, accept.to_owned());
-        if let Some(ct) = ct {
-            b = b.header(header::CONTENT_TYPE, ct.to_owned());
-        }
-        b.body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
-            .unwrap()
-    };
+
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
     let r = w
         .app
-        .send(send(
-            Some("text/plain"),
+        .send(post_mcp(
+            HOST,
+            None,
             "application/json, text/event-stream",
+            Some("text/plain"),
+            ping,
         ))
         .await;
     assert_eq!(r.status, 415);
-    assert_eq!(r.json()["error"]["code"], -32000);
+
     let r = w
         .app
-        .send(send(None, "application/json, text/event-stream"))
-        .await;
-    assert_eq!(r.status, 415);
-    let r = w
-        .app
-        .send(send(Some("application/json"), "text/event-stream"))
+        .send(post_mcp(
+            HOST,
+            None,
+            "text/event-stream",
+            Some("application/json"),
+            ping,
+        ))
         .await;
     assert_eq!(r.status, 406);
-    // An unsupported protocol version header is refused for everything but initialize.
-    let versioned = |version: &str, body: &str| {
-        Request::builder()
-            .method("POST")
-            .uri("/mcp")
-            .header(header::HOST, HOST)
-            .header(header::AUTHORIZATION, format!("Bearer {rw}"))
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("mcp-protocol-version", version.to_owned())
-            .body(Body::from(body.to_owned()))
-            .unwrap()
-    };
-    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
-    let r = w.app.send(versioned("1999-01-01", ping)).await;
-    assert_eq!(r.status, 400);
-    assert!(r.json()["error"]["message"]
-        .as_str()
-        .unwrap()
-        .starts_with("Bad Request: Unsupported protocol version: 1999-01-01"));
-    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#;
-    let r = w.app.send(versioned("1999-01-01", init)).await;
-    assert_eq!(r.status, 200);
-    assert_eq!(
-        r.json()["result"]["protocolVersion"],
-        "2025-11-25",
-        "an unknown version gets the latest"
-    );
-    // Two initialize requests in one batch.
+
+    // Unsupported mcp-protocol-version is rejected for non-initialize calls.
     let r = w
         .app
-        .send(versioned("2025-06-18", &format!("[{init},{init}]")))
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, HOST)
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("mcp-protocol-version", "1999-01-01")
+                .body(Body::from(ping))
+                .unwrap(),
+        )
         .await;
     assert_eq!(r.status, 400);
 }
 
 #[tokio::test]
-async fn mcp_graph_anonymous_body_deadline() {
+async fn mcp_graph_body_deadline() {
     let mut app = TestApp::with_config(|c| c.mcp_body_timeout = Duration::from_millis(200));
-    // A body that starts and never ends: 408 at the deadline.
     let stalled =
         futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"{\"jsonrpc\""))])
             .chain(futures_util::stream::pending());
@@ -254,163 +305,290 @@ async fn mcp_graph_anonymous_body_deadline() {
             "Request body took too long.".to_owned()
         )
     );
-    // An authenticated caller is not subject to it (its body is read by the transport).
-}
-
-use futures_util::StreamExt;
-
-/// Applies a fixture-captured contribution sent as base64 to this world: the captured node id the
-/// edge points at is replaced by the real one.
-fn rebind_b64(captured_target: &str, real: &str) -> impl FnOnce(&mut Value) {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    let (captured_target, real) = (captured_target.to_owned(), real.to_owned());
-    move |body: &mut Value| {
-        let args = &mut body["params"]["arguments"];
-        let text = String::from_utf8(
-            STANDARD
-                .decode(args["contribution_b64"].as_str().unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-        let text = text.replace(&captured_target, &real);
-        args["contribution_b64"] = STANDARD.encode(text).into();
-    }
 }
 
 #[tokio::test]
-async fn mcp_graph_tool_fixtures() {
-    let mut w = World::loaded().await;
-    w.public_claims().await;
-    let (rw, ro, pubtok) = (w.rw.clone(), w.ro.clone(), w.pubtok.clone());
-    // Projects the capture had besides the main and the public one.
-    let private = create(&mut w.app, json!({"title": "cboard"})).await;
-    w.app.bind("private-project", &private);
-    let seed = issue(&mut w.app, &private, &ALL_SCOPES, 30).await;
-    let throwaway = create(&mut w.app, json!({"title": "throwaway"})).await;
-    w.app.bind("throwaway-project", &throwaway);
-    let thrown = issue(&mut w.app, &throwaway, &ALL_SCOPES, 30).await;
+async fn mcp_graph_active_project_scoping_and_lifecycle() {
+    let mut w = World::new().await;
+    let p1 = w.p.clone();
+    let p2 = create(&mut w.app, json!({"title": "Second active project"})).await;
+
+    // 1. With no active project set, project-scoped tools & whoami fail cleanly; graph_guide works.
+    for (tool, args) in [
+        ("whoami", json!({})),
+        ("get_project", json!({})),
+        ("query_graph", json!({})),
+        ("graph_health", json!({})),
+        ("graph_activity", json!({})),
+        ("render_view", json!({"view": "prd"})),
+        (
+            "submit_contribution",
+            json!({"contribution": {"contributionId": "early", "nodes": []}}),
+        ),
+    ] {
+        let r = rpc(&mut w.app, None, call(tool, args)).await;
+        assert_eq!(code(&r), "NO_ACTIVE_PROJECT", "{tool}");
+        assert_eq!(
+            fail(&r)["message"],
+            Value::String(NO_ACTIVE_PROJECT_MSG.to_owned()),
+            "{tool}"
+        );
+    }
+
+    let guide = rpc(&mut w.app, None, call("graph_guide", json!({}))).await;
+    assert!(data(&guide)["markdown"]
+        .as_str()
+        .unwrap()
+        .starts_with("# cboard graph authoring guide"));
+
+    // 2. Pin p1: whoami and all graph tools operate on p1 without project_id.
+    set_active(&mut w.app, Some(&p1)).await;
+    let who = data(&rpc(&mut w.app, None, call("whoami", json!({}))).await);
+    assert_eq!(who["project"]["id"], p1.as_str());
+    assert_eq!(who["project"]["title"], "Golden capture project");
+    assert_eq!(who["user"]["id"], w.app.user.as_str());
+    assert_eq!(who["user"]["display_name"], "You");
+    assert_eq!(who["role"], "owner");
+    assert_eq!(who["readOnly"], false);
+
+    let gp = data(&rpc(&mut w.app, None, call("get_project", json!({}))).await);
+    assert_eq!(gp["project"]["id"], p1.as_str());
+    assert!(gp["registry"].is_object());
+
+    // Submit contributions via plain JSON and base64.
+    let contrib = json!({
+        "contributionId": "mcp-c1",
+        "nodes": [
+            {"ref": "q", "type": "question", "title": "How should local MCP auth work?", "body": "Question body", "provenance": source()},
+            {"ref": "c", "type": "claim", "title": "Local MCP uses zero tokens", "body": "Claim body", "provenance": source()}
+        ],
+        "edges": [
+            {"type": "answers", "from": "c", "to": "q", "provenance": source()}
+        ]
+    });
+    let sub1 = data(
+        &rpc(
+            &mut w.app,
+            None,
+            call("submit_contribution", json!({"contribution": contrib})),
+        )
+        .await,
+    );
+    assert_eq!(sub1["status"], "applied");
+    let q_id = sub1["nodeIds"][0].as_str().unwrap().to_owned();
+    let c_id = sub1["nodeIds"][1].as_str().unwrap().to_owned();
+
+    let contrib_b64 = STANDARD.encode(
+        json!({
+            "contributionId": "mcp-c2",
+            "nodes": [
+                {"ref": "e", "type": "claim", "title": "Loopback guard passes", "body": "Verified", "provenance": source()}
+            ],
+            "edges": [
+                {"type": "supports", "from": "e", "to": c_id, "provenance": source()}
+            ]
+        })
+        .to_string(),
+    );
+    let sub2 = data(
+        &rpc(
+            &mut w.app,
+            None,
+            call(
+                "submit_contribution",
+                json!({"contribution_b64": contrib_b64}),
+            ),
+        )
+        .await,
+    );
+    assert_eq!(sub2["status"], "applied");
+    let e_id = sub2["nodeIds"][0].as_str().unwrap().to_owned();
+
+    let st = data(
+        &rpc(
+            &mut w.app,
+            None,
+            call(
+                "get_contribution_status",
+                json!({"contribution_id": "mcp-c1"}),
+            ),
+        )
+        .await,
+    );
+    assert_eq!(st["status"], "applied");
+
+    let qg = data(
+        &rpc(
+            &mut w.app,
+            None,
+            call("query_graph", json!({"text": "zero tokens"})),
+        )
+        .await,
+    );
+    assert!(qg["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == c_id));
+
+    let gn = data(
+        &rpc(
+            &mut w.app,
+            None,
+            call("get_graph_node", json!({"node_id": c_id})),
+        )
+        .await,
+    );
+    assert_eq!(gn["node"]["id"], c_id);
+    assert!(!gn["edges"].as_array().unwrap().is_empty());
+
+    let ge = data(&rpc(&mut w.app, None, call("query_graph_edges", json!({}))).await);
+    assert_eq!(ge["edges"].as_array().unwrap().len(), 2);
+
+    let paths = data(
+        &rpc(
+            &mut w.app,
+            None,
+            call("graph_paths", json!({"from": e_id, "to": q_id})),
+        )
+        .await,
+    );
+    assert!(!paths["path"].as_array().unwrap().is_empty());
+
+    let cs = data(
+        &rpc(
+            &mut w.app,
+            None,
+            call("graph_changed_since", json!({"revision": 0})),
+        )
+        .await,
+    );
+    assert!(!cs["changes"].as_array().unwrap().is_empty());
+
+    let act = data(&rpc(&mut w.app, None, call("graph_activity", json!({}))).await);
+    assert!(!act["items"].as_array().unwrap().is_empty());
+
+    let health = data(&rpc(&mut w.app, None, call("graph_health", json!({}))).await);
+    assert!(health.is_object());
+
+    let view = data(
+        &rpc(
+            &mut w.app,
+            None,
+            call("render_view", json!({"view": "prd"})),
+        )
+        .await,
+    );
+    assert!(view["markdown"].is_string());
+
+    // 3. Switch active project to p2: graph tools now see only p2.
+    set_active(&mut w.app, Some(&p2)).await;
+    let who2 = data(&rpc(&mut w.app, None, call("whoami", json!({}))).await);
+    assert_eq!(who2["project"]["id"], p2.as_str());
+    assert_eq!(who2["project"]["title"], "Second active project");
+
+    let qg2 = data(&rpc(&mut w.app, None, call("query_graph", json!({}))).await);
+    assert_eq!(qg2["nodes"], json!([]));
+
+    let sub_p2 = data(
+        &rpc(
+            &mut w.app,
+            None,
+            call(
+                "submit_contribution",
+                json!({
+                    "contribution": {
+                        "contributionId": "p2-c1",
+                        "nodes": [{"type": "claim", "title": "Isolated in p2", "body": "ok", "provenance": source()}]
+                    }
+                }),
+            ),
+        )
+        .await,
+    );
+    assert_eq!(sub_p2["status"], "applied");
+    let qg2_after = data(&rpc(&mut w.app, None, call("query_graph", json!({}))).await);
+    assert_eq!(qg2_after["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(qg2_after["nodes"][0]["title"], "Isolated in p2");
+
+    // 4. Clearing active project blocks subsequent MCP calls.
+    set_active(&mut w.app, None).await;
+    assert_eq!(
+        code(&rpc(&mut w.app, None, call("whoami", json!({}))).await),
+        "NO_ACTIVE_PROJECT"
+    );
+    assert_eq!(
+        code(&rpc(&mut w.app, None, call("query_graph", json!({}))).await),
+        "NO_ACTIVE_PROJECT"
+    );
+
+    // 5. Deleting an active project clears active_project_id, and archiving blocks writes.
+    set_active(&mut w.app, Some(&p2)).await;
     let r = w
         .app
-        .post(&format!("/v1/projects/{throwaway}/archive"), json!({}))
+        .post(&format!("/v1/projects/{p2}/archive"), json!({}))
         .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
-
-    let f = |n: &str| format!("mcp/tools/{n}");
-    let app = &mut w.app;
-    // Identity and projects.
-    for n in [
-        "list_projects",
-        "whoami",
-        "get_project",
-        "get_project-other-project",
-        "get_project-bad-uuid",
-    ] {
-        replay(app, &f(n), Auth::Token(&rw)).await;
-    }
-    replay(app, &f("whoami-read-only"), Auth::Token(&ro)).await;
-    replay(app, &f("seed-token-whoami"), Auth::Token(&seed)).await;
-    for n in [
-        "whoami-anonymous",
-        "list_projects-anonymous",
-        "get_project-anonymous-private",
-        "get_project-anonymous-public",
-        "graph_guide-anonymous",
-    ] {
-        replay(app, &f(n), Auth::None).await;
-    }
-    // Reads.
-    for n in [
-        "query_graph",
-        "query_graph-types",
-        "query_graph-traverse",
-        "query_graph-invalid",
-        "get_graph_node",
-        "get_graph_node-missing",
-        "query_graph_edges",
-        "graph_paths",
-        "graph_paths-invalid-depth",
-        "graph_paths-no-path",
-        "graph_changed_since",
-        "graph_changed_since-cursor",
-        "graph_activity",
-        "graph_health",
-        "render_view",
-        "render_view-invalid-slug",
-        "render_view-raw-listing",
-        "graph_guide",
-        "forbidden-other-project",
-    ] {
-        replay(app, &f(n), Auth::Token(&rw)).await;
-    }
-    for n in [
-        "query_graph-anonymous-private",
-        "query_graph-anonymous-public",
-    ] {
-        replay(app, &f(n), Auth::None).await;
-    }
-    replay(app, &f("public-token-query-own"), Auth::Token(&pubtok)).await;
-    // Writes, in capture order (the status read needs the first contribution).
-    replay(app, &f("submit_contribution"), Auth::Token(&rw)).await;
-    let target = app.ids["uuid#18"].clone();
-    // The captured base64 names node uuid#18 of the capture by its real id.
-    let captured = {
-        use base64::{engine::general_purpose::STANDARD, Engine};
-        let b64 = fixture(&f("submit_contribution-b64"))["request"]["body"]["params"]["arguments"]
-            ["contribution_b64"]
-            .as_str()
+    assert_eq!(r.status, 200);
+    // Archived project reads succeed, writes return PROJECT_ARCHIVED.
+    assert_eq!(
+        data(&rpc(&mut w.app, None, call("query_graph", json!({}))).await)["nodes"]
+            .as_array()
             .unwrap()
-            .to_owned();
-        let text = String::from_utf8(STANDARD.decode(b64).unwrap()).unwrap();
-        let v: Value = serde_json::from_str(&text).unwrap();
-        v["edges"][0]["to"].as_str().unwrap().to_owned()
-    };
-    replay_with(
-        app,
-        &f("submit_contribution-b64"),
-        Auth::Token(&rw),
-        rebind_b64(&captured, &target),
-    )
-    .await;
-    for n in [
-        "submit_contribution-conflict",
-        "submit_contribution-neither",
-        "get_contribution_status",
-        "get_contribution_status-missing",
-    ] {
-        replay(app, &f(n), Auth::Token(&rw)).await;
-    }
-    replay(app, &f("submit_contribution-read-only"), Auth::Token(&ro)).await;
-    replay(app, &f("submit_contribution-anonymous"), Auth::None).await;
-    // An archived project reads but refuses writes (CB451 as a tool error).
-    replay(app, &f("archived-query_graph"), Auth::Token(&thrown)).await;
-    replay(
-        app,
-        &f("archived-submit_contribution"),
-        Auth::Token(&thrown),
-    )
-    .await;
+            .len(),
+        1
+    );
+    assert_eq!(
+        code(
+            &rpc(
+                &mut w.app,
+                None,
+                call(
+                    "submit_contribution",
+                    json!({"contribution": {"contributionId": "late", "nodes": []}}),
+                ),
+            )
+            .await
+        ),
+        "PROJECT_ARCHIVED"
+    );
+
+    let r = w
+        .app
+        .call(
+            "DELETE",
+            &format!("/v1/projects/{p2}"),
+            Some(json!({"confirmName": "Second active project"})),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        code(&rpc(&mut w.app, None, call("whoami", json!({}))).await),
+        "NO_ACTIVE_PROJECT"
+    );
 }
 
 #[tokio::test]
 async fn mcp_graph_query_results_are_fitted_and_continue() {
     let mut w = World::new().await;
-    let (rw, p) = (w.rw.clone(), w.p.clone());
-    // 60 claims of ~1.2 KB each (> 24 KB together), contributed through the tool.
+    set_active(&mut w.app, Some(&w.p.clone())).await;
+
+    // 60 claims of ~1.2 KB each (> 24 KB together), contributed through the tool without project_id.
     let nodes: Vec<Value> = (0..60)
         .map(|i| {
-            json!({"type": "claim", "title": format!("Budget claim number {i:03} about topic{i}"),
-                   "body": format!("{} {i}", "lorem ".repeat(200)), "provenance": source()})
+            json!({
+                "type": "claim",
+                "title": format!("Budget claim number {i:03} about topic{i}"),
+                "body": format!("{} {i}", "lorem ".repeat(200)),
+                "provenance": source()
+            })
         })
         .collect();
     let r = rpc(
         &mut w.app,
-        Some(&rw),
+        None,
         call(
             "submit_contribution",
-            json!({
-                "project_id": p,
-                "contribution": {"contributionId": "budget-1", "nodes": nodes},
-            }),
+            json!({"contribution": {"contributionId": "budget-1", "nodes": nodes}}),
         ),
     )
     .await;
@@ -420,15 +598,15 @@ async fn mcp_graph_query_results_are_fitted_and_continue() {
         "{:?}",
         String::from_utf8_lossy(&r.body)
     );
-    // No text: listing, bodies untouched. The first page is cut to fit and continues.
+
     let mut seen = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..40 {
-        let mut args = json!({"project_id": p, "types": ["claim"], "limit": 300});
+        let mut args = json!({"types": ["claim"], "limit": 300});
         if let Some(c) = &cursor {
             args["cursor"] = c.clone().into();
         }
-        let r = rpc(&mut w.app, Some(&rw), call("query_graph", args)).await;
+        let r = rpc(&mut w.app, None, call("query_graph", args)).await;
         let text = r.json()["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
@@ -452,93 +630,29 @@ async fn mcp_graph_query_results_are_fitted_and_continue() {
             None => break,
         }
     }
-    let unique: std::collections::HashSet<_> = seen.iter().collect();
-    assert_eq!(
-        (seen.len(), unique.len()),
-        (60, 60),
-        "every claim once, no loop"
-    );
-    // Text search trims bodies and says so.
+    let unique: HashSet<_> = seen.iter().collect();
+    assert_eq!((seen.len(), unique.len()), (60, 60));
+
+    // Text search trims bodies.
     let r = rpc(
         &mut w.app,
-        Some(&rw),
+        None,
         call(
             "query_graph",
-            json!({"project_id": p, "text": "lorem budget claim", "limit": 3}),
+            json!({"text": "lorem budget claim", "limit": 3}),
         ),
     )
     .await;
-    let d = data(&r);
-    let first = &d["nodes"][0];
+    let first = &data(&r)["nodes"][0];
     assert_eq!(first["bodyTruncated"], true);
     assert_eq!(first["body"].as_str().unwrap().len(), 300);
-    // A bad argument is a tool error, not a JSON-RPC error.
-    let r = rpc(
-        &mut w.app,
-        Some(&rw),
-        call("query_graph", json!({"project_id": p, "limit": 0})),
-    )
-    .await;
+
+    // Invalid input produces a tool validation error, not a JSON-RPC error.
+    let r = rpc(&mut w.app, None, call("query_graph", json!({"limit": 0}))).await;
     let j = r.json();
     assert_eq!(j["result"]["isError"], true);
     assert_eq!(
         j["result"]["content"][0]["text"],
         "Input validation error: Invalid arguments for tool query_graph: limit: Too small: expected number to be >=1"
     );
-}
-
-#[tokio::test]
-async fn mcp_graph_tools_obey_scopes_and_projects() {
-    let mut w = World::loaded().await;
-    let (rw, ro, p) = (w.rw.clone(), w.ro.clone(), w.p.clone());
-    // A read-only token reads (graph.read) but cannot write: forbidden, not not_found.
-    let r = rpc(
-        &mut w.app,
-        Some(&ro),
-        call(
-            "get_contribution_status",
-            json!({"project_id": p, "contribution_id": "x"}),
-        ),
-    )
-    .await;
-    assert_eq!(
-        r.json()["result"]["content"][0]["text"],
-        json!({"code": "forbidden", "message": "forbidden"}).to_string()
-    );
-    // The URL's project: a token of that project works, and the project id of a call may differ.
-    let url = format!("/mcp/p/{p}");
-    let req = Request::builder()
-        .method("POST")
-        .uri(&url)
-        .header(header::HOST, HOST)
-        .header(header::ACCEPT, "application/json, text/event-stream")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {rw}"))
-        .body(Body::from(call("whoami", json!({})).to_string()))
-        .unwrap();
-    let r = w.app.send(req).await;
-    assert_eq!(data(&r)["project"]["id"], p.as_str());
-    // An archived project's guard is the database's: the tool error is PROJECT_ARCHIVED.
-    w.app
-        .post(&format!("/v1/projects/{p}/archive"), json!({}))
-        .await;
-    let r = rpc(
-        &mut w.app,
-        Some(&rw),
-        call(
-            "submit_contribution",
-            json!({"project_id": p, "contribution": {"contributionId": "late", "nodes": []}}),
-        ),
-    )
-    .await;
-    assert_eq!(
-        r.json()["result"]["content"][0]["text"],
-        json!({"code": "PROJECT_ARCHIVED", "message": "PROJECT_ARCHIVED"}).to_string()
-    );
-    // graph_guide needs no project and no token.
-    let r = rpc(&mut w.app, None, call("graph_guide", json!({}))).await;
-    assert!(data(&r)["markdown"]
-        .as_str()
-        .unwrap()
-        .starts_with("# cboard graph authoring guide"));
 }
