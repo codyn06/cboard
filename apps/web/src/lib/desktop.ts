@@ -95,106 +95,149 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
+export interface DesktopUpdaterStore {
+  getState: () => DesktopUpdaterState;
+  subscribe: (listener: (state: DesktopUpdaterState) => void) => () => void;
+  initVersion: () => Promise<void>;
+  runCheck: (silent: boolean) => Promise<void>;
+  installNow: () => Promise<void>;
+}
+
+export interface DesktopUpdaterDeps {
+  isDesktop: () => boolean;
+  getAppVersion: () => Promise<string | null>;
+  checkForUpdate: () => Promise<UpdateInfo | null>;
+  installUpdate: () => Promise<void>;
+  onUpdateProgress: (handler: (progress: UpdateProgress) => void) => Promise<() => void>;
+}
+
+const DEFAULT_UPDATER_DEPS: DesktopUpdaterDeps = {
+  isDesktop,
+  getAppVersion,
+  checkForUpdate,
+  installUpdate,
+  onUpdateProgress,
+};
+
+/**
+ * Pure, framework-independent state machine for desktop updates so unit tests exercise the
+ * exact transitions used by `useDesktopUpdater`.
+ */
+export function createDesktopUpdaterStore(
+  deps: DesktopUpdaterDeps = DEFAULT_UPDATER_DEPS,
+): DesktopUpdaterStore {
+  let state: DesktopUpdaterState = {
+    version: null,
+    available: null,
+    checking: false,
+    checkedOnce: false,
+    installing: false,
+    progress: null,
+    error: null,
+  };
+  let checking = false;
+  let installing = false;
+  const listeners = new Set<(next: DesktopUpdaterState) => void>();
+
+  const update = (patch: Partial<DesktopUpdaterState>) => {
+    state = { ...state, ...patch };
+    for (const listener of listeners) listener(state);
+  };
+
+  return {
+    getState: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    initVersion: async () => {
+      if (!deps.isDesktop()) return;
+      try {
+        const version = await deps.getAppVersion();
+        update({ version });
+      } catch {
+        // Non-fatal: Settings falls back to generic label.
+      }
+    },
+    runCheck: async (silent: boolean) => {
+      if (!deps.isDesktop() || checking || installing) return;
+      checking = true;
+      if (!silent) update({ checking: true, error: null });
+      try {
+        const info = await deps.checkForUpdate();
+        update({
+          available: info,
+          checkedOnce: true,
+          ...(silent ? {} : { error: null }),
+        });
+      } catch (err: unknown) {
+        if (!silent) update({ error: errorMessage(err) });
+      } finally {
+        checking = false;
+        update({ checking: false });
+      }
+    },
+    installNow: async () => {
+      if (!deps.isDesktop() || installing) return;
+      installing = true;
+      update({ installing: true, progress: null, error: null });
+
+      let unlisten: (() => void) | null = null;
+      try {
+        unlisten = await deps.onUpdateProgress((progress) => {
+          update({ progress });
+        });
+        await deps.installUpdate();
+        // `install_update` only resolves without restarting when no release was installed (e.g. yanked/404).
+        update({ available: null });
+      } catch (err: unknown) {
+        update({ error: errorMessage(err) });
+      } finally {
+        unlisten?.();
+        installing = false;
+        update({ installing: false, progress: null });
+      }
+    },
+  };
+}
+
 /**
  * Shared desktop updater state for AppShell's top-bar button and SettingsDialog.
  * Runs a silent check on launch and every 6 hours; no-ops in browser sessions.
  */
 export function useDesktopUpdater(): DesktopUpdaterController {
-  const [version, setVersion] = useState<string | null>(null);
-  const [available, setAvailable] = useState<UpdateInfo | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [checkedOnce, setCheckedOnce] = useState(false);
-  const [installing, setInstalling] = useState(false);
-  const [progress, setProgress] = useState<UpdateProgress | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const storeRef = useRef<DesktopUpdaterStore | null>(null);
+  storeRef.current ??= createDesktopUpdaterStore();
+  const store = storeRef.current;
 
-  const checkingRef = useRef(false);
-  const installingRef = useRef(false);
-  const mountedRef = useRef(true);
+  const [state, setState] = useState<DesktopUpdaterState>(() => store.getState());
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const runCheck = useCallback(async (silent: boolean) => {
-    if (!isDesktop() || checkingRef.current || installingRef.current) return;
-    checkingRef.current = true;
-    if (!silent && mountedRef.current) {
-      setChecking(true);
-      setError(null);
-    }
-    try {
-      const info = await checkForUpdate();
-      if (!mountedRef.current) return;
-      setAvailable(info);
-      setCheckedOnce(true);
-      if (!silent) setError(null);
-    } catch (err: unknown) {
-      if (!mountedRef.current) return;
-      if (!silent) setError(errorMessage(err));
-    } finally {
-      checkingRef.current = false;
-      if (mountedRef.current) setChecking(false);
-    }
-  }, []);
-
-  const checkNow = useCallback(async () => {
-    await runCheck(false);
-  }, [runCheck]);
-
-  const installNow = useCallback(async () => {
-    if (!isDesktop() || installingRef.current) return;
-    installingRef.current = true;
-    setInstalling(true);
-    setProgress(null);
-    setError(null);
-
-    let unlisten: (() => void) | null = null;
-    try {
-      unlisten = await onUpdateProgress((p) => {
-        if (mountedRef.current) setProgress(p);
-      });
-      await installUpdate();
-    } catch (err: unknown) {
-      if (mountedRef.current) {
-        setError(errorMessage(err));
-        setInstalling(false);
-        setProgress(null);
-      }
-      installingRef.current = false;
-    } finally {
-      unlisten?.();
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!isDesktop()) return;
-    void getAppVersion().then(
-      (v) => {
-        if (mountedRef.current) setVersion(v);
-      },
-      () => {},
-    );
-    void runCheck(true);
+    const unsubscribe = store.subscribe(setState);
+    if (!isDesktop()) return unsubscribe;
+    void store.initVersion();
+    void store.runCheck(true);
     const id = window.setInterval(() => {
-      void runCheck(true);
+      void store.runCheck(true);
     }, UPDATE_CHECK_INTERVAL_MS);
     return () => {
       window.clearInterval(id);
+      unsubscribe();
     };
-  }, [runCheck]);
+  }, [store]);
+
+  const checkNow = useCallback(async () => {
+    await store.runCheck(false);
+  }, [store]);
+
+  const installNow = useCallback(async () => {
+    await store.installNow();
+  }, [store]);
 
   return {
-    version,
-    available,
-    checking,
-    checkedOnce,
-    installing,
-    progress,
-    error,
+    ...state,
     checkNow,
     installNow,
   };

@@ -98,12 +98,17 @@ body:has(.app) {
 .app-update-btn:hover:not(:disabled) {
   border-color: var(--green);
   background: var(--green);
-  color: #ffffff;
+  color: var(--bg);
 }
 .app-update-btn[data-error="true"] {
   border-color: var(--red);
   background: var(--red-bg);
   color: var(--red);
+}
+.app-update-btn[data-error="true"]:hover:not(:disabled) {
+  border-color: var(--red);
+  background: var(--red);
+  color: var(--bg);
 }
 .app-button[aria-pressed="true"] {
   background: var(--tint);

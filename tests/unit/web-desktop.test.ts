@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   checkForUpdate,
+  createDesktopUpdaterStore,
   formatUpdatePercent,
   getAppVersion,
   getDesktopPrefs,
@@ -9,6 +10,7 @@ import {
   onDesktopPrefsChanged,
   onUpdateProgress,
   setDesktopPrefs,
+  type UpdateProgress,
 } from "../../apps/web/src/lib/desktop.js";
 
 const mockInvoke = vi.fn();
@@ -107,5 +109,111 @@ describe("desktop bridge in Tauri runtime", () => {
     stopPrefs();
     expect(unlistenProgress).toHaveBeenCalledOnce();
     expect(unlistenPrefs).toHaveBeenCalledOnce();
+  });
+});
+
+describe("desktop updater state machine", () => {
+  it("swallows errors on silent checks and surfaces them on manual checks", async () => {
+    const check = vi
+      .fn<() => Promise<{ version: string; body: string | null } | null>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("signature mismatch"))
+      .mockResolvedValueOnce(null);
+
+    const store = createDesktopUpdaterStore({
+      isDesktop: () => true,
+      getAppVersion: () => Promise.resolve("0.1.0"),
+      checkForUpdate: check,
+      installUpdate: () => Promise.resolve(),
+      onUpdateProgress: () => Promise.resolve(() => {}),
+    });
+
+    await store.initVersion();
+    expect(store.getState().version).toBe("0.1.0");
+
+    await store.runCheck(true);
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().checking).toBe(false);
+
+    await store.runCheck(false);
+    expect(store.getState().error).toBe("signature mismatch");
+    expect(store.getState().checking).toBe(false);
+
+    await store.runCheck(false);
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().checkedOnce).toBe(true);
+    expect(store.getState().available).toBeNull();
+  });
+
+  it("tracks download progress, guards concurrent installs, and recovers cleanly on error", async () => {
+    const progressHook: { emit?: (p: UpdateProgress) => void } = {};
+    const unlisten = vi.fn();
+    let rejectInstall!: (err: Error) => void;
+    const install = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectInstall = reject;
+        }),
+    );
+
+    const store = createDesktopUpdaterStore({
+      isDesktop: () => true,
+      getAppVersion: () => Promise.resolve("0.1.0"),
+      checkForUpdate: () => Promise.resolve({ version: "0.2.0", body: "Notes" }),
+      installUpdate: install,
+      onUpdateProgress: (cb) => {
+        progressHook.emit = cb;
+        return Promise.resolve(unlisten);
+      },
+    });
+
+    await store.runCheck(true);
+    expect(store.getState().available?.version).toBe("0.2.0");
+
+    const first = store.installNow();
+    const second = store.installNow();
+    await second;
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(store.getState().installing).toBe(true);
+
+    progressHook.emit?.({ downloaded: 50, total: 100 });
+    expect(store.getState().progress).toEqual({ downloaded: 50, total: 100 });
+
+    rejectInstall(new Error("UAC cancelled"));
+    await first;
+
+    expect(unlisten).toHaveBeenCalledOnce();
+    expect(store.getState().installing).toBe(false);
+    expect(store.getState().progress).toBeNull();
+    expect(store.getState().error).toBe("UAC cancelled");
+    expect(store.getState().available?.version).toBe("0.2.0");
+  });
+
+  it("resets installing and clears available when installUpdate resolves without restarting", async () => {
+    const check = vi
+      .fn<() => Promise<{ version: string; body: string | null } | null>>()
+      .mockResolvedValueOnce({ version: "0.2.0", body: null })
+      .mockResolvedValueOnce(null);
+
+    const store = createDesktopUpdaterStore({
+      isDesktop: () => true,
+      getAppVersion: () => Promise.resolve("0.1.0"),
+      checkForUpdate: check,
+      installUpdate: () => Promise.resolve(),
+      onUpdateProgress: () => Promise.resolve(() => {}),
+    });
+
+    await store.runCheck(true);
+    expect(store.getState().available?.version).toBe("0.2.0");
+
+    await store.installNow();
+    expect(store.getState().installing).toBe(false);
+    expect(store.getState().progress).toBeNull();
+    expect(store.getState().available).toBeNull();
+    expect(store.getState().error).toBeNull();
+
+    // Subsequent checks must not be blocked after a no-restart resolution.
+    await store.runCheck(false);
+    expect(check).toHaveBeenCalledTimes(2);
   });
 });
