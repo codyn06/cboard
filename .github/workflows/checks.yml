@@ -67,6 +67,10 @@ jobs:
       # Override local Windows GNU rust-toolchain.toml so the runner uses native stable Linux.
       RUSTUP_TOOLCHAIN: stable
       CARGO_TERM_COLOR: always
+      # Strip debuginfo and incremental cache in CI to stay within runner disk limits.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
