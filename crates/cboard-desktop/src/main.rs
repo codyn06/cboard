@@ -4,29 +4,76 @@
 
 mod runtime;
 
-use runtime::{open_browser, resolve_data_dir, EmbeddedServer, DEFAULT_MCP_PORT};
-use std::sync::{Arc, Mutex};
+use runtime::{
+    load_desktop_prefs, open_browser, resolve_data_dir, save_desktop_prefs, DesktopPrefs,
+    EmbeddedServer, DEFAULT_MCP_PORT, DESKTOP_PREFS_FILE,
+};
+use serde::Serialize;
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+};
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent, Wry,
 };
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_updater::UpdaterExt;
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "main-tray";
 const MENU_OPEN: &str = "open";
 const MENU_COPY_MCP: &str = "copy_mcp";
 const MENU_OPEN_BROWSER: &str = "open_browser";
+const MENU_UNLOAD_UI: &str = "unload_ui";
 const MENU_QUIT: &str = "quit";
+
+const EVENT_PREFS_CHANGED: &str = "desktop-prefs-changed";
+const EVENT_UPDATE_PROGRESS: &str = "desktop-update-progress";
+
+struct DesktopState {
+    unload_ui_on_close: Arc<AtomicBool>,
+    quitting: Arc<AtomicBool>,
+    updating: Arc<AtomicBool>,
+    data_dir: PathBuf,
+    prefs_path: PathBuf,
+    app_url: String,
+    server: Arc<Mutex<EmbeddedServer>>,
+    tray_unload_item: CheckMenuItem<Wry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct UpdateInfo {
+    version: String,
+    body: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct UpdateProgress {
+    downloaded: u64,
+    total: Option<u64>,
+}
 
 fn should_use_low_memory(minimized: bool, visible: bool) -> bool {
     minimized || !visible
 }
 
+fn is_missing_release_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    (lower.contains("404") || lower.contains("not found") || lower.contains("no release"))
+        && !lower.contains("signature")
+        && !lower.contains("certificate")
+        && !lower.contains("tls")
+}
+
 #[cfg(windows)]
-fn set_webview_low_memory(window: &tauri::WebviewWindow, low: bool) {
+mod webview_mem {
     use std::sync::atomic::{AtomicU8, Ordering};
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
@@ -34,47 +81,75 @@ fn set_webview_low_memory(window: &tauri::WebviewWindow, low: bool) {
     };
     use windows_core::Interface;
 
+    const STATE_UNKNOWN: u8 = 0;
     const STATE_NORMAL: u8 = 1;
     const STATE_LOW: u8 = 2;
-    // Shared across all lifecycle sites and only checked/updated on the WebView2 UI thread.
-    static LAST_LEVEL: AtomicU8 = AtomicU8::new(0);
 
-    let target_state = if low { STATE_LOW } else { STATE_NORMAL };
-    let level = if low {
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-    } else {
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-    };
+    // Shared across all lifecycle sites and reset whenever the main window is unloaded/rebuilt.
+    static LAST_LEVEL: AtomicU8 = AtomicU8::new(STATE_UNKNOWN);
 
-    if let Err(e) = window.with_webview(move |webview| {
-        if LAST_LEVEL.load(Ordering::Acquire) == target_state {
-            return;
-        }
-        let result = unsafe { webview.controller().CoreWebView2() }
-            .and_then(|wv| wv.cast::<ICoreWebView2_19>())
-            .and_then(|wv19| unsafe { wv19.SetMemoryUsageTargetLevel(level) });
+    pub fn reset_webview_memory_state() {
+        LAST_LEVEL.store(STATE_UNKNOWN, Ordering::Release);
+    }
 
-        match result {
-            Ok(()) => {
-                LAST_LEVEL.store(target_state, Ordering::Release);
-                if std::env::var_os("CBOARD_DEBUG_WEBVIEW_MEM").is_some() {
-                    eprintln!(
-                        "cboard-desktop: webview memory target -> {}",
-                        if low { "LOW" } else { "NORMAL" }
-                    );
+    pub fn set_webview_low_memory(window: &tauri::WebviewWindow, low: bool) {
+        let target_state = if low { STATE_LOW } else { STATE_NORMAL };
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+
+        if let Err(e) = window.with_webview(move |webview| {
+            if LAST_LEVEL.load(Ordering::Acquire) == target_state {
+                return;
+            }
+            let result = unsafe { webview.controller().CoreWebView2() }
+                .and_then(|wv| wv.cast::<ICoreWebView2_19>())
+                .and_then(|wv19| unsafe { wv19.SetMemoryUsageTargetLevel(level) });
+
+            match result {
+                Ok(()) => {
+                    LAST_LEVEL.store(target_state, Ordering::Release);
+                    if std::env::var_os("CBOARD_DEBUG_WEBVIEW_MEM").is_some() {
+                        eprintln!(
+                            "cboard-desktop: webview memory target -> {}",
+                            if low { "LOW" } else { "NORMAL" }
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("cboard-desktop: SetMemoryUsageTargetLevel failed: {e}");
                 }
             }
-            Err(e) => {
-                eprintln!("cboard-desktop: SetMemoryUsageTargetLevel failed: {e}");
-            }
+        }) {
+            eprintln!("cboard-desktop: with_webview failed: {e}");
         }
-    }) {
-        eprintln!("cboard-desktop: with_webview failed: {e}");
     }
 }
 
 #[cfg(not(windows))]
-fn set_webview_low_memory(_window: &tauri::WebviewWindow, _low: bool) {}
+mod webview_mem {
+    pub fn reset_webview_memory_state() {}
+    pub fn set_webview_low_memory(_window: &tauri::WebviewWindow, _low: bool) {}
+}
+
+use webview_mem::{reset_webview_memory_state, set_webview_low_memory};
+
+fn build_main_window(app: &AppHandle, app_url: &str) -> tauri::Result<WebviewWindow> {
+    reset_webview_memory_state();
+    let parsed_url: tauri::Url = app_url.parse().map_err(|e| {
+        tauri::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid loopback url: {e}"),
+        ))
+    })?;
+    WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(parsed_url))
+        .title("cboard")
+        .inner_size(1280.0, 820.0)
+        .center()
+        .build()
+}
 
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
@@ -82,11 +157,171 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
         set_webview_low_memory(&window, false);
+        return;
     }
+
+    let state = app.state::<DesktopState>();
+    match build_main_window(app, &state.app_url) {
+        Ok(window) => {
+            let _ = window.set_focus();
+        }
+        Err(e) => {
+            eprintln!("cboard-desktop: failed to recreate main window: {e}");
+        }
+    }
+}
+
+#[tauri::command]
+fn get_desktop_prefs(state: tauri::State<'_, DesktopState>) -> DesktopPrefs {
+    DesktopPrefs {
+        unload_ui_on_close: state.unload_ui_on_close.load(Ordering::SeqCst),
+    }
+}
+
+#[tauri::command]
+fn set_desktop_prefs(
+    app: AppHandle,
+    unload_ui_on_close: bool,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<DesktopPrefs, String> {
+    let prefs = DesktopPrefs { unload_ui_on_close };
+    save_desktop_prefs(&state.prefs_path, &prefs)?;
+    state
+        .unload_ui_on_close
+        .store(unload_ui_on_close, Ordering::SeqCst);
+    if let Err(e) = state.tray_unload_item.set_checked(unload_ui_on_close) {
+        eprintln!("cboard-desktop: failed to sync tray checkmark: {e}");
+    }
+    let _ = app.emit(EVENT_PREFS_CHANGED, prefs);
+    Ok(prefs)
+}
+
+#[tauri::command]
+fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn check_for_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await {
+        Ok(Some(update)) => Ok(Some(UpdateInfo {
+            version: update.version,
+            body: update.body,
+        })),
+        Ok(None) => Ok(None),
+        Err(e) => {
+            let msg = e.to_string();
+            if is_missing_release_error(&msg) {
+                Ok(None)
+            } else {
+                Err(msg)
+            }
+        }
+    }
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<(), String> {
+    if state
+        .updating
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("An update is already in progress.".to_owned());
+    }
+
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => {
+            state.updating.store(false, Ordering::SeqCst);
+            return Err(e.to_string());
+        }
+    };
+
+    let update = match updater.check().await {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            state.updating.store(false, Ordering::SeqCst);
+            return Ok(());
+        }
+        Err(e) => {
+            state.updating.store(false, Ordering::SeqCst);
+            let msg = e.to_string();
+            return if is_missing_release_error(&msg) {
+                Ok(())
+            } else {
+                Err(msg)
+            };
+        }
+    };
+
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let progress_app = app.clone();
+    let progress_downloaded = Arc::clone(&downloaded);
+
+    let finish_quitting = Arc::clone(&state.quitting);
+    let finish_server = Arc::clone(&state.server);
+    let server_stopped = Arc::new(AtomicBool::new(false));
+    let finish_stopped = Arc::clone(&server_stopped);
+
+    let install_result = update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                let total_downloaded =
+                    progress_downloaded.fetch_add(chunk_length as u64, Ordering::Relaxed)
+                        + chunk_length as u64;
+                let _ = progress_app.emit(
+                    EVENT_UPDATE_PROGRESS,
+                    UpdateProgress {
+                        downloaded: total_downloaded,
+                        total: content_length,
+                    },
+                );
+            },
+            move || {
+                // Release port 3847 before Windows passive MSI exits the process.
+                finish_quitting.store(true, Ordering::SeqCst);
+                if let Ok(mut server) = finish_server.lock() {
+                    server.shutdown();
+                    finish_stopped.store(true, Ordering::SeqCst);
+                }
+            },
+        )
+        .await;
+
+    if let Err(e) = install_result {
+        state.updating.store(false, Ordering::SeqCst);
+        state.quitting.store(false, Ordering::SeqCst);
+        let mut err_msg = e.to_string();
+        if server_stopped.load(Ordering::SeqCst) {
+            match EmbeddedServer::start(&state.data_dir, DEFAULT_MCP_PORT) {
+                Ok(restarted) => {
+                    if let Ok(mut server) = state.server.lock() {
+                        *server = restarted;
+                    }
+                }
+                Err(restart_err) => {
+                    err_msg = format!(
+                        "{err_msg} (failed to restart local server: {restart_err})"
+                    );
+                }
+            }
+        }
+        return Err(err_msg);
+    }
+
+    app.restart();
 }
 
 fn main() {
     let data_dir = resolve_data_dir();
+    let prefs_path = data_dir.join(DESKTOP_PREFS_FILE);
+    let initial_prefs = load_desktop_prefs(&prefs_path);
+
     let server = match EmbeddedServer::start(&data_dir, DEFAULT_MCP_PORT) {
         Ok(s) => s,
         Err(e) => {
@@ -98,42 +333,62 @@ fn main() {
     let app_url = server.app_url.clone();
     let mcp_url = server.mcp_url.clone();
     let server_handle = Arc::new(Mutex::new(server));
+    let quitting = Arc::new(AtomicBool::new(false));
+    let unload_ui_on_close = Arc::new(AtomicBool::new(initial_prefs.unload_ui_on_close));
 
     let setup_app_url = app_url.clone();
     let setup_mcp_url = mcp_url.clone();
-    let quit_server = Arc::clone(&server_handle);
+    let setup_server = Arc::clone(&server_handle);
+    let setup_quitting = Arc::clone(&quitting);
+    let setup_unload = Arc::clone(&unload_ui_on_close);
+    let setup_data_dir = data_dir.clone();
+    let setup_prefs_path = prefs_path.clone();
+
+    let run_quitting = Arc::clone(&quitting);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
-        .setup(move |app| {
-            let parsed_url: tauri::Url = setup_app_url
-                .parse()
-                .map_err(|e| format!("invalid loopback url: {e}"))?;
-
-            let window =
-                WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(parsed_url))
-                    .title("cboard")
-                    .inner_size(1280.0, 820.0)
-                    .center()
-                    .build()?;
-
-            // Hide to system tray instead of closing so the local MCP endpoint stays reachable,
-            // and drop WebView2 to low-memory mode whenever minimized or hidden.
-            let win_handle = window.clone();
-            window.on_window_event(move |event| match event {
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            get_desktop_prefs,
+            set_desktop_prefs,
+            get_app_version,
+            check_for_update,
+            install_update,
+        ])
+        .on_window_event(|window, event| {
+            if window.label() != MAIN_WINDOW_LABEL {
+                return;
+            }
+            match event {
                 WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    let _ = win_handle.hide();
-                    set_webview_low_memory(&win_handle, true);
+                    let app = window.app_handle();
+                    let unload = app
+                        .try_state::<DesktopState>()
+                        .map(|s| s.unload_ui_on_close.load(Ordering::SeqCst))
+                        .unwrap_or(false);
+                    if unload {
+                        // Allow the window to close so WebView2 processes terminate (0 MB UI).
+                        reset_webview_memory_state();
+                    } else {
+                        api.prevent_close();
+                        if let Some(wv) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                            let _ = wv.hide();
+                            set_webview_low_memory(&wv, true);
+                        }
+                    }
                 }
                 WindowEvent::Resized(_) => {
-                    let minimized = win_handle.is_minimized().unwrap_or(false);
-                    let visible = win_handle.is_visible().unwrap_or(true);
-                    set_webview_low_memory(&win_handle, should_use_low_memory(minimized, visible));
+                    if let Some(wv) = window.app_handle().get_webview_window(MAIN_WINDOW_LABEL) {
+                        let minimized = wv.is_minimized().unwrap_or(false);
+                        let visible = wv.is_visible().unwrap_or(true);
+                        set_webview_low_memory(&wv, should_use_low_memory(minimized, visible));
+                    }
                 }
                 _ => {}
-            });
-
+            }
+        })
+        .setup(move |app| {
             let open_item = MenuItem::with_id(app, MENU_OPEN, "Open cboard", true, None::<&str>)?;
             let copy_mcp_item =
                 MenuItem::with_id(app, MENU_COPY_MCP, "Copy MCP URL", true, None::<&str>)?;
@@ -144,16 +399,42 @@ fn main() {
                 true,
                 None::<&str>,
             )?;
+            let unload_item = CheckMenuItem::with_id(
+                app,
+                MENU_UNLOAD_UI,
+                "Unload UI in tray",
+                true,
+                setup_unload.load(Ordering::SeqCst),
+                None::<&str>,
+            )?;
             let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&open_item, &copy_mcp_item, &open_browser_item, &quit_item],
+                &[
+                    &open_item,
+                    &copy_mcp_item,
+                    &open_browser_item,
+                    &unload_item,
+                    &quit_item,
+                ],
             )?;
+
+            app.manage(DesktopState {
+                unload_ui_on_close: Arc::clone(&setup_unload),
+                quitting: Arc::clone(&setup_quitting),
+                updating: Arc::new(AtomicBool::new(false)),
+                data_dir: setup_data_dir,
+                prefs_path: setup_prefs_path,
+                app_url: setup_app_url.clone(),
+                server: Arc::clone(&setup_server),
+                tray_unload_item: unload_item,
+            });
+
+            build_main_window(app.handle(), &setup_app_url)?;
 
             let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
             let menu_app_url = setup_app_url.clone();
             let menu_mcp_url = setup_mcp_url.clone();
-            let menu_server = Arc::clone(&quit_server);
 
             TrayIconBuilder::with_id(TRAY_ID)
                 .icon(tray_icon)
@@ -172,8 +453,25 @@ fn main() {
                             eprintln!("cboard-desktop: open browser failed: {e}");
                         }
                     }
+                    MENU_UNLOAD_UI => {
+                        let state = app.state::<DesktopState>();
+                        let next = state
+                            .tray_unload_item
+                            .is_checked()
+                            .unwrap_or_else(|_| !state.unload_ui_on_close.load(Ordering::SeqCst));
+                        state.unload_ui_on_close.store(next, Ordering::SeqCst);
+                        let prefs = DesktopPrefs {
+                            unload_ui_on_close: next,
+                        };
+                        if let Err(e) = save_desktop_prefs(&state.prefs_path, &prefs) {
+                            eprintln!("cboard-desktop: failed to save desktop prefs: {e}");
+                        }
+                        let _ = app.emit(EVENT_PREFS_CHANGED, prefs);
+                    }
                     MENU_QUIT => {
-                        if let Ok(mut s) = menu_server.lock() {
+                        let state = app.state::<DesktopState>();
+                        state.quitting.store(true, Ordering::SeqCst);
+                        if let Ok(mut s) = state.server.lock() {
                             s.shutdown();
                         }
                         app.exit(0);
@@ -199,7 +497,7 @@ fn main() {
 
     app.run(move |app_handle, event| match event {
         RunEvent::ExitRequested { api, code, .. } => {
-            if code.is_none() {
+            if code.is_none() && !run_quitting.load(Ordering::SeqCst) {
                 api.prevent_exit();
             }
         }
@@ -220,7 +518,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::should_use_low_memory;
+    use super::{is_missing_release_error, should_use_low_memory};
 
     #[test]
     fn low_memory_transition_covers_minimized_and_hidden_states() {
@@ -228,5 +526,16 @@ mod tests {
         assert!(should_use_low_memory(true, true));
         assert!(should_use_low_memory(false, false));
         assert!(should_use_low_memory(true, false));
+    }
+
+    #[test]
+    fn missing_release_error_matches_404_without_swallowing_signature_errors() {
+        assert!(is_missing_release_error(
+            "Could not fetch a valid release JSON from the remote: 404 Not Found"
+        ));
+        assert!(!is_missing_release_error(
+            "signature verification failed: 404"
+        ));
+        assert!(!is_missing_release_error("TLS certificate error"));
     }
 }

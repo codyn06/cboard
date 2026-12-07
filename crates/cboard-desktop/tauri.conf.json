@@ -15,6 +15,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["msi", "dmg", "appimage"],
     "icon": [
       "icons/32x32.png",
@@ -23,5 +24,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU1OTVCMDQ1NzY0OEM0MEUKUldRT3hFaDJSYkNWNVM5WHIyb3JVek5uMklBTjBEMUxGajk4Q1RybkhtNHpYQzdNdGJ1anZ4OXoK",
+      "endpoints": ["https://github.com/codyn06/cboard/releases/latest/download/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

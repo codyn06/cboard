@@ -16,8 +16,11 @@ cboard-core.workspace = true
 cboard-storage = { path = "../cboard-storage" }
 cboard-server = { path = "../cboard-server" }
 getrandom.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-clipboard-manager = "2"
+tauri-plugin-updater = "2"
 tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]

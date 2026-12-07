@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatUpdatePercent, useDesktopUpdater } from "../lib/desktop.js";
 import { ApiClient, type Session } from "../lib/http.js";
 import { NewProjectDialog } from "./NewProjectDialog.js";
 import { SettingsDialog, type LifecycleChange, type SettingsSection } from "./SettingsDialog.js";
@@ -53,6 +54,7 @@ function Soon({ icon, label }: { icon: IconName; label: string }) {
 
 export function AppShell() {
   const api = useMemo(() => new ApiClient(), []);
+  const desktopUpdater = useDesktopUpdater();
   const route = useRoute();
   const [projects, setProjects] = useState<Projects>({ state: "loading" });
   const [session, setSession] = useState<Session | null | undefined>(undefined);
@@ -363,6 +365,31 @@ export function AppShell() {
             <span className="app-jump-label">Search or jump to…</span>
             <kbd className="app-kbd app-jump-kbd">Ctrl /</kbd>
           </button>
+          {desktopUpdater.available ? (
+            <button
+              type="button"
+              className="app-button app-update-btn"
+              data-error={desktopUpdater.error ? "true" : undefined}
+              disabled={desktopUpdater.installing}
+              title={
+                desktopUpdater.error
+                  ? `Update failed: ${desktopUpdater.error} (click to retry)`
+                  : `Download and install cboard v${desktopUpdater.available.version}`
+              }
+              onClick={() => {
+                void desktopUpdater.installNow();
+              }}
+            >
+              {desktopUpdater.installing
+                ? (() => {
+                    const pct = formatUpdatePercent(desktopUpdater.progress);
+                    return pct !== null ? `Updating ${String(pct)}%…` : "Updating…";
+                  })()
+                : desktopUpdater.error
+                  ? `Retry v${desktopUpdater.available.version}`
+                  : `Update v${desktopUpdater.available.version}`}
+            </button>
+          ) : null}
           {isOwner ? (
             <button
               type="button"
@@ -513,6 +540,7 @@ export function AppShell() {
         }}
         onChanged={onLifecycle}
         onRefresh={refresh}
+        desktopUpdater={desktopUpdater}
       />
     </div>
   );

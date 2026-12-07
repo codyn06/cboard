@@ -98,7 +98,7 @@ jobs:
             asset: cboard-windows-x86_64.msi
           - os: macos-latest
             target: aarch64-apple-darwin
-            bundle: dmg
+            bundle: app,dmg
             asset: cboard-macos-aarch64.dmg
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -136,9 +136,19 @@ jobs:
 
       - name: Build Tauri desktop bundle
         working-directory: crates/cboard-desktop
+        shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-        run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          extra_args=()
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > ./.tauri-no-updater.json
+            trap 'rm -f ./.tauri-no-updater.json' EXIT
+            extra_args+=(--config ./.tauri-no-updater.json)
+          fi
+          npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundle }}" "${extra_args[@]}"
 
       - name: Collect Windows MSI installer
         if: matrix.bundle == 'msi'
@@ -148,15 +158,25 @@ jobs:
           $msi = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/msi/*.msi" | Select-Object -First 1
           if (-not $msi) { throw "No MSI installer found" }
           Copy-Item -Path $msi.FullName -Destination "dist/${{ matrix.asset }}" -Force
+          $sig = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/msi/*.msi.sig" | Select-Object -First 1
+          if ($sig) {
+            Copy-Item -Path $sig.FullName -Destination "dist/${{ matrix.asset }}.sig" -Force
+          }
 
-      - name: Collect macOS DMG installer
-        if: matrix.bundle == 'dmg'
+      - name: Collect macOS DMG and updater bundle
+        if: contains(matrix.bundle, 'dmg')
         shell: bash
         run: |
           mkdir -p dist
           dmg=$(find "target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -print -quit)
           test -n "$dmg"
           cp "$dmg" "dist/${{ matrix.asset }}"
+          tar_gz=$(find "target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz' -print -quit 2>/dev/null || true)
+          sig=$(find "target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz.sig' -print -quit 2>/dev/null || true)
+          if [ -n "$tar_gz" ] && [ -n "$sig" ]; then
+            cp "$tar_gz" "dist/cboard-macos-aarch64.app.tar.gz"
+            cp "$sig" "dist/cboard-macos-aarch64.app.tar.gz.sig"
+          fi
 
       - name: Collect Linux AppImage
         if: matrix.bundle == 'appimage'
@@ -166,12 +186,16 @@ jobs:
           appimage=$(find "target/${{ matrix.target }}/release/bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)
           test -n "$appimage"
           cp "$appimage" "dist/${{ matrix.asset }}"
+          sig=$(find "target/${{ matrix.target }}/release/bundle/appimage" -maxdepth 1 -name '*.AppImage.sig' -print -quit 2>/dev/null || true)
+          if [ -n "$sig" ]; then
+            cp "$sig" "dist/${{ matrix.asset }}.sig"
+          fi
 
       - name: Upload desktop artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          path: dist/*
           if-no-files-found: error
 
   build-relay:
@@ -244,6 +268,50 @@ jobs:
           cd dist
           sha256sum cboard-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Generate latest.json for desktop updater
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const tag = process.env.RELEASE_TAG;
+            const version = tag.replace(/^v/, "");
+            const repo = process.env.REPO;
+            const base = `https://github.com/${repo}/releases/download/${tag}`;
+            const candidates = [
+              ["windows-x86_64", "cboard-windows-x86_64.msi", "cboard-windows-x86_64.msi.sig"],
+              ["darwin-aarch64", "cboard-macos-aarch64.app.tar.gz", "cboard-macos-aarch64.app.tar.gz.sig"],
+              ["linux-x86_64", "cboard-linux-x86_64.AppImage", "cboard-linux-x86_64.AppImage.sig"],
+            ];
+            const platforms = {};
+            for (const [key, file, sigFile] of candidates) {
+              const filePath = path.join("dist", file);
+              const sigPath = path.join("dist", sigFile);
+              if (fs.existsSync(filePath) && fs.existsSync(sigPath)) {
+                platforms[key] = {
+                  signature: fs.readFileSync(sigPath, "utf8").trim(),
+                  url: `${base}/${file}`,
+                };
+              }
+            }
+            if (Object.keys(platforms).length === 0) {
+              console.log("No signed updater artifacts found; skipping latest.json");
+              process.exit(0);
+            }
+            const manifest = {
+              version,
+              notes: `cboard ${tag}`,
+              pub_date: new Date().toISOString(),
+              platforms,
+            };
+            fs.writeFileSync(path.join("dist", "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
+            console.log(fs.readFileSync(path.join("dist", "latest.json"), "utf8"));
+          '
 
       - name: Upload combined dry-run bundle
         if: github.event_name == 'workflow_dispatch'

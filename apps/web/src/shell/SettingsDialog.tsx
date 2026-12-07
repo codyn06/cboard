@@ -1,4 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
+import {
+  formatUpdatePercent,
+  getDesktopPrefs,
+  isDesktop,
+  onDesktopPrefsChanged,
+  setDesktopPrefs,
+  type DesktopUpdaterController,
+} from "../lib/desktop.js";
 import { ApiError, type ApiClient, type Session } from "../lib/http.js";
 import { useTheme, type ThemePreference } from "../lib/theme.js";
 import { Icon } from "./Icon.js";
@@ -105,8 +113,9 @@ export function SettingsDialog(props: {
   onChanged: (change: LifecycleChange) => void;
   /** The session name or the project's name/visibility changed: reload them. */
   onRefresh: () => void;
+  desktopUpdater?: DesktopUpdaterController;
 }) {
-  const { api, open, project, session } = props;
+  const { api, desktopUpdater, open, project, session } = props;
   const dialog = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>("menu");
@@ -120,6 +129,10 @@ export function SettingsDialog(props: {
   const [draft, setDraft] = useState("");
   const [nameDraft, setNameDraft] = useState("");
   const [confirmPublic, setConfirmPublic] = useState(false);
+  const desktop = isDesktop();
+  const [unloadUiOnClose, setUnloadUiOnClose] = useState(false);
+  const [desktopSaving, setDesktopSaving] = useState(false);
+  const [desktopProblem, setDesktopProblem] = useState<string | null>(null);
 
   const setEdit = (on: boolean) => {
     editingRef.current = on;
@@ -136,10 +149,37 @@ export function SettingsDialog(props: {
       setSaved("");
       setEdit(false);
       setConfirmPublic(false);
+      setDesktopProblem(null);
       setNameDraft(session?.display_name ?? "");
       d.showModal();
     } else if (!open && d.open) d.close();
   }, [open]);
+
+  // Sync desktop preferences on open and listen for live tray menu toggles while open.
+  useEffect(() => {
+    if (!open || !desktop) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void getDesktopPrefs().then(
+      (prefs) => {
+        if (active) setUnloadUiOnClose(prefs.unload_ui_on_close);
+      },
+      () => {},
+    );
+    void onDesktopPrefsChanged((prefs) => {
+      if (active) setUnloadUiOnClose(prefs.unload_ui_on_close);
+    }).then(
+      (stop) => {
+        if (active) unlisten = stop;
+        else stop();
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [open, desktop]);
 
   // Move focus into the new step: the checked theme or the first project control for the opening
   // section, else the first control of the step.
@@ -534,6 +574,107 @@ export function SettingsDialog(props: {
     </section>
   ) : null;
 
+  const updatePct = formatUpdatePercent(desktopUpdater?.progress ?? null);
+
+  const desktopSection = desktop ? (
+    <section data-section="desktop" aria-labelledby="settings-desktop">
+      <h3 id="settings-desktop">Desktop &amp; Updates</h3>
+      <div className="app-settings-field">
+        <span className="app-settings-label" id="settings-unload-label">
+          Unload UI when closed to tray
+        </span>
+        <div className="app-settings-inline">
+          <button
+            type="button"
+            role="switch"
+            className="app-switch app-touch"
+            aria-checked={unloadUiOnClose}
+            aria-labelledby="settings-unload-label settings-unload-state"
+            disabled={desktopSaving}
+            onClick={() => {
+              const next = !unloadUiOnClose;
+              setDesktopSaving(true);
+              setDesktopProblem(null);
+              void setDesktopPrefs(next).then(
+                (prefs) => {
+                  setUnloadUiOnClose(prefs.unload_ui_on_close);
+                  setDesktopSaving(false);
+                  setSaved("Desktop preference saved.");
+                },
+                (err: unknown) => {
+                  setDesktopSaving(false);
+                  setDesktopProblem(err instanceof Error ? err.message : String(err));
+                },
+              );
+            }}
+          >
+            <span className="app-switch-track" aria-hidden="true" />
+          </button>
+          <span id="settings-unload-state">{unloadUiOnClose ? "Enabled" : "Disabled"}</span>
+        </div>
+        <span className="app-muted">
+          Destroys the WebView when closed to the system tray (0 MB UI memory) while keeping the
+          local MCP server running.
+        </span>
+        {desktopProblem ? (
+          <p role="alert" className="app-error">
+            {desktopProblem}
+          </p>
+        ) : null}
+      </div>
+
+      {desktopUpdater ? (
+        <div className="app-settings-field">
+          <span className="app-settings-label" id="settings-updates-label">
+            Updates
+          </span>
+          <div className="app-settings-inline">
+            <span className="app-settings-value" aria-labelledby="settings-updates-label">
+              {desktopUpdater.version ? `v${desktopUpdater.version}` : "cboard desktop"}
+            </span>
+            <button
+              type="button"
+              className="app-button app-touch"
+              disabled={desktopUpdater.checking || desktopUpdater.installing}
+              onClick={() => {
+                void desktopUpdater.checkNow();
+              }}
+            >
+              {desktopUpdater.checking ? "Checking…" : "Check for updates"}
+            </button>
+            {desktopUpdater.available ? (
+              <button
+                type="button"
+                className="app-button app-touch app-update-btn"
+                disabled={desktopUpdater.installing}
+                onClick={() => {
+                  void desktopUpdater.installNow();
+                }}
+              >
+                {desktopUpdater.installing
+                  ? updatePct !== null
+                    ? `Installing… ${String(updatePct)}%`
+                    : "Installing…"
+                  : `Install v${desktopUpdater.available.version} & Restart`}
+              </button>
+            ) : null}
+          </div>
+          {desktopUpdater.error ? (
+            <p role="alert" className="app-error">
+              {desktopUpdater.error}
+            </p>
+          ) : desktopUpdater.available ? (
+            <span className="app-muted">
+              Version v{desktopUpdater.available.version} is ready to download and install.
+            </span>
+          ) : desktopUpdater.checkedOnce ? (
+            <span className="app-muted">You are up to date.</span>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  ) : null;
+
   return (
     <dialog
       ref={dialog}
@@ -567,6 +708,7 @@ export function SettingsDialog(props: {
           <>
             <h2 id="settings-title">Settings</h2>
             {accountSection}
+            {desktopSection}
             {projectSection}
             {alert}
             <p role="status" className="app-muted app-settings-saved">

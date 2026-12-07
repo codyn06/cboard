@@ -5,16 +5,46 @@
 use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
 use cboard_server::{build_app, ensure_local_user, serve, ServerConfig};
 use cboard_storage::{migrate::migrate, Db};
+use serde::{Deserialize, Serialize};
 use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use tokio::sync::oneshot;
 
 pub const DEFAULT_MCP_PORT: u16 = 3847;
+pub const DESKTOP_PREFS_FILE: &str = "desktop-prefs.json";
 const DB_FILE: &str = "cboard.db";
 const SESSION_KEY_FILE: &str = "session.key";
+const SERVER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1500);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopPrefs {
+    #[serde(default)]
+    pub unload_ui_on_close: bool,
+}
+
+/// Loads persisted desktop preferences from `path`, falling back to defaults if the file is
+/// missing, unreadable, or contains invalid JSON.
+pub fn load_desktop_prefs(path: &Path) -> DesktopPrefs {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<DesktopPrefs>(raw.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default()
+}
+
+/// Persists desktop preferences as formatted JSON at `path`.
+pub fn save_desktop_prefs(path: &Path, prefs: &DesktopPrefs) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(prefs)
+        .map_err(|e| format!("cannot serialize desktop prefs: {e}"))?;
+    std::fs::write(path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
 
 /// Resolves the OS data directory using the same convention as `cboard-cli`.
 pub fn resolve_data_dir() -> PathBuf {
@@ -137,13 +167,24 @@ pub struct EmbeddedServer {
     pub app_url: String,
     pub mcp_url: String,
     shutdown_tx: Option<oneshot::Sender<()>>,
-    _runtime: tokio::runtime::Runtime,
+    runtime: Option<tokio::runtime::Runtime>,
 }
 
 impl EmbeddedServer {
     /// Initializes SQLite, runs migrations, ensures the local user and session key, binds the
     /// loopback listener, and spawns the embedded Axum server on a background Tokio runtime.
+    /// Safe to call from inside an active Tokio runtime (offloads `block_on` to an OS thread).
     pub fn start(data_dir: &Path, preferred_port: u16) -> Result<Self, String> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let dir = data_dir.to_path_buf();
+            return std::thread::spawn(move || Self::start_inner(&dir, preferred_port))
+                .join()
+                .map_err(|_| "embedded server startup thread panicked".to_owned())?;
+        }
+        Self::start_inner(data_dir, preferred_port)
+    }
+
+    fn start_inner(data_dir: &Path, preferred_port: u16) -> Result<Self, String> {
         std::fs::create_dir_all(data_dir)
             .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
         let db = Db::open(data_dir.join(DB_FILE)).map_err(|e| e.to_string())?;
@@ -181,13 +222,26 @@ impl EmbeddedServer {
             app_url: format!("http://127.0.0.1:{actual_port}/"),
             mcp_url: format!("http://127.0.0.1:{actual_port}/mcp"),
             shutdown_tx: Some(shutdown_tx),
-            _runtime: runtime,
+            runtime: Some(runtime),
         })
     }
 
+    /// Deterministically shuts down the embedded server and waits up to `SERVER_SHUTDOWN_TIMEOUT`
+    /// so the bound loopback port is released before restart. Safe to call from an active Tokio
+    /// runtime (offloads `Runtime::shutdown_timeout` to an OS thread to avoid nested-runtime panics).
     pub fn shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
+        }
+        if let Some(rt) = self.runtime.take() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                let _ = std::thread::spawn(move || {
+                    rt.shutdown_timeout(SERVER_SHUTDOWN_TIMEOUT);
+                })
+                .join();
+            } else {
+                rt.shutdown_timeout(SERVER_SHUTDOWN_TIMEOUT);
+            }
         }
     }
 }
@@ -261,6 +315,58 @@ mod tests {
             let (_listener, fallback_port) = bind_loopback_listener(busy_port).await.unwrap();
             assert_ne!(fallback_port, busy_port);
             assert_ne!(fallback_port, 0);
+        });
+    }
+
+    #[test]
+    fn desktop_prefs_json_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DESKTOP_PREFS_FILE);
+        let prefs = DesktopPrefs {
+            unload_ui_on_close: true,
+        };
+        save_desktop_prefs(&path, &prefs).unwrap();
+        assert_eq!(load_desktop_prefs(&path), prefs);
+
+        let disabled = DesktopPrefs {
+            unload_ui_on_close: false,
+        };
+        save_desktop_prefs(&path, &disabled).unwrap();
+        assert_eq!(load_desktop_prefs(&path), disabled);
+    }
+
+    #[test]
+    fn desktop_prefs_defaults_on_missing_or_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.json");
+        assert_eq!(load_desktop_prefs(&missing), DesktopPrefs::default());
+        assert!(!load_desktop_prefs(&missing).unload_ui_on_close);
+
+        let corrupt = dir.path().join(DESKTOP_PREFS_FILE);
+        std::fs::write(&corrupt, "{ not valid json").unwrap();
+        assert_eq!(load_desktop_prefs(&corrupt), DesktopPrefs::default());
+    }
+
+    #[test]
+    fn embedded_server_shutdown_and_restart_from_active_tokio_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(dir.path(), 0).unwrap();
+        let bound_port: u16 = server
+            .app_url
+            .trim_start_matches("http://127.0.0.1:")
+            .trim_end_matches('/')
+            .parse()
+            .unwrap();
+
+        let outer_rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        outer_rt.block_on(async {
+            server.shutdown();
+            let mut restarted = EmbeddedServer::start(dir.path(), bound_port).unwrap();
+            assert_eq!(restarted.app_url, format!("http://127.0.0.1:{bound_port}/"));
+            restarted.shutdown();
         });
     }
 }
