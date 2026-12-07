@@ -21,11 +21,67 @@ const MENU_COPY_MCP: &str = "copy_mcp";
 const MENU_OPEN_BROWSER: &str = "open_browser";
 const MENU_QUIT: &str = "quit";
 
+fn should_use_low_memory(minimized: bool, visible: bool) -> bool {
+    minimized || !visible
+}
+
+#[cfg(windows)]
+fn set_webview_low_memory(window: &tauri::WebviewWindow, low: bool) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    const STATE_NORMAL: u8 = 1;
+    const STATE_LOW: u8 = 2;
+    // Shared across all lifecycle sites and only checked/updated on the WebView2 UI thread.
+    static LAST_LEVEL: AtomicU8 = AtomicU8::new(0);
+
+    let target_state = if low { STATE_LOW } else { STATE_NORMAL };
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+
+    if let Err(e) = window.with_webview(move |webview| {
+        if LAST_LEVEL.load(Ordering::Acquire) == target_state {
+            return;
+        }
+        let result = unsafe { webview.controller().CoreWebView2() }
+            .and_then(|wv| wv.cast::<ICoreWebView2_19>())
+            .and_then(|wv19| unsafe { wv19.SetMemoryUsageTargetLevel(level) });
+
+        match result {
+            Ok(()) => {
+                LAST_LEVEL.store(target_state, Ordering::Release);
+                if std::env::var_os("CBOARD_DEBUG_WEBVIEW_MEM").is_some() {
+                    eprintln!(
+                        "cboard-desktop: webview memory target -> {}",
+                        if low { "LOW" } else { "NORMAL" }
+                    );
+                }
+            }
+            Err(e) => {
+                eprintln!("cboard-desktop: SetMemoryUsageTargetLevel failed: {e}");
+            }
+        }
+    }) {
+        eprintln!("cboard-desktop: with_webview failed: {e}");
+    }
+}
+
+#[cfg(not(windows))]
+fn set_webview_low_memory(_window: &tauri::WebviewWindow, _low: bool) {}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        set_webview_low_memory(&window, false);
     }
 }
 
@@ -61,13 +117,21 @@ fn main() {
                     .center()
                     .build()?;
 
-            // Hide to system tray instead of closing so the local MCP endpoint stays reachable.
+            // Hide to system tray instead of closing so the local MCP endpoint stays reachable,
+            // and drop WebView2 to low-memory mode whenever minimized or hidden.
             let win_handle = window.clone();
-            window.on_window_event(move |event| {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            window.on_window_event(move |event| match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     let _ = win_handle.hide();
+                    set_webview_low_memory(&win_handle, true);
                 }
+                WindowEvent::Resized(_) => {
+                    let minimized = win_handle.is_minimized().unwrap_or(false);
+                    let visible = win_handle.is_visible().unwrap_or(true);
+                    set_webview_low_memory(&win_handle, should_use_low_memory(minimized, visible));
+                }
+                _ => {}
             });
 
             let open_item = MenuItem::with_id(app, MENU_OPEN, "Open cboard", true, None::<&str>)?;
@@ -152,4 +216,17 @@ fn main() {
             let _ = app_handle;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_use_low_memory;
+
+    #[test]
+    fn low_memory_transition_covers_minimized_and_hidden_states() {
+        assert!(!should_use_low_memory(false, true));
+        assert!(should_use_low_memory(true, true));
+        assert!(should_use_low_memory(false, false));
+        assert!(should_use_low_memory(true, false));
+    }
 }
