@@ -154,7 +154,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          dmg=$(ls target/${{ matrix.target }}/release/bundle/dmg/*.dmg | head -n 1)
+          dmg=$(find "target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -print -quit)
+          test -n "$dmg"
           cp "$dmg" "dist/${{ matrix.asset }}"
 
       - name: Collect Linux AppImage
@@ -162,7 +163,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          appimage=$(ls target/${{ matrix.target }}/release/bundle/appimage/*.AppImage | head -n 1)
+          appimage=$(find "target/${{ matrix.target }}/release/bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)
+          test -n "$appimage"
           cp "$appimage" "dist/${{ matrix.asset }}"
 
       - name: Upload desktop artifact
