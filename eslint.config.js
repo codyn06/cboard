@@ -11,6 +11,7 @@ export default tseslint.config(
       ".claude/worktrees/",
       ".local/",
       "packages/code-context/kit/",
+      "target/",
     ],
   },
   js.configs.recommended,
