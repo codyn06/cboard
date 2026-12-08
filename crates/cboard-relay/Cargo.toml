@@ -9,6 +9,7 @@ name = "cboard-relay"
 path = "src/main.rs"
 
 [dependencies]
+cboard-core.workspace = true
 axum.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true

@@ -478,6 +478,7 @@ name = "cboard-relay"
 version = "0.2.0"
 dependencies = [
  "axum",
+ "cboard-core",
  "futures-util",
  "getrandom 0.4.3",
  "loro",

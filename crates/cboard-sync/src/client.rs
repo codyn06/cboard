@@ -23,6 +23,10 @@ use tokio_tungstenite::{
 
 pub const TAG_VV: u8 = 0x01;
 pub const TAG_UPDATE: u8 = 0x02;
+/// Presence frames. Room loops deliberately ignore them (the `_ => {}` arms below): they carry no
+/// CRDT state and must never trigger an import or a disconnect.
+pub const TAG_EPHEMERAL: u8 = 0x03;
+pub const TAG_ASSET_NOTIFY: u8 = 0x04;
 
 /// Commands routed into a room loop so `run_room_loop` remains the sole owner of its `LoroDoc`.
 #[derive(Debug, Clone)]
