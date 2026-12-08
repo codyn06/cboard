@@ -70,7 +70,10 @@ reviewer** (applier). The read-only **answering assistant** is deferred (owner D
 - **Collaboration** is real-time with presence, Google-Docs-like; no pull-request workflow;
   no user-facing version history (internal revisions allowed). Reconnect and resync on
   unreliable connections; full offline editing not required. [Req]
-- **Implementation:** Excalidraw 0.18.1 + custom WebSocket sync with server-authoritative
+- **Implementation (superseded 2026-12-08):** new work uses one Loro scene document per project
+  with a Leptos frontend at `/next`; `apps/web` keeps serving until parity. See
+  `decisions/unified-rust-scene-graph-2026-12-08.md`. [Choice, owner 2026-12-08] Previously:
+  Excalidraw 0.18.1 + custom WebSocket sync with server-authoritative
   element rows in PostgreSQL (D5 reversed). [Choice, owner D-8] A throwaway prototype exists (branch `prototype/mvp`, `prototypes/mvp/`; JSON-file state,
   time-based resend; not production code); production is not built. Board sync
   acknowledges each ops batch (per element accepted/rejected with server seq) and clients

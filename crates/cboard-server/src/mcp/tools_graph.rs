@@ -163,6 +163,11 @@ pub async fn call(st: &Arc<AppState>, principal: Principal, def: &Value, args: &
         "list_journal_entries" => tools_journal::list_journal_entries(st, p, a).await,
         "add_journal_entry" => tools_journal::add_journal_entry(st, p, a).await,
         "update_journal_entry" => tools_journal::update_journal_entry(st, p, a).await,
+        "query_scene" => super::tools_scene::query_scene(st, p, a).await,
+        "read_scene_node" => super::tools_scene::read_scene_node(st, p, a).await,
+        "write_scene_ops" => super::tools_scene::write_scene_ops(st, p, a).await,
+        "get_design_tokens" => super::tools_scene::get_design_tokens(st, p, a).await,
+        "inspect_ui_frame" => super::tools_scene::inspect_ui_frame(st, p, a).await,
         other => Err(ToolFail::internal(format!("tool {other} has no handler"))),
     };
     match out {
@@ -531,7 +536,8 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 22);
+        // 22 graph/board/journal tools plus 5 scene tools (M2).
+        assert_eq!(names.len(), 27);
         assert!(!names.contains(&"list_projects"));
         for t in definitions() {
             assert!(t["inputSchema"]["type"] == "object", "{}", t["name"]);

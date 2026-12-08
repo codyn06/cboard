@@ -244,7 +244,7 @@ async fn dispatch(
                 .unwrap_or(&LATEST_VERSION);
             Ok(json!({
                 "protocolVersion": version,
-                "capabilities": {"tools": {"listChanged": true}, "prompts": {"listChanged": true}},
+                "capabilities": {"tools": {"listChanged": true}, "prompts": {"listChanged": true}, "resources": {"listChanged": false}},
                 "serverInfo": {"name": "cboard", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": INSTRUCTIONS_TEXT,
             }))
@@ -261,6 +261,16 @@ async fn dispatch(
             Ok(tools_graph::call(st, principal.clone(), def, &params["arguments"]).await)
         }
         "prompts/list" => Ok(json!({"prompts": prompts::list()})),
+        "resources/list" => Ok(super::tools_scene::resource_list()),
+        "resources/read" => {
+            let uri = params["uri"].as_str().ok_or((
+                INVALID_PARAMS,
+                "Invalid params: uri must be a string".to_owned(),
+            ))?;
+            super::tools_scene::read_resource(st, principal.clone(), uri)
+                .await
+                .map_err(|f| (INVALID_PARAMS, format!("{}: {}", f.code, f.message)))
+        }
         "prompts/get" => prompts::get(params).map_err(|m| (INVALID_PARAMS, m)),
         _ => Err((METHOD_NOT_FOUND, "Method not found".to_owned())),
     }

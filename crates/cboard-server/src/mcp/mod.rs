@@ -7,6 +7,7 @@ pub mod schema;
 pub mod tools_board;
 pub mod tools_graph;
 pub mod tools_journal;
+pub mod tools_scene;
 pub mod transport;
 
 pub use transport::{respond, route};

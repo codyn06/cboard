@@ -13,7 +13,8 @@ use cboard_core::{
     time::Timestamp,
 };
 use cboard_server::{app::AppState, build_app_with_state, ensure_local_user, ServerConfig};
-use cboard_storage::{migrate::migrate, Db};
+use cboard_storage::Db;
+use cboard_sync::scene_store::migrate_all as migrate;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,

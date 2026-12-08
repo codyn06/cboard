@@ -3,8 +3,9 @@
 //! predictable MCP port binding, and OS default browser launch.
 
 use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
+use cboard_server::migrate_all as migrate;
 use cboard_server::{build_app, ensure_local_user, serve, ServerConfig};
-use cboard_storage::{migrate::migrate, Db};
+use cboard_storage::Db;
 use serde::{Deserialize, Serialize};
 use std::{
     io::Write,

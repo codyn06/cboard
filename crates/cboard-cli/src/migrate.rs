@@ -2,7 +2,8 @@
 //! pending embedded migrations idempotently.
 
 use crate::config::MigrateConfig;
-use cboard_storage::{migrate::migrate, Db};
+use cboard_storage::Db;
+use cboard_sync::scene_store::migrate_all as migrate;
 use std::path::Path;
 
 pub const DB_FILE: &str = "cboard.db";

@@ -515,6 +515,7 @@ dependencies = [
 name = "cboard-core"
 version = "0.2.0"
 dependencies = [
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "time",
@@ -547,6 +548,7 @@ name = "cboard-relay"
 version = "0.2.0"
 dependencies = [
  "axum",
+ "cboard-core",
  "futures-util",
  "getrandom 0.4.3",
  "loro",
@@ -613,6 +615,7 @@ dependencies = [
  "percent-encoding",
  "reqwest 0.12.28",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",

@@ -14,8 +14,8 @@ use std::{collections::HashSet, time::Duration};
 const NO_ACTIVE_PROJECT_MSG: &str =
     "No project is currently open in cboard. Open a project in the cboard window first.";
 
-/// The 22 tools of `tools/list` (no `list_projects`).
-const TOOLS: [&str; 22] = [
+/// The 27 tools of `tools/list` (no `list_projects`): 22 graph/board/journal tools, 5 scene tools.
+const TOOLS: [&str; 27] = [
     "whoami",
     "list_boards",
     "read_human_board",
@@ -38,6 +38,11 @@ const TOOLS: [&str; 22] = [
     "graph_guide",
     "graph_health",
     "render_view",
+    "query_scene",
+    "read_scene_node",
+    "write_scene_ops",
+    "get_design_tokens",
+    "inspect_ui_frame",
 ];
 
 fn post_mcp(
@@ -102,9 +107,13 @@ async fn mcp_graph_protocol_and_security() {
     assert_eq!(r.status, 200);
     let batch = r.json();
     assert_eq!(batch.as_array().unwrap().len(), 2);
-    assert_eq!(batch[1]["error"]["code"], -32601);
+    // resources/list names the scene resources (M2).
+    assert_eq!(
+        batch[1]["result"]["resources"][0]["uri"],
+        "cboard://project/scene/tree"
+    );
 
-    // tools/list returns 22 tools, excludes list_projects, and has no project_id parameters.
+    // tools/list returns 27 tools, excludes list_projects, and has no project_id parameters.
     let r = rpc(
         &mut w.app,
         None,
@@ -114,7 +123,7 @@ async fn mcp_graph_protocol_and_security() {
     assert_eq!(r.status, 200);
     let tools = r.json()["result"]["tools"].as_array().unwrap().clone();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 22);
+    assert_eq!(names.len(), 27);
     assert_eq!(names, TOOLS);
     assert!(!names.contains(&"list_projects"));
     for t in &tools {

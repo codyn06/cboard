@@ -3,6 +3,8 @@
 pub mod client;
 pub mod doc;
 pub mod manager;
+pub mod scene;
+pub mod scene_store;
 
 pub use client::{BoardChangedFn, InviteUri};
 pub use manager::{join_project, share_project, SyncManager};
