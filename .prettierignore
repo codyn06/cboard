@@ -6,7 +6,6 @@ graphify-out/
 plan
 .agents/
 .claude/
-packages/code-context/kit/
 .cursor/
 .github/
 package-lock.json

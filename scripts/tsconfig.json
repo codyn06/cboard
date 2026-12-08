@@ -1,6 +1,0 @@
-{
-  "extends": "../tsconfig.base.json",
-  "compilerOptions": { "outDir": "dist", "rootDir": "." },
-  "include": ["*.ts", "cboard-kit/*.ts"],
-  "references": [{ "path": "../packages/code-context" }]
-}

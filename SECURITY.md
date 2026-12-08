@@ -12,7 +12,7 @@ Instead, report vulnerabilities privately through [GitHub Security Advisories](h
 
 - A description of the issue and potential impact
 - Steps to reproduce or a minimal proof of concept
-- Any affected versions, platforms, or components (`cboard-desktop`, `cboard-server`, `cboard-cli`, `cboard-relay`, `apps/web`, or `packages/code-context`)
+- Any affected versions, platforms, or components (`cboard-desktop`, `cboard-server`, `cboard-cli`, `cboard-relay`, `apps/web`, or `cboard-context`)
 
 ## Local security model
 

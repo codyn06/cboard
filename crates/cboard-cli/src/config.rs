@@ -15,6 +15,7 @@ pub const USAGE: &str = "usage:
                         sync this repository's code layer to the cboard graph
   cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
   cboard issues sync [--state all|open] [--limit N] [--link-code on|off] [--repo PATH] ...
+  cboard connect [--project UUID] [--server URL] [--goal TEXT] ...   (cboard connect --help)
   cboard check | brief | headers [--reference NAME]
   cboard graph up|status|down
   cboard sync share <PROJECT_ID> --relay <URL> [--admin-key KEY] [--data-dir PATH]
@@ -54,6 +55,8 @@ pub enum ContextCommand {
     Docs,
     /// `cboard issues sync`.
     Issues,
+    /// `cboard connect`: connect this repository to a cboard project.
+    Connect,
     /// `cboard check`: is this repository connected to its graph.
     Check,
     /// `cboard brief`: the session-start graph brief.
@@ -128,6 +131,10 @@ pub fn parse_args_with_env(
         "serve" => parse_serve(&args[1..], &env),
         "db" => parse_db(&args[1..], &env),
         "sync" => parse_sync(&args[1..], &env),
+        "connect" => Ok(Command::Context(
+            ContextCommand::Connect,
+            args[1..].to_vec(),
+        )),
         "check" => Ok(Command::Context(ContextCommand::Check, args[1..].to_vec())),
         "brief" => Ok(Command::Context(ContextCommand::Brief, args[1..].to_vec())),
         "headers" => Ok(Command::Context(
@@ -770,6 +777,10 @@ mod tests {
         assert_eq!(
             parse_args_with_env(&a(&["graph", "status"]), env).unwrap(),
             Command::Context(ContextCommand::Graph, a(&["status"]))
+        );
+        assert_eq!(
+            parse_args_with_env(&a(&["connect", "--help"]), env).unwrap(),
+            Command::Context(ContextCommand::Connect, a(&["--help"]))
         );
         assert_eq!(
             parse_args_with_env(&a(&["check", "--quiet"]), env).unwrap(),

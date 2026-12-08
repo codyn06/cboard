@@ -18,8 +18,8 @@
   scopes automatically to the open (or `--project`-pinned) project.
 - **Remote / connected graph (optional):** Configure `server`, `projectId`, and `tokenFile` in
   your local `.cboard.json` (or `CBOARD_PAT` in your environment). If you enable the optional
-  `.claude/settings.json` `SessionStart` hooks, `scripts/graph-up.js` checks connectivity and
-  `scripts/graph-brief.js` prints the status brief. Confirm with `list_projects` or
+  `.claude/settings.json` `SessionStart` hooks, `cboard graph up` checks connectivity and
+  `cboard brief` prints the status brief. Confirm with `list_projects` or
   `npm run graph:status`.
 - Orient with the cboard MCP `query_graph` before rereading project docs. `get_project` returns
   the registry.
@@ -37,7 +37,7 @@
   recency questions. Follow explicit continuation/truncation metadata.
 - Explore, Plan and reviewer briefs start with `query_graph` (or the Graphify fallback when
   offline). Keep the graph current: contribute when a decision is made, a PR is opened or merged,
-  a task changes status, and before ending a session. Run `npx @codyn06/cboard sync` when code
+  a task changes status, and before ending a session. Run `cboard sync` when code
   nodes lag `HEAD`.
 - Do not edit global agent configuration.
 
@@ -82,11 +82,11 @@ to research-only projects and sessions covering several questions. Before buildi
 
 Empty project? `.cboard.json` may name a `goalNodeId`: the project goal (a `requirement` node). Link the first
 decisions to it with `answers`, then create the first `status_update`. No goal yet: ask the owner for one line and
-run `npx @codyn06/cboard@0.3.11 connect --goal "<text>"`.
+run `cboard connect --goal "<text>"`.
 
 Keep code nodes current: run the sync below when the session brief says they lag HEAD.
 
 ```sh
-npx @codyn06/cboard@0.3.11 sync
+cboard sync
 ```
 <!-- cboard:end -->

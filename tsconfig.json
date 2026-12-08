@@ -2,12 +2,6 @@
   "files": [],
   "references": [
     {
-      "path": "packages/code-context"
-    },
-    {
-      "path": "scripts"
-    },
-    {
       "path": "packages/contracts"
     },
     {

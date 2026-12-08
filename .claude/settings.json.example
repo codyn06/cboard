@@ -6,12 +6,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/graph-up.js 2>&1 || true",
+            "command": "cboard graph up 2>&1 || true",
             "timeout": 120
           },
           {
             "type": "command",
-            "command": "node scripts/graph-brief.js || true",
+            "command": "cboard brief || true",
             "timeout": 60
           }
         ]
