@@ -12,6 +12,7 @@ use axum::{
     routing::{get, post, put},
     Router,
 };
+use cboard_core::presence::AssetNotify;
 use futures_util::{SinkExt, StreamExt};
 use loro::{ExportMode, LoroDoc, VersionVector};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -28,13 +29,19 @@ use std::{
 };
 use tokio::sync::mpsc;
 
-pub const MAX_BLOB_BYTES: usize = 5 * 1024 * 1024;
-pub const ROOM_BLOB_QUOTA_BYTES: i64 = 50 * 1024 * 1024;
+pub const MAX_BLOB_BYTES: usize = 50 * 1024 * 1024;
+pub const ROOM_BLOB_QUOTA_BYTES: i64 = 500 * 1024 * 1024;
 pub const MAX_WS_FRAME_BYTES: usize = 8 * 1024 * 1024;
+/// Ephemeral frames (cursors, live strokes) above this payload size are dropped, not relayed.
+pub const MAX_EPHEMERAL_BYTES: usize = 64 * 1024;
 
 /// Binary WS frame tags shared with `cboard-sync`.
 pub const TAG_VV: u8 = 0x01;
 pub const TAG_UPDATE: u8 = 0x02;
+/// Relayed to the other peers of the room, never persisted.
+pub const TAG_EPHEMERAL: u8 = 0x03;
+/// Relayed only when the referenced blob already exists in the room; never persisted.
+pub const TAG_ASSET_NOTIFY: u8 = 0x04;
 
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
@@ -51,6 +58,7 @@ struct RoomState {
 struct AppState {
     db: Mutex<Connection>,
     admin_key: Option<String>,
+    blob_quota: i64,
     rooms: Mutex<HashMap<String, Arc<Mutex<RoomState>>>>,
     next_conn_id: AtomicU64,
 }
@@ -134,10 +142,16 @@ fn init_db(path: &PathBuf) -> Result<Connection, String> {
 }
 
 pub fn build_router(cfg: RelayConfig) -> Result<Router, String> {
+    build_router_with_quota(cfg, ROOM_BLOB_QUOTA_BYTES)
+}
+
+/// Like [`build_router`] with an explicit per-room blob quota (used by tests).
+pub fn build_router_with_quota(cfg: RelayConfig, blob_quota: i64) -> Result<Router, String> {
     let conn = init_db(&cfg.db_path)?;
     let state = Arc::new(AppState {
         db: Mutex::new(conn),
         admin_key: cfg.admin_key.filter(|k| !k.is_empty()),
+        blob_quota,
         rooms: Mutex::new(HashMap::new()),
         next_conn_id: AtomicU64::new(1),
     });
@@ -390,6 +404,32 @@ async fn handle_socket(
                             let _ = peer.send(frame.clone());
                         }
                     }
+                    TAG_EPHEMERAL => {
+                        if payload.is_empty() {
+                            continue;
+                        }
+                        if payload.len() > MAX_EPHEMERAL_BYTES {
+                            eprintln!(
+                                "relay: dropped oversized ephemeral frame ({} bytes) in room {room_id}",
+                                payload.len()
+                            );
+                            continue;
+                        }
+                        fan_out(&room, conn_id, &Message::Binary(data));
+                    }
+                    TAG_ASSET_NOTIFY => {
+                        let Ok(notify) = AssetNotify::decode(payload) else {
+                            eprintln!("relay: dropped malformed asset notify in room {room_id}");
+                            continue;
+                        };
+                        if !blob_exists(&st, &room_id, &notify.hash_hex()) {
+                            eprintln!(
+                                "relay: dropped asset notify for unknown blob in room {room_id}"
+                            );
+                            continue;
+                        }
+                        fan_out(&room, conn_id, &Message::Binary(data));
+                    }
                     _ => {}
                 }
             }
@@ -420,6 +460,31 @@ async fn handle_socket(
     writer.abort();
 }
 
+/// Sends `frame` to every peer of the room except `from`. Never touches persisted state.
+fn fan_out(room: &Mutex<RoomState>, from: u64, frame: &Message) {
+    let recipients: Vec<mpsc::UnboundedSender<Message>> = {
+        let r = room.lock().unwrap_or_else(|p| p.into_inner());
+        r.peers
+            .iter()
+            .filter(|(&id, _)| id != from)
+            .map(|(_, s)| s.clone())
+            .collect()
+    };
+    for peer in recipients {
+        let _ = peer.send(frame.clone());
+    }
+}
+
+fn blob_exists(st: &AppState, room_id: &str, sha_hex: &str) -> bool {
+    let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM room_blobs WHERE room_id = ?1 AND sha256 = ?2)",
+        params![room_id, sha_hex],
+        |r| r.get(0),
+    )
+    .unwrap_or(false)
+}
+
 async fn put_blob(
     State(st): State<Arc<AppState>>,
     Path((room_id, sha256)): Path<(String, String)>,
@@ -439,7 +504,7 @@ async fn put_blob(
     if body.is_empty() || body.len() > MAX_BLOB_BYTES {
         return json_res(
             StatusCode::PAYLOAD_TOO_LARGE,
-            json!({ "error": "blob size out of range (1B..5MB)" }),
+            json!({ "error": "blob size out of range (1B..50MB)" }),
         );
     }
     if sha256_hex(&body) != sha {
@@ -471,10 +536,10 @@ async fn put_blob(
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        if used + body.len() as i64 > ROOM_BLOB_QUOTA_BYTES {
+        if used + body.len() as i64 > st.blob_quota {
             return json_res(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                json!({ "error": "room blob quota exceeded (50 MB)" }),
+                json!({ "error": "room blob quota exceeded" }),
             );
         }
         if conn
