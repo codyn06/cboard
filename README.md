@@ -69,6 +69,7 @@ cboard sync status
   - `CBOARD_WEB_PORT`, `CBOARD_API_ORIGIN`, `CBOARD_WEB_TLS_CERT`, `CBOARD_WEB_TLS_KEY` — optional Vite dev-server overrides in `apps/web/vite.config.ts`.
 - **Desktop builds & forks:** `crates/cboard-desktop/tauri.conf.json` enables signed updater artifacts pointing at upstream releases. For unsigned local builds without `TAURI_SIGNING_PRIVATE_KEY`, disable updater artifacts:
   ```sh
+  cd crates/cboard-desktop
   npx --yes @tauri-apps/cli@2 build --config '{"bundle":{"createUpdaterArtifacts":false}}'
   ```
   Forks publishing their own signed desktop installers should update `identifier`, `plugins.updater.pubkey`, and `plugins.updater.endpoints` in `crates/cboard-desktop/tauri.conf.json`.
