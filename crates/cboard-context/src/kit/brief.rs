@@ -60,7 +60,7 @@ pub struct SyncTarget {
 
 fn local_sync() -> SyncTarget {
     SyncTarget {
-        server: "http://127.0.0.1:5394".into(),
+        server: crate::config::DEFAULT_SERVER.into(),
         pat_file: ".local/cboard.pat".into(),
         command: Some(DEFAULT_SYNC_COMMAND.into()),
         local: true,

@@ -48,6 +48,9 @@ url = "2"
 
 [dev-dependencies]
 axum.workspace = true
+cboard-core.workspace = true
+cboard-server = { path = "../cboard-server" }
+cboard-storage = { path = "../cboard-storage" }
 flate2 = "1"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }

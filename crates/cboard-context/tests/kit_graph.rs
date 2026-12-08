@@ -19,6 +19,14 @@ use serde_json::{json, Value};
 const REF_A: &str = "aaaaaaaa-2222-7333-8444-555555555555";
 const REF_B: &str = "bbbbbbbb-2222-7333-8444-555555555555";
 
+/// The token-based (hosted) probe, driven through a loopback mock.
+fn hosted() -> CheckOptions {
+    CheckOptions {
+        hosted_probe: true,
+        ..CheckOptions::default()
+    }
+}
+
 fn config(server: &str) -> Value {
     json!({"server": server, "projectId": PROJECT})
 }
@@ -65,7 +73,7 @@ fn brief_tools(extra: Value) -> Value {
 async fn check_reports_connected_rejected_missing_and_not_visible() {
     let ok = Mock::mcp(listed(), 200).await;
     let dir = repo(Some(config(&ok.url)));
-    let r = connect_check(&pat(), dir.path(), &CheckOptions::default()).await;
+    let r = connect_check(&pat(), dir.path(), &hosted()).await;
     assert_eq!(
         (r.code, r.message.as_str()),
         (0, format!("CONNECTED ({}/mcp)", ok.url).as_str())
@@ -73,13 +81,13 @@ async fn check_reports_connected_rejected_missing_and_not_visible() {
 
     let rejected = Mock::mcp(json!({}), 401).await;
     let dir = repo(Some(config(&rejected.url)));
-    let bad = connect_check(&pat(), dir.path(), &CheckOptions::default()).await;
+    let bad = connect_check(&pat(), dir.path(), &hosted()).await;
     assert_eq!(bad.code, 1);
     assert!(bad.message.contains("token rejected"));
     assert!(bad.message.contains("cboard connect"));
     assert!(!bad.message.contains("Bearer"));
 
-    let none = connect_check(&env(&[]), dir.path(), &CheckOptions::default()).await;
+    let none = connect_check(&env(&[]), dir.path(), &hosted()).await;
     assert!(none.message.contains("token missing"));
 
     let other = Mock::mcp(
@@ -88,7 +96,7 @@ async fn check_reports_connected_rejected_missing_and_not_visible() {
     )
     .await;
     let dir = repo(Some(config(&other.url)));
-    let hidden = connect_check(&pat(), dir.path(), &CheckOptions::default()).await;
+    let hidden = connect_check(&pat(), dir.path(), &hosted()).await;
     assert_eq!(hidden.code, 1);
     assert!(hidden
         .message
@@ -104,7 +112,7 @@ async fn check_marks_an_archived_project_read_only() {
     )
     .await;
     let dir = repo(Some(config(&m.url)));
-    let r = connect_check(&pat(), dir.path(), &CheckOptions::default()).await;
+    let r = connect_check(&pat(), dir.path(), &hosted()).await;
     assert_eq!(r.code, 0);
     assert!(r.message.contains("CONNECTED (archived, read-only)"));
 }
@@ -116,7 +124,7 @@ async fn check_makes_no_request_for_an_untrusted_server() {
     let r = connect_check(
         &env(&[("CBOARD_PAT", "secret-token")]),
         evil.path(),
-        &CheckOptions::default(),
+        &hosted(),
     )
     .await;
     assert_eq!(r.code, 1);
@@ -142,7 +150,7 @@ fn me(over: Value) -> Value {
 async fn check_with(tools: Value) -> (String, String) {
     let m = Mock::mcp(tools, 200).await;
     let dir = repo(Some(config(&m.url)));
-    let r = connect_check(&pat(), dir.path(), &CheckOptions::default()).await;
+    let r = connect_check(&pat(), dir.path(), &hosted()).await;
     (r.message, m.url.clone())
 }
 
@@ -326,12 +334,7 @@ async fn a_missing_reference_token_is_reported_and_the_main_project_still_checke
     let dir = repo(Some(
         json!({"server": m.url, "projectId": PROJECT, "references": two_refs()}),
     ));
-    let r = connect_check(
-        &env(&[("CBOARD_PAT", "main-token")]),
-        dir.path(),
-        &CheckOptions::default(),
-    )
-    .await;
+    let r = connect_check(&env(&[("CBOARD_PAT", "main-token")]), dir.path(), &hosted()).await;
     assert_eq!(r.code, 1);
     assert!(r.message.contains("CONNECTED"));
     assert!(r.message.contains("reference docs: token missing"));
@@ -353,7 +356,7 @@ async fn reference_checks_report_membership_write_tokens_and_read_only_ones() {
     write(dir.path(), ".cboard/ref-docs.token", "docs-token\n");
     write(dir.path(), ".cboard/ref-platform.token", "platform-token\n");
     let e = env(&[("CBOARD_PAT", "main-token")]);
-    let r = connect_check(&e, dir.path(), &CheckOptions::default()).await;
+    let r = connect_check(&e, dir.path(), &hosted()).await;
     assert_eq!(r.code, 1);
     assert!(r.message.contains(&format!(
         "reference docs: project {REF_A} is not visible to this token: the project owner must add you as a member"
@@ -374,7 +377,7 @@ async fn reference_checks_report_membership_write_tokens_and_read_only_ones() {
         ".cboard.json",
         &json!({"server": fixed.url, "projectId": PROJECT, "references": two_refs()}).to_string(),
     );
-    let r = connect_check(&e, dir.path(), &CheckOptions::default()).await;
+    let r = connect_check(&e, dir.path(), &hosted()).await;
     assert_eq!(r.code, 0, "{}", r.message);
     assert!(r.message.contains("reference docs (\"Docs\"): read-only"));
     for secret in ["docs-ok", "platform-token", "main-token"] {
@@ -418,13 +421,13 @@ fn research_graph() -> Value {
 async fn check_states_research_only_mode_when_connected_outside_a_repository() {
     let m = Mock::mcp(research_graph(), 200).await;
     let research = folder(Some(config(&m.url)));
-    let r = connect_check(&pat(), research.path(), &CheckOptions::default()).await;
+    let r = connect_check(&pat(), research.path(), &hosted()).await;
     assert_eq!(r.code, 0);
     assert!(r.message.contains("CONNECTED"));
     assert!(r.message.contains("research-only mode (no repository"));
     assert!(r.message.contains("sync and docs sync are not used"));
     let git = repo(Some(config(&m.url)));
-    let plain = connect_check(&pat(), git.path(), &CheckOptions::default()).await;
+    let plain = connect_check(&pat(), git.path(), &hosted()).await;
     assert!(!plain.message.contains("research-only"));
 }
 
@@ -480,6 +483,7 @@ async fn check_waits_announces_once_and_connects_against_a_slow_server() {
         &pat(),
         dir.path(),
         &CheckOptions {
+            hosted_probe: true,
             timeout_ms: None,
             wake: Some(wake),
         },
@@ -511,6 +515,7 @@ async fn check_reports_a_hard_failure_when_the_service_never_wakes() {
         &pat(),
         dir.path(),
         &CheckOptions {
+            hosted_probe: true,
             timeout_ms: None,
             wake: Some(wake),
         },
@@ -704,4 +709,140 @@ async fn drift_stays_silent_when_the_registry_is_down_or_the_kit_is_current() {
     assert!(!drift_brief(dir.path(), &current)
         .await
         .contains("behind npm latest"));
+}
+
+// ---- local connection check (desktop app / `cboard serve`: tokenless, no list_projects)
+
+async fn local_check(
+    handler: impl Fn(&kit_support::Req) -> Resp + Send + Sync + 'static,
+) -> (i32, String, Mock) {
+    let m = Mock::start(handler).await;
+    let dir = repo(Some(config(&m.url)));
+    let r = connect_check(&env(&[]), dir.path(), &CheckOptions::default()).await;
+    (r.code, r.message, m)
+}
+
+fn local_server(whoami: Resp) -> impl Fn(&kit_support::Req) -> Resp + Send + Sync + 'static {
+    let whoami = Arc::new(Mutex::new(Some(whoami)));
+    move |req| match req.path.as_str() {
+        "/healthz" => Resp::status(200),
+        _ => whoami
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| Resp::status(500)),
+    }
+}
+
+fn whoami_rpc_error(code: &str) -> Resp {
+    Resp::json(
+        200,
+        json!({"jsonrpc": "2.0", "id": 1, "result": {"isError": true, "content": [{"type": "text", "text": json!({"code": code, "message": "no"}).to_string()}]}}),
+    )
+}
+
+#[tokio::test]
+async fn local_check_connects_without_a_token_and_matches_the_open_project() {
+    let (code, message, m) = local_check(local_server(mcp_ok(
+        &json!({"data": {"project": {"id": PROJECT.to_uppercase()}}}),
+    )))
+    .await;
+    assert_eq!((code, message), (0, format!("CONNECTED ({}/mcp)", m.url)));
+    let seen = m.requests();
+    assert_eq!(
+        seen.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+        ["/healthz", "/mcp"]
+    );
+    assert!(seen.iter().all(|r| r.auth.is_empty()));
+    assert_eq!(m.calls(), ["whoami"]);
+}
+
+#[tokio::test]
+async fn local_check_names_the_open_project_on_a_mismatch() {
+    let other = "99999999-2222-7333-8444-555555555555";
+    let (code, message, _m) = local_check(local_server(mcp_ok(
+        &json!({"data": {"project": {"id": other}}}),
+    )))
+    .await;
+    assert_eq!(code, 1);
+    assert!(
+        message.contains(other) && message.contains(PROJECT),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn local_check_explains_no_open_project_and_other_tool_errors() {
+    let (code, message, _m) =
+        local_check(local_server(whoami_rpc_error("NO_ACTIVE_PROJECT"))).await;
+    assert_eq!(code, 1);
+    assert!(message.contains("no open project"), "{message}");
+    let (code, message, _m) = local_check(local_server(whoami_rpc_error("INTERNAL"))).await;
+    assert_eq!(code, 1);
+    assert!(message.starts_with("graph server error"), "{message}");
+    let (code, message, _m) = local_check(local_server(Resp::json(
+        200,
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "no such tool"}}),
+    )))
+    .await;
+    assert_eq!(code, 1);
+    assert!(
+        message.starts_with("graph server error") && message.contains("no such tool"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn local_check_says_a_401_is_not_the_local_server() {
+    let (code, message, _m) = local_check(|_| Resp::status(401)).await;
+    assert_eq!(
+        (code, message.as_str()),
+        (1, cboard_context::kit::check::LOCAL_AUTH_REQUIRED)
+    );
+    let (code, message, _m) = local_check(local_server(Resp::status(401))).await;
+    assert_eq!(
+        (code, message.as_str()),
+        (1, cboard_context::kit::check::LOCAL_AUTH_REQUIRED)
+    );
+}
+
+#[tokio::test]
+async fn local_check_reports_unhealthy_unreachable_and_unconfigured() {
+    let (code, message, _m) = local_check(|_| Resp::status(503)).await;
+    assert_eq!(code, 1);
+    assert!(message.contains("unhealthy (HTTP 503)"), "{message}");
+
+    // A closed port.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let dir = repo(Some(config(&format!("http://127.0.0.1:{closed}"))));
+    let r = connect_check(&env(&[]), dir.path(), &CheckOptions::default()).await;
+    assert_eq!(r.code, 1);
+    assert!(r.message.contains("graph unreachable"), "{}", r.message);
+
+    let m = Mock::start(local_server(mcp_ok(&json!({"data": {}})))).await;
+    let dir = repo(Some(json!({"server": m.url})));
+    let r = connect_check(&env(&[]), dir.path(), &CheckOptions::default()).await;
+    assert_eq!(r.code, 1);
+    assert!(r.message.contains("no project configured"), "{}", r.message);
+    assert!(m.requests().is_empty());
+}
+
+#[tokio::test]
+async fn hosted_check_separates_a_rejected_token_from_a_server_error() {
+    let m = Mock::mcp(listed(), 401).await;
+    let dir = repo(Some(config(&m.url)));
+    let r = connect_check(&pat(), dir.path(), &hosted()).await;
+    assert!(r.message.contains("token rejected"), "{}", r.message);
+    let m = Mock::start(|req| match req.path.as_str() {
+        "/healthz" => Resp::status(200),
+        _ => whoami_rpc_error("INTERNAL"),
+    })
+    .await;
+    let dir = repo(Some(config(&m.url)));
+    let r = connect_check(&pat(), dir.path(), &hosted()).await;
+    assert_eq!(r.code, 1);
+    assert!(r.message.starts_with("graph server error"), "{}", r.message);
 }

@@ -106,7 +106,9 @@ fn is_token_env(name: &str) -> bool {
     })
 }
 
-fn is_local_host(url: &reqwest::Url) -> bool {
+/// The one local/hosted switch shared by `cboard sync`, `cboard check` and `cboard graph`: a local
+/// server is addressed over loopback and needs no token (it is the desktop app or `cboard serve`).
+pub fn is_local_host(url: &reqwest::Url) -> bool {
     matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
 }
 
@@ -133,13 +135,15 @@ pub struct Resolved {
     pub project: String,
     pub token: Token,
     pub server: String,
+    /// A local (tokenless) server: see [`is_local_host`].
+    pub local: bool,
 }
 
 /// Which server, project and token a sync uses. Explicit flags win over the environment, which
 /// wins over .cboard.json. .cboard.json is tracked, so a cloned repository must not be able to
 /// steer a token elsewhere: tokenEnv must be CBOARD_*, tokenFile must stay inside the repository, a
 /// non-default server named only by the file needs CBOARD_TRUSTED_SERVERS, non-local servers
-/// must be https, and a local server never receives the hosted token file. The token is never logged.
+/// must be https, and a local server receives no token at all (it is tokenless). The token is never logged.
 pub fn resolve_sync(
     args: &Args,
     root: &Path,
@@ -189,6 +193,16 @@ pub fn resolve_sync(
             ));
         }
     }
+    // The local server is tokenless (MCP writes, session-cookie reads): no token is read at all, so
+    // a stale .local/cboard.pat or a bad tokenFile cannot break a local sync.
+    if local {
+        return Ok(Resolved {
+            project,
+            token: Token::new(String::new()),
+            server: configured,
+            local: true,
+        });
+    }
     let token_env = args
         .get("token-env")
         .cloned()
@@ -202,11 +216,7 @@ pub fn resolve_sync(
         .clone()
         .unwrap_or_else(|| ".cboard/token".into());
     inside_repo(root, &configured_file, "tokenFile")?;
-    let file_name = if local {
-        ".local/cboard.pat"
-    } else {
-        configured_file.as_str()
-    };
+    let file_name = configured_file.as_str();
     let env_token = |name: &str| env(name).map(|v| v.trim().to_string()).unwrap_or_default();
     // Same order as readToken in the kit (#91): a non-default tokenEnv variable, the repo token
     // file, then CBOARD_PAT. --token-env reads only its variable.
@@ -237,5 +247,6 @@ pub fn resolve_sync(
         project,
         token: Token::new(token),
         server: configured,
+        local: false,
     })
 }

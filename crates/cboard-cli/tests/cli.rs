@@ -293,3 +293,18 @@ fn serve_fails_clearly_when_web_dir_missing() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn context_binary_prints_its_version() {
+    for flag in ["--version", "-V"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_cboard-context"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flag}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            format!("cboard-context {}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}

@@ -37,6 +37,7 @@ pub async fn sync(
         resolved.token,
         ContextApiOptions {
             heads: Some(heads),
+            local: resolved.local,
             ..Default::default()
         },
     )

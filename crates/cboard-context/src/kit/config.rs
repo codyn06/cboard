@@ -3,8 +3,9 @@
 //!
 //! `.cboard.json` is tracked and never holds a token. Optional keys: `references`, `goalNodeId`,
 //! `releaseBranch`, `statusNodeFile`, `syncCommand`. Environment overrides: CBOARD_GRAPH_URL (a
-//! 127.0.0.1/localhost URL selects the local graph), CBOARD_PROJECT_ID, CBOARD_API_PORT, and the
-//! token variable named by `tokenEnv` (default CBOARD_PAT).
+//! 127.0.0.1/localhost URL selects the local graph), CBOARD_PROJECT_ID, and the token variable named by
+//! `tokenEnv` (default CBOARD_PAT). A local graph is always addressed by its own URL: the old
+//! CBOARD_API_PORT override pointed at the retired Node dev API and is ignored.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -82,9 +83,7 @@ fn fail<T>(message: impl Into<String>) -> Result<T, ConfigError> {
     Err(ConfigError(message.into()))
 }
 
-pub fn is_local_host(url: &reqwest::Url) -> bool {
-    matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
-}
+pub use crate::config::is_local_host;
 
 /// A local server (http allowed) or an https one; no other scheme may carry a token.
 pub fn is_local_or_https(url: &reqwest::Url) -> bool {
@@ -294,10 +293,7 @@ pub fn resolve_config(env: Env<'_>, root: &Path, required: bool) -> Result<KitCo
             project_id: project,
         });
     }
-    let api = match env("CBOARD_API_PORT").filter(|p| !p.is_empty()) {
-        Some(port) if local => format!("http://127.0.0.1:{port}"),
-        _ => origin(&url),
-    };
+    let api = origin(&url);
     Ok(KitConfig {
         root: root.to_path_buf(),
         configured: file.is_some(),

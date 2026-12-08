@@ -131,7 +131,7 @@ fn recommends_a_sync_when_code_nodes_lag_head() {
         ..input()
     });
     assert!(brief.contains("Code nodes are at d1b865f, 12 commit(s) behind HEAD"));
-    assert!(brief.contains("`cboard sync --server http://127.0.0.1:5394`"));
+    assert!(brief.contains("`cboard sync --server http://127.0.0.1:3847`"));
     for banned in ["CBOARD_PAT=", "--repo", "--project", "<cboard-checkout>"] {
         assert!(!brief.contains(banned));
     }

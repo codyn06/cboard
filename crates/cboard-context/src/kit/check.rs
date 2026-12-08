@@ -3,15 +3,17 @@
 //! Never starts anything and never prints the token.
 
 use std::path::Path;
+use std::time::Duration;
 
 use futures_util::future::join_all;
 use serde_json::{json, Value};
 
 use super::config::{
-    is_git_repo, locate_root, read_token, resolve_config, token_fix, Env, KitConfig,
+    is_git_repo, locate_root, read_token, resolve_config, token_fix, Env, KitConfig, CONFIG_FILE,
 };
 use super::mcp::{
-    describe_whoami, fetch_whoami, mcp_call, McpErrorKind, DEFAULT_TIMEOUT_MS, LOGIN_COMMAND,
+    describe_whoami, fetch_whoami, http_client, mcp_call, mcp_call_local, McpErrorKind,
+    DEFAULT_TIMEOUT_MS, LOGIN_COMMAND,
 };
 use super::references::check_reference;
 use super::wait::{retry_wake, WakeOptions};
@@ -34,6 +36,9 @@ pub struct CheckResult {
 pub struct CheckOptions {
     pub timeout_ms: Option<u64>,
     pub wake: Option<WakeOptions>,
+    /// Probe the hosted way (token, `list_projects`) even on a loopback URL. Tests drive the hosted
+    /// probe through a local mock; the CLI never sets it.
+    pub hosted_probe: bool,
 }
 
 pub async fn connect_check(env: Env<'_>, root: &Path, options: &CheckOptions) -> CheckResult {
@@ -77,7 +82,12 @@ pub async fn connect_check(env: Env<'_>, root: &Path, options: &CheckOptions) ->
     }
 }
 
+pub use crate::api::LOCAL_AUTH_REQUIRED;
+
 async fn check_main(config: &KitConfig, env: Env<'_>, options: &CheckOptions) -> CheckResult {
+    if !config.hosted && !options.hosted_probe {
+        return check_local(config, options).await;
+    }
     let fail = |message: String| CheckResult { code: 1, message };
     let token = read_token(config, env);
     if token.expose().is_empty() {
@@ -111,6 +121,9 @@ async fn check_main(config: &KitConfig, env: Env<'_>, options: &CheckOptions) ->
                 "token rejected (expired or revoked); log in again: {LOGIN_COMMAND}, or {}",
                 token_fix(config)
             ))
+        }
+        Err(error) if error.kind == McpErrorKind::Error && !error.transient => {
+            return fail(format!("graph server error: {}", error.message))
         }
         Err(_) => {
             return fail(if budget_ms > 0 {
@@ -165,6 +178,71 @@ async fn check_main(config: &KitConfig, env: Env<'_>, options: &CheckOptions) ->
     CheckResult {
         code: 0,
         message: format!("{head} ({}/mcp){tail}", config.api),
+    }
+}
+
+/// The local server (desktop app or `cboard serve`): tokenless, scoped to its open project, and
+/// without `list_projects`. Checks /healthz, then `whoami` names the configured project.
+async fn check_local(config: &KitConfig, options: &CheckOptions) -> CheckResult {
+    let fail = |message: String| CheckResult { code: 1, message };
+    let timeout = options.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+    let Some(configured) = config.project_id.as_deref().filter(|p| !p.is_empty()) else {
+        return fail(format!("no project configured in {CONFIG_FILE}"));
+    };
+    let health = http_client()
+        .get(format!("{}/healthz", config.api))
+        .timeout(Duration::from_millis(timeout))
+        .send()
+        .await;
+    match health {
+        Err(_) => {
+            return fail(format!(
+                "graph unreachable ({}); start the cboard desktop app or run `cboard serve`",
+                config.api
+            ))
+        }
+        Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => {
+            return fail(LOCAL_AUTH_REQUIRED.to_string())
+        }
+        Ok(r) if !r.status().is_success() => {
+            return fail(format!(
+                "graph server unhealthy (HTTP {}) at {}",
+                r.status().as_u16(),
+                config.api
+            ))
+        }
+        Ok(_) => {}
+    }
+    let me = match mcp_call_local(&config.api, "whoami", json!({}), timeout).await {
+        Ok(me) => me,
+        Err(e) => {
+            return fail(match e.kind {
+                McpErrorKind::Unreachable => format!(
+                    "graph unreachable ({}); start the cboard desktop app or run `cboard serve`",
+                    config.api
+                ),
+                McpErrorKind::Unauthorized => LOCAL_AUTH_REQUIRED.to_string(),
+                McpErrorKind::Error if e.code.as_deref() == Some("NO_ACTIVE_PROJECT") => {
+                    format!("the local server has no open project; open {configured} in cboard")
+                }
+                McpErrorKind::Error => format!("graph server error: {}", e.message),
+            })
+        }
+    };
+    let data = me.get("data").filter(|d| !d.is_null()).unwrap_or(&me);
+    let open = data
+        .pointer("/project/id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !open.eq_ignore_ascii_case(configured) {
+        return fail(format!(
+            "connected to {}, but the server's open project is {open}, not {configured}; open {configured} in cboard",
+            config.api
+        ));
+    }
+    CheckResult {
+        code: 0,
+        message: format!("CONNECTED ({}/mcp)", config.api),
     }
 }
 

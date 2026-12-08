@@ -17,6 +17,9 @@ use cboard_context::model::{Location, NodeInput};
 
 pub const PROJECT: &str = "019a4000-0000-7000-8000-000000000011";
 pub const TOKEN: &str = "cbp_super_secret_token_value";
+/// The session cookie the mock hands to local-mode clients.
+pub const LOCAL_COOKIE: &str = "cboard_session=local-test";
+pub const LOCAL_COOKIE_HEADER: &str = "cboard_session=local-test; Path=/; HttpOnly";
 
 #[derive(Debug, Clone)]
 pub struct Req {
@@ -136,7 +139,24 @@ impl Mock {
     }
 }
 
+/// A mock that also plays the local server's session and whoami (see `serve_raw` for neither).
 pub async fn serve(handler: impl Fn(&Req) -> Resp + Send + Sync + 'static) -> Mock {
+    serve_raw(move |req| {
+        // A loopback URL is a local server to `cboard sync`: it starts a session for reads and
+        // checks the open project with whoami before each write. Answer both here.
+        if req.path() == "/v1/session" {
+            Resp::json(200, json!({})).header("set-cookie", LOCAL_COOKIE_HEADER)
+        } else if req.tool().as_deref() == Some("whoami") {
+            mcp_data(json!({"project": {"id": PROJECT, "title": "p"}}))
+        } else {
+            handler(req)
+        }
+    })
+    .await
+}
+
+/// A mock that answers every request with `handler`.
+pub async fn serve_raw(handler: impl Fn(&Req) -> Resp + Send + Sync + 'static) -> Mock {
     let handler = Arc::new(handler);
     let requests: Arc<Mutex<Vec<Req>>> = Arc::default();
     let log = requests.clone();

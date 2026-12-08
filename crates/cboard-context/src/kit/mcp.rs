@@ -15,7 +15,11 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 5000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpErrorKind {
+    /// No answer: connection refused, DNS failure or timeout.
+    Unreachable,
+    /// HTTP 401 or 403.
     Unauthorized,
+    /// The server answered with an error: 5xx, a JSON-RPC error or a tool error.
     Error,
 }
 
@@ -25,6 +29,9 @@ pub struct McpError {
     pub message: String,
     /// Network failure, timeout or 5xx: worth retrying (cold start).
     pub transient: bool,
+    /// The tool's own error code (`NO_ACTIVE_PROJECT`, `INTERNAL`, ...). None for transport, HTTP and
+    /// numeric JSON-RPC errors.
+    pub code: Option<String>,
 }
 
 impl McpError {
@@ -33,6 +40,7 @@ impl McpError {
             kind,
             message: message.into(),
             transient,
+            code: None,
         }
     }
 }
@@ -73,28 +81,59 @@ pub async fn mcp_call(
     if token.expose().is_empty() {
         return Err(McpError::new(McpErrorKind::Unauthorized, "no PAT", false));
     }
-    let transient = || McpError::new(McpErrorKind::Error, format!("{name}: request failed"), true);
     let mut auth = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", token.expose()))
-        .map_err(|_| transient())?;
+        .map_err(|_| {
+            McpError::new(
+                McpErrorKind::Error,
+                format!("{name}: the token is not a valid header value"),
+                false,
+            )
+        })?;
     auth.set_sensitive(true);
+    call(api, Some(auth), name, args, timeout_ms).await
+}
+
+/// Calls one tool of a local (tokenless) server: no Authorization header is sent.
+pub async fn mcp_call_local(
+    api: &str,
+    name: &str,
+    args: Value,
+    timeout_ms: u64,
+) -> Result<Value, McpError> {
+    call(api, None, name, args, timeout_ms).await
+}
+
+async fn call(
+    api: &str,
+    auth: Option<reqwest::header::HeaderValue>,
+    name: &str,
+    args: Value,
+    timeout_ms: u64,
+) -> Result<Value, McpError> {
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
         "params": { "name": name, "arguments": args },
     });
-    let res = http_client()
+    let mut request = http_client()
         .post(format!("{api}/mcp"))
         .timeout(Duration::from_millis(timeout_ms))
-        .header(reqwest::header::AUTHORIZATION, auth)
         .header(
             reqwest::header::ACCEPT,
             "application/json, text/event-stream",
         )
-        .json(&body)
-        .send()
-        .await
-        .map_err(|_| transient())?;
+        .json(&body);
+    if let Some(auth) = auth {
+        request = request.header(reqwest::header::AUTHORIZATION, auth);
+    }
+    let res = request.send().await.map_err(|_| {
+        McpError::new(
+            McpErrorKind::Unreachable,
+            format!("{name}: request failed"),
+            true,
+        )
+    })?;
     let status = res.status();
     if status.as_u16() == 401 || status.as_u16() == 403 {
         return Err(McpError::new(
@@ -119,6 +158,19 @@ pub async fn mcp_call(
     };
     let bytes = res.bytes().await.map_err(|_| not_json())?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|_| not_json())?;
+    // A JSON-RPC error (numeric code, for example -32602): no tool code, never a rollback.
+    if let Some(error) = body.get("error").filter(|e| e.is_object()) {
+        let code = error.get("code").map(Value::to_string).unwrap_or_default();
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("error");
+        return Err(McpError::new(
+            McpErrorKind::Error,
+            format!("{name}: JSON-RPC {code}: {message}"),
+            false,
+        ));
+    }
     let result = body.get("result").filter(|r| r.is_object());
     let text = result
         .and_then(|r| r.get("content"))
@@ -130,7 +182,19 @@ pub async fn mcp_call(
         return Err(tool_error());
     };
     if !status.is_success() || result.get("isError").is_some_and(truthy) {
-        return Err(tool_error());
+        // A tool failure carries {code, message} as its text.
+        let failure: Option<Value> = serde_json::from_str(text).ok();
+        let code = failure
+            .as_ref()
+            .and_then(|f| f.get("code"))
+            .and_then(Value::as_str)
+            .map(String::from);
+        let mut error = tool_error();
+        if let Some(code) = &code {
+            error.message = format!("{name}: {code}");
+        }
+        error.code = code;
+        return Err(error);
     }
     serde_json::from_str(text).map_err(|_| {
         McpError::new(

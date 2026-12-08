@@ -281,8 +281,9 @@ async fn docs_sync_errors_carry_messages_and_never_the_token() {
     .await
     .unwrap_err()
     .to_string();
+    // A loopback server that answers 401 is not the tokenless local server: say so, never the token.
     assert!(
-        !err.contains(api_support::TOKEN) && err.contains("401"),
+        !err.contains(api_support::TOKEN) && err.contains("requires authentication"),
         "{err}"
     );
 
