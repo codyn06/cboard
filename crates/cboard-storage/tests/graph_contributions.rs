@@ -356,3 +356,44 @@ fn graph_document_page_rules() {
         "{into_page}"
     );
 }
+
+/// A full-size contribution is all or nothing: one probable duplicate among 200 new nodes returns the
+/// whole batch and writes no node, head or revision.
+#[test]
+fn a_200_node_contribution_with_one_duplicate_applies_nothing() {
+    let fx = Fixture::new();
+    fx.apply(&json!({"contributionId": "seed", "nodes": [node("symbol", "crates/x/src/lib.rs#existing_symbol [00ff]", "")]}));
+    let (heads, revision) = (
+        fx.count("SELECT count(*) FROM graph_node_heads"),
+        fx.count("SELECT revision FROM graph_sequences"),
+    );
+    let mut nodes: Vec<Value> = (0..199)
+        .map(|i| {
+            node(
+                "symbol",
+                &format!("crates/y/src/m{i}.rs#fresh_{i} [{i:04x}]"),
+                "",
+            )
+        })
+        .collect();
+    nodes.insert(
+        117,
+        node("symbol", "crates/x/src/lib.rs#existing_symbol [00ff]", ""),
+    );
+    let r = fx.submit(&json!({"contributionId": "big", "nodes": nodes}));
+    assert_eq!(r["status"], "returned", "{r}");
+    assert_eq!(codes(&r), ["DUPLICATE_ENTITY"]);
+    assert_eq!(r["conflicts"][0]["item"], 117);
+    assert_eq!(fx.count("SELECT count(*) FROM graph_node_heads"), heads);
+    assert_eq!(fx.count("SELECT revision FROM graph_sequences"), revision);
+}
+
+/// Superseding a node keeps its title, and the probe never counts a node as its own duplicate.
+#[test]
+fn superseding_a_node_with_an_unchanged_title_is_applied() {
+    let fx = Fixture::new();
+    let a = fx.apply(&json!({"contributionId": "a", "nodes": [node("symbol", "crates/x/src/lib.rs#kept_title [0a0a]", "")]}));
+    let id = ids(&a, "nodeIds")[0].clone();
+    fx.apply(&json!({"contributionId": "b", "revisions": [{"nodeId": id, "expectedRevision": 1,
+        "lifecycle": "superseded", "reason": "Absent from repository snapshot", "provenance": prov()}]}));
+}

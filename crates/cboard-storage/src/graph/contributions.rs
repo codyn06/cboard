@@ -18,7 +18,7 @@ use cboard_core::{
         },
     },
     seams::IdGen,
-    text::{norm_title, similarity},
+    text::{norm_title, similarity, similarity_sets, trigrams},
     time::Timestamp,
 };
 use serde_json::{json, Map};
@@ -874,33 +874,7 @@ fn apply(
             });
         }
     }
-    let mut duplicated: HashSet<String> = HashSet::new();
-    for p in &probes {
-        let names: Vec<String> = std::iter::once(&p.title)
-            .chain(p.aliases.iter())
-            .map(|s| norm_title(s))
-            .collect();
-        let hit = query_all(
-            conn,
-            "SELECT 1 FROM graph_node_heads h JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
-             WHERE n.project_id=:pid AND n.id<>:id AND n.type=:ty AND (
-               norm_title(n.title) IN (SELECT value FROM json_each(:names))
-               OR EXISTS (SELECT 1 FROM json_each(n.aliases) a WHERE norm_title(a.value) IN (SELECT value FROM json_each(:names)))
-               OR similarity(norm_title(n.title), :norm)>=:thr) LIMIT 1",
-            &vec![
-                (":pid", text(pid)),
-                (":id", text(&p.id)),
-                (":ty", text(&p.ty)),
-                (":names", list(Some(&names))),
-                (":norm", text(&norm_title(&p.title))),
-                (":thr", Sql::Real(PROBABLE_DUPLICATE)),
-            ],
-            |_| Ok(()),
-        )?;
-        if !hit.is_empty() {
-            duplicated.insert(p.key.clone());
-        }
-    }
+    let duplicated = duplicate_probes(conn, pid, &probes)?;
 
     let new_pairs = similar_pairs(
         &new_nodes
@@ -1266,6 +1240,144 @@ fn apply(
         rusqlite::params![pid, input.contribution_id, who.actor_id, request_digest, receipt.to_string(), receipt["graphRevision"].as_i64(), ts],
     )?;
     Ok(receipt)
+}
+
+/// One existing head considered by the duplicate probe, normalized once per contribution.
+struct ProbeRow {
+    id: String,
+    trigrams: HashSet<[u8; 3]>,
+}
+
+/// The probe keys that have a probable duplicate among existing heads of the same type: another head
+/// (any lifecycle) whose normalized title or alias equals one of the probe's normalized names, or
+/// whose normalized title is at least `PROBABLE_DUPLICATE` similar to the probe's. Same result as
+/// the former per-probe SQL scan (kept as `duplicate_probes_sql` for the equivalence test), but each
+/// type's heads are read and normalized once per contribution instead of once per probe, and
+/// similarity is computed only inside the exact size window: Jaccard ≤ min/max of the two trigram-set
+/// sizes, so a pair with `100·min < 88·max` can never reach the 0.88 threshold.
+fn duplicate_probes(conn: &Connection, pid: &str, probes: &[Probe]) -> GResult<HashSet<String>> {
+    Ok(duplicate_probes_counted(conn, pid, probes, true)?.0)
+}
+
+/// `duplicate_probes` and the number of similarity comparisons it made. `window: false` compares
+/// every row: the full scan the window is measured against in tests.
+fn duplicate_probes_counted(
+    conn: &Connection,
+    pid: &str,
+    probes: &[Probe],
+    window: bool,
+) -> GResult<(HashSet<String>, usize)> {
+    let mut duplicated = HashSet::new();
+    let mut compared = 0usize;
+    let mut types: Vec<&str> = probes.iter().map(|p| p.ty.as_str()).collect();
+    types.sort_unstable();
+    types.dedup();
+    for ty in types {
+        let loaded = query_all(
+            conn,
+            "SELECT n.id, n.title, n.aliases FROM graph_node_heads h JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+             WHERE n.project_id=:pid AND n.type=:ty",
+            &vec![(":pid", text(pid)), (":ty", text(ty))],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+        )?;
+        let mut rows: Vec<(ProbeRow, Vec<String>)> = loaded
+            .into_iter()
+            .map(|(id, title, aliases)| {
+                let norm = norm_title(&title);
+                let aliases: Vec<Value> = serde_json::from_str(&aliases).unwrap_or_default();
+                let mut row_names: Vec<String> = aliases
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(norm_title)
+                    .collect();
+                let set = trigrams(&norm);
+                row_names.push(norm);
+                (ProbeRow { id, trigrams: set }, row_names)
+            })
+            .collect();
+        rows.sort_by_key(|(r, _)| r.trigrams.len());
+        // Normalized title or alias → ids of the heads that carry it.
+        let mut names: HashMap<String, Vec<&str>> = HashMap::new();
+        for (row, row_names) in &rows {
+            for name in row_names {
+                names.entry(name.clone()).or_default().push(&row.id);
+            }
+        }
+        let sizes: Vec<usize> = rows.iter().map(|(r, _)| r.trigrams.len()).collect();
+        for p in probes.iter().filter(|p| p.ty == ty) {
+            let other = |id: &&str| *id != p.id;
+            let named = std::iter::once(&p.title).chain(p.aliases.iter()).any(|s| {
+                names
+                    .get(&norm_title(s))
+                    .is_some_and(|ids| ids.iter().any(other))
+            });
+            let similar = !named && {
+                let probe = trigrams(&norm_title(&p.title));
+                let b = probe.len();
+                let (lo, hi) = if !window {
+                    (0, rows.len())
+                } else if b == 0 {
+                    // An empty set has similarity 0 with everything.
+                    (0, 0)
+                } else {
+                    // a ≥ ⌈0.88·b⌉ and a ≤ ⌊b/0.88⌋, in integers: 100·min(a, b) ≥ 88·max(a, b).
+                    (
+                        sizes.partition_point(|&a| 100 * a < 88 * b),
+                        sizes.partition_point(|&a| 88 * a <= 100 * b),
+                    )
+                };
+                rows[lo..hi]
+                    .iter()
+                    .filter(|(r, _)| r.id != p.id)
+                    .any(|(r, _)| {
+                        compared += 1;
+                        similarity_sets(&r.trigrams, &probe) >= PROBABLE_DUPLICATE
+                    })
+            };
+            if named || similar {
+                duplicated.insert(p.key.clone());
+            }
+        }
+    }
+    Ok((duplicated, compared))
+}
+
+/// The former probe: one SQL scan of every same-type head per probe, through the registered
+/// `norm_title` and `similarity` functions. The reference `duplicate_probes` must equal.
+#[cfg(test)]
+fn duplicate_probes_sql(
+    conn: &Connection,
+    pid: &str,
+    probes: &[Probe],
+) -> GResult<HashSet<String>> {
+    let mut duplicated: HashSet<String> = HashSet::new();
+    for p in probes {
+        let names: Vec<String> = std::iter::once(&p.title)
+            .chain(p.aliases.iter())
+            .map(|s| norm_title(s))
+            .collect();
+        let hit = query_all(
+            conn,
+            "SELECT 1 FROM graph_node_heads h JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+             WHERE n.project_id=:pid AND n.id<>:id AND n.type=:ty AND (
+               norm_title(n.title) IN (SELECT value FROM json_each(:names))
+               OR EXISTS (SELECT 1 FROM json_each(n.aliases) a WHERE norm_title(a.value) IN (SELECT value FROM json_each(:names)))
+               OR similarity(norm_title(n.title), :norm)>=:thr) LIMIT 1",
+            &vec![
+                (":pid", text(pid)),
+                (":id", text(&p.id)),
+                (":ty", text(&p.ty)),
+                (":names", list(Some(&names))),
+                (":norm", text(&norm_title(&p.title))),
+                (":thr", Sql::Real(PROBABLE_DUPLICATE)),
+            ],
+            |_| Ok(()),
+        )?;
+        if !hit.is_empty() {
+            duplicated.insert(p.key.clone());
+        }
+    }
+    Ok(duplicated)
 }
 
 /// Publish gate: the optional `public` flag on new nodes and revisions. Returns the mark ops to
@@ -1723,4 +1835,275 @@ fn authoring_warnings(
         );
     }
     out
+}
+
+#[cfg(test)]
+mod probe_tests {
+    //! The in-memory duplicate probe against the former SQL scan, on bulk-seeded TempDir-free
+    //! in-memory databases (no user data).
+    use super::*;
+    use crate::graph::test_seed::{code_title, seed, seed_id, seed_rows, Rng, SeedRow};
+    use crate::migrate::migrate;
+
+    const PID: &str = "019a4000-0000-7000-8000-0000000000aa";
+    const ACTOR: &str = "019a4000-0000-7000-8000-0000000000bb";
+
+    fn db() -> Db {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db.writer()
+            .execute(
+                "INSERT INTO projects(id,title,visibility,owner_id) VALUES(?1,'P','private',?2)",
+                (PID, ACTOR),
+            )
+            .unwrap();
+        db
+    }
+
+    fn row(id: &str, ty: &str, title: &str, aliases: &[&str], lifecycle: &str) -> SeedRow {
+        SeedRow {
+            id: id.into(),
+            ty: ty.into(),
+            title: title.into(),
+            aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
+            lifecycle: lifecycle.into(),
+        }
+    }
+
+    fn probe(key: &str, id: &str, ty: &str, title: &str, aliases: &[&str]) -> Probe {
+        Probe {
+            key: key.into(),
+            ty: ty.into(),
+            title: title.into(),
+            aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
+            id: id.into(),
+        }
+    }
+
+    fn both(db: &Db, probes: &[Probe]) -> HashSet<String> {
+        let conn = db.writer();
+        let fast = duplicate_probes(&conn, PID, probes).unwrap();
+        let reference = duplicate_probes_sql(&conn, PID, probes).unwrap();
+        assert_eq!(
+            fast, reference,
+            "the in-memory probe differs from the SQL scan"
+        );
+        fast
+    }
+
+    #[test]
+    fn the_size_window_is_exact_at_the_threshold() {
+        // One word of n distinct letters has n+1 trigrams; " zq" adds 3 more.
+        let pairs = [
+            ("abcdefghijklmnopqrstu", 22.0 / 25.0, false), // exactly 0.88: f32 rounds below
+            ("abcdefghijklmnopqrstuv", 23.0 / 26.0, true),
+            ("abcdefghijklmnopqrst", 21.0 / 24.0, false),
+        ];
+        for (word, ratio, hit) in pairs {
+            let (a, b) = (trigrams(word), trigrams(&format!("{word} zq")));
+            let s = similarity_sets(&a, &b);
+            assert_eq!(s, similarity(word, &format!("{word} zq")));
+            assert!((s - ratio).abs() < 1e-6, "{word}: {s}");
+            assert_eq!(s >= PROBABLE_DUPLICATE, hit, "{word}: {s}");
+        }
+    }
+
+    #[test]
+    fn crafted_probes_match_the_sql_scan() {
+        let db = db();
+        let x = seed_id(9, 7);
+        let y = seed_id(9, 8);
+        let z = seed_id(9, 10);
+        let crafted = vec![
+            row(&seed_id(9, 1), "symbol", "Exact Match Title", &[], "active"),
+            row(
+                &seed_id(9, 2),
+                "symbol",
+                "Something Else Entirely",
+                &["Alias Name One"],
+                "active",
+            ),
+            row(
+                &seed_id(9, 3),
+                "symbol",
+                "abcdefghijklmnopqrstu",
+                &[],
+                "active",
+            ),
+            row(
+                &seed_id(9, 4),
+                "claim",
+                "abcdefghijklmnopqrstuv",
+                &[],
+                "active",
+            ),
+            row(
+                &seed_id(9, 5),
+                "module",
+                "abcdefghijklmnopqrst",
+                &[],
+                "active",
+            ),
+            row(
+                &seed_id(9, 6),
+                "symbol",
+                "Retired Symbol Name",
+                &[],
+                "superseded",
+            ),
+            row(&x, "symbol", "Self Only Title", &[], "active"),
+            row(&y, "symbol", "Shared Title", &[], "active"),
+            row(&seed_id(9, 9), "symbol", "Shared Title", &[], "active"),
+            row(&z, "symbol", "unique self similar", &[], "active"),
+        ];
+        db.write(|c| seed_rows(c, PID, ACTOR, &crafted)).unwrap();
+        let fresh = "019a4000-0000-7000-8000-00000000ffff";
+        let probes = vec![
+            probe("exact", fresh, "symbol", "exact   MATCH title", &[]),
+            probe("row-alias", fresh, "symbol", "alias name one", &[]),
+            probe(
+                "probe-alias",
+                fresh,
+                "symbol",
+                "zzz",
+                &["something else entirely"],
+            ),
+            probe("at-0.88", fresh, "symbol", "abcdefghijklmnopqrstu zq", &[]),
+            probe("above", fresh, "claim", "abcdefghijklmnopqrstuv zq", &[]),
+            probe("below", fresh, "module", "abcdefghijklmnopqrst zq", &[]),
+            probe("other-type", fresh, "claim", "Exact Match Title", &[]),
+            probe("superseded", fresh, "symbol", "retired symbol name", &[]),
+            probe("self-only", &x, "symbol", "Self Only Title", &[]),
+            probe("self-and-other", &y, "symbol", "Shared Title", &[]),
+            probe("self-similar", &z, "symbol", "unique self similar x", &[]),
+        ];
+        let mut hits: Vec<String> = both(&db, &probes).into_iter().collect();
+        hits.sort();
+        assert_eq!(
+            hits,
+            [
+                "above",
+                "exact",
+                "probe-alias",
+                "row-alias",
+                "self-and-other",
+                "superseded"
+            ]
+        );
+    }
+
+    #[test]
+    fn random_probes_match_the_sql_scan() {
+        let db = db();
+        let info = db.write(|c| seed(c, PID, ACTOR, 1_000, 42)).unwrap();
+        let mut rng = Rng::new(7);
+        let probes: Vec<Probe> = (0..200)
+            .map(|i| {
+                let pick = (rng.next() % info.titles.len() as u64) as usize;
+                let (title, id) = match i % 5 {
+                    // An existing title as a new node: a duplicate.
+                    0 => (
+                        info.titles[pick].clone(),
+                        format!("019a4000-0000-7000-8000-{i:012x}"),
+                    ),
+                    // An existing node revised with its own title: never its own duplicate.
+                    1 => (info.titles[pick].clone(), info.ids[pick].clone()),
+                    // Same path and symbol, another hash.
+                    2 => {
+                        let base = info.titles[pick].rsplit_once(' ').unwrap().0.to_owned();
+                        (
+                            format!("{base} [{:016x}]", rng.next()),
+                            format!("019a4000-0000-7000-8000-{i:012x}"),
+                        )
+                    }
+                    // A small edit of an existing title.
+                    3 => (
+                        format!("{}x", info.titles[pick]),
+                        format!("019a4000-0000-7000-8000-{i:012x}"),
+                    ),
+                    _ => (
+                        code_title(&mut rng),
+                        format!("019a4000-0000-7000-8000-{i:012x}"),
+                    ),
+                };
+                probe(&format!("p{i}"), &id, "symbol", &title, &[])
+            })
+            .collect();
+        let hits = both(&db, &probes);
+        // Both outcomes occur, so the comparison is not vacuous.
+        assert!(hits.len() >= 40 && hits.len() < 200, "{}", hits.len());
+    }
+
+    #[test]
+    fn the_window_compares_fewer_rows_than_a_full_scan() {
+        let db = db();
+        let rows = 2_000;
+        db.write(|c| seed(c, PID, ACTOR, rows, 11)).unwrap();
+        let mut rng = Rng::new(99);
+        let probes: Vec<Probe> = (0..100)
+            .map(|i| {
+                probe(
+                    &format!("p{i}"),
+                    &format!("019a4000-0000-7000-8000-{i:012x}"),
+                    "symbol",
+                    &code_title(&mut rng),
+                    &[],
+                )
+            })
+            .collect();
+        let conn = db.writer();
+        let (windowed, compared) = duplicate_probes_counted(&conn, PID, &probes, true).unwrap();
+        let (full, all) = duplicate_probes_counted(&conn, PID, &probes, false).unwrap();
+        assert_eq!(windowed, full);
+        assert!(windowed.is_empty(), "fresh titles are not duplicates");
+        // Without the window every probe compares every row; the window must cut that down.
+        assert_eq!(all, probes.len() * rows);
+        // Code-sync titles have similar lengths, so the exact window prunes modestly (about 87% of
+        // pairs remain); most of the speedup is normalizing each head once per contribution.
+        assert!(
+            compared * 100 < all * 95,
+            "window compared {compared} of {all}"
+        );
+        eprintln!(
+            "duplicate probe window: {compared} of {all} comparisons ({:.1}%)",
+            100.0 * compared as f64 / all as f64
+        );
+    }
+
+    #[test]
+    fn a_200_node_contribution_on_a_seeded_graph_applies_in_bounded_time() {
+        let db = db();
+        db.write(|c| seed(c, PID, ACTOR, 3_000, 5)).unwrap();
+        let mut rng = Rng::new(123);
+        let nodes: Vec<Value> = (0..200)
+            .map(|_| {
+                json!({"type": "symbol", "title": code_title(&mut rng), "body": "",
+                            "provenance": [{"kind": "url", "ref": "https://example.org/x"}]})
+            })
+            .collect();
+        let scopes = vec!["graph:contribute".to_owned(), "graph:context".to_owned()];
+        let who = Contributor {
+            project_id: PID,
+            actor_id: ACTOR,
+            scopes: &scopes,
+            can_publish: true,
+        };
+        let start = std::time::Instant::now();
+        let r = submit_contribution(
+            &db,
+            Timestamp::from_unix_ms(1_800_000_000_000),
+            &cboard_core::seams::SystemIdGen,
+            &who,
+            &json!({"contributionId": "big", "nodes": nodes}),
+        )
+        .unwrap();
+        assert_eq!(r["status"], "applied", "{r}");
+        // A coarse guard only (debug builds, four CI platforms): the deterministic check is the
+        // window test above.
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "{:?}",
+            start.elapsed()
+        );
+    }
 }

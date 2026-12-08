@@ -23,7 +23,9 @@ pub fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-fn trigrams(s: &str) -> HashSet<[u8; 3]> {
+/// pg_trgm trigram set of `s` in the C locale: ASCII-lowercased, split into alphanumeric words, each
+/// padded with two leading spaces and one trailing space.
+pub fn trigrams(s: &str) -> HashSet<[u8; 3]> {
     let mut set = HashSet::new();
     let lower = s.to_ascii_lowercase();
     for w in lower
@@ -40,8 +42,18 @@ fn trigrams(s: &str) -> HashSet<[u8; 3]> {
 
 /// pg_trgm `similarity` in the C locale: f32 Jaccard over trigram sets, widened to f64.
 pub fn similarity(a: &str, b: &str) -> f64 {
-    let (ta, tb) = (trigrams(a), trigrams(b));
-    let shared = ta.intersection(&tb).count();
+    similarity_sets(&trigrams(a), &trigrams(b))
+}
+
+/// `similarity` over precomputed trigram sets. The division stays in f32 as in pg_trgm: 22/25 is
+/// 0.879999995 here, below a 0.88 threshold, and callers comparing with `>= 0.88` rely on that.
+pub fn similarity_sets(ta: &HashSet<[u8; 3]>, tb: &HashSet<[u8; 3]>) -> f64 {
+    let (ta, tb) = if ta.len() <= tb.len() {
+        (ta, tb)
+    } else {
+        (tb, ta)
+    };
+    let shared = ta.iter().filter(|t| tb.contains(*t)).count();
     let union = ta.len() + tb.len() - shared;
     if union == 0 || shared == 0 {
         return 0.0;

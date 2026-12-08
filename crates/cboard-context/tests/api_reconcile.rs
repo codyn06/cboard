@@ -634,5 +634,7 @@ async fn one_run_gives_up_at_the_overall_deadline() {
             .starts_with("Reconcile gave up: it did not finish within"),
         "{error}"
     );
+    // Shared by issues sync, which has no --timeout: only cboard sync and docs sync add that hint.
+    assert!(!error.to_string().contains("--timeout"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(3));
 }

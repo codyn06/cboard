@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use cboard_context::config::{
-    options, repo_config, resolve_sync, Args, DEFAULT_SERVER, DEFAULT_TOKEN_ENV,
+    options, repo_config, resolve_sync, sync_deadline, with_timeout_hint, Args, DEFAULT_SERVER,
+    DEFAULT_TOKEN_ENV,
 };
 
 const ID: &str = "019a4000-0000-7000-8000-000000000011";
@@ -51,7 +52,7 @@ fn options_parse_flag_pairs_and_keep_the_exact_error_text() {
         options(&argv(&["--repo", "/x", "--token-env", "CBOARD_A"])).unwrap(),
         args(&[("repo", "/x"), ("token-env", "CBOARD_A")])
     );
-    let expected = "Invalid arguments; use [--repo PATH (default: current directory)] [--project UUID --server URL --token-env ENV_NAME --state PATH] (project, server and token come from .cboard.json when omitted)";
+    let expected = "Invalid arguments; use [--repo PATH (default: current directory)] [--project UUID --server URL --token-env ENV_NAME --state PATH --timeout SECONDS] (project, server and token come from .cboard.json when omitted)";
     for bad in [
         &["--nope", "x"][..],
         &["--repo"],
@@ -493,4 +494,40 @@ fn it_chooses_the_same_token_as_the_connect_kit() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn timeout_bounds_one_run_and_defaults_by_server_kind() {
+    use std::time::Duration;
+    assert_eq!(
+        options(&argv(&["--timeout", "90"])).unwrap(),
+        args(&[("timeout", "90")])
+    );
+    let secs = |v: &str, local: bool| sync_deadline(&args(&[("timeout", v)]), local);
+    assert_eq!(secs("90", false).unwrap(), Duration::from_secs(90));
+    assert_eq!(secs("86400", true).unwrap(), Duration::from_secs(86_400));
+    for bad in ["0", "-5", "1.5", "ten", "86401", ""] {
+        assert_eq!(
+            secs(bad, true).unwrap_err().to_string(),
+            "--timeout must be a whole number of seconds between 1 and 86400",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        sync_deadline(&Args::new(), true).unwrap(),
+        Duration::from_secs(1800)
+    );
+    assert_eq!(
+        sync_deadline(&Args::new(), false).unwrap(),
+        Duration::from_secs(600)
+    );
+}
+
+#[test]
+fn only_a_deadline_error_points_at_timeout() {
+    assert_eq!(
+        with_timeout_hint("Reconcile gave up: it did not finish within 10 minutes; run it again to continue".into()),
+        "Reconcile gave up: it did not finish within 10 minutes; run it again to continue; or raise --timeout"
+    );
+    assert_eq!(with_timeout_hint("Graph HTTP 401".into()), "Graph HTTP 401");
 }
