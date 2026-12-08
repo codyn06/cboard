@@ -1,6 +1,8 @@
 //! Shared helpers for the kit tests: a local axum mock (127.0.0.1:0) and fixture repositories.
 #![allow(dead_code)]
 
+pub mod connect;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 

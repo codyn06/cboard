@@ -152,9 +152,9 @@ fn truthy(value: &Value) -> bool {
 }
 
 /// Logs in again when the token is missing, expired or revoked.
-pub const LOGIN_COMMAND: &str = "npx @codyn06/cboard@latest connect";
+pub const LOGIN_COMMAND: &str = "cboard connect";
 /// Replaces a token that still works (connect alone keeps it).
-pub const RENEW_COMMAND: &str = "npx @codyn06/cboard@latest connect --renew";
+pub const RENEW_COMMAND: &str = "cboard connect --renew";
 const NEAR_EXPIRY_DAYS: f64 = 14.0;
 
 /// The token's own view of itself (`whoami`).

@@ -62,11 +62,12 @@ fn defaults_the_sync_command_and_ignores_a_stale_checkout_command() {
             .unwrap()
             .sync_command
     };
-    assert_eq!(sync(None), "npx @codyn06/cboard");
+    assert_eq!(sync(None), "cboard");
     assert_eq!(
         sync(Some("node <cboard-checkout>/x/cboard-context.js")),
-        "npx @codyn06/cboard"
+        "cboard"
     );
+    assert_eq!(sync(Some("npx @codyn06/cboard@1.2.3")), "cboard");
     assert_eq!(sync(Some("cboard")), "cboard");
 }
 
@@ -131,7 +132,7 @@ fn falls_back_to_the_default_without_a_file_and_can_require_one() {
     let e = resolve_config(&env(&[]), dir.path(), true)
         .unwrap_err()
         .to_string();
-    assert!(e.contains("cboard-connect.js"), "{e}");
+    assert!(e.contains("cboard connect"), "{e}");
 }
 
 #[test]
@@ -326,19 +327,9 @@ fn research_only_detection_needs_a_git_entry_at_or_above() {
 }
 
 #[test]
-fn pins_only_the_default_sync_command_and_only_to_a_real_version() {
-    assert_eq!(
-        pin_sync_command("npx @codyn06/cboard", Some("1.2.3")),
-        "npx @codyn06/cboard@1.2.3"
-    );
-    assert_eq!(
-        pin_sync_command("npx @codyn06/cboard", Some("unknown")),
-        "npx @codyn06/cboard"
-    );
-    assert_eq!(
-        pin_sync_command("npx @codyn06/cboard", None),
-        "npx @codyn06/cboard"
-    );
+fn never_pins_the_sync_command_to_a_version() {
+    assert_eq!(pin_sync_command("cboard", Some("1.2.3")), "cboard");
+    assert_eq!(pin_sync_command("cboard", None), "cboard");
     assert_eq!(
         pin_sync_command("pnpm dlx @codyn06/cboard", Some("1.2.3")),
         "pnpm dlx @codyn06/cboard"
