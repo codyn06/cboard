@@ -170,7 +170,7 @@ describe("connect report", () => {
     const listed = first.lines[0]?.split("\n").filter((l) => l.trim() === ".gitignore");
     expect(listed).toHaveLength(1);
     expect(read(dir, ".gitignore")).toBe(
-      ".cboard/token\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
+      ".local/cboard.pat\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
     );
     expect(run(dir).changed).toEqual([]);
   });

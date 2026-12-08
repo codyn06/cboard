@@ -459,7 +459,7 @@ export async function briefForRoot({ root, env = process.env, fetchImpl, kitDir,
   }
   const token = readToken(config, env);
   // SessionStart hooks run in parallel: wait (bounded) for a local API to come up.
-  for (let i = 0; !config.hosted && !fetchImpl && i < 100; i++) {
+  for (let i = 0; token && !config.hosted && !fetchImpl && i < 100; i++) {
     const ok = await fetch(`${config.api}/healthz`, { signal: AbortSignal.timeout(1000) }).then(
       (r) => r.ok,
       () => false,

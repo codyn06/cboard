@@ -79,9 +79,9 @@ describe("cboard-connect", () => {
     const result = run(dir);
     expect(result.code).toBe(0);
     expect(readJson(dir, ".cboard.json")).toMatchObject({
-      server: "https://cboard-fij7.onrender.com",
+      server: "http://127.0.0.1:3847",
       projectId: PROJECT,
-      tokenFile: ".cboard/token",
+      tokenFile: ".local/cboard.pat",
       tokenEnv: "CBOARD_PAT",
     });
     for (const name of KIT_FILES) {
@@ -97,7 +97,7 @@ describe("cboard-connect", () => {
       mcpServers: {
         cboard: {
           type: "http",
-          url: "${CBOARD_GRAPH_URL:-https://cboard-fij7.onrender.com}/mcp",
+          url: "${CBOARD_GRAPH_URL:-http://127.0.0.1:3847}/mcp",
           headersHelper: "node .cboard/headers.js",
         },
       },
@@ -112,7 +112,7 @@ describe("cboard-connect", () => {
     expect(agents).toContain("query_graph");
     expect(agents).toContain("submit_contribution");
     expect(read(dir, ".gitignore")).toBe(
-      ".cboard/token\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
+      ".local/cboard.pat\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
     );
     expect(result.changed).toContain(".cboard/brief.js");
   });
@@ -346,25 +346,25 @@ describe("cboard-connect", () => {
     run(dir);
     run(dir);
     expect(read(dir, ".gitignore")).toBe(
-      "node_modules/\n.cboard/token\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
+      "node_modules/\n.local/cboard.pat\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
     );
   });
 
   it("does not touch .gitignore when the token file is already ignored", () => {
     const dir = repo();
-    writeFileSync(join(dir, ".gitignore"), ".cboard/\n");
+    writeFileSync(join(dir, ".gitignore"), ".cboard/\n.local/\n");
     run(dir);
-    expect(read(dir, ".gitignore")).toBe(".cboard/\n");
+    expect(read(dir, ".gitignore")).toBe(".cboard/\n.local/\n");
   });
 
   it("warns when Git tracks the token file, and fails with --strict", () => {
     const dir = repo();
-    mkdirSync(join(dir, ".cboard"));
-    writeFileSync(join(dir, ".cboard", "token"), SECRET);
-    execFileSync("git", ["-C", dir, "add", "-f", ".cboard/token"], { stdio: "ignore" });
+    mkdirSync(join(dir, ".local"), { recursive: true });
+    writeFileSync(join(dir, ".local", "cboard.pat"), SECRET);
+    execFileSync("git", ["-C", dir, "add", "-f", ".local/cboard.pat"], { stdio: "ignore" });
     const result = run(dir);
     expect(result.code).toBe(0);
-    expect(result.warnings.join("\n")).toContain(".cboard/token is tracked by Git");
+    expect(result.warnings.join("\n")).toContain(".local/cboard.pat is tracked by Git");
     expect(run(dir, { strict: true }).code).toBe(1);
     const viaCli = cliRun(dir, ["--project", PROJECT, "--strict"]);
     expect(viaCli.status).toBe(1);
@@ -373,8 +373,8 @@ describe("cboard-connect", () => {
 
   it("never prints or copies the token", () => {
     const dir = repo();
-    mkdirSync(join(dir, ".cboard"));
-    writeFileSync(join(dir, ".cboard", "token"), SECRET);
+    mkdirSync(join(dir, ".local"), { recursive: true });
+    writeFileSync(join(dir, ".local", "cboard.pat"), SECRET);
     const result = run(dir);
     const viaCli = cliRun(dir, ["--project", PROJECT], { CBOARD_PAT: SECRET });
     const everything = [
@@ -383,14 +383,14 @@ describe("cboard-connect", () => {
       viaCli.stdout,
       viaCli.stderr,
       ...Object.entries(snapshot(dir))
-        .filter(([path]) => path !== ".cboard/token")
+        .filter(([path]) => path !== ".local/cboard.pat")
         .map(([, content]) => content),
     ].join("\n");
     expect(everything).not.toContain(SECRET);
     expect(everything).not.toContain("SECRETSECRET");
     // With a token present there is no "paste it here" prompt; without one there is.
     expect(result.lines.join("\n")).not.toContain("No token yet");
-    rmSync(join(dir, ".cboard", "token"));
+    rmSync(join(dir, ".local", "cboard.pat"));
     const noToken = run(dir).lines.join("\n");
     expect(noToken).toContain("Agent tokens");
     expect(noToken).toContain("members choose graph:read, graph:contribute, graph:context");
@@ -453,7 +453,7 @@ describe("cboard-connect", () => {
     expect(first["AGENTS.md"]).not.toMatch(/[^\r]\n/);
     expect(first["AGENTS.md"]).toContain(`npx @codyn06/cboard@${kitVersion()} sync`);
     expect(first[".gitignore"]).toBe(
-      "node_modules/\r\n.cboard/token\r\n.cboard/latest-version.json\r\n.cboard/brief-cache.json\r\n",
+      "node_modules/\r\n.local/cboard.pat\r\n.cboard/latest-version.json\r\n.cboard/brief-cache.json\r\n",
     );
     expect(run(dir).changed).toEqual([]);
     run(dir, { project: OTHER_PROJECT });
@@ -472,7 +472,7 @@ describe("cboard-connect", () => {
     const dir = repo({ git: false });
     expect(run(dir).code).toBe(0);
     expect(read(dir, ".gitignore")).toBe(
-      ".cboard/token\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
+      ".local/cboard.pat\n.cboard/latest-version.json\n.cboard/brief-cache.json\n",
     );
   });
 
@@ -514,7 +514,7 @@ describe("cboard-connect", () => {
     });
 
     describe("--client", () => {
-      const URL = `https://cboard-fij7.onrender.com/mcp/p/${PROJECT}`;
+      const URL = `http://127.0.0.1:3847/mcp/p/${PROJECT}`;
       const home = () => {
         const h = repo({ git: false });
         return { HOME: h, USERPROFILE: h };
@@ -877,7 +877,7 @@ ${text}*.sh text eol=lf
 });
 
 describe("finishAgents", () => {
-  const URL = `https://cboard-fij7.onrender.com/mcp/p/${PROJECT}`;
+  const URL = `http://127.0.0.1:3847/mcp/p/${PROJECT}`;
   const home = () => {
     const h = repo({ git: false });
     return { HOME: h, USERPROFILE: h };

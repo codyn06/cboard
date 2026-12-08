@@ -15,8 +15,8 @@ import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 
 import { fileURLToPath } from "node:url";
 
 export const CONFIG_FILE = ".cboard.json";
-// The one place that names the hosted service; everything else reads `.cboard.json`.
-export const DEFAULT_SERVER = "https://cboard-fij7.onrender.com";
+// The one place that names the default server; everything else reads `.cboard.json`.
+export const DEFAULT_SERVER = "http://127.0.0.1:3847";
 export const DEFAULT_TOKEN_FILE = ".cboard/token";
 export const DEFAULT_TOKEN_ENV = "CBOARD_PAT";
 export const LOCAL_TOKEN_FILE = ".local/cboard.pat";
@@ -206,7 +206,7 @@ export function resolveConfig(env, root, options = {}) {
     root,
     configured: file !== null,
     hosted: !local,
-    api: local ? `http://127.0.0.1:${env.CBOARD_API_PORT ?? "5394"}` : url.origin,
+    api: local && env.CBOARD_API_PORT ? `http://127.0.0.1:${env.CBOARD_API_PORT}` : url.origin,
     projectId: env.CBOARD_PROJECT_ID?.trim() || str(file?.projectId),
     tokenEnv,
     tokenFile: abs(tokenFile),

@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { extract } from "../../packages/code-context/src/extract.js";
 import { readVendoredGrammar } from "../../packages/code-context/src/adapters/grammar.js";
 
-// Modelled on codyn06/roblox-game (Rojo project: shared, server and client trees).
+// Modelled on example/roblox-game (Rojo project: shared, server and client trees).
 const files: Record<string, string> = {
   "default.project.json": JSON.stringify({
     name: "game",

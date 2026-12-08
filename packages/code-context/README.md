@@ -58,9 +58,9 @@ the checkout (`npx --prefix "$env:TEMP" @codyn06/cboard@<version> …`).
 
 # Deterministic code context
 
-Run `npx @codyn06/cboard sync` in a connected repository (`cboard-context` remains as an alias of the same command) (project, server and token come from `.cboard.json` and the repo token file, as in the connect kit; the token order is a non-default `tokenEnv` variable, the repo token file, then `CBOARD_PAT`; the server defaults to the hosted one). Flags override: `--repo PATH` (default: current directory), `--project UUID`, `--server URL`, `--token-env NAME`, `--state PATH`.
+Run `npx @codyn06/cboard sync` in a connected repository (`cboard-context` remains as an alias of the same command) (project, server and token come from `.cboard.json` and the repo token file, as in the connect kit; the token order is a non-default `tokenEnv` variable, the repo token file, then `CBOARD_PAT`; the server defaults to `http://127.0.0.1:3847`). Flags override: `--repo PATH` (default: current directory), `--project UUID`, `--server URL`, `--token-env NAME`, `--state PATH`.
 
-The PAT needs `graph:read` and `graph:context`. Credentials are read from the environment. Scan roots must be clean. The default roots are root package.json, packages/, apps/ and prototypes/mvp/. Only tracked commit blobs are parsed; ignored local files, generated declarations and dependency/output/data directories are excluded. Syntax errors abort before submission.
+The PAT needs `graph:read` and `graph:context`. Credentials are read from the environment. Scan roots must be clean. The default roots are root package.json, packages/, and apps/. Only tracked commit blobs are parsed; ignored local files, generated declarations and dependency/output/data directories are excluded. Syntax errors abort before submission.
 
 Runtime: web-tree-sitter **0.27.1** (MIT), with @vscode/tree-sitter-wasm **0.3.1** (MIT). The bundled TypeScript and JavaScript grammars are MIT; upstream package metadata was checked during installation. The earlier tree-sitter-wasms 0.1.13 bundle was incompatible and is not a dependency. Real TS/TSX/JS/JSX parse tests pass.
 
@@ -68,7 +68,7 @@ Repository, modules/directories, files, symbols, manifest configs and dependenci
 
 Stable repository-scoped keys reconcile against server state. A same-commit rerun creates no revisions. New commits update source metadata; absent nodes and owned relationships are superseded, never deleted. Overload implementations are traversed. Node and edge pagination must complete before reconciliation. Node batches are capped at 50 items and relationship batches at 200. Both are cut at 180 KB to leave room for server defaults and are atomic; a batch that fails with a server error or statement timeout is retried once as two half-size batches, after the server confirms it never recorded the original; successful earlier batches remain if a later batch conflicts. A rerun resumes reconciliation without trusting local receipt state. Reads use the `/v1/graph` HTTP routes; batches are submitted through the `/mcp` `submit_contribution` tool as base64 (`contribution_b64`), because the CDN firewall in front of the hosted service blocks some code-sync payloads (source excerpts that look like attacks). A server without `contribution_b64` support rejects these calls, so release the server before syncing with a newer client.
 
-The local marker in Git metadata (`--state PATH` overrides) records the last successful snapshot without storing a token. The server remains authoritative. Scripts/migrate-cboard.ts reuses the reviewed pure Phase A parser, reading committed documentation blobs and translating acceptance rows and scoped amendments to the approved vocabulary. It never imports prototype application/server code or writes a store directly.
+The local marker in Git metadata (`--state PATH` overrides) records the last successful snapshot without storing a token. The server remains authoritative.
 
 ## Adding a language
 

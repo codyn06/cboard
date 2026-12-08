@@ -15,9 +15,6 @@
       "path": "../../packages/contracts"
     },
     {
-      "path": "../../prototypes/ink-core"
-    },
-    {
       "path": "../../packages/ink"
     },
     {

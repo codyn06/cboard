@@ -27,20 +27,35 @@ function repo(config?: Record<string, unknown>) {
   if (config) writeFileSync(join(dir, ".cboard.json"), JSON.stringify(config));
   return dir;
 }
+const HOSTED = "https://cboard.example.com";
 const base = { server: DEFAULT_SERVER, projectId: PROJECT };
 
 describe("kit config", () => {
   it("reads server, project and token location from .cboard.json", () => {
-    const dir = repo({ ...base, tokenFile: ".cboard/token", tokenEnv: "CBOARD_MY_PAT" });
-    expect(resolveConfig({}, dir)).toMatchObject({
+    const dir = repo({
+      server: HOSTED,
+      projectId: PROJECT,
+      tokenFile: ".cboard/token",
+      tokenEnv: "CBOARD_MY_PAT",
+    });
+    expect(resolveConfig({ CBOARD_TRUSTED_SERVERS: HOSTED }, dir)).toMatchObject({
       configured: true,
       hosted: true,
-      api: DEFAULT_SERVER,
+      api: HOSTED,
       projectId: PROJECT,
       tokenEnv: "CBOARD_MY_PAT",
       tokenFile: join(dir, ".cboard", "token"),
       releaseBranch: undefined,
       statusNodeFile: undefined,
+    });
+    const localDir = repo({ ...base, tokenEnv: "CBOARD_MY_PAT" });
+    expect(resolveConfig({}, localDir)).toMatchObject({
+      configured: true,
+      hosted: false,
+      api: DEFAULT_SERVER,
+      projectId: PROJECT,
+      tokenEnv: "CBOARD_MY_PAT",
+      tokenFile: join(localDir, ".local", "cboard.pat"),
     });
   });
 
@@ -167,9 +182,9 @@ describe("kit config", () => {
   });
 
   it("prefers the repo token file over a global CBOARD_PAT (#91)", () => {
-    const dir = repo({ ...base, tokenFile: "tok" });
+    const dir = repo({ server: HOSTED, projectId: PROJECT, tokenFile: "tok" });
     writeFileSync(join(dir, "tok"), "from-file\n");
-    const config = resolveConfig({}, dir);
+    const config = resolveConfig({ CBOARD_TRUSTED_SERVERS: HOSTED }, dir);
     expect(readToken(config, {})).toBe("from-file");
     expect(readToken(config, { CBOARD_PAT: " from-env " })).toBe("from-file");
     expect(readToken(resolveConfig({}, repo(base)), {})).toBe("");
@@ -177,15 +192,22 @@ describe("kit config", () => {
 
   it("falls back to CBOARD_PAT when the file is missing or blank", () => {
     expect(readToken(resolveConfig({}, repo(base)), { CBOARD_PAT: " from-env " })).toBe("from-env");
-    const dir = repo({ ...base, tokenFile: "tok" });
+    const dir = repo({ server: HOSTED, projectId: PROJECT, tokenFile: "tok" });
     writeFileSync(join(dir, "tok"), "  \n");
-    expect(readToken(resolveConfig({}, dir), { CBOARD_PAT: "from-env" })).toBe("from-env");
+    expect(
+      readToken(resolveConfig({ CBOARD_TRUSTED_SERVERS: HOSTED }, dir), { CBOARD_PAT: "from-env" }),
+    ).toBe("from-env");
   });
 
   it("lets a custom tokenEnv override the file, and ignores it when unset", () => {
-    const dir = repo({ ...base, tokenFile: "tok", tokenEnv: "CBOARD_X_PAT" });
+    const dir = repo({
+      server: HOSTED,
+      projectId: PROJECT,
+      tokenFile: "tok",
+      tokenEnv: "CBOARD_X_PAT",
+    });
     writeFileSync(join(dir, "tok"), "from-file\n");
-    const config = resolveConfig({}, dir);
+    const config = resolveConfig({ CBOARD_TRUSTED_SERVERS: HOSTED }, dir);
     expect(readToken(config, { CBOARD_X_PAT: " custom ", CBOARD_PAT: "global" })).toBe("custom");
     expect(readToken(config, { CBOARD_PAT: "global" })).toBe("from-file");
   });
@@ -217,7 +239,7 @@ describe("kit headers helper", () => {
     expect(none.code).toBe(1);
     expect(none.stdout).toBeUndefined();
     expect(none.stderr).toContain("Agent tokens");
-    expect(none.stderr).toContain(".cboard/token");
+    expect(none.stderr).toContain(".local/cboard.pat");
     const noConfig = headersResult({ CBOARD_PAT: "dummy" }, repo(), import.meta.url);
     // Falls back to the config found at the kit's own location, else the cwd; here the
     // repository running the tests has a .cboard.json, so a token alone is enough.

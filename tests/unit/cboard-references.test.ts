@@ -12,7 +12,7 @@ import { headersResult } from "../../scripts/cboard-kit/headers.js";
 const PROJECT = "11111111-2222-7333-8444-555555555555";
 const REF_A = "aaaaaaaa-2222-7333-8444-555555555555";
 const REF_B = "bbbbbbbb-2222-7333-8444-555555555555";
-const SERVER = "https://cboard-fij7.onrender.com";
+const SERVER = "http://127.0.0.1:3847";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -164,7 +164,8 @@ describe("headers.js <reference>", () => {
   it("prints the reference token, never the main token or CBOARD_PAT", () => {
     const dir = repo();
     run(dir, { references: twoRefs });
-    writeFileSync(join(dir, ".cboard", "token"), "main-token\n");
+    mkdirSync(join(dir, ".local"), { recursive: true });
+    writeFileSync(join(dir, ".local", "cboard.pat"), "main-token\n");
     const env = { CBOARD_PAT: "env-token" };
     const none = headersResult(env, dir, import.meta.url, "docs");
     expect(none.code).toBe(1);

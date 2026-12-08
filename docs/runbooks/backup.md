@@ -95,7 +95,7 @@ So `.github/workflows/keepalive.yml` requests `GET /healthz` of the hosted app o
 (19:41 UTC, and on demand). `/healthz` runs `SELECT 1` through the app's pool, so each request
 is a real app request that queries the database. It also wakes Render, and a failed run emails
 the person who last changed the schedule. The URL is the repository variable `HOSTED_URL`, default
-`https://cboard-fij7.onrender.com`.
+`https://cboard.example.com`.
 
 GitHub disables schedules after 60 days without repository activity: `gh workflow enable keepalive.yml`.
 

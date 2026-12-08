@@ -6,30 +6,31 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { HOSTED_GRAPH, graphTarget } from "../../scripts/graph-target.js";
 
+const HOSTED_EXAMPLE = "https://cboard.example.com";
 const root = mkdtempSync(join(tmpdir(), "cboard-target-"));
 afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 writeFileSync(
   join(root, ".cboard.json"),
-  JSON.stringify({ server: HOSTED_GRAPH, projectId: "p", tokenFile: ".local/cboard-hosted.pat" }),
+  JSON.stringify({ server: HOSTED_EXAMPLE, projectId: "p", tokenFile: ".local/cboard-hosted.pat" }),
 );
 
 describe("graph target", () => {
   it("defaults to the configured hosted graph and its own PAT file", () => {
-    expect(graphTarget({}, root)).toEqual({
+    expect(graphTarget({ CBOARD_TRUSTED_SERVERS: HOSTED_EXAMPLE }, root)).toEqual({
       hosted: true,
-      api: HOSTED_GRAPH,
+      api: HOSTED_EXAMPLE,
       patFile: join(root, ".local", "cboard-hosted.pat"),
     });
   });
 
-  it("uses the hosted default and .cboard/token without a .cboard.json", () => {
+  it("uses the local default and .local/cboard.pat without a .cboard.json", () => {
     const empty = join(root, "no-config");
     expect(graphTarget({}, empty)).toEqual({
-      hosted: true,
+      hosted: false,
       api: HOSTED_GRAPH,
-      patFile: join(empty, ".cboard", "token"),
+      patFile: join(empty, ".local", "cboard.pat"),
     });
   });
 

@@ -101,9 +101,10 @@ describe("cboard-context sync configuration", () => {
 
   it("prefers the repo token file over a global CBOARD_PAT (#91)", () => {
     clean();
-    const dir = repoWith({ projectId: id });
+    const dir = repoWith({ projectId: id, server: "https://cboard.example.com" });
     mkdirSync(join(dir, ".cboard"));
     writeFileSync(join(dir, ".cboard", "token"), "cbp_file\n");
+    process.env.CBOARD_TRUSTED_SERVERS = "https://cboard.example.com";
     process.env.CBOARD_PAT = "cbp_global";
     expect(resolveSync({}, dir).token).toBe("cbp_file");
     // an empty or whitespace-only file falls through to CBOARD_PAT
@@ -113,9 +114,14 @@ describe("cboard-context sync configuration", () => {
 
   it("reads a non-default tokenEnv before the file, and --token-env only that variable", () => {
     clean();
-    const dir = repoWith({ projectId: id, tokenEnv: "CBOARD_MY_PAT" });
+    const dir = repoWith({
+      projectId: id,
+      server: "https://cboard.example.com",
+      tokenEnv: "CBOARD_MY_PAT",
+    });
     mkdirSync(join(dir, ".cboard"));
     writeFileSync(join(dir, ".cboard", "token"), "cbp_file");
+    process.env.CBOARD_TRUSTED_SERVERS = "https://cboard.example.com";
     process.env.CBOARD_PAT = "cbp_global";
     expect(resolveSync({}, dir).token).toBe("cbp_file");
     process.env.CBOARD_MY_PAT = "cbp_custom";
@@ -199,14 +205,19 @@ describe("cboard-context sync configuration", () => {
       );
     });
 
-    it("uses the hosted token file for the configured default server", () => {
+    it("uses the hosted token file for a trusted hosted server", () => {
       clean();
-      const dir = repoWith({ projectId: id, tokenFile: ".cboard/token" });
+      const dir = repoWith({
+        projectId: id,
+        server: "https://cboard.example.com",
+        tokenFile: ".cboard/token",
+      });
       mkdirSync(join(dir, ".cboard"));
       writeFileSync(join(dir, ".cboard", "token"), "cbp_hosted_file");
+      process.env.CBOARD_TRUSTED_SERVERS = "https://cboard.example.com";
       expect(resolveSync({ repo: dir }, dir)).toMatchObject({
         token: "cbp_hosted_file",
-        server: "https://cboard-fij7.onrender.com",
+        server: "https://cboard.example.com",
       });
     });
   });

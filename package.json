@@ -4,8 +4,7 @@
   "type": "module",
   "workspaces": [
     "apps/*",
-    "packages/*",
-    "prototypes/*"
+    "packages/*"
   ],
   "engines": {
     "node": ">=24"
@@ -17,7 +16,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
-    "typecheck": "tsc -b && tsc -p prototypes/excalidraw && tsc -p prototypes/custom-board && tsc -p apps/web",
+    "typecheck": "tsc -b && tsc -p apps/web",
     "test": "tsc -b && vitest run",
     "build:web": "tsc -b && npm run build -w @cboard/web"
   },

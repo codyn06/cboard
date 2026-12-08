@@ -36,29 +36,42 @@ function repo(config: Record<string, unknown> | null, file?: string) {
   return dir;
 }
 
+const HOSTED_SERVER = "https://cboard.example.com";
+const TRUSTED = { CBOARD_TRUSTED_SERVERS: HOSTED_SERVER };
+
 describe("sync and the connect kit agree", () => {
-  it("name the same hosted server and token variable", () => {
+  it("name the same default server and token variable", () => {
     expect(DEFAULT_SERVER).toBe(kit.DEFAULT_SERVER);
     expect(DEFAULT_TOKEN_ENV).toBe(kit.DEFAULT_TOKEN_ENV);
   });
 
   const fixtures: [string, Record<string, unknown>, string | undefined, Record<string, string>][] =
     [
-      ["global PAT plus a file", {}, "cbp_file\n", { CBOARD_PAT: "cbp_global" }],
+      [
+        "global PAT plus a file",
+        { server: HOSTED_SERVER },
+        "cbp_file\n",
+        { ...TRUSTED, CBOARD_PAT: "cbp_global" },
+      ],
       [
         "custom tokenEnv set",
-        { tokenEnv: "CBOARD_MY_PAT" },
+        { server: HOSTED_SERVER, tokenEnv: "CBOARD_MY_PAT" },
         "cbp_file",
-        { CBOARD_PAT: "cbp_global", CBOARD_MY_PAT: "cbp_custom" },
+        { ...TRUSTED, CBOARD_PAT: "cbp_global", CBOARD_MY_PAT: "cbp_custom" },
       ],
       [
         "custom tokenEnv unset",
-        { tokenEnv: "CBOARD_MY_PAT" },
+        { server: HOSTED_SERVER, tokenEnv: "CBOARD_MY_PAT" },
         "cbp_file",
-        { CBOARD_PAT: "cbp_global" },
+        { ...TRUSTED, CBOARD_PAT: "cbp_global" },
       ],
-      ["no file", {}, undefined, { CBOARD_PAT: "cbp_global" }],
-      ["whitespace-only file", {}, "  \n", { CBOARD_PAT: "cbp_global" }],
+      ["no file", { server: HOSTED_SERVER }, undefined, { ...TRUSTED, CBOARD_PAT: "cbp_global" }],
+      [
+        "whitespace-only file",
+        { server: HOSTED_SERVER },
+        "  \n",
+        { ...TRUSTED, CBOARD_PAT: "cbp_global" },
+      ],
     ];
   it.each(fixtures)("choose the same token: %s", (_name, config, file, env) => {
     const dir = repo(config, file);

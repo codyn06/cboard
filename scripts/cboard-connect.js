@@ -54,6 +54,7 @@ import {
   DEFAULT_TOKEN_ENV,
   DEFAULT_SYNC_COMMAND,
   DEFAULT_TOKEN_FILE,
+  LOCAL_TOKEN_FILE,
   ConfigError,
   isStaleSyncCommand,
   pinSyncCommand,
@@ -319,10 +320,16 @@ export function connect(options = {}) {
     );
   }
   const server = serverOrigin(options.server ?? existing?.server ?? DEFAULT_SERVER);
+  const local = isLocalHost(new URL(server));
+  if (existing?.tokenFile !== undefined && typeof existing.tokenFile !== "string") {
+    throw new ConnectError(`${CONFIG_FILE}: tokenFile and tokenEnv must be strings`);
+  }
+  const configuredTokenFile =
+    existing?.tokenFile ?? (local ? LOCAL_TOKEN_FILE : DEFAULT_TOKEN_FILE);
   const config = {
     server,
     projectId,
-    tokenFile: existing?.tokenFile ?? DEFAULT_TOKEN_FILE,
+    tokenFile: local ? LOCAL_TOKEN_FILE : configuredTokenFile,
     tokenEnv: existing?.tokenEnv ?? DEFAULT_TOKEN_ENV,
   };
   // A stable identity for clones without an origin remote: the (sorted-first) root commit.
@@ -349,6 +356,7 @@ export function connect(options = {}) {
   }
   try {
     validateTokenEnv(config.tokenEnv);
+    validateRepoPath(repo, configuredTokenFile, "tokenFile");
     validateRepoPath(repo, config.tokenFile, "tokenFile");
   } catch (error) {
     throw new ConnectError(error instanceof Error ? error.message : String(error));
@@ -1116,13 +1124,17 @@ async function connectAndLogin(options) {
     throw new ConnectError(error instanceof ConfigError ? error.message : String(error));
   }
   const server = serverOrigin(options.server ?? existing?.server ?? DEFAULT_SERVER);
-  const tokenRel =
-    typeof existing?.tokenFile === "string" ? existing.tokenFile : DEFAULT_TOKEN_FILE;
+  const local = isLocalHost(new URL(server));
+  if (existing?.tokenFile !== undefined && typeof existing.tokenFile !== "string") {
+    throw new ConnectError(`${CONFIG_FILE}: tokenFile and tokenEnv must be strings`);
+  }
+  const configuredTokenRel = existing?.tokenFile ?? (local ? LOCAL_TOKEN_FILE : DEFAULT_TOKEN_FILE);
   try {
-    validateRepoPath(repo, tokenRel, "tokenFile");
+    validateRepoPath(repo, configuredTokenRel, "tokenFile");
   } catch (error) {
     throw new ConnectError(error instanceof Error ? error.message : String(error));
   }
+  const tokenRel = local ? LOCAL_TOKEN_FILE : configuredTokenRel;
   if (renew && !existing?.projectId) {
     throw new ConnectError(`--renew needs a connected repository (projectId in ${CONFIG_FILE})`);
   }

@@ -185,7 +185,7 @@ describe("cboard connect browser login", () => {
     const { done, printed } = login(url, dir);
     const result = await done;
     expect(result.code).toBe(0);
-    expect(readFileSync(join(dir, ".cboard/token"), "utf8").trim()).toBe(TOKEN);
+    expect(readFileSync(join(dir, ".local/cboard.pat"), "utf8").trim()).toBe(TOKEN);
     expect(JSON.parse(readFileSync(join(dir, ".cboard.json"), "utf8"))).toMatchObject({
       projectId: PROJECT,
       server: url,
@@ -197,9 +197,9 @@ describe("cboard connect browser login", () => {
     expect(result.lines.join("\n")).not.toContain("No token yet");
     // check-ignore exits 0 only for an ignored path.
     expect(() =>
-      execFileSync("git", ["-C", dir, "check-ignore", "-q", "--", ".cboard/token"]),
+      execFileSync("git", ["-C", dir, "check-ignore", "-q", "--", ".local/cboard.pat"]),
     ).not.toThrow();
-    expect(readFileSync(join(dir, ".gitignore"), "utf8")).toContain(".cboard/token");
+    expect(readFileSync(join(dir, ".gitignore"), "utf8")).toContain(".local/cboard.pat");
   });
 
   it("sends only the client public key and a raw 32-byte X25519 value", async () => {
@@ -235,7 +235,7 @@ describe("cboard connect browser login", () => {
     const { url } = await fakeServer({ steps: ["denied"] });
     const dir = repo();
     await expect(login(url, dir).done).rejects.toThrow(/denied/);
-    expect(existsSync(join(dir, ".cboard/token"))).toBe(false);
+    expect(existsSync(join(dir, ".local/cboard.pat"))).toBe(false);
     expect(existsSync(join(dir, ".cboard.json"))).toBe(false);
   });
 
@@ -305,7 +305,7 @@ describe("cboard connect browser login", () => {
       login: { sleep: c.sleep, now: c.now, print: () => undefined, open: (u) => opened.push(u) },
     });
     await expect(done).rejects.toThrow(ConnectError);
-    await expect(done).rejects.toThrow(/missing.*\.cboard\/token.*\$CBOARD_PAT/);
+    await expect(done).rejects.toThrow(/missing.*\.local\/cboard\.pat.*\$CBOARD_PAT/);
     await expect(done).rejects.toThrow(/rerun without --project.*browser.*--no-login/);
     expect(seen.codeBodies).toHaveLength(0);
     expect(seen.tokenCalls).toBe(0);
@@ -335,8 +335,8 @@ describe("cboard connect browser login", () => {
           ),
         )) as typeof fetch;
       const { writeFileSync, mkdirSync } = await import("node:fs");
-      mkdirSync(join(dir, ".cboard"), { recursive: true });
-      writeFileSync(join(dir, ".cboard/token"), "cbp_existing\n");
+      mkdirSync(join(dir, ".local"), { recursive: true });
+      writeFileSync(join(dir, ".local/cboard.pat"), "cbp_existing\n");
       const result = connectWithLogin({
         repo: dir,
         project,
@@ -358,8 +358,8 @@ describe("cboard connect browser login", () => {
     const { url, seen } = await fakeServer({ mcpStatus: 401 });
     const dir = repo();
     const { writeFileSync, mkdirSync } = await import("node:fs");
-    mkdirSync(join(dir, ".cboard"), { recursive: true });
-    writeFileSync(join(dir, ".cboard/token"), "cbp_revoked\n");
+    mkdirSync(join(dir, ".local"), { recursive: true });
+    writeFileSync(join(dir, ".local/cboard.pat"), "cbp_revoked\n");
     const opened: string[] = [];
     const c = clock();
     const done = connectWithLogin({
@@ -375,7 +375,9 @@ describe("cboard connect browser login", () => {
       },
     });
     await expect(done).rejects.toThrow(ConnectError);
-    await expect(done).rejects.toThrow(/rejected by the server.*\.cboard\/token.*\$CBOARD_PAT/);
+    await expect(done).rejects.toThrow(
+      /rejected by the server.*\.local\/cboard\.pat.*\$CBOARD_PAT/,
+    );
     await expect(done).rejects.toThrow(/rerun without --project.*browser.*--no-login/);
     await expect(done).rejects.not.toThrow("cbp_revoked");
     expect(seen.codeBodies).toHaveLength(0);
@@ -387,8 +389,8 @@ describe("cboard connect browser login", () => {
     const { url, seen } = await fakeServer({});
     const dir = repo();
     const { writeFileSync, mkdirSync } = await import("node:fs");
-    mkdirSync(join(dir, ".cboard"), { recursive: true });
-    writeFileSync(join(dir, ".cboard/token"), "cbp_revoked\n");
+    mkdirSync(join(dir, ".local"), { recursive: true });
+    writeFileSync(join(dir, ".local/cboard.pat"), "cbp_revoked\n");
     const fetchImpl = ((input: string, init?: RequestInit) =>
       input.includes("/mcp")
         ? Promise.resolve(new Response("{}", { status: 401 }))
@@ -402,6 +404,27 @@ describe("cboard connect browser login", () => {
     });
     expect(result.code).toBe(0);
     expect(seen.codeBodies).toHaveLength(1);
+  });
+
+  it("never sends an existing .cboard/token to a local server", async () => {
+    const { url, seen } = await fakeServer({});
+    const dir = repo();
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    mkdirSync(join(dir, ".cboard"), { recursive: true });
+    writeFileSync(join(dir, ".cboard/token"), "cbp_hosted_secret\n");
+    writeFileSync(
+      join(dir, ".cboard.json"),
+      JSON.stringify({ server: url, projectId: PROJECT, tokenFile: ".cboard/token" }),
+    );
+    const done = connectWithLogin({
+      repo: dir,
+      project: PROJECT,
+      server: url,
+      env: {},
+      login: { fetchImpl: () => Promise.reject(new Error("must not send hosted token")) },
+    });
+    await expect(done).rejects.toThrow(/missing.*\.local\/cboard\.pat/);
+    expect(seen.mcpTokens).toEqual([]);
   });
 
   it("never sends a saved token to an untrusted hosted server", async () => {
@@ -438,14 +461,14 @@ describe("cboard connect browser login", () => {
     async function connected(url: string, projectId = PROJECT) {
       const dir = repo();
       const { writeFileSync, mkdirSync } = await import("node:fs");
-      mkdirSync(join(dir, ".cboard"), { recursive: true });
-      writeFileSync(join(dir, ".cboard/token"), `${OLD}\n`);
+      mkdirSync(join(dir, ".local"), { recursive: true });
+      writeFileSync(join(dir, ".local/cboard.pat"), `${OLD}\n`);
       writeFileSync(
         join(dir, ".cboard.json"),
         JSON.stringify({
           server: url,
           projectId,
-          tokenFile: ".cboard/token",
+          tokenFile: ".local/cboard.pat",
           tokenEnv: "CBOARD_PAT",
         }),
       );
@@ -454,7 +477,7 @@ describe("cboard connect browser login", () => {
     const renewEnv = (url: string) => ({ CBOARD_API_PORT: new URL(url).port });
     const noTmp = async (dir: string) => {
       const { readdirSync } = await import("node:fs");
-      expect(readdirSync(join(dir, ".cboard")).filter((f) => f.includes("tmp"))).toEqual([]);
+      expect(readdirSync(join(dir, ".local")).filter((f) => f.includes("tmp"))).toEqual([]);
     };
 
     it("runs the device login although the token is valid, then replaces the file", async () => {
@@ -464,10 +487,10 @@ describe("cboard connect browser login", () => {
       const result = await done;
       expect(result.code).toBe(0);
       expect(seen.codeBodies).toHaveLength(1);
-      expect(readFileSync(join(dir, ".cboard/token"), "utf8").trim()).toBe(TOKEN);
+      expect(readFileSync(join(dir, ".local/cboard.pat"), "utf8").trim()).toBe(TOKEN);
       expect(seen.mcpTokens[0]).toBe(`Bearer ${TOKEN}`);
       expect(result.lines.join("\n")).toMatch(
-        /Renewed: token saved to \.cboard\/token \(not shown\); expires 2027-01-01/,
+        /Renewed: token saved to \.local\/cboard\.pat \(not shown\); expires 2027-01-01/,
       );
       expect([...printed, ...result.lines, ...result.warnings].join("\n")).not.toContain(TOKEN);
       await noTmp(dir);
@@ -477,7 +500,7 @@ describe("cboard connect browser login", () => {
       const { url } = await fakeServer({ mcpStatus: 401 });
       const dir = await connected(url);
       await expect(login(url, dir, { renew: true, env: renewEnv(url) }).done).rejects.toThrow();
-      expect(readFileSync(join(dir, ".cboard/token"), "utf8").trim()).toBe(OLD);
+      expect(readFileSync(join(dir, ".local/cboard.pat"), "utf8").trim()).toBe(OLD);
       await noTmp(dir);
     });
 
@@ -486,7 +509,7 @@ describe("cboard connect browser login", () => {
       const dir = await connected(url, "99999999-2222-7333-8444-555555555555");
       const { done } = login(url, dir, { renew: true, env: renewEnv(url) });
       await expect(done).rejects.toThrow(/different project/);
-      expect(readFileSync(join(dir, ".cboard/token"), "utf8").trim()).toBe(OLD);
+      expect(readFileSync(join(dir, ".local/cboard.pat"), "utf8").trim()).toBe(OLD);
       await noTmp(dir);
     });
 
@@ -528,11 +551,12 @@ describe("cboard connect browser login", () => {
           { status: 200 },
         ),
       )) as typeof fetch;
-    async function withFile() {
+    async function withFile(rel = ".cboard/token") {
       const dir = repo();
       const { writeFileSync, mkdirSync } = await import("node:fs");
-      mkdirSync(join(dir, ".cboard"), { recursive: true });
-      writeFileSync(join(dir, ".cboard/token"), "cbp_existing\n");
+      const { dirname } = await import("node:path");
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), "cbp_existing\n");
       return dir;
     }
 
@@ -551,13 +575,13 @@ describe("cboard connect browser login", () => {
 
     it("names the token file", async () => {
       const result = await connectWithLogin({
-        repo: await withFile(),
+        repo: await withFile(".local/cboard.pat"),
         project: PROJECT,
         server: "http://127.0.0.1:9",
         env: {},
         login: { fetchImpl: okFetch },
       });
-      expect(result.lines[0]).toContain("Token: using .cboard/token (accepted by the server)");
+      expect(result.lines[0]).toContain("Token: using .local/cboard.pat (accepted by the server)");
     });
 
     it("says not checked for an untrusted server", async () => {
@@ -587,7 +611,7 @@ describe("cboard connect browser login", () => {
     expect(code).toBe(0);
     expect(out).toContain("ABCD-EFGH");
     expect(out).not.toContain(TOKEN);
-    expect(readFileSync(join(dir, ".cboard/token"), "utf8").trim()).toBe(TOKEN);
+    expect(readFileSync(join(dir, ".local/cboard.pat"), "utf8").trim()).toBe(TOKEN);
   });
 
   it("CLI: exits non-zero with the old-server message", async () => {

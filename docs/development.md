@@ -36,17 +36,6 @@ token. PostgreSQL is found through `CBOARD_PG_BIN`, the standard Windows install
 (`C:/Program Files/PostgreSQL/17/bin`), or `PATH`. For mobile setup (trusting the local
 certificate once per device), see [Testing on a tablet or phone](#testing-on-a-tablet-or-phone).
 
-## Try the prototype
-
-`prototypes/mvp/` is a throwaway, end-to-end prototype of the product (Excalidraw boards with live sync, multiple human/AI boards, graph view, document views, contributions and an MCP endpoint), built to check the flows before the real milestone build. It needs no PostgreSQL:
-
-```sh
-npm install
-npm run dev -w @cboard/proto-mvp   # http://127.0.0.1:5400 (web, REST, WebSocket and /mcp)
-```
-
-Seeded users, tokens, the Claude Code connection command and a 10-minute demo script are in `prototypes/mvp/README.md`. It is not production code; the plan rebuilds each part properly.
-
 ## Setup
 
 Requires Node.js 24+ and a local PostgreSQL (17 used for Phase 0).
@@ -235,7 +224,6 @@ After exporting `CBOARD_PAT` from the seed output, import committed repository
 documentation and code (the checkout roots must be clean for code sync):
 
 ```sh
-node scripts/dist/migrate-cboard.js --project 019a4000-0000-7000-8000-000000000011 --repo . --server http://127.0.0.1:5394 --token-env CBOARD_PAT
 npx @codyn06/cboard sync --project 019a4000-0000-7000-8000-000000000011 --repo . --server http://127.0.0.1:5394 --token-env CBOARD_PAT
 ```
 
@@ -280,4 +268,3 @@ Inside this checkout, `npx @codyn06/cboard@<version>` runs the workspace package
 | `packages/operation-service` | The only semantic writer: the 15 named operations                 |
 | `apps/server`                | Local API/MCP startup and database health |
 | `apps/web`                   | React + Vite web app: boards, graph, documents (see its README) |
-| `prototypes/mvp`             | Throwaway MVP prototype (not production; see its README)          |

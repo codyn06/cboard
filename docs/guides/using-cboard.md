@@ -48,7 +48,7 @@ The hosted service also accepts MCP clients that sign in with OAuth, so a client
 `/mcp` URL. In Claude Code:
 
 ```sh
-claude mcp add --transport http cboard https://cboard-fij7.onrender.com/mcp
+claude mcp add --transport http cboard https://cboard.example.com/mcp
 ```
 
 Then run `/mcp`, pick `cboard` and choose **Authenticate**. The browser opens the cboard consent
@@ -322,7 +322,7 @@ Every agent other than Claude Code connects the same way: one URL per project, s
 OAuth in the browser. No token file, no environment variable, no header.
 
 ```text
-https://cboard-fij7.onrender.com/mcp/p/<project-id>
+https://cboard.example.com/mcp/p/<project-id>
 ```
 
 Run this in the repository to register the agents you use:

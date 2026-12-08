@@ -58,7 +58,7 @@ export function repoConfig(root: string): RepoConfig {
 
 // Keep equal to the kit's constants; tests/unit/code-context-kit-parity.test.ts checks it until
 // both share one module (#119).
-export const DEFAULT_SERVER = "https://cboard-fij7.onrender.com";
+export const DEFAULT_SERVER = "http://127.0.0.1:3847";
 export const DEFAULT_TOKEN_ENV = "CBOARD_PAT";
 const TOKEN_ENV = /^CBOARD_[A-Z0-9_]+$/;
 
@@ -128,7 +128,9 @@ export function resolveSync(args: Record<string, string>, root: string) {
   const tokenEnv = args["token-env"] ?? config.tokenEnv ?? DEFAULT_TOKEN_ENV;
   if (!args["token-env"] && !TOKEN_ENV.test(tokenEnv))
     throw new Error(`.cboard.json: tokenEnv must match ${String(TOKEN_ENV)}`);
-  const fileName = local ? ".local/cboard.pat" : (config.tokenFile ?? ".cboard/token");
+  const configuredFile = config.tokenFile ?? ".cboard/token";
+  insideRepo(root, configuredFile, "tokenFile");
+  const fileName = local ? ".local/cboard.pat" : configuredFile;
   // Same order as readToken in the kit (#91): a non-default tokenEnv variable, the repo token
   // file, then CBOARD_PAT. --token-env reads only its variable.
   let token = "";
