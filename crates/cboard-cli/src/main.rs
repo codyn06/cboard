@@ -1,4 +1,5 @@
-//! cboard command line: `serve`, `db migrate`, and `--version`.
+//! cboard command line: `serve`, `db`, relay `sync share|join|status`, the repository-context
+//! commands (`sync`, `docs sync`, `issues sync`), and `--version`.
 //! This is the only crate in the workspace that reads environment variables, resolves OS
 //! directories, or opens a browser.
 
@@ -8,7 +9,7 @@ mod migrate;
 mod serve;
 mod sync;
 
-use config::{parse_args, Command, USAGE};
+use config::{parse_args, Command, ContextCommand, USAGE};
 use std::process::ExitCode;
 
 #[tokio::main]
@@ -29,6 +30,15 @@ async fn main() -> ExitCode {
         Ok(Command::SyncJoin(cfg)) => sync::run_join(cfg).await,
         Ok(Command::SyncStatus(cfg)) => sync::run_status(cfg),
         Ok(Command::Serve(cfg)) => serve::run(cfg).await,
+        Ok(Command::Context(cmd, argv)) => {
+            // These commands print their own errors and pick their exit codes (as the JS did).
+            let code = match cmd {
+                ContextCommand::Code => cboard_context::cli::run_sync(&argv).await,
+                ContextCommand::Docs => cboard_context::docs::run_docs_sync(&argv).await,
+                ContextCommand::Issues => cboard_context::issues::run_issues_sync(&argv).await,
+            };
+            return ExitCode::from(u8::try_from(code).unwrap_or(1));
+        }
         Err(e) => Err(format!("{e}\n{USAGE}")),
     };
     match result {

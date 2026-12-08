@@ -8,11 +8,16 @@ publish.workspace = true
 name = "cboard"
 path = "src/main.rs"
 
+[[bin]]
+name = "cboard-context"
+path = "src/context_main.rs"
+
 [dependencies]
 cboard-core.workspace = true
 cboard-storage = { path = "../cboard-storage" }
 cboard-sync = { path = "../cboard-sync" }
 cboard-server = { path = "../cboard-server" }
+cboard-context = { path = "../cboard-context" }
 serde_json.workspace = true
 tokio.workspace = true
 getrandom.workspace = true

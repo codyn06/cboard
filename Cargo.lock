@@ -423,6 +423,7 @@ dependencies = [
 name = "cboard-cli"
 version = "0.2.0"
 dependencies = [
+ "cboard-context",
  "cboard-core",
  "cboard-server",
  "cboard-storage",
