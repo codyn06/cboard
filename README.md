@@ -17,7 +17,7 @@ Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite f
 
 1. Download the native installer for Windows (`.msi`), macOS (`.dmg`), or Linux (`.AppImage`) from [codyn06.github.io/cboard](https://codyn06.github.io/cboard/) or [GitHub Releases](https://github.com/codyn06/cboard/releases/latest).
 2. Install and launch **cboard**, then open a project. Closing the window minimizes it to the system tray so the built-in MCP server stays available at `http://127.0.0.1:3847/mcp`.
-3. Point your MCP client (`.mcp.json`) at `http://127.0.0.1:3847/mcp` (zero-token localhost access, automatically scoped to the project open in the window).
+3. Copy `.mcp.json.example` to `.mcp.json` (gitignored) to point your MCP client at `http://127.0.0.1:3847/mcp` (zero-token localhost access, automatically scoped to the project open in the window).
 
 ### Headless CLI + MCP
 
@@ -29,7 +29,7 @@ cboard serve --open
 cboard serve --project "My Project"
 ```
 
-Connect Claude, Cursor, or Codex via `.mcp.json` (no auth headers needed):
+Connect Claude, Cursor, or Codex by copying `.mcp.json.example` to `.mcp.json` and updating the port to `5393` (no auth headers needed):
 
 ```json
 {
@@ -58,6 +58,20 @@ cboard sync join "cboard://join?..."
 # Check peer sync state
 cboard sync status
 ```
+
+## Configuration & Building from Source
+
+- **Optional local setup templates:** Copy `.mcp.json.example` → `.mcp.json`, `.cboard.json.example` → `.cboard.json`, or `.claude/settings.json.example` → `.claude/settings.json` as needed. The active copies are gitignored so personal agent or editor settings are never committed.
+- **Environment variables (no `.env` required):** The Rust binaries do not load `.env` files. Optional process environment variables:
+  - `CBOARD_DATA_DIR` — SQLite database and session key directory (defaults to the OS app-data directory).
+  - `CBOARD_WEB_DIST` — serve the web UI from a local directory instead of the embedded bundle.
+  - `CBOARD_RELAY_BIND`, `CBOARD_RELAY_DATA_DIR`, `CBOARD_RELAY_ADMIN_KEY` — bind address, storage path, and admin key for `cboard-relay` (and `cboard sync share`).
+  - `CBOARD_WEB_PORT`, `CBOARD_API_ORIGIN`, `CBOARD_WEB_TLS_CERT`, `CBOARD_WEB_TLS_KEY` — optional Vite dev-server overrides in `apps/web/vite.config.ts`.
+- **Desktop builds & forks:** `crates/cboard-desktop/tauri.conf.json` enables signed updater artifacts pointing at upstream releases. For unsigned local builds without `TAURI_SIGNING_PRIVATE_KEY`, disable updater artifacts:
+  ```sh
+  npx --yes @tauri-apps/cli@2 build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+  ```
+  Forks publishing their own signed desktop installers should update `identifier`, `plugins.updater.pubkey`, and `plugins.updater.endpoints` in `crates/cboard-desktop/tauri.conf.json`.
 
 ## Documentation
 

@@ -4,8 +4,25 @@ Thank you for helping improve **cboard**!
 
 ## Prerequisites
 
-- **Rust** (stable toolchain matching `Cargo.toml`)
+- **Rust** (native `stable` toolchain matching `Cargo.toml`; `rust-toolchain.toml` is gitignored so every OS uses its own default target—Windows contributors using MSYS2/MinGW GNU can create a local gitignored `rust-toolchain.toml` pinning `stable-x86_64-pc-windows-gnu`)
 - **Node.js** `>= 24` and **npm**
+
+## Optional Local Setup Templates
+
+Active agent, MCP, and local toolchain files are gitignored. Copy any template you want to use locally:
+
+- `.mcp.json.example` → `.mcp.json` (localhost MCP endpoint; default `3847` for Desktop App, `5393` for `cboard serve`)
+- `.cboard.json.example` → `.cboard.json` (optional `cboard connect` / code-layer sync configuration)
+- `.claude/settings.json.example` → `.claude/settings.json` (opt-in Claude Code MCP server & `SessionStart` hooks)
+
+## Optional Environment Variables
+
+No `.env` file is needed or loaded by any Rust binary. Optional process environment variables:
+
+- `CBOARD_DATA_DIR` — override the OS default SQLite data directory (`cboard` CLI and Desktop App)
+- `CBOARD_WEB_DIST` — serve `apps/web` from a directory instead of the embedded bundle (`cboard serve`)
+- `CBOARD_RELAY_BIND`, `CBOARD_RELAY_DATA_DIR`, `CBOARD_RELAY_ADMIN_KEY` — configuration for `cboard-relay` and `cboard sync share`
+- `CBOARD_WEB_PORT`, `CBOARD_API_ORIGIN`, `CBOARD_WEB_TLS_CERT`, `CBOARD_WEB_TLS_KEY` — Vite dev-server overrides in `apps/web/vite.config.ts`
 
 ## Workspace layout
 
@@ -27,6 +44,17 @@ cargo run -p cboard-cli -- serve --open
 ```
 
 Because `cboard-server` and `cboard-desktop` embed `apps/web/dist/site`, re-run `npm run build:web` whenever you change frontend files before running Rust binaries or tests that check the embedded bundle.
+
+### Building the Desktop App Locally (or in a Fork)
+
+`crates/cboard-desktop/tauri.conf.json` has `bundle.createUpdaterArtifacts: true` and points `plugins.updater.pubkey` / `endpoints` at upstream releases. To build an unsigned desktop bundle locally without `TAURI_SIGNING_PRIVATE_KEY`:
+
+```sh
+cd crates/cboard-desktop
+npx --yes @tauri-apps/cli@2 build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+```
+
+If you maintain a fork that publishes its own signed desktop releases, replace `identifier`, `plugins.updater.pubkey`, and `plugins.updater.endpoints` in `crates/cboard-desktop/tauri.conf.json` and configure `TAURI_SIGNING_PRIVATE_KEY` in your fork's GitHub Actions secrets.
 
 ## Verification
 

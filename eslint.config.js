@@ -9,6 +9,8 @@ export default tseslint.config(
       "docs/",
       "graphify-out/",
       ".claude/worktrees/",
+      ".cboard/",
+      ".agents/",
       ".local/",
       "packages/code-context/kit/",
       "target/",

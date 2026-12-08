@@ -1,0 +1,6 @@
+{
+  "server": "http://127.0.0.1:3847",
+  "projectId": "00000000-0000-7000-8000-000000000000",
+  "tokenFile": ".cboard/token",
+  "tokenEnv": "CBOARD_PAT"
+}

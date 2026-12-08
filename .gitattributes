@@ -10,10 +10,3 @@
 
 # Run evidence retains its original bytes, including log line endings.
 docs/decisions/evidence/** -text
-
-# cboard:start
-.cboard/** text eol=lf
-.cboard.json text eol=lf
-.mcp.json text eol=lf
-.claude/skills/cboard-graph/** text eol=lf
-# cboard:end
