@@ -6,6 +6,7 @@
 pub mod adapters;
 pub mod api;
 pub mod cache;
+pub mod cli;
 pub mod config;
 pub mod docs;
 pub mod docs_parse;

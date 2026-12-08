@@ -1,0 +1,85 @@
+//! `cboard sync` end to end: a temporary git repository, a local mock server, no real network.
+mod api_support;
+
+use api_support::*;
+use cboard_context::cli::sync;
+use serde_json::{json, Value};
+use std::process::Command;
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+#[tokio::test]
+async fn sync_extracts_head_and_reconciles_with_the_configured_server() {
+    let mock = serve(|req| {
+        if req.path().ends_with("/mcp") {
+            applied(&req.contribution())
+        } else {
+            Resp::json(
+                200,
+                json!({"nodes": [], "edges": [], "truncated": false, "revision": 1}),
+            )
+        }
+    })
+    .await;
+    let repo = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    std::fs::write(repo.path().join("main.py"), "def hello():\n    return 1\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "init"]);
+    let state = repo.path().join("state.json");
+    let server = mock.url.clone();
+    let cache_dir = cache.path().to_string_lossy().into_owned();
+    let env = move |k: &str| match k {
+        "CBOARD_PAT" => Some("cbp_test_token".to_owned()),
+        "XDG_CACHE_HOME" => Some(cache_dir.clone()),
+        _ => None,
+    };
+    let argv: Vec<String> = [
+        "--project",
+        PROJECT,
+        "--server",
+        &server,
+        "--state",
+        state.to_str().unwrap(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    sync(&argv, repo.path(), &env, &mut out, &mut err)
+        .await
+        .unwrap();
+    let line: Value = serde_json::from_slice(&out).unwrap();
+    assert!(line["nodes"].as_u64().unwrap() >= 2, "{line}");
+    assert!(line["contributions"].as_u64().unwrap() >= 1, "{line}");
+    assert_eq!(line["summary"]["files"]["python"], 1);
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+    assert_eq!(written["project"], PROJECT);
+    assert!(!String::from_utf8_lossy(&err).contains("cbp_test_token"));
+
+    // No token anywhere: the JS message, nothing sent.
+    let before = mock.seen().len();
+    let none = |_: &str| None;
+    let e = sync(&argv, repo.path(), &none, &mut Vec::new(), &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(e.starts_with("PAT is empty"), "{e}");
+    assert_eq!(mock.seen().len(), before);
+}
