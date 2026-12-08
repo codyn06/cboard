@@ -1,0 +1,10 @@
+{
+  "scheme": "cboard-device-v1",
+  "client_secret_hex": "a8abababababababababababababababababababababababababababababab6b",
+  "client_public_b64url": "43EthRoOXXm4McXjSrIrQaGYFx3iCbi4-sojoRxiSFk",
+  "server_secret_hex": "c8cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd4d",
+  "iv_hex": "000102030405060708090a0b",
+  "token": "cbp_device_vector_0123456789",
+  "encrypted_token": "tb6oI9nJ_1dgkcVLfFlsCuKWiE8OFQKQ6IRV1_umEm8AAQIDBAUGBwgJCgtJ5KprIGdrIsgJwZZs2c5S8vQkolCQJUyRaUZqb34-W4WG3WGsihpDZa0jxg",
+  "generator": "node scripts/device-vector.mjs; asserted with scripts/cboard-kit/device.js decryptToken"
+}
