@@ -437,12 +437,18 @@ dependencies = [
 name = "cboard-context"
 version = "0.2.0"
 dependencies = [
+ "axum",
+ "base64 0.22.1",
  "flate2",
+ "form_urlencoded",
+ "futures-util",
  "regex",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "tree-sitter",
  "tree-sitter-bash",
  "tree-sitter-c",
@@ -461,6 +467,7 @@ dependencies = [
  "tree-sitter-swift",
  "tree-sitter-typescript",
  "url",
+ "uuid",
 ]
 
 [[package]]
