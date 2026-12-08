@@ -8,6 +8,7 @@ pub mod frac_index;
 pub mod graph;
 pub mod ids;
 pub mod policy;
+pub mod scene;
 pub mod seams;
 pub mod text;
 pub mod time;
