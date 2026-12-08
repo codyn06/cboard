@@ -11,6 +11,13 @@ pub const USAGE: &str = "usage:
   cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--project ID_OR_NAME] [--open]
   cboard db migrate [--data-dir PATH]
   cboard db import <FILE> [--data-dir PATH]
+  cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH]
+                        sync this repository's code layer to the cboard graph
+  cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
+  cboard issues sync [--state all|open] [--limit N] [--link-code on|off] [--repo PATH] ...
+  cboard connect [--project UUID] [--server URL] [--goal TEXT] ...   (cboard connect --help)
+  cboard check | brief | headers [--reference NAME]
+  cboard graph up|status|down
   cboard sync share <PROJECT_ID> --relay <URL> [--admin-key KEY] [--data-dir PATH]
   cboard sync join <INVITE_URI> [--data-dir PATH]
   cboard sync status [--data-dir PATH]
@@ -34,8 +41,30 @@ pub enum Command {
     SyncShare(SyncShareConfig),
     SyncJoin(SyncJoinConfig),
     SyncStatus(SyncStatusConfig),
+    /// A repository-context command (`cboard-context` crate); argv excludes the command words.
+    Context(ContextCommand, Vec<String>),
     Version,
     Help,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextCommand {
+    /// Bare `cboard sync [flags]`: the code-layer sync.
+    Code,
+    /// `cboard docs sync`.
+    Docs,
+    /// `cboard issues sync`.
+    Issues,
+    /// `cboard connect`: connect this repository to a cboard project.
+    Connect,
+    /// `cboard check`: is this repository connected to its graph.
+    Check,
+    /// `cboard brief`: the session-start graph brief.
+    Brief,
+    /// `cboard headers`: the MCP headers helper.
+    Headers,
+    /// `cboard graph up|status|down`.
+    Graph,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +131,28 @@ pub fn parse_args_with_env(
         "serve" => parse_serve(&args[1..], &env),
         "db" => parse_db(&args[1..], &env),
         "sync" => parse_sync(&args[1..], &env),
+        "connect" => Ok(Command::Context(
+            ContextCommand::Connect,
+            args[1..].to_vec(),
+        )),
+        "check" => Ok(Command::Context(ContextCommand::Check, args[1..].to_vec())),
+        "brief" => Ok(Command::Context(ContextCommand::Brief, args[1..].to_vec())),
+        "headers" => Ok(Command::Context(
+            ContextCommand::Headers,
+            args[1..].to_vec(),
+        )),
+        "graph" => Ok(Command::Context(ContextCommand::Graph, args[1..].to_vec())),
+        "docs" | "issues" => {
+            let ctx = if first == "docs" {
+                ContextCommand::Docs
+            } else {
+                ContextCommand::Issues
+            };
+            match args.get(1).map(String::as_str) {
+                Some("sync") => Ok(Command::Context(ctx, args[2..].to_vec())),
+                _ => Err(format!("usage: cboard {first} sync [flags]")),
+            }
+        }
         other => Err(format!("unknown command {other}")),
     }
 }
@@ -274,17 +325,12 @@ fn parse_db_import(
 }
 
 fn parse_sync(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Command, String> {
-    let Some(sub) = args.first().map(String::as_str) else {
-        return Err("missing sync subcommand (expected `share`, `join`, or `status`)".into());
-    };
-    if sub == "-h" || sub == "--help" {
-        return Ok(Command::Help);
-    }
-    match sub {
-        "share" => parse_sync_share(&args[1..], env),
-        "join" => parse_sync_join(&args[1..], env),
-        "status" => parse_sync_status(&args[1..], env),
-        _ => Err(format!("unknown sync subcommand {sub}")),
+    // `sync share|join|status` is the relay; anything else (no word, or flags) is the code sync.
+    match args.first().map(String::as_str) {
+        Some("share") => parse_sync_share(&args[1..], env),
+        Some("join") => parse_sync_join(&args[1..], env),
+        Some("status") => parse_sync_status(&args[1..], env),
+        _ => Ok(Command::Context(ContextCommand::Code, args.to_vec())),
     }
 }
 
@@ -689,5 +735,56 @@ mod tests {
         assert!(parse_args_with_env(&vec_s(&["serve", "--port", "abc"]), none).is_err());
         assert!(parse_args_with_env(&vec_s(&["serve", "--nope"]), none).is_err());
         assert!(parse_args_with_env(&vec_s(&["db", "drop"]), none).is_err());
+    }
+
+    #[test]
+    fn sync_routes_relay_words_and_code_sync_flags() {
+        let env = |_: &str| None;
+        let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_args_with_env(&a(&["sync"]), env).unwrap(),
+            Command::Context(ContextCommand::Code, vec![])
+        );
+        assert_eq!(
+            parse_args_with_env(&a(&["sync", "--repo", "x", "--state", "s"]), env).unwrap(),
+            Command::Context(ContextCommand::Code, a(&["--repo", "x", "--state", "s"]))
+        );
+        assert_eq!(
+            parse_args_with_env(&a(&["sync", "--help"]), env).unwrap(),
+            Command::Context(ContextCommand::Code, a(&["--help"]))
+        );
+        assert!(matches!(
+            parse_args_with_env(&a(&["sync", "share", "p", "--relay", "ws://r"]), env).unwrap(),
+            Command::SyncShare(_)
+        ));
+        assert!(matches!(
+            parse_args_with_env(&a(&["sync", "join", "cboard://x"]), env).unwrap(),
+            Command::SyncJoin(_)
+        ));
+        assert!(matches!(
+            parse_args_with_env(&a(&["sync", "status"]), env).unwrap(),
+            Command::SyncStatus(_)
+        ));
+        assert_eq!(
+            parse_args_with_env(&a(&["docs", "sync", "--repo", "x"]), env).unwrap(),
+            Command::Context(ContextCommand::Docs, a(&["--repo", "x"]))
+        );
+        assert_eq!(
+            parse_args_with_env(&a(&["issues", "sync"]), env).unwrap(),
+            Command::Context(ContextCommand::Issues, vec![])
+        );
+        assert!(parse_args_with_env(&a(&["issues"]), env).is_err());
+        assert_eq!(
+            parse_args_with_env(&a(&["graph", "status"]), env).unwrap(),
+            Command::Context(ContextCommand::Graph, a(&["status"]))
+        );
+        assert_eq!(
+            parse_args_with_env(&a(&["connect", "--help"]), env).unwrap(),
+            Command::Context(ContextCommand::Connect, a(&["--help"]))
+        );
+        assert_eq!(
+            parse_args_with_env(&a(&["check", "--quiet"]), env).unwrap(),
+            Command::Context(ContextCommand::Check, a(&["--quiet"]))
+        );
     }
 }

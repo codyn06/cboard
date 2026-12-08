@@ -1,0 +1,3 @@
+# Synthetic cboard-device-v1 test vector: fixed patterned keys (0xa8ab…, 0xc8cd…), IV 00..0b and a
+# fake cbp_ token, encrypted to check the Rust port against the JS output. Not a real credential.
+c823b6dac759bf874d96f0a256e543a650180551:crates/cboard-context/tests/fixtures/device-v1.json:generic-api-key:8

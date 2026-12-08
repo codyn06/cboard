@@ -6,9 +6,9 @@ use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
 use cboard_server::{build_app, ensure_local_user, serve, ServerConfig};
 use cboard_storage::{
     access::{self, Principal},
-    migrate::migrate,
     Db,
 };
+use cboard_sync::scene_store::migrate_all as migrate;
 use std::{io::Write, path::Path, sync::Arc, time::Instant};
 
 const SESSION_KEY_FILE: &str = "session.key";

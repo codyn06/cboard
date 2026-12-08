@@ -5,7 +5,7 @@ Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite f
 - **100% Local-First (Rust + SQLite).** Instant startup, full offline support, and all projects, boards, and graph nodes stored in a single local SQLite database—no accounts or cloud lock-in.
 - **AI-Native via MCP.** Built-in Streamable HTTP MCP server (22 tools) so Claude, Cursor, or Codex can orient from the knowledge graph, record decisions, and draw on AI whiteboards in the currently open project—no tokens required.
 - **Live + Offline Collaboration.** Share any project with a `cboard://join` invite link powered by Loro CRDTs and the lightweight self-hostable `cboard-relay` binary.
-- **Code layer for any language.** `npx @codyn06/cboard sync` adds symbols and imports from your repository to the graph.
+- **Code layer for any language.** `cboard sync` adds symbols and imports from your repository to the graph.
 
 **[Download cboard → https://codyn06.github.io/cboard/](https://codyn06.github.io/cboard/)**
 
@@ -80,7 +80,7 @@ cboard sync status
 - [Developing cboard](docs/development.md): workspace setup, Rust/web builds, tests, local development.
 - [Hosting runbook](docs/runbooks/hosting.md): legacy hosted mode, sign-in, MCP OAuth, and backups ([release](docs/runbooks/release.md), [backup](docs/runbooks/backup.md)).
 - [Oracle Cloud relay setup](deploy/oracle-relay/): systemd unit, Caddyfile, and setup script for `cboard-relay`.
-- [`@codyn06/cboard` package](packages/code-context/README.md): code-layer sync CLI, flags, and supported languages.
+- `cboard sync|connect|check|brief` ([crates/cboard-context](crates/cboard-context)): code-layer sync and repository connect, built into the `cboard` binary (the `@codyn06/cboard` npm package is retired).
 - Requirements: [product definition](docs/product-definition.md), [plan](docs/plans/local-milestone.md), [owner decisions](docs/decisions/product-redefinition-2026-11-02.md); conventions in [AGENTS.md](AGENTS.md).
 
 ## Contributing and license

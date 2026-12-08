@@ -1,0 +1,241 @@
+//! Minimal client for a cboard `/mcp` endpoint, shared by the kit commands.
+//! Port of `scripts/cboard-kit/mcp.js`. Never logs the token or response content.
+
+use std::future::Future;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use super::util::js_str;
+use super::wait::Transient;
+use crate::api::Token;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_TIMEOUT_MS: u64 = 5000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpErrorKind {
+    Unauthorized,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpError {
+    pub kind: McpErrorKind,
+    pub message: String,
+    /// Network failure, timeout or 5xx: worth retrying (cold start).
+    pub transient: bool,
+}
+
+impl McpError {
+    pub fn new(kind: McpErrorKind, message: impl Into<String>, transient: bool) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            transient,
+        }
+    }
+}
+
+impl std::fmt::Display for McpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for McpError {}
+
+impl Transient for McpError {
+    fn is_transient(&self) -> bool {
+        self.transient
+    }
+}
+
+/// An HTTP client that never follows a redirect (Authorization must not travel) and ignores
+/// environment proxies, like Node's fetch.
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .no_proxy()
+        .build()
+        .unwrap_or_default()
+}
+
+/// Calls one MCP tool and returns its parsed JSON payload (the tool's text content).
+pub async fn mcp_call(
+    api: &str,
+    token: &Token,
+    name: &str,
+    args: Value,
+    timeout_ms: u64,
+) -> Result<Value, McpError> {
+    if token.expose().is_empty() {
+        return Err(McpError::new(McpErrorKind::Unauthorized, "no PAT", false));
+    }
+    let transient = || McpError::new(McpErrorKind::Error, format!("{name}: request failed"), true);
+    let mut auth = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+        .map_err(|_| transient())?;
+    auth.set_sensitive(true);
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": args },
+    });
+    let res = http_client()
+        .post(format!("{api}/mcp"))
+        .timeout(Duration::from_millis(timeout_ms))
+        .header(reqwest::header::AUTHORIZATION, auth)
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/event-stream",
+        )
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| transient())?;
+    let status = res.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Err(McpError::new(
+            McpErrorKind::Unauthorized,
+            format!("{name}: {}", status.as_u16()),
+            false,
+        ));
+    }
+    if status.as_u16() >= 500 {
+        return Err(McpError::new(
+            McpErrorKind::Error,
+            format!("{name}: {}", status.as_u16()),
+            true,
+        ));
+    }
+    let not_json = || {
+        McpError::new(
+            McpErrorKind::Error,
+            format!("{name}: response is not JSON"),
+            false,
+        )
+    };
+    let bytes = res.bytes().await.map_err(|_| not_json())?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(|_| not_json())?;
+    let result = body.get("result").filter(|r| r.is_object());
+    let text = result
+        .and_then(|r| r.get("content"))
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("text"))
+        .and_then(Value::as_str);
+    let tool_error = || McpError::new(McpErrorKind::Error, format!("{name}: tool error"), false);
+    let (Some(result), Some(text)) = (result, text) else {
+        return Err(tool_error());
+    };
+    if !status.is_success() || result.get("isError").is_some_and(truthy) {
+        return Err(tool_error());
+    }
+    serde_json::from_str(text).map_err(|_| {
+        McpError::new(
+            McpErrorKind::Error,
+            format!("{name}: tool output is not JSON"),
+            false,
+        )
+    })
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+/// Logs in again when the token is missing, expired or revoked.
+pub const LOGIN_COMMAND: &str = "cboard connect";
+/// Replaces a token that still works (connect alone keeps it).
+pub const RENEW_COMMAND: &str = "cboard connect --renew";
+const NEAR_EXPIRY_DAYS: f64 = 14.0;
+
+/// The token's own view of itself (`whoami`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Whoami {
+    pub read_only: bool,
+    pub scopes: Vec<Value>,
+    pub days_remaining: Option<f64>,
+    pub expires_at: Option<String>,
+}
+
+impl Whoami {
+    /// None when the value is not a whoami payload (an older server answers differently).
+    pub fn from_value(raw: &Value) -> Option<Self> {
+        let me = raw.get("data").filter(|d| !d.is_null()).unwrap_or(raw);
+        let scopes = me.get("scopes")?.as_array()?.clone();
+        let read_only = me.get("readOnly")?.as_bool()?;
+        Some(Self {
+            read_only,
+            scopes,
+            days_remaining: me
+                .get("daysRemaining")
+                .and_then(Value::as_f64)
+                .filter(|d| d.is_finite()),
+            expires_at: me
+                .get("expiresAt")
+                .and_then(Value::as_str)
+                .map(String::from),
+        })
+    }
+}
+
+/// The token's own view of itself; None on an older server, a network error or junk.
+pub async fn fetch_whoami<F>(call: F) -> Option<Whoami>
+where
+    F: Future<Output = Result<Value, McpError>>,
+{
+    Whoami::from_value(&call.await.ok()?)
+}
+
+/// Short facts about a whoami result: scopes, expiry date, read-only flag, expiry warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhoamiInfo {
+    pub read_only: bool,
+    pub scopes: String,
+    pub expires: String,
+    pub warning: String,
+}
+
+pub fn describe_whoami(me: &Whoami) -> WhoamiInfo {
+    let date: String = me
+        .expires_at
+        .as_deref()
+        .map(|d| d.chars().take(10).collect())
+        .unwrap_or_default();
+    let days = me.days_remaining;
+    WhoamiInfo {
+        read_only: me.read_only,
+        scopes: me
+            .scopes
+            .iter()
+            .map(|s| match s {
+                Value::Null => String::new(),
+                other => js_str(Some(other)),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        expires: if date.is_empty() {
+            String::new()
+        } else {
+            match days {
+                Some(d) => format!("{date}, {} days left", super::util::js_number_text(d)),
+                None => date,
+            }
+        },
+        warning: match days {
+            Some(d) if d <= NEAR_EXPIRY_DAYS => format!(
+                "token expires in {} day(s); renew: {RENEW_COMMAND}",
+                super::util::js_number_text(d)
+            ),
+            _ => String::new(),
+        },
+    }
+}

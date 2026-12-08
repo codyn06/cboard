@@ -13,3 +13,6 @@ pub mod ws;
 pub use app::{
     build_app, build_app_with_state, ensure_local_user, serve, ServerConfig, StartupError,
 };
+
+/// Schema migrations plus the scene layer's legacy import (used by every server entrypoint).
+pub use cboard_sync::scene_store::migrate_all;

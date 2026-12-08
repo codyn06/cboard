@@ -10,9 +10,9 @@
     "node": ">=24"
   },
   "scripts": {
-    "graph:up": "node scripts/graph-up.js",
-    "graph:status": "node scripts/graph-up.js --status",
-    "graph:down": "node scripts/graph-up.js --down",
+    "graph:up": "cargo run -q -p cboard-cli --bin cboard -- graph up",
+    "graph:status": "cargo run -q -p cboard-cli --bin cboard -- graph status",
+    "graph:down": "cargo run -q -p cboard-cli --bin cboard -- graph down",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",

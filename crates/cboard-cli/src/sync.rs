@@ -3,7 +3,8 @@
 use crate::config::{SyncJoinConfig, SyncShareConfig, SyncStatusConfig};
 use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
 use cboard_server::ensure_local_user;
-use cboard_storage::{migrate::migrate, Db};
+use cboard_storage::Db;
+use cboard_sync::scene_store::migrate_all as migrate;
 use cboard_sync::{join_project, list_sync_rooms, share_project};
 
 use std::sync::Arc;

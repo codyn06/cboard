@@ -33,7 +33,7 @@ No `.env` file is needed or loaded by any Rust binary. Optional process environm
 - `crates/cboard-desktop/` — Tauri v2 desktop wrapper embedding the web app and local server
 - `crates/cboard-sync/` & `crates/cboard-relay/` — Loro CRDT sync engine and relay binary
 - `apps/web/` — React + TypeScript + Vite web interface (embedded into `cboard` / desktop builds)
-- `packages/code-context/` — `@codyn06/cboard` code-layer indexing CLI
+- `crates/cboard-context/` — code-layer indexing, docs/issues import and the connect kit (`cboard sync`, `cboard connect`, ...)
 
 ## Local development
 

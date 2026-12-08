@@ -12,7 +12,6 @@ export default tseslint.config(
       ".cboard/",
       ".agents/",
       ".local/",
-      "packages/code-context/kit/",
       "target/",
     ],
   },

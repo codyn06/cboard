@@ -1,0 +1,53 @@
+[package]
+name = "cboard-context"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Repository context client for cboard graphs: code, docs and issues sync, connect kit (port of @codyn06/cboard)."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+# --- api / cache / wake / config (wave 1, module owner B) ---
+reqwest.workspace = true
+tokio = { workspace = true, features = ["process"] }
+sha2.workspace = true
+base64.workspace = true
+form_urlencoded.workspace = true
+futures-util.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+# --- kit / device (module owner D) ---
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+hkdf = "0.12"
+aes-gcm = "0.10"
+time.workspace = true
+getrandom.workspace = true
+
+# --- extract / grammars (module owner A) ---
+tree-sitter = "0.27"
+tree-sitter-typescript = "=0.23.2"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-python = "0.25.0"
+tree-sitter-go = "0.25.0"
+tree-sitter-rust = "0.24"
+tree-sitter-java = "0.23.5"
+tree-sitter-kotlin-ng = "=1.1.0"
+tree-sitter-swift = "=0.7.3"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-c = "=0.24.1"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-ruby = "0.23.1"
+tree-sitter-php = "0.24.2"
+tree-sitter-bash = "0.25.0"
+tree-sitter-lua = "=0.4.1"
+tree-sitter-luau = "=1.2.0"
+regex = "1"
+url = "2"
+
+[dev-dependencies]
+axum.workspace = true
+flate2 = "1"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }

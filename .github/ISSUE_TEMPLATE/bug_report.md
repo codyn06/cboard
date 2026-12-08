@@ -22,6 +22,6 @@ What you expected to happen.
 ## Environment
 
 - **cboard version / commit:**
-- **App mode:** (Desktop app / `cboard serve` CLI / `cboard-relay` / `@codyn06/cboard`)
+- **App mode:** (Desktop app / `cboard serve` CLI / `cboard-relay` / `cboard sync|connect|check`)
 - **OS:** (Windows / macOS / Linux + version)
 - **Logs / screenshots:** (if applicable, redact any sensitive local paths or keys)

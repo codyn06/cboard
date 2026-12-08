@@ -105,6 +105,8 @@ pub struct AppState {
     pub ids: Arc<dyn IdGen>,
     pub(crate) boards: ws::Hub,
     pub sync: Arc<cboard_sync::SyncManager>,
+    /// Per-project scene documents (notebook, journal, canvas, studio); see `cboard_sync::scene_store`.
+    pub scene: Arc<cboard_sync::scene_store::SceneStore>,
     pub(crate) mcp_body_timeout: Duration,
     /// Currently open project in the UI (or pinned via CLI), scoped for local MCP tools.
     pub active_project_id: Arc<RwLock<Option<String>>>,
@@ -314,6 +316,9 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             cfg.local_user.clone(),
             Some(on_board_changed),
         ));
+        let scene = Arc::new(cboard_sync::scene_store::SceneStore::new(Arc::clone(
+            &cfg.db,
+        )));
         AppState {
             db: cfg.db,
             key,
@@ -326,12 +331,30 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             ids: cfg.ids,
             boards: ws::Hub::new(cfg.board_sync),
             sync,
+            scene,
             mcp_body_timeout: cfg.mcp_body_timeout,
             active_project_id: Arc::new(RwLock::new(initial_active)),
         }
     });
     if tokio::runtime::Handle::try_current().is_ok() {
         state.sync.start_all();
+        // Phase B of the scene migration: legacy rows written since the last start (the legacy
+        // whiteboard and journal UI still writes them) are added to each project's scene.
+        let st = Arc::clone(&state);
+        tokio::spawn(async move {
+            let projects: Vec<String> = {
+                let conn = st.db.writer();
+                let rows = conn
+                    .prepare("SELECT id FROM projects")
+                    .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect());
+                rows.unwrap_or_default()
+            };
+            for p in projects {
+                if let Err(e) = st.scene.catch_up_legacy(&p).await {
+                    eprintln!("cboard: scene catch-up for project {p} failed: {e}");
+                }
+            }
+        });
     }
     Ok((
         Router::new()

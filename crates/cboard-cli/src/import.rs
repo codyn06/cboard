@@ -1,7 +1,8 @@
 //! `cboard db import <path> [--data-dir PATH]`: imports a Postgres export bundle into local SQLite.
 
 use crate::config::ImportConfig;
-use cboard_storage::{import::import_bundle, migrate::migrate, Db};
+use cboard_storage::{import::import_bundle, Db};
+use cboard_sync::scene_store::migrate_all as migrate;
 use serde_json::Value;
 
 const DB_FILE: &str = "cboard.db";
