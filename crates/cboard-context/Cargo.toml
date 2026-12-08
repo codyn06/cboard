@@ -19,6 +19,11 @@ futures-util.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 # --- kit / device (module owner D) ---
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+hkdf = "0.12"
+aes-gcm = "0.10"
+time.workspace = true
+getrandom.workspace = true
 
 # --- extract / grammars (module owner A) ---
 tree-sitter = "0.27"
