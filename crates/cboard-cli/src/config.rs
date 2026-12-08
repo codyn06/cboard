@@ -15,6 +15,8 @@ pub const USAGE: &str = "usage:
                         sync this repository's code layer to the cboard graph
   cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
   cboard issues sync [--state all|open] [--limit N] [--link-code on|off] [--repo PATH] ...
+  cboard check | brief | headers [--reference NAME]
+  cboard graph up|status|down
   cboard sync share <PROJECT_ID> --relay <URL> [--admin-key KEY] [--data-dir PATH]
   cboard sync join <INVITE_URI> [--data-dir PATH]
   cboard sync status [--data-dir PATH]
@@ -52,6 +54,14 @@ pub enum ContextCommand {
     Docs,
     /// `cboard issues sync`.
     Issues,
+    /// `cboard check`: is this repository connected to its graph.
+    Check,
+    /// `cboard brief`: the session-start graph brief.
+    Brief,
+    /// `cboard headers`: the MCP headers helper.
+    Headers,
+    /// `cboard graph up|status|down`.
+    Graph,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +128,13 @@ pub fn parse_args_with_env(
         "serve" => parse_serve(&args[1..], &env),
         "db" => parse_db(&args[1..], &env),
         "sync" => parse_sync(&args[1..], &env),
+        "check" => Ok(Command::Context(ContextCommand::Check, args[1..].to_vec())),
+        "brief" => Ok(Command::Context(ContextCommand::Brief, args[1..].to_vec())),
+        "headers" => Ok(Command::Context(
+            ContextCommand::Headers,
+            args[1..].to_vec(),
+        )),
+        "graph" => Ok(Command::Context(ContextCommand::Graph, args[1..].to_vec())),
         "docs" | "issues" => {
             let ctx = if first == "docs" {
                 ContextCommand::Docs
@@ -750,5 +767,13 @@ mod tests {
             Command::Context(ContextCommand::Issues, vec![])
         );
         assert!(parse_args_with_env(&a(&["issues"]), env).is_err());
+        assert_eq!(
+            parse_args_with_env(&a(&["graph", "status"]), env).unwrap(),
+            Command::Context(ContextCommand::Graph, a(&["status"]))
+        );
+        assert_eq!(
+            parse_args_with_env(&a(&["check", "--quiet"]), env).unwrap(),
+            Command::Context(ContextCommand::Check, a(&["--quiet"]))
+        );
     }
 }
