@@ -76,7 +76,7 @@ async fn check_reports_connected_rejected_missing_and_not_visible() {
     let bad = connect_check(&pat(), dir.path(), &CheckOptions::default()).await;
     assert_eq!(bad.code, 1);
     assert!(bad.message.contains("token rejected"));
-    assert!(bad.message.contains("npx @codyn06/cboard@latest connect"));
+    assert!(bad.message.contains("cboard connect"));
     assert!(!bad.message.contains("Bearer"));
 
     let none = connect_check(&env(&[]), dir.path(), &CheckOptions::default()).await;
@@ -192,7 +192,7 @@ async fn whoami_near_expiry_warns_with_the_renew_command() {
     assert!(check_with(tools)
         .await
         .0
-        .contains("renew: npx @codyn06/cboard@latest connect --renew"));
+        .contains("renew: cboard connect --renew"));
     assert!(
         brief_with(json!({"whoami": me(json!({"daysRemaining": 14}))}))
             .await
@@ -246,10 +246,7 @@ async fn an_unreachable_graph_gives_a_one_line_fix_pointing_at_the_kit_check() {
         ..WakeOptions::default()
     });
     let brief = brief_for_root(options).await;
-    assert!(
-        brief.contains("run `node .cboard/connect-check.js`"),
-        "{brief}"
-    );
+    assert!(brief.contains("run `cboard check`"), "{brief}");
     assert_eq!(brief.lines().count(), 1);
 }
 
@@ -656,10 +653,7 @@ async fn the_brief_suggests_reconnecting_when_the_kit_is_older_and_fetches_once_
     let m = drift_mock("0.2.0").await;
     let dir = kit_repo(&m.url, "0.1.0");
     let brief = drift_brief(dir.path(), &m).await;
-    assert!(
-        brief.contains("npx @codyn06/cboard@latest connect"),
-        "{brief}"
-    );
+    assert!(brief.contains("cboard connect"), "{brief}");
     assert!(brief.contains("latest 0.2.0"));
     assert!(brief.contains("(kit 0.1.0)"));
     let again = drift_brief(dir.path(), &m).await;

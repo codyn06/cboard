@@ -680,7 +680,7 @@ impl RunBrief {
             sync: None,
             release: None,
             release_branch: None,
-            fix_hint: "run `npm run graph:up`".into(),
+            fix_hint: "run `cboard graph up`".into(),
             timeout_ms: None,
             kit: None,
             wake: WakeOptions::default(),
@@ -954,15 +954,6 @@ pub async fn brief_for_root(options: BriefForRoot<'_>) -> String {
         .as_ref()
         .filter(|f| f.exists())
         .and_then(|f| trimmed(Some(&Value::String(std::fs::read_to_string(f).ok()?))));
-    let kit_rel = options.kit_dir.as_ref().map_or_else(
-        || ".cboard".to_string(),
-        |dir| {
-            dir.strip_prefix(root)
-                .unwrap_or(dir)
-                .to_string_lossy()
-                .replace('\\', "/")
-        },
-    );
     let research_only = !is_git_repo(root);
     let release = match (&config.release_branch, research_only) {
         (Some(branch), false) => Some(Some(release_lag(root, Some(branch)))),
@@ -991,7 +982,7 @@ pub async fn brief_for_root(options: BriefForRoot<'_>) -> String {
     run.latest = latest;
     run.fix_hint = options
         .fix_hint
-        .unwrap_or_else(|| format!("run `node {kit_rel}/connect-check.js`"));
+        .unwrap_or_else(|| "run `cboard check`".to_string());
     run.wake = wake;
     run.cache_file = Some(root.join(CACHE_FILE));
     run_brief_with(&run).await

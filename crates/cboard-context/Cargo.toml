@@ -7,7 +7,7 @@ description = "Repository context client for cboard graphs: code, docs and issue
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 
 # --- api / cache / wake / config (wave 1, module owner B) ---
 reqwest.workspace = true

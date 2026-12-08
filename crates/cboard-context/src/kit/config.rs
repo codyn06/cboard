@@ -18,7 +18,7 @@ pub use crate::config::{ConfigError, DEFAULT_SERVER, DEFAULT_TOKEN_ENV};
 pub const CONFIG_FILE: &str = ".cboard.json";
 pub const DEFAULT_TOKEN_FILE: &str = ".cboard/token";
 pub const LOCAL_TOKEN_FILE: &str = ".local/cboard.pat";
-pub const DEFAULT_SYNC_COMMAND: &str = "npx @codyn06/cboard";
+pub const DEFAULT_SYNC_COMMAND: &str = "cboard";
 
 /// The environment, injectable: `None` for an unset variable.
 pub type Env<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
@@ -38,30 +38,18 @@ pub fn reference_token_file(name: &str) -> String {
     format!(".cboard/ref-{name}.token")
 }
 
-/// Old connect versions wrote a checkout path or `cboard-context` here; those no longer work.
+/// Old connect versions wrote a checkout path, `cboard-context` or the npm package here; the
+/// Rust binary replaces all of them with `cboard`.
 pub fn is_stale_sync_command(command: &str) -> bool {
-    command.contains("<cboard-checkout>") || command.contains("cboard-context")
+    command.contains("<cboard-checkout>")
+        || command.contains("cboard-context")
+        || command.trim().starts_with("npx @codyn06/cboard")
 }
 
-/// The default command pinned to a kit version, so the printed sync matches the installed kit.
-pub fn pin_sync_command(command: &str, version: Option<&str>) -> String {
-    match version {
-        Some(v) if command == DEFAULT_SYNC_COMMAND && starts_with_semver(v) => {
-            format!("{DEFAULT_SYNC_COMMAND}@{v}")
-        }
-        _ => command.to_string(),
-    }
-}
-
-fn starts_with_semver(v: &str) -> bool {
-    let mut parts = v.splitn(3, '.');
-    let digits = |s: Option<&str>, last: bool| {
-        s.is_some_and(|s| {
-            let n = s.bytes().take_while(u8::is_ascii_digit).count();
-            n > 0 && (last || n == s.len())
-        })
-    };
-    digits(parts.next(), false) && digits(parts.next(), false) && digits(parts.next(), true)
+/// The sync command as printed. The npm package pinned its version here; the binary is its own
+/// version, so the command is returned unchanged (the signature is kept for the callers).
+pub fn pin_sync_command(command: &str, _version: Option<&str>) -> String {
+    command.to_string()
 }
 
 /// A reference project: read-only access to another project through its own token file.
@@ -220,12 +208,12 @@ pub fn read_config_file(root: &Path) -> Result<Option<Map<String, Value>>, Confi
     }
 }
 
-fn is_uuid(text: &str) -> bool {
+pub fn is_uuid(text: &str) -> bool {
     Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
         .is_ok_and(|re| re.is_match(text))
 }
 
-fn is_reference_name(text: &str) -> bool {
+pub fn is_reference_name(text: &str) -> bool {
     Regex::new(r"^[a-z0-9][a-z0-9-]{0,30}$").is_ok_and(|re| re.is_match(text))
 }
 
@@ -234,7 +222,7 @@ pub fn resolve_config(env: Env<'_>, root: &Path, required: bool) -> Result<KitCo
     let file = read_config_file(root)?;
     if file.is_none() && required {
         return fail(format!(
-            "no {CONFIG_FILE} in {}; run `node <cboard-checkout>/scripts/cboard-connect.js --project <uuid>` in this repository",
+            "no {CONFIG_FILE} in {}; run `cboard connect --project <uuid>` in this repository",
             root.display()
         ));
     }

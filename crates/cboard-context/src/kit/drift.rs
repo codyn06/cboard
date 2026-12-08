@@ -99,7 +99,7 @@ pub fn drift_line(kit: Option<&str>, latest: Option<&str>) -> String {
             if !kit.is_empty() && !latest.is_empty() && is_older(kit, latest) =>
         {
             format!(
-                "cboard kit {kit} is behind npm latest {latest}: run `npx @codyn06/cboard@latest connect` to update."
+                "cboard kit {kit} is behind npm latest {latest}: run `cboard connect` to update."
             )
         }
         _ => String::new(),

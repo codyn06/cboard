@@ -131,7 +131,7 @@ fn recommends_a_sync_when_code_nodes_lag_head() {
         ..input()
     });
     assert!(brief.contains("Code nodes are at d1b865f, 12 commit(s) behind HEAD"));
-    assert!(brief.contains("`npx @codyn06/cboard sync --server http://127.0.0.1:5394`"));
+    assert!(brief.contains("`cboard sync --server http://127.0.0.1:5394`"));
     for banned in ["CBOARD_PAT=", "--repo", "--project", "<cboard-checkout>"] {
         assert!(!brief.contains(banned));
     }
@@ -148,12 +148,12 @@ fn recommends_a_sync_when_code_nodes_lag_head() {
         }),
         ..input()
     });
-    assert!(hosted.contains("run `npx @codyn06/cboard sync`."));
+    assert!(hosted.contains("run `cboard sync`."));
     assert!(!hosted.contains("--server"));
 }
 
 #[test]
-fn pins_the_sync_command_to_the_kit_version() {
+fn does_not_pin_the_sync_command_to_the_kit_version() {
     let brief = build_brief(&BriefInput {
         kit: Some("1.2.3".into()),
         freshness: Freshness {
@@ -163,7 +163,7 @@ fn pins_the_sync_command_to_the_kit_version() {
         },
         ..input()
     });
-    assert!(brief.contains("npx @codyn06/cboard@1.2.3 sync"));
+    assert!(brief.contains("`cboard sync") && !brief.contains("@1.2.3"));
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn works_without_a_status_node_and_names_the_goal_node_when_there_is_one() {
     let none = build_brief(&plain());
     assert!(none.contains("No status node found") && none.contains("query_graph"));
     assert!(none.contains("ask the owner for a one-line goal"));
-    assert!(none.contains("npx @codyn06/cboard connect --goal \"<text>\""));
+    assert!(none.contains("cboard connect --goal \"<text>\""));
     let with_goal = build_brief(&BriefInput {
         goal_node_id: Some("0190aaaa-0000-7000-8000-000000000001".into()),
         ..plain()
@@ -414,7 +414,7 @@ fn release_lag_never_fails_in_a_directory_that_is_not_a_repo() {
 async fn an_unreachable_graph_gives_a_one_line_fallback() {
     let run = RunBrief::new("http://127.0.0.1:1", Token::new("cbp_x"));
     let brief = run_brief_with(&run).await;
-    assert!(brief.contains("graph brief unavailable") && brief.contains("npm run graph:up"));
+    assert!(brief.contains("graph brief unavailable") && brief.contains("cboard graph up"));
     assert_eq!(brief.lines().count(), 1);
 }
 
