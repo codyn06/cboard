@@ -1,0 +1,18 @@
+[package]
+name = "cboard-context"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Repository context client for cboard graphs: code, docs and issues sync, connect kit (port of @codyn06/cboard)."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+# --- api / cache / wake / config (wave 1, module owner B) ---
+
+# --- kit / device (module owner D) ---
+
+# --- extract / grammars (module owner A) ---
+
+[dev-dependencies]

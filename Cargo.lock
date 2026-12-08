@@ -434,6 +434,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cboard-context"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cboard-core"
 version = "0.2.0"
 dependencies = [
