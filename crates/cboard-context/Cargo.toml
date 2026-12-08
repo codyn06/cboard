@@ -10,9 +10,19 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 
 # --- api / cache / wake / config (wave 1, module owner B) ---
+reqwest.workspace = true
+tokio = { workspace = true, features = ["process"] }
+sha2.workspace = true
+base64.workspace = true
+form_urlencoded.workspace = true
+futures-util.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 # --- kit / device (module owner D) ---
 
 # --- extract / grammars (module owner A) ---
 
 [dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
