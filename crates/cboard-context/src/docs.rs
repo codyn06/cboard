@@ -837,6 +837,7 @@ pub async fn docs_sync(
         resolved.token,
         ContextApiOptions {
             heads: Some(heads),
+            local: resolved.local,
             ..ContextApiOptions::default()
         },
     )?;

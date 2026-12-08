@@ -434,7 +434,11 @@ async fn issues_sync_reports_errors_without_the_token() {
     .await
     .unwrap_err()
     .to_string();
-    assert!(!e.contains(TOKEN) && e.contains("401"), "{e}");
+    // A loopback server that answers 401 is not the tokenless local server: say so, never the token.
+    assert!(
+        !e.contains(TOKEN) && e.contains("requires authentication"),
+        "{e}"
+    );
 
     let e = issues_sync(
         &["--limit".into(), "0".into()],

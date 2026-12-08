@@ -112,7 +112,8 @@ fn the_environment_overrides_server_and_project_and_selects_local_mode() {
     )
     .unwrap();
     assert!(!c.hosted);
-    assert_eq!(c.api, "http://127.0.0.1:6000");
+    // CBOARD_API_PORT (the retired Node dev API) no longer redirects a local graph.
+    assert_eq!(c.api, "http://localhost:5394");
     assert_eq!(c.token_file, dir.path().join(".local").join("cboard.pat"));
     let e = resolve_config(
         &env(&[("CBOARD_GRAPH_URL", "http://cboard.example.org")]),
@@ -406,7 +407,8 @@ fn graph_target_follows_the_configuration() {
             root.path(),
         )
         .unwrap();
-        assert_eq!((t.hosted, t.api.as_str()), (false, "http://127.0.0.1:6000"));
+        let origin = url.trim_end_matches('/');
+        assert_eq!((t.hosted, t.api.as_str()), (false, origin));
         assert_eq!(t.pat_file, root.path().join(".local").join("cboard.pat"));
     }
     let t = graph_target(
@@ -429,4 +431,18 @@ fn the_embedded_skill_says_references_are_read_only() {
     assert!(skill.contains("Reference projects (read-only)"));
     assert!(skill.contains("cboard-ref-<name>"));
     assert!(skill.contains("Never call `submit_contribution` on a reference"));
+}
+
+#[test]
+fn a_stale_api_port_in_dot_env_cannot_redirect_the_local_graph() {
+    let dir = repo(Some(
+        json!({"server": "http://127.0.0.1:3847", "projectId": PROJECT}),
+    ));
+    // What `cboard graph` sees with a repo .env of CBOARD_API_PORT=5394 (dotenv_env merges it).
+    let env = env(&[("CBOARD_API_PORT", "5394")]);
+    let target = cboard_context::kit::config::graph_target(&env, dir.path()).unwrap();
+    assert_eq!(
+        (target.hosted, target.api.as_str()),
+        (false, "http://127.0.0.1:3847")
+    );
 }

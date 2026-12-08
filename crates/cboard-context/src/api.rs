@@ -107,6 +107,16 @@ impl RejectsSince for ApiError {
     }
 }
 
+/// One message for a loopback URL that asks for authentication: the local server is tokenless, so
+/// this is probably a tunnel or proxy to a hosted server, which logging in locally cannot fix.
+pub const LOCAL_AUTH_REQUIRED: &str = "this local URL requires authentication; it may forward to a hosted server. Set server to the https URL";
+
+const TRUNCATED_SUFFIX: &str = ": response truncated";
+
+fn is_truncated(error: &ApiError) -> bool {
+    matches!(error, ApiError::Msg(m) if m.starts_with("Graph MCP ") && m.ends_with(TRUNCATED_SUFFIX))
+}
+
 fn transport(error: reqwest::Error) -> ApiError {
     ApiError::Transport(error.without_url().to_string())
 }
@@ -118,10 +128,19 @@ pub struct ContextApiOptions {
     pub wake: WakeOptions,
     /// Overall bound for one reconcile run; `None` is `RECONCILE_DEADLINE`.
     pub deadline: Option<Duration>,
+    /// Talk to a local server: tokenless MCP writes and session-cookie reads. Set from
+    /// `Resolved::local` (`config::is_local_host`), never guessed here.
+    pub local: bool,
 }
 
 pub struct ContextApi {
     client: reqwest::Client,
+    /// Server root without a trailing slash.
+    root: String,
+    /// A local server (desktop app or `cboard serve`): tokenless MCP writes, session-cookie reads.
+    local: bool,
+    /// The local session cookie (`name=value`), minted on first use.
+    cookie: std::sync::Mutex<Option<String>>,
     base: String,
     mcp: String,
     wake: WakeOptions,
@@ -192,6 +211,9 @@ impl ContextApi {
             .map_err(transport)?;
         Ok(Self {
             client,
+            root: root.to_string(),
+            local: options.local,
+            cookie: std::sync::Mutex::new(None),
             base: format!("{root}/v1/graph/projects/{project}"),
             mcp: format!("{root}/mcp"),
             wake,
@@ -229,8 +251,71 @@ impl ContextApi {
         .await
     }
 
+    /// The local session cookie: any cookie-less GET under /v1 starts a session, and graph REST
+    /// reads accept it as the local user. `fresh` mints a new one (after a 401).
+    async fn session_cookie(&self, fresh: bool) -> Result<String, ApiError> {
+        if !fresh {
+            if let Some(cookie) = self.cookie.lock().ok().and_then(|c| c.clone()) {
+                return Ok(cookie);
+            }
+        }
+        let url = format!("{}/v1/session", self.root);
+        let response = self
+            .waking(|timeout| {
+                let request = self.client.get(&url).timeout(timeout);
+                async move { request.send().await.map_err(transport) }
+            })
+            .await?;
+        let cookie = response
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .map(str::trim)
+            .filter(|c| c.contains('='))
+            .map(String::from)
+            .ok_or_else(|| ApiError::msg(LOCAL_AUTH_REQUIRED))?;
+        if let Ok(mut slot) = self.cookie.lock() {
+            *slot = Some(cookie.clone());
+        }
+        Ok(cookie)
+    }
+
+    /// A local REST read with the session cookie; on a 401 the cookie is minted again once.
+    async fn local_get(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        for fresh in [false, true] {
+            let cookie = self.session_cookie(fresh).await?;
+            let read = self
+                .waking(|timeout| {
+                    let request = self
+                        .client
+                        .get(url)
+                        .timeout(timeout)
+                        .header(reqwest::header::COOKIE, cookie.clone());
+                    async move {
+                        let response = request.send().await.map_err(transport)?;
+                        if !response.status().is_success() {
+                            return Err(ApiError::Http(response.status().as_u16()));
+                        }
+                        response.bytes().await.map_err(transport)
+                    }
+                })
+                .await;
+            match read {
+                Err(ApiError::Http(401)) => continue,
+                other => return other.map(|b| b.to_vec()),
+            }
+        }
+        Err(ApiError::msg(LOCAL_AUTH_REQUIRED))
+    }
+
     async fn request<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
         let url = format!("{}{}", self.base, path);
+        if self.local {
+            let bytes = self.local_get(&url).await?;
+            return serde_json::from_slice(&bytes)
+                .map_err(|_| ApiError::msg("Graph response is not valid JSON"));
+        }
         let bytes = self
             .waking(|timeout| {
                 let request = self.client.get(&url).timeout(timeout);
@@ -253,7 +338,13 @@ impl ContextApi {
 
     /// Writes go through the MCP submit_contribution tool: the CDN firewall in front of the hosted
     /// service blocks code-sync payloads on the REST contribution route (Cloudflare 403 "Blocked").
-    async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, ApiError> {
+    async fn call_tool(&self, name: &str, mut arguments: Value) -> Result<Value, ApiError> {
+        // The local endpoint is scoped to its open project; its tool schemas have no project_id.
+        if self.local {
+            if let Some(args) = arguments.as_object_mut() {
+                args.remove("project_id");
+            }
+        }
         let body = serde_json::to_vec(&json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -271,13 +362,18 @@ impl ContextApi {
                     .header("accept", "application/json, text/event-stream")
                     .body(body.clone());
                 async move {
-                    let response = request
-                        .header(reqwest::header::AUTHORIZATION, self.bearer()?)
-                        .send()
-                        .await
-                        .map_err(transport)?;
+                    let request = if self.local {
+                        request
+                    } else {
+                        request.header(reqwest::header::AUTHORIZATION, self.bearer()?)
+                    };
+                    let response = request.send().await.map_err(transport)?;
+                    let status = response.status().as_u16();
+                    if self.local && (status == 401 || status == 403) {
+                        return Err(ApiError::msg(LOCAL_AUTH_REQUIRED));
+                    }
                     if !response.status().is_success() {
-                        return Err(ApiError::Http(response.status().as_u16()));
+                        return Err(ApiError::Http(status));
                     }
                     Ok(response)
                 }
@@ -314,9 +410,7 @@ impl ContextApi {
         let truncated = payload.get("truncated").and_then(Value::as_bool) == Some(true);
         match payload.get("data") {
             Some(data) if !truncated => Ok(data.clone()),
-            _ => Err(ApiError::Msg(format!(
-                "Graph MCP {name}: response truncated"
-            ))),
+            _ => Err(ApiError::Msg(format!("Graph MCP {name}{TRUNCATED_SUFFIX}"))),
         }
     }
 
@@ -330,6 +424,8 @@ impl ContextApi {
             .await
         {
             Ok(_) => Ok(true),
+            // A cut-off status reply still proves the contribution exists.
+            Err(error) if is_truncated(&error) => Ok(true),
             Err(ApiError::Tool { code, .. }) if code == "NOT_FOUND" => Ok(false),
             Err(error) => Err(error),
         }
@@ -388,9 +484,41 @@ impl ContextApi {
         })
     }
 
+    /// Local writes land in whatever project the server has open: check it before every write.
+    /// A transient failure is tried once more (a local server has no wake budget to retry within).
+    async fn guard_project(&self) -> Result<(), ApiError> {
+        let me = match self.call_tool("whoami", json!({})).await {
+            Err(error) if error.is_transient() => self.call_tool("whoami", json!({})).await,
+            other => other,
+        };
+        let me = match me {
+            Err(ApiError::Tool { code, .. }) if code == "NO_ACTIVE_PROJECT" => {
+                return Err(ApiError::Msg(format!(
+                    "the local server has no open project; open {} in cboard",
+                    self.project
+                )))
+            }
+            other => other?,
+        };
+        let open = me
+            .pointer("/project/id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if open.eq_ignore_ascii_case(&self.project) {
+            return Ok(());
+        }
+        Err(ApiError::Msg(format!(
+            "the local server's open project is {open}, not {}; open {} in cboard or pass --project {open}",
+            self.project, self.project
+        )))
+    }
+
     pub async fn submit(&self, body: &Contribution) -> Result<Receipt, ApiError> {
+        if self.local {
+            self.guard_project().await?;
+        }
         let json = serde_json::to_vec(body).map_err(|e| ApiError::msg(e.to_string()))?;
-        let data = self
+        let sent = self
             .call_tool(
                 "submit_contribution",
                 // Encoded so the hosted CDN firewall cannot match source excerpts as attacks (#65).
@@ -399,7 +527,25 @@ impl ContextApi {
                     "contribution_b64": base64::engine::general_purpose::STANDARD.encode(json),
                 }),
             )
-            .await?;
+            .await;
+        let data = match sent {
+            // A truncated receipt means the write committed but the answer was cut: never resubmit.
+            // Read the stored receipt instead, or stop.
+            Err(error) if self.local && is_truncated(&error) => {
+                let id = &body.contribution_id;
+                if !self.contribution_recorded(id).await? {
+                    return Err(error);
+                }
+                self.call_tool("get_contribution_status", json!({ "contribution_id": id }))
+                    .await
+                    .map_err(|_| {
+                        ApiError::Msg(format!(
+                            "contribution {id} was applied but its receipt could not be read; run cboard sync again"
+                        ))
+                    })?
+            }
+            other => other?,
+        };
         let receipt: Receipt = serde_json::from_value(data)
             .map_err(|_| ApiError::msg("Graph MCP submit_contribution: malformed response"))?;
         if receipt.status != "applied" {

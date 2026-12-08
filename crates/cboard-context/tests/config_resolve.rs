@@ -101,12 +101,17 @@ fn the_environment_and_flags_win_over_the_file() {
         ("CBOARD_PROJECT_ID", "other"),
     ]);
     assert_eq!(
-        resolve(&args(&[("server", "http://127.0.0.1:1")]), dir.path(), &e).unwrap(),
+        resolve(&args(&[]), dir.path(), &e).unwrap(),
         (
             "other".into(),
             "cbp_env".into(),
-            "http://127.0.0.1:1".into()
+            "https://graph.example".into()
         )
+    );
+    // A local server named by flag wins too; it is tokenless, so no token is resolved for it.
+    assert_eq!(
+        resolve(&args(&[("server", "http://127.0.0.1:1")]), dir.path(), &e).unwrap(),
+        ("other".into(), String::new(), "http://127.0.0.1:1".into())
     );
     assert_eq!(
         resolve(&args(&[("project", "flag")]), dir.path(), &e)
@@ -120,9 +125,10 @@ fn the_environment_and_flags_win_over_the_file() {
 fn it_defaults_to_the_local_server_without_a_cboard_json() {
     let dir = repo_with(None);
     let e = env(&[("CBOARD_PAT", "cbp_env")]);
+    // The local server is tokenless: CBOARD_PAT is not read for it.
     assert_eq!(
         resolve(&args(&[("project", ID)]), dir.path(), &e).unwrap(),
-        (ID.into(), "cbp_env".into(), DEFAULT_SERVER.into())
+        (ID.into(), String::new(), DEFAULT_SERVER.into())
     );
     let e = env(&[
         ("CBOARD_PAT", "cbp_env"),
@@ -191,8 +197,19 @@ fn it_explains_what_is_missing_and_rejects_a_broken_file() {
     assert!(resolve(&args(&[]), dir.path(), &e)
         .unwrap_err()
         .contains("--project is required"));
-    let error = resolve(&args(&[("project", ID)]), dir.path(), &e).unwrap_err();
-    assert_eq!(error, "PAT is empty: set CBOARD_PAT or save it to .local/cboard.pat (requires graph:read and graph:context)");
+    // A local server needs no token at all.
+    assert_eq!(
+        resolve(&args(&[("project", ID)]), dir.path(), &e).unwrap(),
+        (ID.into(), String::new(), DEFAULT_SERVER.into())
+    );
+    let hosted = env(&[("CBOARD_TRUSTED_SERVERS", "https://cboard.example.com")]);
+    let error = resolve(
+        &args(&[("project", ID), ("server", "https://cboard.example.com")]),
+        dir.path(),
+        &hosted,
+    )
+    .unwrap_err();
+    assert_eq!(error, "PAT is empty: set CBOARD_PAT or save it to .cboard/token (requires graph:read and graph:context)");
     write_file(dir.path(), ".cboard.json", "{");
     assert!(repo_config(dir.path())
         .unwrap_err()
@@ -231,9 +248,19 @@ fn a_tracked_cboard_json_cannot_steer_the_token() {
         "a/../b",
     ] {
         let dir = repo_with(Some(
-            serde_json::json!({"projectId": ID, "tokenFile": token_file}),
+            serde_json::json!({"projectId": ID, "server": "https://cboard.example.com", "tokenFile": token_file}),
         ));
-        let e = env(&[("CBOARD_PAT", "t")]);
+        let e = env(&[
+            ("CBOARD_PAT", "t"),
+            ("CBOARD_TRUSTED_SERVERS", "https://cboard.example.com"),
+        ]);
+        // A local server reads no token, so a bad tokenFile cannot affect it.
+        assert_eq!(
+            resolve(&args(&[("server", DEFAULT_SERVER)]), dir.path(), &e)
+                .unwrap()
+                .1,
+            ""
+        );
         let error = resolve(&args(&[]), dir.path(), &e).unwrap_err();
         assert!(
             error.contains("inside the repository"),
@@ -251,9 +278,12 @@ fn a_tracked_cboard_json_cannot_steer_the_token() {
         "CBOARD_lower",
     ] {
         let dir = repo_with(Some(
-            serde_json::json!({"projectId": ID, "tokenEnv": token_env}),
+            serde_json::json!({"projectId": ID, "server": "https://cboard.example.com", "tokenEnv": token_env}),
         ));
-        let e = env(&[("AWS_SECRET_ACCESS_KEY", "secret")]);
+        let e = env(&[
+            ("AWS_SECRET_ACCESS_KEY", "secret"),
+            ("CBOARD_TRUSTED_SERVERS", "https://cboard.example.com"),
+        ]);
         let error = resolve(&args(&[]), dir.path(), &e).unwrap_err();
         assert_eq!(
             error, ".cboard.json: tokenEnv must match /^CBOARD_[A-Z0-9_]+$/",
@@ -327,34 +357,53 @@ fn non_local_servers_must_be_https_even_from_flags_and_the_environment() {
 }
 
 #[test]
-fn a_local_server_never_receives_the_hosted_token_file() {
+fn a_local_server_receives_no_token_at_all() {
     let dir = repo_with(Some(
         serde_json::json!({"projectId": ID, "tokenFile": ".cboard/token"}),
     ));
     write_file(dir.path(), ".cboard/token", "cbp_hosted_file");
-    let e = env(&[]);
-    assert!(resolve(
-        &args(&[("server", "http://127.0.0.1:5394")]),
-        dir.path(),
-        &e
-    )
-    .unwrap_err()
-    .contains("PAT is empty: set CBOARD_PAT or save it to .local/cboard.pat"));
-    let e = env(&[("CBOARD_GRAPH_URL", "http://localhost:5394")]);
-    assert!(resolve(&args(&[]), dir.path(), &e)
-        .unwrap_err()
-        .contains("PAT is empty"));
     write_file(dir.path(), ".local/cboard.pat", "cbp_local_file");
-    assert_eq!(
-        resolve(
-            &args(&[("server", "http://127.0.0.1:5394")]),
-            dir.path(),
-            &e
-        )
-        .unwrap()
-        .1,
-        "cbp_local_file"
-    );
+    let e = env(&[("CBOARD_PAT", "cbp_env")]);
+    for (a, e) in [
+        (args(&[("server", "http://127.0.0.1:5394")]), e.clone()),
+        (
+            args(&[]),
+            env(&[
+                ("CBOARD_GRAPH_URL", "http://localhost:5394"),
+                ("CBOARD_PAT", "cbp_env"),
+            ]),
+        ),
+        (args(&[]), e.clone()),
+    ] {
+        let r = resolve_sync(&a, dir.path(), &|name| e.get(name).cloned()).unwrap();
+        assert!(r.local, "{}", r.server);
+        assert_eq!(r.token.expose(), "");
+    }
+    // A hosted server still resolves its token.
+    let hosted = resolve_sync(
+        &args(&[("server", "https://cboard.example.com")]),
+        dir.path(),
+        &|name| e.get(name).cloned(),
+    )
+    .unwrap();
+    assert!(!hosted.local);
+    assert_eq!(hosted.token.expose(), "cbp_hosted_file");
+}
+
+#[test]
+fn one_predicate_decides_local() {
+    use cboard_context::config::is_local_host;
+    for (url, local) in [
+        ("http://127.0.0.1:3847", true),
+        ("http://localhost:3847/", true),
+        ("https://cboard.example.com", false),
+    ] {
+        assert_eq!(
+            is_local_host(&reqwest::Url::parse(url).unwrap()),
+            local,
+            "{url}"
+        );
+    }
 }
 
 #[test]

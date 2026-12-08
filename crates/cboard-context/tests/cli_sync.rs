@@ -74,12 +74,26 @@ async fn sync_extracts_head_and_reconciles_with_the_configured_server() {
     assert_eq!(written["project"], PROJECT);
     assert!(!String::from_utf8_lossy(&err).contains("cbp_test_token"));
 
-    // No token anywhere: the JS message, nothing sent.
-    let before = mock.seen().len();
-    let none = |_: &str| None;
-    let e = sync(&argv, repo.path(), &none, &mut Vec::new(), &mut Vec::new())
+    // A local server is tokenless: CBOARD_PAT is never sent, reads carry the session cookie, and
+    // the open project is checked before each write.
+    let seen = mock.seen();
+    assert!(seen
+        .iter()
+        .all(|r| !r.headers.contains_key("authorization")));
+    assert!(seen
+        .iter()
+        .filter(|r| r.path().contains("/v1/graph/"))
+        .all(|r| r.headers.get("cookie").map(String::as_str) == Some(LOCAL_COOKIE)));
+    assert!(!mock.tool_calls("whoami").is_empty());
+    assert!(mock
+        .tool_calls("submit_contribution")
+        .iter()
+        .all(|r| r.json().pointer("/params/arguments/project_id").is_none()));
+
+    // No token anywhere still syncs locally.
+    let cache_dir = cache.path().to_string_lossy().into_owned();
+    let none = move |k: &str| (k == "XDG_CACHE_HOME").then(|| cache_dir.clone());
+    sync(&argv, repo.path(), &none, &mut Vec::new(), &mut Vec::new())
         .await
-        .unwrap_err();
-    assert!(e.starts_with("PAT is empty"), "{e}");
-    assert_eq!(mock.seen().len(), before);
+        .unwrap();
 }

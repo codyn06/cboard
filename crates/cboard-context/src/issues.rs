@@ -1246,6 +1246,7 @@ pub async fn issues_sync(
         resolved.token,
         ContextApiOptions {
             heads: Some(heads.clone()),
+            local: resolved.local,
             ..ContextApiOptions::default()
         },
     )?;

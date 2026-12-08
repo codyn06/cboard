@@ -6,6 +6,10 @@ use std::process::ExitCode;
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("--version" | "-V")) {
+        println!("cboard-context {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if args.first().map(String::as_str) != Some("sync") {
         eprintln!(
             "Usage: cboard-context sync --repo PATH [--project UUID --server URL --token-env CBOARD_PAT]"
