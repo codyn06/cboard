@@ -433,3 +433,18 @@ async fn phase_b_racing_a_remote_import_keeps_both() {
         .iter()
         .any(|r| r.legacy_id.as_deref() == Some("journal:j3")));
 }
+
+#[tokio::test]
+async fn empty_legacy_tables_create_no_scene_state() {
+    let db = base_db();
+    assert_eq!(migrate_project_legacy(&db.writer(), P).unwrap(), 0);
+    assert_eq!(count(&db, "SELECT count(*) FROM project_crdt_state"), 0);
+    let store = SceneStore::new(db.clone());
+    assert_eq!(store.catch_up_legacy(P).await.unwrap(), 0);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM project_crdt_state"),
+        0,
+        "no-op writes persist nothing"
+    );
+    assert!(scene_rows(&store).await.is_empty());
+}
