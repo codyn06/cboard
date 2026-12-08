@@ -1955,6 +1955,21 @@ mod probe_tests {
             row(&y, "symbol", "Shared Title", &[], "active"),
             row(&seed_id(9, 9), "symbol", "Shared Title", &[], "active"),
             row(&z, "symbol", "unique self similar", &[], "active"),
+            // Upper side of the size window: the stored head is the longer title.
+            row(
+                &seed_id(9, 11),
+                "file",
+                "abcdefghijklmnopqrstuv zq",
+                &[],
+                "active",
+            ),
+            row(
+                &seed_id(9, 12),
+                "question",
+                "abcdefghijklmnopqrstu zq",
+                &[],
+                "active",
+            ),
         ];
         db.write(|c| seed_rows(c, PID, ACTOR, &crafted)).unwrap();
         let fresh = "019a4000-0000-7000-8000-00000000ffff";
@@ -1976,6 +1991,20 @@ mod probe_tests {
             probe("self-only", &x, "symbol", "Self Only Title", &[]),
             probe("self-and-other", &y, "symbol", "Shared Title", &[]),
             probe("self-similar", &z, "symbol", "unique self similar x", &[]),
+            probe(
+                "longer-row-above",
+                fresh,
+                "file",
+                "abcdefghijklmnopqrstuv",
+                &[],
+            ),
+            probe(
+                "longer-row-at-0.88",
+                fresh,
+                "question",
+                "abcdefghijklmnopqrstu",
+                &[],
+            ),
         ];
         let mut hits: Vec<String> = both(&db, &probes).into_iter().collect();
         hits.sort();
@@ -1984,6 +2013,7 @@ mod probe_tests {
             [
                 "above",
                 "exact",
+                "longer-row-above",
                 "probe-alias",
                 "row-alias",
                 "self-and-other",
@@ -2067,6 +2097,41 @@ mod probe_tests {
         eprintln!(
             "duplicate probe window: {compared} of {all} comparisons ({:.1}%)",
             100.0 * compared as f64 / all as f64
+        );
+        drop(conn);
+
+        // Strict prefixes of stored titles: the stored head is the longer one, so these hits come
+        // from the upper side of the window. Both scans, and the SQL reference, must find all.
+        let stored: Vec<String> = {
+            let conn = db.writer();
+            let mut s = conn
+                .prepare("SELECT title FROM graph_nodes ORDER BY row_id LIMIT 20")
+                .unwrap();
+            s.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let prefixes: Vec<Probe> = stored
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let id = format!("019a4000-0000-7000-8000-{:012x}", 900 + i);
+                probe(&format!("q{i}"), &id, "symbol", &t[..t.len() - 3], &[])
+            })
+            .collect();
+        let conn = db.writer();
+        let (windowed, _) = duplicate_probes_counted(&conn, PID, &prefixes, true).unwrap();
+        let (full, _) = duplicate_probes_counted(&conn, PID, &prefixes, false).unwrap();
+        assert_eq!(windowed, full);
+        assert_eq!(
+            windowed.len(),
+            prefixes.len(),
+            "every prefix is a probable duplicate"
+        );
+        assert_eq!(
+            windowed,
+            duplicate_probes_sql(&conn, PID, &prefixes).unwrap()
         );
     }
 
