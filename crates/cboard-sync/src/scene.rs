@@ -15,6 +15,7 @@ use loro::{
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, DefaultHasher};
 
 pub const SCENE_TREE: &str = "scene";
 pub const TOKENS: &str = "tokens";
@@ -50,11 +51,17 @@ pub fn json_to_loro(v: &Value) -> LoroValue {
         },
         Value::String(s) => LoroValue::from(s.as_str()),
         Value::Array(a) => LoroValue::from(a.iter().map(json_to_loro).collect::<Vec<_>>()),
-        Value::Object(o) => LoroValue::from(
-            o.iter()
-                .map(|(k, v)| (k.clone(), json_to_loro(v)))
-                .collect::<HashMap<String, LoroValue>>(),
-        ),
+        // A fixed-key hasher and sorted insertion keep the encoded bytes deterministic, so a
+        // fixed peer id reproduces identical updates (legacy import idempotence across peers).
+        Value::Object(o) => {
+            let mut map: HashMap<String, LoroValue, BuildHasherDefault<DefaultHasher>> =
+                HashMap::default();
+            let sorted: BTreeMap<&String, &Value> = o.iter().collect();
+            for (k, v) in sorted {
+                map.insert(k.clone(), json_to_loro(v));
+            }
+            LoroValue::from(map)
+        }
     }
 }
 
