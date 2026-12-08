@@ -1,3 +1,5 @@
+> **Status update (2026-12-08): superseded for new work** by the unified Rust scene graph + Leptos (`/next`). See `unified-rust-scene-graph-2026-12-08.md`.
+
 > **Status update (2026-11-02): D5 reversed to A** (Excalidraw 0.18.1 with custom WebSocket sync) by the owner. See `product-redefinition-2026-11-02.md` and `../research/canvas-and-collaboration.md`. The rest of this page is historical Phase 0 evidence and is unchanged.
 
 # D5 canvas framework: A vs B prototype comparison (checkpoint 3)
