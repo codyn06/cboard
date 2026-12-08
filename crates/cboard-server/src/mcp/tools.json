@@ -65,7 +65,9 @@
           "maximum": 200
         }
       },
-      "required": ["board_id"],
+      "required": [
+        "board_id"
+      ],
       "additionalProperties": false
     },
     "annotations": {
@@ -104,7 +106,9 @@
           "maximum": 200
         }
       },
-      "required": ["board_id"],
+      "required": [
+        "board_id"
+      ],
       "additionalProperties": false
     },
     "annotations": {
@@ -132,7 +136,9 @@
           "const": "svg"
         }
       },
-      "required": ["board_id"],
+      "required": [
+        "board_id"
+      ],
       "additionalProperties": false
     },
     "annotations": {
@@ -164,7 +170,9 @@
           }
         }
       },
-      "required": ["name"],
+      "required": [
+        "name"
+      ],
       "additionalProperties": false
     },
     "annotations": {
@@ -216,7 +224,11 @@
                     "additionalProperties": {}
                   }
                 },
-                "required": ["op", "base_version", "element"],
+                "required": [
+                  "op",
+                  "base_version",
+                  "element"
+                ],
                 "additionalProperties": false
               },
               {
@@ -244,7 +256,12 @@
                     "additionalProperties": {}
                   }
                 },
-                "required": ["op", "element_id", "base_version", "element"],
+                "required": [
+                  "op",
+                  "element_id",
+                  "base_version",
+                  "element"
+                ],
                 "additionalProperties": false
               },
               {
@@ -265,14 +282,21 @@
                     "maximum": 2147483646
                   }
                 },
-                "required": ["op", "element_id", "base_version"],
+                "required": [
+                  "op",
+                  "element_id",
+                  "base_version"
+                ],
                 "additionalProperties": false
               }
             ]
           }
         }
       },
-      "required": ["board_id", "ops"],
+      "required": [
+        "board_id",
+        "ops"
+      ],
       "additionalProperties": false
     },
     "annotations": {
@@ -291,11 +315,19 @@
       "properties": {
         "journal": {
           "type": "string",
-          "enum": ["human", "ai"]
+          "enum": [
+            "human",
+            "ai"
+          ]
         },
         "kind": {
           "type": "string",
-          "enum": ["did", "plan", "idea", "note"]
+          "enum": [
+            "did",
+            "plan",
+            "idea",
+            "note"
+          ]
         },
         "since": {
           "type": "string",
@@ -331,7 +363,12 @@
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["did", "plan", "idea", "note"]
+          "enum": [
+            "did",
+            "plan",
+            "idea",
+            "note"
+          ]
         },
         "title": {
           "type": "string",
@@ -352,7 +389,10 @@
           }
         }
       },
-      "required": ["kind", "title"],
+      "required": [
+        "kind",
+        "title"
+      ],
       "additionalProperties": false
     },
     "annotations": {
@@ -396,7 +436,9 @@
           "type": "boolean"
         }
       },
-      "required": ["entry_id"],
+      "required": [
+        "entry_id"
+      ],
       "additionalProperties": false
     },
     "annotations": {
@@ -481,7 +523,11 @@
         },
         "direction": {
           "type": "string",
-          "enum": ["in", "out", "both"]
+          "enum": [
+            "in",
+            "out",
+            "both"
+          ]
         },
         "include_inactive": {
           "type": "boolean"
@@ -539,7 +585,9 @@
           "type": "boolean"
         }
       },
-      "required": ["node_id"]
+      "required": [
+        "node_id"
+      ]
     },
     "annotations": {
       "readOnlyHint": true,
@@ -618,7 +666,10 @@
           "maximum": 6
         }
       },
-      "required": ["from", "to"]
+      "required": [
+        "from",
+        "to"
+      ]
     },
     "annotations": {
       "readOnlyHint": true,
@@ -656,7 +707,9 @@
           }
         }
       },
-      "required": ["revision"]
+      "required": [
+        "revision"
+      ]
     },
     "annotations": {
       "readOnlyHint": true,
@@ -841,7 +894,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["kind", "repo", "commit", "path", "startLine", "endLine"],
+                          "required": [
+                            "kind",
+                            "repo",
+                            "commit",
+                            "path",
+                            "startLine",
+                            "endLine"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -857,7 +917,10 @@
                               "format": "uri"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -873,7 +936,10 @@
                               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -889,7 +955,10 @@
                               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -905,7 +974,10 @@
                               "maxLength": 200
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -930,7 +1002,12 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["kind", "boardId", "elementId", "version"],
+                          "required": [
+                            "kind",
+                            "boardId",
+                            "elementId",
+                            "version"
+                          ],
                           "additionalProperties": false
                         }
                       ]
@@ -939,13 +1016,21 @@
                   "derivation": {
                     "default": "extracted",
                     "type": "string",
-                    "enum": ["extracted", "inferred", "ambiguous"]
+                    "enum": [
+                      "extracted",
+                      "inferred",
+                      "ambiguous"
+                    ]
                   },
                   "public": {
                     "type": "boolean"
                   }
                 },
-                "required": ["type", "title", "provenance"],
+                "required": [
+                  "type",
+                  "title",
+                  "provenance"
+                ],
                 "additionalProperties": false
               }
             },
@@ -1024,7 +1109,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["kind", "repo", "commit", "path", "startLine", "endLine"],
+                          "required": [
+                            "kind",
+                            "repo",
+                            "commit",
+                            "path",
+                            "startLine",
+                            "endLine"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1040,7 +1132,10 @@
                               "format": "uri"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1056,7 +1151,10 @@
                               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1072,7 +1170,10 @@
                               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1088,7 +1189,10 @@
                               "maxLength": 200
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1113,7 +1217,12 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["kind", "boardId", "elementId", "version"],
+                          "required": [
+                            "kind",
+                            "boardId",
+                            "elementId",
+                            "version"
+                          ],
                           "additionalProperties": false
                         }
                       ]
@@ -1122,7 +1231,11 @@
                   "derivation": {
                     "default": "extracted",
                     "type": "string",
-                    "enum": ["extracted", "inferred", "ambiguous"]
+                    "enum": [
+                      "extracted",
+                      "inferred",
+                      "ambiguous"
+                    ]
                   },
                   "properties": {
                     "default": {},
@@ -1133,7 +1246,12 @@
                     "additionalProperties": {}
                   }
                 },
-                "required": ["type", "from", "to", "provenance"],
+                "required": [
+                  "type",
+                  "from",
+                  "to",
+                  "provenance"
+                ],
                 "additionalProperties": false
               }
             },
@@ -1185,7 +1303,12 @@
                   },
                   "lifecycle": {
                     "type": "string",
-                    "enum": ["active", "superseded", "merged_into", "withdrawn"]
+                    "enum": [
+                      "active",
+                      "superseded",
+                      "merged_into",
+                      "withdrawn"
+                    ]
                   },
                   "reason": {
                     "type": "string",
@@ -1235,7 +1358,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["kind", "repo", "commit", "path", "startLine", "endLine"],
+                          "required": [
+                            "kind",
+                            "repo",
+                            "commit",
+                            "path",
+                            "startLine",
+                            "endLine"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1251,7 +1381,10 @@
                               "format": "uri"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1267,7 +1400,10 @@
                               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1283,7 +1419,10 @@
                               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1299,7 +1438,10 @@
                               "maxLength": 200
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1324,7 +1466,12 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["kind", "boardId", "elementId", "version"],
+                          "required": [
+                            "kind",
+                            "boardId",
+                            "elementId",
+                            "version"
+                          ],
                           "additionalProperties": false
                         }
                       ]
@@ -1332,13 +1479,21 @@
                   },
                   "derivation": {
                     "type": "string",
-                    "enum": ["extracted", "inferred", "ambiguous"]
+                    "enum": [
+                      "extracted",
+                      "inferred",
+                      "ambiguous"
+                    ]
                   },
                   "public": {
                     "type": "boolean"
                   }
                 },
-                "required": ["nodeId", "expectedRevision", "provenance"],
+                "required": [
+                  "nodeId",
+                  "expectedRevision",
+                  "provenance"
+                ],
                 "additionalProperties": false
               }
             },
@@ -1429,7 +1584,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["kind", "repo", "commit", "path", "startLine", "endLine"],
+                          "required": [
+                            "kind",
+                            "repo",
+                            "commit",
+                            "path",
+                            "startLine",
+                            "endLine"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1445,7 +1607,10 @@
                               "format": "uri"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1461,7 +1626,10 @@
                               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1477,7 +1645,10 @@
                               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1493,7 +1664,10 @@
                               "maxLength": 200
                             }
                           },
-                          "required": ["kind", "ref"],
+                          "required": [
+                            "kind",
+                            "ref"
+                          ],
                           "additionalProperties": false
                         },
                         {
@@ -1518,7 +1692,12 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["kind", "boardId", "elementId", "version"],
+                          "required": [
+                            "kind",
+                            "boardId",
+                            "elementId",
+                            "version"
+                          ],
                           "additionalProperties": false
                         }
                       ]
@@ -1533,11 +1712,20 @@
                   },
                   "derivation": {
                     "type": "string",
-                    "enum": ["extracted", "inferred", "ambiguous"]
+                    "enum": [
+                      "extracted",
+                      "inferred",
+                      "ambiguous"
+                    ]
                   },
                   "lifecycle": {
                     "type": "string",
-                    "enum": ["active", "superseded", "merged_into", "withdrawn"]
+                    "enum": [
+                      "active",
+                      "superseded",
+                      "merged_into",
+                      "withdrawn"
+                    ]
                   },
                   "reason": {
                     "type": "string",
@@ -1545,12 +1733,18 @@
                     "maxLength": 2000
                   }
                 },
-                "required": ["edgeId", "expectedRevision", "provenance"],
+                "required": [
+                  "edgeId",
+                  "expectedRevision",
+                  "provenance"
+                ],
                 "additionalProperties": false
               }
             }
           },
-          "required": ["contributionId"],
+          "required": [
+            "contributionId"
+          ],
           "additionalProperties": false
         },
         "contribution_b64": {
@@ -1577,7 +1771,9 @@
           "maxLength": 200
         }
       },
-      "required": ["contribution_id"]
+      "required": [
+        "contribution_id"
+      ]
     },
     "annotations": {
       "readOnlyHint": true,
@@ -1633,7 +1829,174 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         }
       },
-      "required": ["view"]
+      "required": [
+        "view"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "query_scene",
+    "description": "Search the open project's scene: the human-editable layer (notebooks, journal days and entries, canvases, PDF pages, design frames), separate from the agent graph. text matches titles and text (3+ characters use full-text search); kinds filters node kinds; parent_id lists one node's children. Returns at most limit nodes (default 50, max 200) with truncated when more matched. Requires board read access.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "kinds": {
+          "type": "array",
+          "maxItems": 18,
+          "items": {
+            "type": "string",
+            "enum": [
+              "NotebookDoc",
+              "JournalDay",
+              "JournalEntry",
+              "RichBlock",
+              "SpatialCanvas",
+              "PdfDocument",
+              "PdfPage",
+              "InkLayer",
+              "InkStroke",
+              "Frame",
+              "Group",
+              "VectorPath",
+              "BooleanOp",
+              "TextNode",
+              "ImageNode",
+              "ComponentMaster",
+              "ComponentInstance",
+              "VariantSet"
+            ]
+          }
+        },
+        "parent_id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "read_scene_node",
+    "description": "Read one scene node by id (as returned by query_scene, e.g. \"12@3456\"): kind, parent, meta, text with its rich-text marks, children ids and backlinks ([[wikilink:<id>]] / [[cite:<id>]] references to it). Requires board read access.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        }
+      },
+      "required": [
+        "node_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "write_scene_ops",
+    "description": "Apply up to 500 scene operations atomically (all or nothing). ops: create {kind, parent?, index?, client_id?, meta?, text?}, move {node, parent?, index?}, delete {node}, set_meta {node, key, value (null removes)}, edit_text {node, pos, delete?, insert?} (Unicode positions), mark {node, start, end, key: bold|italic|underline|strike|code|link|cite, value}. A node reference is an id or \"$<client_id>\" of a node created earlier in the same call. Placement rules: JournalDay (meta.date YYYY-MM-DD) and NotebookDoc are roots, JournalEntry lives under a JournalDay, InkStroke under an InkLayer, PdfPage under a PdfDocument, Frame/Group/TextNode/ImageNode/VectorPath under a SpatialCanvas, Frame, Group, ComponentMaster or PdfPage. Link text [[wikilink:<graph or scene id>]] and [[cite:<id>]] create backlinks. Never writes the agent graph. Requires graph:contribute and editor membership. Returns the created node ids.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "ops": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 500,
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "required": [
+        "ops"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_design_tokens",
+    "description": "The open project's design tokens by mode (light, dark, custom), each with its raw value and the value after resolving {\"$alias\": \"name\"} references (falling back to the default mode; cycles resolve to null). mode limits the result to one mode. Requires board read access.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "inspect_ui_frame",
+    "description": "Inspect a design frame (or any scene node) and its descendants for UI code generation: kind, stored geometry (x, y, width, height), text, and meta with {\"$token\": \"name\"} values resolved for mode (default: default). At most 2000 nodes (truncated when cut). Layout is the stored geometry. Requires board read access.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "node_id"
+      ],
+      "additionalProperties": false
     },
     "annotations": {
       "readOnlyHint": true,
