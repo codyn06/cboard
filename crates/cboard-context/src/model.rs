@@ -6,8 +6,10 @@ use serde_json::{Map, Value};
 
 pub type Properties = Map<String, Value>;
 
+/// A `repo` location, or (`kind` `"url"`, as issue nodes cite) a URL held in `path` with the other
+/// fields empty; the wire form of a URL location is `{"kind":"url","ref":...}`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "LocationWire", into = "LocationWire")]
 pub struct Location {
     /// Always `"repo"`.
     pub kind: String,
@@ -16,6 +18,77 @@ pub struct Location {
     pub path: String,
     pub start_line: u64,
     pub end_line: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LocationWire {
+    kind: String,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none", default)]
+    reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    start_line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    end_line: Option<u64>,
+}
+
+impl From<Location> for LocationWire {
+    fn from(l: Location) -> Self {
+        if l.kind == "url" {
+            return Self {
+                kind: l.kind,
+                reference: Some(l.path),
+                repo: None,
+                commit: None,
+                path: None,
+                start_line: None,
+                end_line: None,
+            };
+        }
+        Self {
+            kind: l.kind,
+            reference: None,
+            repo: Some(l.repo),
+            commit: Some(l.commit),
+            path: Some(l.path),
+            start_line: Some(l.start_line),
+            end_line: Some(l.end_line),
+        }
+    }
+}
+
+impl From<LocationWire> for Location {
+    fn from(w: LocationWire) -> Self {
+        let url = w.kind == "url";
+        Self {
+            path: if url { w.reference } else { w.path }.unwrap_or_default(),
+            kind: w.kind,
+            repo: w.repo.unwrap_or_default(),
+            commit: w.commit.unwrap_or_default(),
+            start_line: w.start_line.unwrap_or(0),
+            end_line: w.end_line.unwrap_or(0),
+        }
+    }
+}
+
+impl Location {
+    /// A URL location (issue nodes cite their issue URL, not a repository commit).
+    pub fn url(reference: impl Into<String>) -> Self {
+        Self {
+            kind: "url".into(),
+            repo: String::new(),
+            commit: String::new(),
+            path: reference.into(),
+            start_line: 0,
+            end_line: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +226,18 @@ pub struct QueryResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_locations_use_the_ref_field_and_repo_ones_keep_their_shape() {
+        let url = serde_json::to_string(&Location::url("https://x.example/1")).unwrap();
+        assert_eq!(url, r#"{"kind":"url","ref":"https://x.example/1"}"#);
+        let back: Location = serde_json::from_str(&url).unwrap();
+        assert_eq!(back, Location::url("https://x.example/1"));
+        let repo =
+            r#"{"kind":"repo","repo":"r","commit":"c","path":"p","startLine":1,"endLine":2}"#;
+        let l: Location = serde_json::from_str(repo).unwrap();
+        assert_eq!(serde_json::to_string(&l).unwrap(), repo);
+    }
 
     #[test]
     fn node_round_trips_with_server_field_names() {
