@@ -427,6 +427,31 @@ describe("cboard connect browser login", () => {
     expect(seen.mcpTokens).toEqual([]);
   });
 
+  it("rejects non-string and escaping tokenFile in .cboard.json even for localhost", async () => {
+    const { writeFileSync } = await import("node:fs");
+    const calls: string[] = [];
+    const fetchImpl = ((input: string) => {
+      calls.push(input);
+      return Promise.reject(new Error("must not call network"));
+    }) as typeof fetch;
+    for (const bad of [123, null, "../../.ssh/id_rsa"]) {
+      const dir = repo();
+      writeFileSync(
+        join(dir, ".cboard.json"),
+        JSON.stringify({ server: "http://127.0.0.1:3847", projectId: PROJECT, tokenFile: bad }),
+      );
+      await expect(
+        connectWithLogin({
+          repo: dir,
+          server: "http://127.0.0.1:3847",
+          env: {},
+          login: { fetchImpl },
+        }),
+      ).rejects.toThrow(ConnectError);
+    }
+    expect(calls).toEqual([]);
+  });
+
   it("never sends a saved token to an untrusted hosted server", async () => {
     const dir = repo();
     const { writeFileSync, mkdirSync } = await import("node:fs");

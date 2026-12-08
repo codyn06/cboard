@@ -426,6 +426,8 @@ describe("cboard-connect", () => {
     for (const bad of [
       { tokenFile: "../../.ssh/id_rsa" },
       { tokenFile: "/etc/passwd" },
+      { tokenFile: 123 },
+      { tokenFile: null },
       { tokenEnv: "AWS_SECRET_ACCESS_KEY" },
     ]) {
       const dir = repo();
