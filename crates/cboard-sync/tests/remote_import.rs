@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 const P: &str = "019a4000-0000-7000-8000-0000000000aa";
 
-type State = (Vec<u8>, i64, Vec<(String, String)>);
+type State = (loro::VersionVector, i64, Vec<(String, String)>);
 
 async fn state(db: &Db, store: &SceneStore) -> State {
-    let vv = store.read(P, |d| d.oplog_vv().encode()).await.unwrap();
+    let vv = store.read(P, |d| d.oplog_vv()).await.unwrap();
     let conn = db.writer();
     let oplog = conn
         .query_row(
@@ -105,4 +105,64 @@ async fn rejected_remote_updates_change_nothing() {
     assert_ne!(after.0, before.0);
     assert_eq!(after.1, 2);
     assert_eq!(after.2.len(), 3);
+}
+
+#[tokio::test]
+async fn a_failed_first_import_leaves_no_scene_state() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Arc::new(Db::open(tmp.path().join("cboard.db")).unwrap());
+    migrate_all(&db).unwrap();
+    db.writer()
+        .execute_batch(&format!(
+            "INSERT INTO users(id, display_name) VALUES ('u1', 'U');
+             INSERT INTO projects(id, title, visibility, owner_id) VALUES ('{P}', 'P', 'private', 'u1');"
+        ))
+        .unwrap();
+    let store = SceneStore::new(Arc::clone(&db));
+    let empty_vv = store.read(P, |d| d.oplog_vv()).await.unwrap();
+
+    // A remote peer's scene with one notebook.
+    let remote = LoroDoc::new();
+    remote.set_peer_id(777).unwrap();
+    prepare_doc(&remote);
+    apply_ops(
+        &remote,
+        &serde_json::from_str::<Vec<_>>(
+            r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"Remote"}}]"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    remote.commit();
+    let snapshot = remote.export(ExportMode::Snapshot).unwrap();
+
+    let rows = |table: &str| -> i64 {
+        db.writer()
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE project_id = ?1"),
+                [P],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    store.inject_fault(Some(Fault::AfterFirstSnapshot));
+    assert!(store.import_remote(P, &snapshot).await.is_err());
+    assert_eq!(store.rejected_remote_imports(), 1);
+    assert_eq!(rows("project_crdt_state"), 0);
+    assert_eq!(rows("scene_nodes"), 0);
+    assert_eq!(store.read(P, |d| d.oplog_vv()).await.unwrap(), empty_vv);
+
+    store.inject_fault(None);
+    store.import_remote(P, &snapshot).await.unwrap();
+    assert_eq!(rows("project_crdt_state"), 1);
+    assert_eq!(rows("scene_nodes"), 1);
+    assert_ne!(store.read(P, |d| d.oplog_vv()).await.unwrap(), empty_vv);
+    // Survives a reload from SQLite.
+    assert_eq!(
+        SceneStore::new(Arc::clone(&db))
+            .read(P, |d| d.oplog_vv())
+            .await
+            .unwrap(),
+        store.read(P, |d| d.oplog_vv()).await.unwrap()
+    );
 }

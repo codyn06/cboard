@@ -31,7 +31,7 @@ fn manager(tmp: &tempfile::TempDir) -> SyncManager {
     let db = Arc::new(Db::open(tmp.path().join("cboard.db")).unwrap());
     migrate_all(&db).unwrap();
     let scene = Arc::new(SceneStore::new(Arc::clone(&db)));
-    SyncManager::new(db, scene, "u1".into())
+    SyncManager::new(db, "u1".into(), None).with_scene(scene)
 }
 
 #[test]

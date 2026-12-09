@@ -43,11 +43,8 @@ pub async fn status(call: &mut Call, project: &str) -> ApiResult<Reply> {
         return Err(ApiError::not_found("project not found"));
     }
     match record {
-        // A legacy (pre-scene) room is kept but no longer syncs: the user must re-share.
         Some(r) => Ok(Reply::ok(json!({
-            "synced": r.is_scene(),
-            "doc_kind": r.doc_kind,
-            "reshare_required": !r.is_scene(),
+            "synced": true,
             "project_id": r.project_id,
             "room_id": r.room_id,
             "relay_url": r.relay_url,

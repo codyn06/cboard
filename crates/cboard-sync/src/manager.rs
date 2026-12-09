@@ -2,19 +2,24 @@
 
 use crate::{
     client::{
-        create_room, pull_initial_snapshot, push_update_once, run_room_loop, InviteUri, RoomCmd,
+        create_room, fetch_missing_blobs, pull_initial_snapshot, push_update_once, run_room_loop,
+        upload_project_blobs, BoardChangedFn, InviteUri, RoomCmd,
     },
+    doc::{apply_pending_archive, capture_project_into_doc, load_doc, project_doc_to_sqlite},
     get_project_sync,
     hub::{SceneHub, SceneHubs},
     list_sync_rooms,
-    scene::only_scene_roots,
+    scene_room::{
+        create_scene_room, get_scene_room, list_scene_rooms, run_scene_room_loop, store_scene_room,
+        SceneRoomRecord,
+    },
     scene_store::SceneStore,
     RoomRecord, SyncError,
 };
 use cboard_core::seams::{Clock, SystemClock};
 use cboard_storage::Db;
-use loro::{ExportMode, LoroDoc};
-use rusqlite::{params, OptionalExtension};
+use loro::ExportMode;
+use rusqlite::params;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -28,10 +33,42 @@ struct RoomHandle {
 
 pub struct SyncManager {
     db: Arc<Db>,
-    scene: Arc<SceneStore>,
-    hubs: SceneHubs,
+    http: reqwest::Client,
     local_user_id: String,
+    on_board_changed: Option<BoardChangedFn>,
     rooms: Mutex<HashMap<String, RoomHandle>>,
+    /// Scene room loops run only when a `SceneStore` is attached ([`Self::with_scene`]).
+    scene: Option<Arc<SceneStore>>,
+    scene_rooms: Mutex<HashMap<String, RoomHandle>>,
+    hubs: SceneHubs,
+}
+
+/// Registers a new loop for `project_id` in `rooms`, stopping any previous one.
+fn replace_handle(
+    rooms: &Mutex<HashMap<String, RoomHandle>>,
+    project_id: &str,
+) -> (mpsc::UnboundedReceiver<RoomCmd>, watch::Receiver<bool>) {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut rooms = rooms.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(old) = rooms.insert(
+        project_id.to_owned(),
+        RoomHandle {
+            cmd_tx,
+            shutdown_tx,
+        },
+    ) {
+        let _ = old.shutdown_tx.send(true);
+    }
+    (cmd_rx, shutdown_rx)
+}
+
+fn send_cmd(rooms: &Mutex<HashMap<String, RoomHandle>>, project_id: &str) {
+    let key = project_id.to_ascii_lowercase();
+    let rooms = rooms.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(handle) = rooms.get(&key) {
+        let _ = handle.cmd_tx.send(RoomCmd::NotifyLocal);
+    }
 }
 
 fn random_peer_id() -> Result<u64, SyncError> {
@@ -43,14 +80,27 @@ fn random_peer_id() -> Result<u64, SyncError> {
 }
 
 impl SyncManager {
-    pub fn new(db: Arc<Db>, scene: Arc<SceneStore>, local_user_id: String) -> Self {
+    pub fn new(
+        db: Arc<Db>,
+        local_user_id: String,
+        on_board_changed: Option<BoardChangedFn>,
+    ) -> Self {
         Self {
             db,
-            scene,
-            hubs: SceneHubs::default(),
+            http: reqwest::Client::new(),
             local_user_id,
+            on_board_changed,
             rooms: Mutex::new(HashMap::new()),
+            scene: None,
+            scene_rooms: Mutex::new(HashMap::new()),
+            hubs: SceneHubs::default(),
         }
+    }
+
+    /// Enables scene room sync through `scene` (the same store the app writes to).
+    pub fn with_scene(mut self, scene: Arc<SceneStore>) -> Self {
+        self.scene = Some(scene);
+        self
     }
 
     /// The project's ephemeral frame hub, created on first use. Works with or without a room.
@@ -58,8 +108,29 @@ impl SyncManager {
         self.hubs.get(project_id)
     }
 
-    /// Spawns background sync tasks for every scene room in `project_sync_rooms`. Legacy rooms
-    /// stay idle until the project is re-shared.
+    /// Starts the scene room loop for `room` (no-op without a `SceneStore`).
+    pub fn spawn_scene_room(&self, room: SceneRoomRecord) {
+        let Some(scene) = self.scene.clone() else {
+            return;
+        };
+        let (cmd_rx, shutdown_rx) = replace_handle(&self.scene_rooms, &room.project_id);
+        let hub = self.hubs.get(&room.project_id);
+        tokio::spawn(run_scene_room_loop(scene, hub, room, cmd_rx, shutdown_rx));
+    }
+
+    /// Signals the scene room loop for `project_id` to push local scene changes.
+    pub fn notify_scene_change(&self, project_id: &str) {
+        send_cmd(&self.scene_rooms, project_id);
+    }
+
+    fn spawn_scene_room_of(&self, project_id: &str) -> Result<(), SyncError> {
+        if let Some(room) = get_scene_room(&self.db, project_id)? {
+            self.spawn_scene_room(room);
+        }
+        Ok(())
+    }
+
+    /// Spawns background sync tasks for every room stored in `project_sync_rooms`.
     pub fn start_all(&self) {
         let Ok(records) = list_sync_rooms(&self.db) else {
             return;
@@ -67,13 +138,14 @@ impl SyncManager {
         for record in records {
             self.spawn_room(record);
         }
+        if self.scene.is_some() {
+            for room in list_scene_rooms(&self.db).unwrap_or_default() {
+                self.spawn_scene_room(room);
+            }
+        }
     }
 
-    /// Starts the room's sync loop; a legacy room is ignored.
     pub fn spawn_room(&self, room: RoomRecord) {
-        if !room.is_scene() {
-            return;
-        }
         let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
         // Shut down any stale loop for this project (e.g. after re-join) before replacing it.
         if let Some(old) = rooms.remove(&room.project_id) {
@@ -81,8 +153,9 @@ impl SyncManager {
         }
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let project_id = room.project_id.clone();
         rooms.insert(
-            room.project_id.clone(),
+            project_id,
             RoomHandle {
                 cmd_tx,
                 shutdown_tx,
@@ -90,12 +163,16 @@ impl SyncManager {
         );
         drop(rooms);
 
-        let scene = Arc::clone(&self.scene);
-        let hub = self.hubs.get(&room.project_id);
-        tokio::spawn(run_room_loop(scene, hub, room, cmd_rx, shutdown_rx));
+        let db = Arc::clone(&self.db);
+        let http = self.http.clone();
+        let user_id = self.local_user_id.clone();
+        let cb = self.on_board_changed.clone();
+        tokio::spawn(async move {
+            run_room_loop(db, http, user_id, room, cmd_rx, shutdown_rx, cb).await;
+        });
     }
 
-    /// Signals the background sync task for `project_id` to push local scene changes.
+    /// Signals the background sync task for `project_id` to capture local SQLite changes and push.
     pub fn notify_local_change(&self, project_id: &str) {
         let key = project_id.to_ascii_lowercase();
         let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
@@ -107,17 +184,21 @@ impl SyncManager {
     /// Stops and removes any active background sync task for `project_id` (e.g. on project delete).
     pub fn stop_room(&self, project_id: &str) {
         let key = project_id.to_ascii_lowercase();
-        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(handle) = rooms.remove(&key) {
-            let _ = handle.shutdown_tx.send(true);
+        for rooms in [&self.rooms, &self.scene_rooms] {
+            let mut rooms = rooms.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(handle) = rooms.remove(&key) {
+                let _ = handle.shutdown_tx.send(true);
+            }
         }
     }
 
     /// Stops all active background room loops cleanly.
     pub fn shutdown(&self) {
-        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        for (_, handle) in rooms.drain() {
-            let _ = handle.shutdown_tx.send(true);
+        for rooms in [&self.rooms, &self.scene_rooms] {
+            let mut rooms = rooms.lock().unwrap_or_else(|p| p.into_inner());
+            for (_, handle) in rooms.drain() {
+                let _ = handle.shutdown_tx.send(true);
+            }
         }
     }
 
@@ -129,174 +210,175 @@ impl SyncManager {
         relay_url: &str,
         admin_key: Option<&str>,
     ) -> Result<InviteUri, SyncError> {
-        let invite = share_project(&self.db, &self.scene, project_id, relay_url, admin_key).await?;
-        if let Some(room) = get_project_sync(&self.db, &project_id.to_ascii_lowercase())? {
-            self.spawn_room(room);
-        }
-        Ok(invite)
-    }
-
-    /// Joins a shared project via invite URI, imports its scene, spawns background sync, and
-    /// returns the joined `project_id`.
-    pub async fn join(&self, invite_uri: &str) -> Result<String, SyncError> {
-        let project_id =
-            join_project(&self.db, &self.scene, invite_uri, &self.local_user_id).await?;
+        let invite = share_project(&self.db, project_id, relay_url, admin_key).await?;
+        let project_id = project_id.to_ascii_lowercase();
         if let Some(room) = get_project_sync(&self.db, &project_id)? {
             self.spawn_room(room);
         }
+        self.spawn_scene_room_of(&project_id)?;
+        Ok(invite)
+    }
+
+    /// Joins a shared project via invite URI, projects it into local SQLite, spawns background
+    /// sync, and returns the joined `project_id`.
+    pub async fn join(&self, invite_uri: &str) -> Result<String, SyncError> {
+        let project_id = join_project(&self.db, invite_uri, &self.local_user_id).await?;
+        if let Some(room) = get_project_sync(&self.db, &project_id)? {
+            self.spawn_room(room);
+        }
+        self.spawn_scene_room_of(&project_id)?;
         Ok(project_id)
     }
 }
 
-/// Links `project_id` to a scene room. On conflict the old link (a legacy room being
-/// re-shared) is replaced; its `loro_snapshot` is left as it was.
-fn upsert_scene_room(
-    db: &Db,
-    project_id: &str,
-    invite: &InviteUri,
-    vv: &[u8],
-) -> Result<(), SyncError> {
-    let peer_id = random_peer_id()?;
-    let now = SystemClock.now().to_string();
-    db.write(|conn| -> Result<(), SyncError> {
-        conn.execute(
-            "INSERT INTO project_sync_rooms
-               (project_id, room_id, relay_url, share_token, peer_id, loro_snapshot, last_synced_vv, updated_at, doc_kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, X'', ?6, ?7, 'scene')
-             ON CONFLICT(project_id) DO UPDATE SET
-               room_id = excluded.room_id, relay_url = excluded.relay_url,
-               share_token = excluded.share_token, peer_id = excluded.peer_id,
-               last_synced_vv = excluded.last_synced_vv, updated_at = excluded.updated_at,
-               doc_kind = 'scene'",
-            params![
-                project_id,
-                invite.room_id,
-                invite.relay_url,
-                invite.share_token,
-                peer_id as i64,
-                vv,
-                now
-            ],
-        )?;
-        Ok(())
-    })
-}
-
-/// Standalone share flow (callable from both CLI and server). A project already linked to a
-/// scene room returns that room's invite; a legacy link is replaced by a new scene room.
+/// Standalone share flow (callable from both CLI and server).
 pub async fn share_project(
     db: &Arc<Db>,
-    scene: &SceneStore,
     project_id: &str,
     relay_url: &str,
     admin_key: Option<&str>,
 ) -> Result<InviteUri, SyncError> {
     let project_id = project_id.to_ascii_lowercase();
     let relay_url = relay_url.trim_end_matches('/').to_owned();
+    let http = reqwest::Client::new();
 
     if let Some(existing) = get_project_sync(db, &project_id)? {
-        if existing.is_scene() {
-            return InviteUri::parse(&existing.invite_uri());
-        }
+        // Shared before scene rooms existed: the scene room is created now, and only invites
+        // issued from here on carry it.
+        let scene_room = match existing.scene_room {
+            Some(s) => Some(s),
+            None => create_scene_room(db, &http, &project_id, &existing.relay_url, admin_key).await,
+        };
+        return Ok(InviteUri {
+            relay_url: existing.relay_url,
+            room_id: existing.room_id,
+            share_token: existing.share_token,
+            scene_room,
+        });
     }
-    let title: String = db
-        .writer()
-        .query_row(
-            "SELECT title FROM projects WHERE id = ?1",
-            [&project_id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| SyncError::NotFound("project not found".into()))?;
 
-    let (snapshot, vv) = scene
-        .read(&project_id, |doc| {
-            (doc.export(ExportMode::Snapshot), doc.oplog_vv())
-        })
-        .await?;
-    let snapshot = snapshot.map_err(|e| SyncError::Loro(format!("{e:?}")))?;
+    let peer_id = random_peer_id()?;
+    let doc = load_doc(&[], peer_id)?;
+    {
+        let conn = db.writer();
+        capture_project_into_doc(&conn, &project_id, &doc)?;
+    }
 
-    let http = reqwest::Client::new();
     let (room_id, share_token) = create_room(&http, &relay_url, admin_key).await?;
-    // An empty scene has nothing for the relay to store; the room starts empty.
-    if !vv.is_empty() {
-        push_update_once(&relay_url, &room_id, &share_token, snapshot, &vv).await?;
-    }
+    let snapshot = doc
+        .export(ExportMode::Snapshot)
+        .map_err(|e| SyncError::Loro(format!("{e:?}")))?;
+    let expected_vv = doc.oplog_vv();
+    let vv = expected_vv.encode();
 
-    let invite = InviteUri {
+    push_update_once(
+        &relay_url,
+        &room_id,
+        &share_token,
+        snapshot.clone(),
+        &expected_vv,
+    )
+    .await?;
+    let mut uploaded = std::collections::HashSet::new();
+    upload_project_blobs(
+        Arc::clone(db),
+        &http,
+        &project_id,
+        &relay_url,
+        &room_id,
+        &share_token,
+        &mut uploaded,
+    )
+    .await?;
+
+    let now = SystemClock.now().to_string();
+    db.write(|conn| -> Result<(), SyncError> {
+        conn.execute(
+            "INSERT INTO project_sync_rooms
+               (project_id, room_id, relay_url, share_token, peer_id, loro_snapshot, last_synced_vv, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                project_id,
+                room_id,
+                relay_url,
+                share_token,
+                peer_id as i64,
+                snapshot,
+                vv,
+                now
+            ],
+        )?;
+        Ok(())
+    })?;
+
+    let scene_room = create_scene_room(db, &http, &project_id, &relay_url, admin_key).await;
+    Ok(InviteUri {
         relay_url,
         room_id,
         share_token,
-        project_id: Some(project_id.clone()),
-        title: Some(title),
-    };
-    upsert_scene_room(db, &project_id, &invite, &vv.encode())?;
-    Ok(invite)
+        scene_room,
+    })
 }
 
-fn valid_project_id(id: &str) -> bool {
-    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-}
-
-/// Standalone join flow (callable from both CLI and server): pulls the room's scene, creates
-/// the project locally when missing, and imports the scene through `SceneStore`.
+/// Standalone join flow (callable from both CLI and server).
 pub async fn join_project(
     db: &Db,
-    scene: &SceneStore,
     invite_uri: &str,
     local_user_id: &str,
 ) -> Result<String, SyncError> {
     let invite = InviteUri::parse(invite_uri)?;
-    let project_id = invite
-        .project_id
-        .clone()
-        .filter(|p| valid_project_id(p))
-        .ok_or_else(|| {
-            SyncError::InvalidInvite(
-                "this invite is from an older cboard share; ask the owner to re-share the project"
-                    .into(),
-            )
-        })?;
+    let http = reqwest::Client::new();
     let initial_bytes =
         pull_initial_snapshot(&invite.relay_url, &invite.room_id, &invite.share_token).await?;
-    if !initial_bytes.is_empty() {
-        let probe = LoroDoc::new();
-        probe
-            .import(&initial_bytes)
-            .map_err(|e| SyncError::Loro(format!("{e:?}")))?;
-        if !only_scene_roots(&probe) {
-            return Err(SyncError::Protocol(
-                "the room does not hold a scene document; ask the owner to re-share the project"
-                    .into(),
-            ));
-        }
+    if initial_bytes.is_empty() {
+        return Err(SyncError::Protocol(
+            "relay room has no snapshot yet; share the project first".into(),
+        ));
     }
 
-    let title = invite
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| (1..=200).contains(&t.chars().count()))
-        .unwrap_or("Shared project");
+    let peer_id = random_peer_id()?;
+    let doc = load_doc(&initial_bytes, peer_id)?;
+    let outcome = project_doc_to_sqlite(db, &doc, local_user_id)?;
+    if !outcome.missing_blobs.is_empty() {
+        fetch_missing_blobs(
+            db,
+            &http,
+            &invite.relay_url,
+            &invite.room_id,
+            &invite.share_token,
+            &outcome.missing_blobs,
+        )
+        .await;
+    }
+    apply_pending_archive(db, &outcome)?;
+
+    let snapshot = doc
+        .export(ExportMode::Snapshot)
+        .map_err(|e| SyncError::Loro(format!("{e:?}")))?;
+    let vv = doc.oplog_vv().encode();
+    let now = SystemClock.now().to_string();
+
     db.write(|conn| -> Result<(), SyncError> {
         conn.execute(
-            "INSERT OR IGNORE INTO projects(id, title, visibility, owner_id) VALUES (?1, ?2, 'private', ?3)",
-            params![project_id, title, local_user_id],
-        )?;
-        conn.execute(
-            "INSERT OR IGNORE INTO project_members(project_id, user_id, role) VALUES (?1, ?2, 'owner')",
-            params![project_id, local_user_id],
+            "INSERT OR REPLACE INTO project_sync_rooms
+               (project_id, room_id, relay_url, share_token, peer_id, loro_snapshot, last_synced_vv, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                outcome.project_id,
+                invite.room_id,
+                invite.relay_url,
+                invite.share_token,
+                peer_id as i64,
+                snapshot,
+                vv,
+                now
+            ],
         )?;
         Ok(())
     })?;
-    let vv = if initial_bytes.is_empty() {
-        Vec::new()
-    } else {
-        scene.import_remote(&project_id, &initial_bytes).await?;
-        scene
-            .read(&project_id, |doc| doc.oplog_vv().encode())
-            .await?
-    };
-    upsert_scene_room(db, &project_id, &invite, &vv)?;
-    Ok(project_id)
+    if let Some(scene_room) = &invite.scene_room {
+        store_scene_room(db, &outcome.project_id, scene_room)?;
+    }
+
+    Ok(outcome.project_id)
 }

@@ -84,7 +84,7 @@ pub fn peer(path: &Path) -> Peer {
     db.write(|conn| users::create(conn, SystemClock.now(), &user, None, Some("You")))
         .unwrap();
     let scene = Arc::new(SceneStore::new(Arc::clone(&db)));
-    let mgr = SyncManager::new(Arc::clone(&db), Arc::clone(&scene), user.clone());
+    let mgr = SyncManager::new(Arc::clone(&db), user.clone(), None).with_scene(Arc::clone(&scene));
     Peer {
         db,
         user,
@@ -111,11 +111,9 @@ impl Peer {
         self.scene.read(project_id, |d| project(d).0).await.unwrap()
     }
 
-    pub async fn vv(&self, project_id: &str) -> Vec<u8> {
-        self.scene
-            .read(project_id, |d| d.oplog_vv().encode())
-            .await
-            .unwrap()
+    /// Compared decoded: the encoded bytes depend on hash-map order.
+    pub async fn vv(&self, project_id: &str) -> loro::VersionVector {
+        self.scene.read(project_id, |d| d.oplog_vv()).await.unwrap()
     }
 
     pub fn count(&self, table: &str, project_id: &str) -> i64 {
@@ -157,4 +155,22 @@ where
         assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// A raw WebSocket client in `room` (a rogue room member).
+pub async fn connect_room(
+    relay_url: &str,
+    room_id: &str,
+    token: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue};
+    let mut req = cboard_sync::client::ws_room_url(relay_url, room_id)
+        .unwrap()
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    tokio_tungstenite::connect_async(req).await.unwrap().0
 }
