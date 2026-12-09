@@ -143,8 +143,8 @@ mutations. Substitute the editor/viewer ID to exercise those identities.
 workspace membership without printing credentials. PAT routes such as MCP and
 graph routes are mounted by the production entry point. The web app has one shell with three
 views per project: whiteboards (`/projects/{id}/boards`), the read-only knowledge graph
-(`/projects/{id}/graph`, the home page) and generated documents (`/projects/{id}/docs`). The
-preserved evidence workflow is at `/legacy`. See `apps/web/README.md`.
+(`/projects/{id}/graph`, the home page) and generated documents (`/projects/{id}/docs`). See
+`apps/web/README.md`.
 
 For a direct server launch after building:
 `node --env-file=.env apps/server/dist/main.js`.
