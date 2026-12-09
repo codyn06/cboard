@@ -7,7 +7,7 @@ use crate::{
     errors::{json_response, ApiError, ApiResult},
     routes::{self, match_route},
     session::{self, Claims, SessionKey, CSRF_HEADER},
-    static_files::{is_reserved, WebRoot},
+    static_files::{is_reserved, NextUi, WebRoot},
     ws,
 };
 use axum::{
@@ -41,6 +41,8 @@ pub struct ServerConfig {
     pub web_dist: Option<PathBuf>,
     /// When `web_dist` is `None`, serve the compiled-in embedded web bundle instead of API-only.
     pub embed_web: bool,
+    /// Optional filesystem override for the `/next` wasm bundle (else the embedded one).
+    pub next_dist: Option<PathBuf>,
     pub session_ttl_secs: i64,
     /// Add `Secure` to the session cookie (the server itself speaks plain HTTP).
     pub secure_cookies: bool,
@@ -63,6 +65,7 @@ impl ServerConfig {
             allowed_origins: Vec::new(),
             web_dist: None,
             embed_web: false,
+            next_dist: None,
             session_ttl_secs: session::DEFAULT_TTL_SECS,
             secure_cookies: false,
             clock: Arc::new(SystemClock),
@@ -99,11 +102,14 @@ pub struct AppState {
     pub local_user: String,
     pub allowed_origins: Vec<String>,
     web: Option<WebRoot>,
+    next: NextUi,
     ttl_secs: i64,
     secure: bool,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
     pub(crate) boards: ws::Hub,
+    /// `/ws/scene/:project` sockets and their "changed" hints.
+    pub(crate) scene_rooms: crate::scene_ws::Rooms,
     /// Legacy and scene relay room loops, plus each project's ephemeral frame hub
     /// (`sync.scene_hub(project)`).
     pub sync: Arc<cboard_sync::SyncManager>,
@@ -173,6 +179,12 @@ impl AppState {
             .map_err(ApiError::internal)?;
         let cookie = session::set_cookie(&m, now_s, self.secure);
         Ok((m.claims, cookie))
+    }
+
+    /// After a scene commit: the relay room loop pushes it and open `/ws/scene` sockets refetch.
+    pub fn scene_committed(&self, project: &str) {
+        self.sync.notify_scene_change(project);
+        self.scene_rooms.changed(project);
     }
 
     pub fn clear_cookie(&self) -> String {
@@ -302,6 +314,7 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
         None if cfg.embed_web => Some(WebRoot::embedded().map_err(StartupError)?),
         None => None,
     };
+    let next = NextUi::open(cfg.next_dist).map_err(StartupError)?;
     let initial_active = cfg.initial_active_project.map(|s| s.to_ascii_lowercase());
     let state = Arc::new_cyclic(|weak: &std::sync::Weak<AppState>| {
         let weak_cb = weak.clone();
@@ -332,11 +345,13 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             local_user: cfg.local_user,
             allowed_origins: cfg.allowed_origins,
             web,
+            next,
             ttl_secs: cfg.session_ttl_secs,
             secure: cfg.secure_cookies,
             clock: cfg.clock,
             ids: cfg.ids,
             boards: ws::Hub::new(cfg.board_sync),
+            scene_rooms: crate::scene_ws::Rooms::default(),
             sync,
             scene,
             mcp_body_timeout: cfg.mcp_body_timeout,
@@ -359,7 +374,7 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             for p in projects {
                 match st.scene.catch_up_legacy(&p).await {
                     Ok(0) => {}
-                    Ok(_) => st.sync.notify_scene_change(&p),
+                    Ok(_) => st.scene_committed(&p),
                     Err(e) => eprintln!("cboard: scene catch-up for project {p} failed: {e}"),
                 }
             }
@@ -428,6 +443,9 @@ pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<B
     if path.starts_with(cboard_core::board::WS_PATH_PREFIX) {
         return ws::upgrade(st, parts).await;
     }
+    if path.starts_with(crate::scene_ws::PATH_PREFIX) {
+        return crate::scene_ws::upgrade(st, parts).await;
+    }
     if crate::mcp::route(&path) {
         return crate::mcp::respond(st, &parts, body).await;
     }
@@ -435,10 +453,14 @@ pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<B
     if is_reserved(&path) {
         return ApiError::not_found("no such route").into_response();
     }
-    let Some(web) = st.web.as_ref() else {
+    let served = if under(&path, "/next") {
+        st.next.serve(&parts.method, &path).await
+    } else if let Some(web) = st.web.as_ref() {
+        web.serve(&parts.method, &path).await
+    } else {
         return ApiError::not_found("no such route").into_response();
     };
-    match web.serve(&parts.method, &path).await {
+    match served {
         Ok((mut res, is_index)) => {
             // Spec 8.1 item 1: the first page load already carries a session.
             if is_index && st.claims_from(&parts.headers).is_none() {

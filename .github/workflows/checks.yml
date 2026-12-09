@@ -88,11 +88,30 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - name: Read the wasm-bindgen version from Cargo.lock
+        id: wasm-bindgen
+        shell: bash
+        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
+      # scripts/build-next.sh refuses a CLI whose version differs from Cargo.lock.
+      - name: Install wasm-bindgen-cli
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+      - name: Build the /next wasm bundle
+        shell: bash
+        run: bash scripts/build-next.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Features off (next-ui, pdf): lints the 501 and "not built" paths the workspace build unifies away.
+      - run: cargo clippy -p cboard-server --all-targets -- -D warnings
+      - run: cargo clippy -p cboard-web --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --workspace
+      - run: cargo test -p cboard-server
+      - name: The embedded /next index is the real bundle
+        run: cargo test -p cboard-server --features next-ui --test http_next -- --ignored
 
   # Build and test the Rust crates on every release platform. The 16 native tree-sitter grammars
   # in cboard-context compile with each platform's C compiler (MSVC, Apple clang, gcc).

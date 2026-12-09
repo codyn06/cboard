@@ -23,10 +23,113 @@ pub fn is_reserved(path: &str) -> bool {
 #[folder = "../../apps/web/dist/site"]
 struct EmbeddedWeb;
 
-#[derive(Debug)]
+/// The `/next` wasm bundle (`scripts/build-next.sh`). `build.rs` creates the folder when it is
+/// missing, so a build without the bundle compiles and serves the "not built" page.
+#[cfg(feature = "next-ui")]
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../cboard-web/dist"]
+struct EmbeddedNext;
+
+type EmbeddedGet = fn(&str) -> Option<rust_embed::EmbeddedFile>;
+
 pub enum WebRoot {
     Dir(PathBuf),
-    Embedded,
+    Embedded(EmbeddedGet),
+}
+
+impl std::fmt::Debug for WebRoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dir(d) => f.debug_tuple("Dir").field(d).finish(),
+            Self::Embedded(_) => f.write_str("Embedded"),
+        }
+    }
+}
+
+/// What answers `/next` and `/next/*`.
+#[derive(Debug)]
+pub enum NextUi {
+    Root(WebRoot),
+    /// The bundle has no `index.html` (built without `scripts/build-next.sh`).
+    NotBuilt,
+    /// The server was compiled without the `next-ui` feature.
+    Disabled,
+}
+
+/// Marker the release smoke test looks for to fail a binary that shipped without the bundle.
+pub const NEXT_NOT_BUILT_MARKER: &str = "cboard-next-not-built";
+
+impl NextUi {
+    /// `dir` overrides the compiled-in bundle; a directory without `index.html` is "not built".
+    pub fn open(dir: Option<PathBuf>) -> Result<Self, String> {
+        if let Some(dir) = dir {
+            let dir = dir.canonicalize().map_err(|e| {
+                format!(
+                    "/next bundle directory {} is not usable ({e})",
+                    dir.display()
+                )
+            })?;
+            return Ok(if dir.join("index.html").is_file() {
+                Self::Root(WebRoot::Dir(dir))
+            } else {
+                Self::NotBuilt
+            });
+        }
+        Ok(Self::embedded())
+    }
+
+    #[cfg(feature = "next-ui")]
+    fn embedded() -> Self {
+        match EmbeddedNext::get("index.html") {
+            Some(f) if !f.data.is_empty() => Self::Root(WebRoot::Embedded(EmbeddedNext::get)),
+            _ => Self::NotBuilt,
+        }
+    }
+
+    #[cfg(not(feature = "next-ui"))]
+    fn embedded() -> Self {
+        Self::Disabled
+    }
+
+    /// Serves `url_path` (which starts with `/next`). The bool is true for `index.html`.
+    pub async fn serve(
+        &self,
+        method: &Method,
+        url_path: &str,
+    ) -> Result<(Response<Body>, bool), ApiError> {
+        let rel = &url_path["/next".len()..];
+        if rel.is_empty() {
+            // Relative asset URLs in index.html only resolve under the trailing slash.
+            let mut res = Response::new(Body::empty());
+            *res.status_mut() = axum::http::StatusCode::PERMANENT_REDIRECT;
+            res.headers_mut()
+                .insert(header::LOCATION, HeaderValue::from_static("/next/"));
+            return Ok((res, false));
+        }
+        let (status, body) = match self {
+            Self::Root(root) => return root.serve(method, rel).await,
+            Self::NotBuilt => (
+                503,
+                format!("<!doctype html><meta charset=\"utf-8\"><title>cboard /next</title><body data-{NEXT_NOT_BUILT_MARKER}><p>The /next UI was not built into this binary. Run <code>scripts/build-next.sh</code>, then rebuild.</p>"),
+            ),
+            Self::Disabled => (
+                501,
+                "<!doctype html><meta charset=\"utf-8\"><title>cboard /next</title><p>This build has no /next UI (cboard-server feature <code>next-ui</code> is off).</p>".to_owned(),
+            ),
+        };
+        if method != Method::GET && method != Method::HEAD {
+            return Err(ApiError::method_not_allowed());
+        }
+        let mut res = Response::new(Body::from(body));
+        *res.status_mut() = axum::http::StatusCode::from_u16(status).map_err(ApiError::internal)?;
+        let h = res.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        Ok((res, false))
+    }
 }
 
 impl WebRoot {
@@ -57,7 +160,7 @@ impl WebRoot {
                     .into(),
             );
         }
-        Ok(Self::Embedded)
+        Ok(Self::Embedded(EmbeddedWeb::get))
     }
 
     /// The file for a URL path, or None when it is outside the bundle or not a file.
@@ -91,9 +194,9 @@ impl WebRoot {
                 let bytes = tokio::fs::read(&file).await.map_err(ApiError::internal)?;
                 (bytes, mime, is_index)
             }
-            Self::Embedded => {
+            Self::Embedded(get) => {
                 let key = if !last.is_empty() {
-                    safe_rel_key(url_path).filter(|k| EmbeddedWeb::get(k).is_some())
+                    safe_rel_key(url_path).filter(|k| get(k).is_some())
                 } else {
                     None
                 };
@@ -102,8 +205,7 @@ impl WebRoot {
                     None if last.is_empty() || !last.contains('.') => "index.html".to_owned(),
                     None => return Err(ApiError::not_found("no such file")),
                 };
-                let asset =
-                    EmbeddedWeb::get(&key).ok_or_else(|| ApiError::not_found("no such file"))?;
+                let asset = get(&key).ok_or_else(|| ApiError::not_found("no such file"))?;
                 let is_index = key == "index.html";
                 let mime = content_type(Path::new(&key));
                 (asset.data.into_owned(), mime, is_index)
@@ -121,7 +223,8 @@ impl WebRoot {
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
-        // Vite names assets by content hash; the entry page must always be revalidated.
+        // Vite and build-next.sh name assets by content hash; the entry page must always be
+        // revalidated.
         h.insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static(if url_path.starts_with("/assets/") {

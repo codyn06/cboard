@@ -16,7 +16,7 @@ path = "src/context_main.rs"
 cboard-core.workspace = true
 cboard-storage = { path = "../cboard-storage" }
 cboard-sync = { path = "../cboard-sync" }
-cboard-server = { path = "../cboard-server" }
+cboard-server = { path = "../cboard-server", features = ["next-ui"] }
 cboard-context = { path = "../cboard-context" }
 serde_json.workspace = true
 tokio.workspace = true

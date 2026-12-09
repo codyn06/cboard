@@ -1,0 +1,12 @@
+[package]
+name = "cboard-canvas"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Pure geometry for the /next canvas: camera, culling, hit testing. No DOM, no storage, so it
+# compiles to wasm32 and is unit-tested natively.
+[dependencies]
+cboard-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true

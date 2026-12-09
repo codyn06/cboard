@@ -91,14 +91,14 @@ impl Default for SyncOptions {
     }
 }
 
-struct Bucket {
+pub(crate) struct Bucket {
     rate: Rate,
     tokens: f64,
     last: Instant,
 }
 
 impl Bucket {
-    fn new(rate: Rate) -> Self {
+    pub(crate) fn new(rate: Rate) -> Self {
         Self {
             rate,
             tokens: rate.burst,
@@ -106,7 +106,7 @@ impl Bucket {
         }
     }
 
-    fn take(&mut self) -> bool {
+    pub(crate) fn take(&mut self) -> bool {
         let now = Instant::now();
         let refill = now.duration_since(self.last).as_secs_f64() * self.rate.per_second;
         self.tokens = (self.tokens + refill).min(self.rate.burst);
@@ -169,7 +169,7 @@ impl Hub {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -181,8 +181,10 @@ struct Room {
     presence_scheduled: AtomicBool,
 }
 
-enum Out {
+pub(crate) enum Out {
     Text(String),
+    /// Scene sockets only (`scene_ws`): one ephemeral frame.
+    Binary(Bytes),
     Ping,
     Close(u16, &'static str),
 }
@@ -343,7 +345,7 @@ async fn run(st: Arc<AppState>, socket: WebSocket, headers: HeaderMap, board_id:
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
 }
 
-async fn write_loop(
+pub(crate) async fn write_loop(
     mut sink: SplitSink<WebSocket, Message>,
     mut rx: mpsc::UnboundedReceiver<Out>,
     buffered: Arc<AtomicUsize>,
@@ -353,6 +355,12 @@ async fn write_loop(
             Out::Text(t) => {
                 let n = t.len();
                 let r = sink.send(Message::Text(t.into())).await;
+                buffered.fetch_sub(n, Ordering::SeqCst);
+                r
+            }
+            Out::Binary(b) => {
+                let n = b.len();
+                let r = sink.send(Message::Binary(b)).await;
                 buffered.fetch_sub(n, Ordering::SeqCst);
                 r
             }

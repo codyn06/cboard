@@ -1,0 +1,48 @@
+[package]
+name = "cboard-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The /next shell (D2). A cdylib for wasm-bindgen; the browser code only builds for wasm32, so the
+# native builds of the platform CI jobs compile just the pure model and none of the web deps.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cboard-canvas.workspace = true
+cboard-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+# cboard-core uses uuid v7; in the browser its randomness comes from crypto.getRandomValues.
+uuid = { version = "1", features = ["js"] }
+web-sys = { version = "0.3", features = [
+  "AddEventListenerOptions",
+  "BinaryType",
+  "CanvasRenderingContext2d",
+  "CloseEvent",
+  "Document",
+  "Element",
+  "Event",
+  "EventTarget",
+  "Headers",
+  "HtmlCanvasElement",
+  "Location",
+  "MessageEvent",
+  "MouseEvent",
+  "PointerEvent",
+  "Request",
+  "RequestCredentials",
+  "RequestInit",
+  "Response",
+  "UrlSearchParams",
+  "WebSocket",
+  "WheelEvent",
+  "Window",
+] }

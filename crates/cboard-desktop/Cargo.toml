@@ -14,7 +14,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 cboard-core.workspace = true
 cboard-storage = { path = "../cboard-storage" }
-cboard-server = { path = "../cboard-server" }
+cboard-server = { path = "../cboard-server", features = ["next-ui", "pdf"] }
 getrandom.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true

@@ -1,0 +1,231 @@
+//! Scene HTTP for the /next shell: viewport reads (bbox, root, cap flag) and op writes through
+//! SceneStore, with the session, CSRF, origin and role rules of the board routes.
+
+mod common;
+use axum::{body::Body, http::Request};
+use common::*;
+use serde_json::{json, Value};
+
+async fn owner_app() -> (TestApp, String) {
+    let mut app = TestApp::new();
+    app.login().await;
+    let p = app.project("Scene").await;
+    (app, p)
+}
+
+fn canvas_and_frame(x: i64, y: i64) -> Value {
+    json!([
+        {"op": "create", "kind": "SpatialCanvas", "client_id": "c", "meta": {"title": "Canvas"}},
+        {"op": "create", "kind": "Frame", "parent": "$c", "client_id": "f",
+         "meta": {"x": x, "y": y, "w": 100, "h": 50}}
+    ])
+}
+
+fn ids(v: &Value) -> Vec<String> {
+    v["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn created(r: &Resp, client: &str) -> String {
+    r.json()["created"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client_id"] == client)
+        .unwrap()["node_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn scene_ops_then_reads_with_and_without_bbox() {
+    let (mut app, p) = owner_app().await;
+    let r = app
+        .post(
+            &format!("/v1/projects/{p}/scene/ops"),
+            canvas_and_frame(10, 20),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(r.json()["applied"], 2);
+    let (canvas, frame) = (created(&r, "c"), created(&r, "f"));
+
+    let all = app.get(&format!("/v1/projects/{p}/scene")).await;
+    assert_eq!(all.status, 200);
+    let all = all.json();
+    assert_eq!(ids(&all), [canvas.clone(), frame.clone()]);
+    assert_eq!(all["truncated"], false);
+    assert_eq!(all["canvases"], json!([canvas]));
+    let f = &all["nodes"][1];
+    assert_eq!(
+        (f["kind"].as_str(), f["parent"].as_str()),
+        (Some("Frame"), Some(canvas.as_str()))
+    );
+    assert_eq!(f["meta"]["w"], 100);
+
+    let q = |bbox: &str| format!("/v1/projects/{p}/scene?bbox={bbox}");
+    // Geometry-less nodes (the canvas) are outside every viewport; edges touch inclusively.
+    assert_eq!(
+        ids(&app.get(&q("0,0,50,50")).await.json()),
+        [frame.as_str()]
+    );
+    assert_eq!(
+        ids(&app.get(&q("110,70,200,200")).await.json()),
+        [frame.as_str()]
+    );
+    assert!(ids(&app.get(&q("110.5,0,200,200")).await.json()).is_empty());
+    assert!(ids(&app.get(&q("-100,-100,9,19")).await.json()).is_empty());
+
+    let rooted = app
+        .get(&format!(
+            "/v1/projects/{p}/scene?root={canvas}&bbox=-1e6,-1e6,1e6,1e6"
+        ))
+        .await
+        .json();
+    assert_eq!(ids(&rooted), [frame.as_str()]);
+
+    // Moving is a set_meta x/y batch; the viewport query follows.
+    let mv = json!([
+        {"op": "set_meta", "node": frame, "key": "x", "value": 1000},
+        {"op": "set_meta", "node": frame, "key": "y", "value": 1000}
+    ]);
+    let r = app.post(&format!("/v1/projects/{p}/scene/ops"), mv).await;
+    assert_eq!(r.status, 200);
+    assert!(ids(&app.get(&q("0,0,50,50")).await.json()).is_empty());
+    assert_eq!(
+        ids(&app.get(&q("1000,1000,1001,1001")).await.json()),
+        [frame]
+    );
+}
+
+#[tokio::test]
+async fn scene_get_rejects_bad_queries() {
+    let (mut app, p) = owner_app().await;
+    for q in ["bbox=1,2,3", "bbox=5,0,1,1", "root=nope", "limit=10"] {
+        let r = app.get(&format!("/v1/projects/{p}/scene?{q}")).await;
+        assert_eq!(r.status, 400, "{q}");
+    }
+    let r = app.get("/v1/projects/not-a-uuid/scene").await;
+    assert_eq!(r.status, 400);
+}
+
+#[tokio::test]
+async fn scene_get_caps_rows() {
+    let (mut app, p) = owner_app().await;
+    let mut ops = vec![json!({"op": "create", "kind": "SpatialCanvas", "client_id": "c"})];
+    ops.extend((0..499).map(|i| {
+        json!({"op": "create", "kind": "Frame", "parent": "$c",
+        "meta": {"x": i, "y": 0, "w": 1, "h": 1}})
+    }));
+    for _ in 0..5 {
+        let r = app
+            .post(
+                &format!("/v1/projects/{p}/scene/ops"),
+                Value::Array(ops.clone()),
+            )
+            .await;
+        assert_eq!(r.status, 200);
+    }
+    let r = app.get(&format!("/v1/projects/{p}/scene")).await.json();
+    assert_eq!(r["nodes"].as_array().unwrap().len(), 2000);
+    assert_eq!(r["truncated"], true);
+}
+
+#[tokio::test]
+async fn scene_ops_validation() {
+    let (mut app, p) = owner_app().await;
+    let path = format!("/v1/projects/{p}/scene/ops");
+    let too_many = Value::Array(vec![json!({"op": "delete", "node": "1@2"}); 501]);
+    let r = app.post(&path, too_many).await;
+    assert_eq!((r.status, r.error().0.as_str()), (400, "TOO_MANY_OPS"));
+    let r = app.post(&path, json!([{"op": "explode"}])).await;
+    assert_eq!((r.status, r.error().0.as_str()), (400, "INVALID_OPS"));
+    let r = app.post(&path, json!({"ops": []})).await;
+    assert_eq!(r.status, 400);
+    let r = app
+        .post(&path, json!([{"op": "create", "kind": "Frame"}]))
+        .await;
+    assert_eq!((r.status, r.error().0.as_str()), (400, "INVALID_PARENT"));
+}
+
+#[tokio::test]
+async fn scene_ops_auth_matrix() {
+    let (mut app, mine) = owner_app().await;
+    let other = app.other_user("Other");
+    let (theirs, _, _) = app.project_of(&other, "Theirs", "private");
+    let ok_ops = canvas_and_frame(0, 0);
+
+    // Member (editor) writes.
+    app.set_role(&theirs, &app.user.clone(), Some("editor"));
+    let r = app
+        .post(&format!("/v1/projects/{theirs}/scene/ops"), ok_ops.clone())
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+
+    // Viewer reads but cannot write.
+    app.set_role(&theirs, &app.user.clone(), Some("viewer"));
+    let r = app
+        .post(&format!("/v1/projects/{theirs}/scene/ops"), ok_ops.clone())
+        .await;
+    assert_eq!((r.status, r.error().0.as_str()), (403, "FORBIDDEN"));
+    let r = app.get(&format!("/v1/projects/{theirs}/scene")).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(ids(&r.json()).len(), 2);
+
+    // Outsider: neither.
+    app.set_role(&theirs, &app.user.clone(), None);
+    let r = app
+        .post(&format!("/v1/projects/{theirs}/scene/ops"), ok_ops.clone())
+        .await;
+    assert_eq!(r.status, 404);
+    let r = app.get(&format!("/v1/projects/{theirs}/scene")).await;
+    assert_eq!(r.status, 404);
+
+    // Bad origin and missing CSRF are refused before anything else.
+    let path = format!("/v1/projects/{mine}/scene/ops");
+    let mut req = app.request("POST", &path, Some(&ok_ops));
+    req.headers_mut()
+        .insert("origin", "http://evil.example".parse().unwrap());
+    let r = app.send(req).await;
+    assert_eq!(
+        (r.status, r.error().0.as_str()),
+        (403, "CROSS_SITE_REJECTED")
+    );
+    let csrf = app.csrf.take();
+    let r = app.post(&path, ok_ops.clone()).await;
+    assert_eq!((r.status, r.error().0.as_str()), (403, "CSRF_REJECTED"));
+    app.csrf = csrf;
+
+    // Anonymous: no session cookie.
+    let anon = Request::builder()
+        .method("POST")
+        .uri(&path)
+        .header("host", HOST)
+        .header("origin", ORIGIN)
+        .header("content-type", "application/json")
+        .body(Body::from(ok_ops.to_string()))
+        .unwrap();
+    let r = app.send(anon).await;
+    assert_eq!(r.status, 401);
+}
+
+#[tokio::test]
+async fn scene_ops_on_an_archived_project_are_refused() {
+    let (mut app, p) = owner_app().await;
+    let r = app
+        .post(&format!("/v1/projects/{p}/archive"), json!({}))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let r = app
+        .post(
+            &format!("/v1/projects/{p}/scene/ops"),
+            canvas_and_frame(0, 0),
+        )
+        .await;
+    assert_eq!(r.status, 409);
+}

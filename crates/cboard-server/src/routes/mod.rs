@@ -6,6 +6,7 @@ pub(crate) mod boards;
 pub(crate) mod graph;
 mod journal;
 mod projects;
+mod scene;
 mod sync;
 
 use crate::{
@@ -38,6 +39,8 @@ pub enum Route<'a> {
     JournalUpdate(&'a str, &'a str),
     JournalDelete(&'a str, &'a str),
     JournalDone(&'a str, &'a str),
+    SceneGet(&'a str),
+    SceneOps(&'a str),
     SyncStatus(&'a str),
     SyncShare(&'a str),
     SyncJoin,
@@ -66,6 +69,8 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("PATCH", ["v1", "projects", p, "journal", e]) => JournalUpdate(p, e),
         ("DELETE", ["v1", "projects", p, "journal", e]) => JournalDelete(p, e),
         ("POST", ["v1", "projects", p, "journal", e, "done"]) => JournalDone(p, e),
+        ("GET", ["v1", "projects", p, "scene"]) => SceneGet(p),
+        ("POST", ["v1", "projects", p, "scene", "ops"]) => SceneOps(p),
         ("GET", ["v1", "projects", p, "sync"]) => SyncStatus(p),
         ("POST", ["v1", "projects", p, "sync", "share"]) => SyncShare(p),
         ("POST", ["v1", "sync", "join"]) => SyncJoin,
@@ -94,6 +99,8 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         JournalUpdate(p, e) => journal::update(call, p, e).await,
         JournalDelete(p, e) => journal::remove(call, p, e).await,
         JournalDone(p, e) => journal::done(call, p, e).await,
+        SceneGet(p) => scene::get(call, p).await,
+        SceneOps(p) => scene::ops(call, p).await,
         SyncStatus(p) => sync::status(call, p).await,
         SyncShare(p) => sync::share(call, p).await,
         SyncJoin => sync::join(call).await,
