@@ -146,7 +146,8 @@ views per project: whiteboards (`/projects/{id}/boards`), the read-only knowledg
 (`/projects/{id}/graph`, the home page) and generated documents (`/projects/{id}/docs`). See
 `apps/web/README.md`.
 
-To start the server directly, run `cboard serve` (MCP at `http://127.0.0.1:5393/mcp`).
+To start the Rust server directly, run `cboard serve`. It listens on `127.0.0.1:5393` by default (`--port N`)
+and serves MCP at `/mcp`. This is separate from the `npm start` dev stack above.
 
 ### Testing on a tablet or phone
 
@@ -236,14 +237,6 @@ The graph UI provides type/layer/derivation toggles, a shape-and-colour legend,
 contradiction highlighting, provenance details, neighbour expansion and polling.
 Requirements, Research, Plan and Handoff views are read-only and export Markdown.
 The separate Claude Code client/model-service test is deferred by the owner.
-
-### Running the published CLI inside this repository
-
-Inside this checkout, `npx @codyn06/cboard@<version>` runs the workspace package
-(`packages/code-context`) whenever its version matches, not the copy on npm. If
-`packages/code-context/dist` was built before your last pull, old code runs. Rebuild it with
-`npx tsc -b packages/code-context`, or run the npm copy from outside the workspace:
-`npx --prefix "$TMPDIR" @codyn06/cboard@latest <command>` (PowerShell: `--prefix "$env:TEMP"`).
 
 ## Packages
 
