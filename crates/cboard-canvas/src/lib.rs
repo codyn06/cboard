@@ -1,0 +1,463 @@
+//! Camera, culling and hit testing for the `/next` canvas (D6). Geometry comes from scene meta
+//! `x`, `y`, `w`, `h` in world pixels (S1). Rendering and hit testing both query the grid
+//! index by viewport or probe box, so work is bounded by what is on screen.
+
+use cboard_core::scene::SceneNodeKind;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub const MIN_ZOOM: f64 = 0.1;
+pub const MAX_ZOOM: f64 = 8.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Point {
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+}
+
+/// An axis-aligned box; `min` <= `max` on both axes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Aabb {
+    pub min: Point,
+    pub max: Point,
+}
+
+impl Aabb {
+    /// From two corners in any order.
+    pub fn from_corners(a: Point, b: Point) -> Self {
+        Self {
+            min: Point::new(a.x.min(b.x), a.y.min(b.y)),
+            max: Point::new(a.x.max(b.x), a.y.max(b.y)),
+        }
+    }
+
+    /// From an origin and a size; a negative size extends left or up.
+    pub fn from_xywh(x: f64, y: f64, w: f64, h: f64) -> Self {
+        Self::from_corners(Point::new(x, y), Point::new(x + w, y + h))
+    }
+
+    pub fn width(&self) -> f64 {
+        self.max.x - self.min.x
+    }
+
+    pub fn height(&self) -> f64 {
+        self.max.y - self.min.y
+    }
+
+    /// Closed intersection: boxes that touch on an edge intersect.
+    pub fn intersects(&self, o: &Aabb) -> bool {
+        self.min.x <= o.max.x
+            && o.min.x <= self.max.x
+            && self.min.y <= o.max.y
+            && o.min.y <= self.max.y
+    }
+
+    pub fn contains(&self, p: Point) -> bool {
+        (self.min.x..=self.max.x).contains(&p.x) && (self.min.y..=self.max.y).contains(&p.y)
+    }
+
+    pub fn inflate(&self, by: f64) -> Self {
+        Self {
+            min: Point::new(self.min.x - by, self.min.y - by),
+            max: Point::new(self.max.x + by, self.max.y + by),
+        }
+    }
+
+    /// Whether `self` covers all of `o`.
+    pub fn covers(&self, o: &Aabb) -> bool {
+        self.contains(o.min) && self.contains(o.max)
+    }
+}
+
+/// World-to-screen transform: `screen = (world - origin) * zoom`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Camera {
+    /// The world point shown at the screen's top-left corner.
+    pub origin: Point,
+    zoom: f64,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            origin: Point::new(0.0, 0.0),
+            zoom: 1.0,
+        }
+    }
+}
+
+impl Camera {
+    pub fn new(origin: Point, zoom: f64) -> Self {
+        Self {
+            origin,
+            zoom: clamp_zoom(zoom),
+        }
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
+    pub fn screen_to_world(&self, s: Point) -> Point {
+        Point::new(
+            s.x / self.zoom + self.origin.x,
+            s.y / self.zoom + self.origin.y,
+        )
+    }
+
+    pub fn world_to_screen(&self, w: Point) -> Point {
+        Point::new(
+            (w.x - self.origin.x) * self.zoom,
+            (w.y - self.origin.y) * self.zoom,
+        )
+    }
+
+    /// Moves the view by a screen-space drag (content follows the pointer).
+    pub fn pan_by(&mut self, dx: f64, dy: f64) {
+        self.origin.x -= dx / self.zoom;
+        self.origin.y -= dy / self.zoom;
+    }
+
+    /// Multiplies the zoom by `factor` (clamped) keeping the world point under `anchor` fixed.
+    pub fn zoom_at(&mut self, anchor: Point, factor: f64) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let before = self.screen_to_world(anchor);
+        self.zoom = clamp_zoom(self.zoom * factor);
+        self.origin = Point::new(
+            before.x - anchor.x / self.zoom,
+            before.y - anchor.y / self.zoom,
+        );
+    }
+
+    /// The world box visible on a `width` x `height` screen.
+    pub fn viewport(&self, width: f64, height: f64) -> Aabb {
+        Aabb::from_corners(self.origin, self.screen_to_world(Point::new(width, height)))
+    }
+}
+
+fn clamp_zoom(z: f64) -> f64 {
+    if z.is_finite() {
+        z.clamp(MIN_ZOOM, MAX_ZOOM)
+    } else {
+        1.0
+    }
+}
+
+/// World bounds of a scene node from its meta (`x`, `y`, `w`, `h`, finite numbers, size >= 0).
+/// Nodes without all four have no place on the canvas.
+pub fn bounds_from_meta(meta: &Value) -> Option<Aabb> {
+    let num = |k: &str| {
+        meta.get(k)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+    };
+    let (x, y, w, h) = (num("x")?, num("y")?, num("w")?, num("h")?);
+    (w >= 0.0 && h >= 0.0).then(|| Aabb::from_xywh(x, y, w, h))
+}
+
+/// One drawable node. `z` orders drawing (higher is on top).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub kind: Option<SceneNodeKind>,
+    pub z: i64,
+    pub bounds: Aabb,
+}
+
+/// Items larger than this many grid cells skip the grid and are always tested.
+const MAX_CELLS_PER_ITEM: i64 = 64;
+
+/// A uniform-grid spatial index over [`Item`]s.
+#[derive(Debug, Clone)]
+pub struct SceneIndex {
+    cell: f64,
+    items: Vec<Item>,
+    grid: HashMap<(i64, i64), Vec<usize>>,
+    oversized: Vec<usize>,
+}
+
+impl SceneIndex {
+    /// `cell` is the grid cell size in world pixels (> 0).
+    pub fn new(cell: f64, items: Vec<Item>) -> Self {
+        let cell = if cell.is_finite() && cell > 0.0 {
+            cell
+        } else {
+            256.0
+        };
+        let mut idx = Self {
+            cell,
+            items: Vec::new(),
+            grid: HashMap::new(),
+            oversized: Vec::new(),
+        };
+        for item in items {
+            idx.insert(item);
+        }
+        idx
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Item> {
+        self.items.iter().find(|i| i.id == id)
+    }
+
+    fn cells(&self, b: &Aabb) -> (i64, i64, i64, i64) {
+        let c = |v: f64| (v / self.cell).floor() as i64;
+        (c(b.min.x), c(b.min.y), c(b.max.x), c(b.max.y))
+    }
+
+    pub fn insert(&mut self, item: Item) {
+        let i = self.items.len();
+        let (x0, y0, x1, y1) = self.cells(&item.bounds);
+        let span = (x1 - x0 + 1).saturating_mul(y1 - y0 + 1);
+        if !(1..=MAX_CELLS_PER_ITEM).contains(&span) {
+            self.oversized.push(i);
+        } else {
+            for cx in x0..=x1 {
+                for cy in y0..=y1 {
+                    self.grid.entry((cx, cy)).or_default().push(i);
+                }
+            }
+        }
+        self.items.push(item);
+    }
+
+    /// Items intersecting `area`, unordered and without duplicates.
+    fn query(&self, area: &Aabb) -> Vec<usize> {
+        let (x0, y0, x1, y1) = self.cells(area);
+        let span = (x1 - x0 + 1).saturating_mul(y1 - y0 + 1);
+        let mut seen = vec![false; self.items.len()];
+        let mut out = Vec::new();
+        let mut take = |i: usize, out: &mut Vec<usize>| {
+            if !seen[i] && self.items[i].bounds.intersects(area) {
+                seen[i] = true;
+                out.push(i);
+            }
+        };
+        // A huge area (zoomed far out) is cheaper to answer with a scan than cell by cell.
+        if span > self.grid.len() as i64 {
+            for i in 0..self.items.len() {
+                take(i, &mut out);
+            }
+            return out;
+        }
+        for cx in x0..=x1 {
+            for cy in y0..=y1 {
+                for &i in self.grid.get(&(cx, cy)).into_iter().flatten() {
+                    take(i, &mut out);
+                }
+            }
+        }
+        for &i in &self.oversized {
+            take(i, &mut out);
+        }
+        out
+    }
+
+    /// Items intersecting `viewport`, in draw order (lowest `z` first).
+    pub fn visible(&self, viewport: &Aabb) -> Vec<&Item> {
+        let mut v: Vec<&Item> = self
+            .query(viewport)
+            .into_iter()
+            .map(|i| &self.items[i])
+            .collect();
+        v.sort_by_key(|i| i.z);
+        v
+    }
+
+    /// The topmost item (highest `z`) within `tolerance` world pixels of `p`.
+    pub fn hit_test(&self, p: Point, tolerance: f64) -> Option<&Item> {
+        let t = tolerance.max(0.0);
+        let probe = Aabb::from_corners(p, p).inflate(t);
+        self.query(&probe)
+            .into_iter()
+            .map(|i| &self.items[i])
+            .filter(|i| i.bounds.inflate(t).contains(p))
+            .max_by_key(|i| i.z)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn item(id: &str, z: i64, x: f64, y: f64, w: f64, h: f64) -> Item {
+        Item {
+            id: id.into(),
+            kind: Some(SceneNodeKind::Frame),
+            z,
+            bounds: Aabb::from_xywh(x, y, w, h),
+        }
+    }
+
+    fn close(a: Point, b: Point) -> bool {
+        (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9
+    }
+
+    #[test]
+    fn screen_world_round_trip() {
+        for cam in [
+            Camera::default(),
+            Camera::new(Point::new(-120.5, 33.25), 0.37),
+            Camera::new(Point::new(1e6, -1e6), 7.9),
+        ] {
+            for p in [
+                Point::new(0.0, 0.0),
+                Point::new(13.5, -7.0),
+                Point::new(800.0, 600.0),
+            ] {
+                assert!(close(cam.world_to_screen(cam.screen_to_world(p)), p));
+                assert!(close(cam.screen_to_world(cam.world_to_screen(p)), p));
+            }
+        }
+    }
+
+    #[test]
+    fn pan_moves_content_with_the_pointer() {
+        let mut cam = Camera::new(Point::new(0.0, 0.0), 2.0);
+        let w = Point::new(10.0, 10.0);
+        let before = cam.world_to_screen(w);
+        cam.pan_by(30.0, -8.0);
+        let after = cam.world_to_screen(w);
+        assert!(close(after, Point::new(before.x + 30.0, before.y - 8.0)));
+    }
+
+    #[test]
+    fn zoom_is_clamped_and_keeps_the_anchor() {
+        let mut cam = Camera::default();
+        let anchor = Point::new(200.0, 150.0);
+        let w = cam.screen_to_world(anchor);
+        cam.zoom_at(anchor, 1000.0);
+        assert_eq!(cam.zoom(), MAX_ZOOM);
+        assert!(close(cam.screen_to_world(anchor), w), "anchor stays put");
+        cam.zoom_at(anchor, 1e-9);
+        assert_eq!(cam.zoom(), MIN_ZOOM);
+        assert!(close(cam.screen_to_world(anchor), w));
+        cam.zoom_at(anchor, f64::NAN);
+        cam.zoom_at(anchor, -2.0);
+        assert_eq!(cam.zoom(), MIN_ZOOM, "bad factors are ignored");
+        assert_eq!(Camera::new(Point::new(0.0, 0.0), 50.0).zoom(), MAX_ZOOM);
+        assert_eq!(Camera::new(Point::new(0.0, 0.0), f64::INFINITY).zoom(), 1.0);
+    }
+
+    #[test]
+    fn viewport_matches_screen_corners() {
+        let cam = Camera::new(Point::new(100.0, 50.0), 2.0);
+        let v = cam.viewport(800.0, 600.0);
+        assert_eq!(v, Aabb::from_xywh(100.0, 50.0, 400.0, 300.0));
+    }
+
+    #[test]
+    fn culling_at_the_edges() {
+        let idx = SceneIndex::new(
+            100.0,
+            vec![
+                item("inside", 0, 10.0, 10.0, 20.0, 20.0),
+                item("touch-right", 1, 100.0, 0.0, 10.0, 10.0),
+                item("past-right", 2, 100.01, 0.0, 10.0, 10.0),
+                item("touch-top", 3, 50.0, -10.0, 10.0, 10.0),
+                item("past-bottom", 4, 0.0, 100.5, 5.0, 5.0),
+                item("straddles", 5, -50.0, -50.0, 60.0, 60.0),
+            ],
+        );
+        let view = Aabb::from_xywh(0.0, 0.0, 100.0, 100.0);
+        let ids: Vec<&str> = idx.visible(&view).iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["inside", "touch-right", "touch-top", "straddles"]);
+    }
+
+    #[test]
+    fn huge_and_far_items_are_found() {
+        let idx = SceneIndex::new(
+            10.0,
+            vec![
+                item("giant", 0, -1e5, -1e5, 2e5, 2e5),
+                item("far", 1, 1e7, 1e7, 1.0, 1.0),
+            ],
+        );
+        let ids =
+            |v: &Aabb| -> Vec<String> { idx.visible(v).iter().map(|i| i.id.clone()).collect() };
+        assert_eq!(ids(&Aabb::from_xywh(0.0, 0.0, 5.0, 5.0)), ["giant"]);
+        assert_eq!(ids(&Aabb::from_xywh(1e7, 1e7, 2.0, 2.0)), ["far"]);
+        assert_eq!(
+            ids(&Aabb::from_xywh(-1e8, -1e8, 2e8, 2e8)),
+            ["giant", "far"],
+            "zoomed out"
+        );
+    }
+
+    #[test]
+    fn visible_is_in_z_order_without_duplicates() {
+        let idx = SceneIndex::new(
+            10.0,
+            vec![
+                item("top", 9, 0.0, 0.0, 50.0, 50.0),
+                item("bottom", 1, 0.0, 0.0, 50.0, 50.0),
+                item("mid", 5, 5.0, 5.0, 50.0, 50.0),
+            ],
+        );
+        let ids: Vec<&str> = idx
+            .visible(&Aabb::from_xywh(0.0, 0.0, 100.0, 100.0))
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(ids, ["bottom", "mid", "top"]);
+    }
+
+    #[test]
+    fn hit_test_returns_the_topmost() {
+        let idx = SceneIndex::new(
+            32.0,
+            vec![
+                item("back", 0, 0.0, 0.0, 100.0, 100.0),
+                item("front", 2, 40.0, 40.0, 20.0, 20.0),
+                item("middle", 1, 30.0, 30.0, 40.0, 40.0),
+            ],
+        );
+        let hit = |x, y, t| idx.hit_test(Point::new(x, y), t).map(|i| i.id.clone());
+        assert_eq!(hit(50.0, 50.0, 0.0).as_deref(), Some("front"));
+        assert_eq!(hit(35.0, 35.0, 0.0).as_deref(), Some("middle"));
+        assert_eq!(hit(5.0, 5.0, 0.0).as_deref(), Some("back"));
+        assert_eq!(hit(-3.0, 50.0, 0.0), None);
+        assert_eq!(hit(-3.0, 50.0, 4.0).as_deref(), Some("back"), "tolerance");
+        assert_eq!(
+            hit(37.0, 50.0, 4.0).as_deref(),
+            Some("front"),
+            "tolerance favours the top"
+        );
+    }
+
+    #[test]
+    fn bounds_come_from_meta() {
+        assert_eq!(
+            bounds_from_meta(&json!({"x": 1, "y": 2.5, "w": 10, "h": 4, "title": "t"})),
+            Some(Aabb::from_xywh(1.0, 2.5, 10.0, 4.0))
+        );
+        assert_eq!(bounds_from_meta(&json!({"x": 1, "y": 2, "w": 10})), None);
+        assert_eq!(
+            bounds_from_meta(&json!({"x": "1", "y": 2, "w": 1, "h": 1})),
+            None
+        );
+        assert_eq!(
+            bounds_from_meta(&json!({"x": 0, "y": 0, "w": -1, "h": 1})),
+            None
+        );
+        assert_eq!(bounds_from_meta(&json!(null)), None);
+    }
+}
