@@ -70,10 +70,13 @@ async fn scene_ops_then_reads_with_and_without_bbox() {
 
     let q = |bbox: &str| format!("/v1/projects/{p}/scene?bbox={bbox}");
     // Geometry-less nodes (the canvas) are outside every viewport; edges touch inclusively.
-    assert_eq!(ids(&app.get(&q("0,0,50,50")).await.json()), [frame.clone()]);
+    assert_eq!(
+        ids(&app.get(&q("0,0,50,50")).await.json()),
+        [frame.as_str()]
+    );
     assert_eq!(
         ids(&app.get(&q("110,70,200,200")).await.json()),
-        [frame.clone()]
+        [frame.as_str()]
     );
     assert!(ids(&app.get(&q("110.5,0,200,200")).await.json()).is_empty());
     assert!(ids(&app.get(&q("-100,-100,9,19")).await.json()).is_empty());
@@ -84,7 +87,7 @@ async fn scene_ops_then_reads_with_and_without_bbox() {
         ))
         .await
         .json();
-    assert_eq!(ids(&rooted), [frame.clone()]);
+    assert_eq!(ids(&rooted), [frame.as_str()]);
 
     // Moving is a set_meta x/y batch; the viewport query follows.
     let mv = json!([
