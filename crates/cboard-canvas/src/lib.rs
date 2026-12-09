@@ -299,10 +299,138 @@ impl SceneIndex {
     }
 }
 
+/// Vertical gap between notebook pages, in world px (S2).
+pub const PAGE_GAP: f64 = 32.0;
+/// Line spacing of a `ruled` page and cell size of a `grid` page, in world px.
+pub const RULE_SPACING: f64 = 32.0;
+pub const GRID_SPACING: f64 = 24.0;
+/// Top margin of a `ruled` page before its first line.
+pub const RULE_TOP: f64 = 96.0;
+
+/// World boxes of a notebook's pages from their `(w, h)` sizes in order: stacked at `x = 0` with
+/// [`PAGE_GAP`] between them. Page y comes from this layout, never from storage. A size that is
+/// not finite and positive counts as zero.
+pub fn layout_pages(sizes: &[(f64, f64)]) -> Vec<Aabb> {
+    let clean = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    let mut y = 0.0;
+    sizes
+        .iter()
+        .map(|&(w, h)| {
+            let b = Aabb::from_xywh(0.0, y, clean(w), clean(h));
+            y += clean(h) + PAGE_GAP;
+            b
+        })
+        .collect()
+}
+
+/// Background lines (world segments) of a page `template` (`ruled` or `grid`; anything else has
+/// none), limited to the part of `page` inside `view` so drawing stays bounded by the screen.
+pub fn template_lines(template: &str, page: &Aabb, view: &Aabb) -> Vec<(Point, Point)> {
+    if !page.intersects(view) {
+        return Vec::new();
+    }
+    let clip = Aabb::from_corners(
+        Point::new(page.min.x.max(view.min.x), page.min.y.max(view.min.y)),
+        Point::new(page.max.x.min(view.max.x), page.max.y.min(view.max.y)),
+    );
+    // Positions on the grid anchored at `origin` with `step`, within [lo, hi].
+    let steps = |origin: f64, step: f64, lo: f64, hi: f64| {
+        let first = ((lo - origin) / step).ceil().max(1.0);
+        let last = ((hi - origin) / step).floor();
+        let mut out = Vec::new();
+        let mut k = first;
+        while k <= last {
+            out.push(origin + k * step);
+            k += 1.0;
+        }
+        out
+    };
+    let horizontal = |ys: Vec<f64>| -> Vec<(Point, Point)> {
+        ys.into_iter()
+            .map(|y| (Point::new(clip.min.x, y), Point::new(clip.max.x, y)))
+            .collect()
+    };
+    match template {
+        "ruled" => horizontal(steps(
+            page.min.y + RULE_TOP - RULE_SPACING,
+            RULE_SPACING,
+            clip.min.y,
+            clip.max.y.min(page.max.y - RULE_SPACING / 2.0),
+        )),
+        // Lines on the page edge are left out: the page border already draws there.
+        "grid" => {
+            let mut lines = horizontal(steps(
+                page.min.y,
+                GRID_SPACING,
+                clip.min.y,
+                clip.max.y.min(page.max.y - 0.5),
+            ));
+            lines.extend(
+                steps(
+                    page.min.x,
+                    GRID_SPACING,
+                    clip.min.x,
+                    clip.max.x.min(page.max.x - 0.5),
+                )
+                .into_iter()
+                .map(|x| (Point::new(x, clip.min.y), Point::new(x, clip.max.y))),
+            );
+            lines
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pages_stack_with_a_gap() {
+        assert!(layout_pages(&[]).is_empty());
+        assert_eq!(
+            layout_pages(&[(816.0, 1056.0)]),
+            [Aabb::from_xywh(0.0, 0.0, 816.0, 1056.0)]
+        );
+        let pages = layout_pages(&[(816.0, 1056.0), (816.0, 1500.0), (600.0, 400.0)]);
+        assert_eq!(pages[1], Aabb::from_xywh(0.0, 1088.0, 816.0, 1500.0));
+        assert_eq!(pages[2], Aabb::from_xywh(0.0, 2620.0, 600.0, 400.0));
+        let bad = layout_pages(&[(f64::NAN, -5.0), (816.0, 100.0)]);
+        assert_eq!(bad[0], Aabb::from_xywh(0.0, 0.0, 0.0, 0.0));
+        assert_eq!(bad[1].min.y, PAGE_GAP, "a bad size takes no height");
+    }
+
+    #[test]
+    fn template_lines_are_culled_to_the_view() {
+        let page = Aabb::from_xywh(0.0, 1088.0, 816.0, 1056.0);
+        let all = Aabb::from_xywh(-1e4, -1e4, 2e4, 2e4);
+        assert!(template_lines("blank", &page, &all).is_empty());
+        assert!(template_lines("doc", &page, &all).is_empty());
+        let ruled = template_lines("ruled", &page, &all);
+        assert_eq!(
+            ruled[0].0.y,
+            1088.0 + RULE_TOP,
+            "first rule below the top margin"
+        );
+        assert!(ruled
+            .windows(2)
+            .all(|w| (w[1].0.y - w[0].0.y - RULE_SPACING).abs() < 1e-9));
+        assert!(ruled
+            .iter()
+            .all(|(a, b)| a.x == 0.0 && b.x == 816.0 && b.y < page.max.y));
+        let grid = template_lines("grid", &page, &all);
+        let (h, v): (Vec<(Point, Point)>, Vec<(Point, Point)>) =
+            grid.into_iter().partition(|(a, b)| a.y == b.y);
+        assert_eq!(h.len(), 43, "1056 / 24 = 44 cells, 43 inner lines");
+        assert_eq!(v.len(), 33, "816 / 24 = 34 cells, 33 inner lines");
+        // Only the visible part: a 100 px band on screen gives a handful of lines, clipped in x.
+        let view = Aabb::from_xywh(100.0, 1500.0, 200.0, 100.0);
+        let some = template_lines("ruled", &page, &view);
+        assert!(!some.is_empty() && some.len() <= 4);
+        assert!(some.iter().all(|(a, b)| a.x == 100.0 && b.x == 300.0));
+        assert!(template_lines("grid", &page, &Aabb::from_xywh(0.0, 0.0, 10.0, 10.0)).is_empty());
+    }
 
     fn item(id: &str, z: i64, x: f64, y: f64, w: f64, h: f64) -> Item {
         Item {
