@@ -3,6 +3,7 @@
 //! cboard Tauri v2 desktop wrapper around the embedded `cboard-server`.
 
 mod runtime;
+mod updater;
 
 use runtime::{
     load_desktop_prefs, open_browser, resolve_data_dir, save_desktop_prefs, DesktopPrefs,
@@ -24,7 +25,11 @@ use tauri::{
     WindowEvent, Wry,
 };
 use tauri_plugin_clipboard_manager::ClipboardExt;
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
+use updater::{
+    interval_from_env, next_due, now_ms, CheckOutcome, UpdateCore, UpdateInfo, UpdateResult,
+    UpdateStatus, CHECK_TIMEOUT,
+};
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "main-tray";
@@ -32,10 +37,13 @@ const MENU_OPEN: &str = "open";
 const MENU_COPY_MCP: &str = "copy_mcp";
 const MENU_OPEN_BROWSER: &str = "open_browser";
 const MENU_UNLOAD_UI: &str = "unload_ui";
+const MENU_UPDATE: &str = "update";
 const MENU_QUIT: &str = "quit";
+const LABEL_CHECK_UPDATES: &str = "Check for updates";
 
 const EVENT_PREFS_CHANGED: &str = "desktop-prefs-changed";
 const EVENT_UPDATE_PROGRESS: &str = "desktop-update-progress";
+const EVENT_UPDATE_STATUS: &str = "update-status";
 
 struct DesktopState {
     unload_ui_on_close: Arc<AtomicBool>,
@@ -46,12 +54,8 @@ struct DesktopState {
     app_url: String,
     server: Arc<Mutex<EmbeddedServer>>,
     tray_unload_item: CheckMenuItem<Wry>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct UpdateInfo {
-    version: String,
-    body: Option<String>,
+    tray_update_item: MenuItem<Wry>,
+    update: UpdateCore,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -201,31 +205,86 @@ fn get_app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
-#[tauri::command]
-async fn check_for_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
-    let updater = app.updater().map_err(|e| e.to_string())?;
-    match updater.check().await {
-        Ok(Some(update)) => Ok(Some(UpdateInfo {
-            version: update.version,
-            body: update.body,
-        })),
-        Ok(None) => Ok(None),
-        Err(e) => {
-            let msg = e.to_string();
-            if is_missing_release_error(&msg) {
-                Ok(None)
-            } else {
-                Err(msg)
+/// Every updater check (timer, manual, tray, install) goes through here so they share one lock,
+/// one timeout and one cached status.
+async fn shared_check(app: &AppHandle, reuse_fresh: bool) -> CheckOutcome<Update> {
+    let state = app.state::<DesktopState>();
+    let outcome = state
+        .update
+        .check(reuse_fresh, CHECK_TIMEOUT, || async {
+            let updater = app.updater().map_err(|e| e.to_string())?;
+            match updater.check().await {
+                Ok(Some(update)) => Ok(Some((
+                    UpdateInfo {
+                        version: update.version.clone(),
+                        body: update.body.clone(),
+                    },
+                    update,
+                ))),
+                Ok(None) => Ok(None),
+                Err(e) => {
+                    let msg = e.to_string();
+                    if is_missing_release_error(&msg) {
+                        Ok(None)
+                    } else {
+                        Err(msg)
+                    }
+                }
             }
+        })
+        .await;
+    if outcome.fresh {
+        publish_update_status(app, &outcome.status);
+    }
+    outcome
+}
+
+fn publish_update_status(app: &AppHandle, status: &UpdateStatus) {
+    let label = match &status.last_result {
+        Some(UpdateResult::Available(info)) => {
+            format!("Update available \u{2014} install v{}", info.version)
+        }
+        _ => LABEL_CHECK_UPDATES.to_owned(),
+    };
+    if let Err(e) = app.state::<DesktopState>().tray_update_item.set_text(label) {
+        eprintln!("cboard-desktop: failed to update tray label: {e}");
+    }
+    // Emitting with no open webview is a harmless no-op (unload_ui_on_close).
+    let _ = app.emit(EVENT_UPDATE_STATUS, status);
+}
+
+async fn update_timer(app: AppHandle, interval: std::time::Duration) {
+    loop {
+        let due = next_due(
+            app.state::<DesktopState>().update.status().last_checked,
+            now_ms(),
+            interval,
+        );
+        if due.is_zero() {
+            shared_check(&app, true).await;
+        } else {
+            tokio::time::sleep(due).await;
         }
     }
 }
 
 #[tauri::command]
-async fn install_update(
-    app: AppHandle,
-    state: tauri::State<'_, DesktopState>,
-) -> Result<(), String> {
+fn get_update_status(state: tauri::State<'_, DesktopState>) -> UpdateStatus {
+    state.update.status()
+}
+
+#[tauri::command]
+async fn check_for_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    match shared_check(&app, true).await.status.last_result {
+        Some(UpdateResult::Available(info)) => Ok(Some(info)),
+        Some(UpdateResult::Failed(msg)) => Err(msg),
+        _ => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<DesktopState>();
     if state
         .updating
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -234,29 +293,14 @@ async fn install_update(
         return Err("An update is already in progress.".to_owned());
     }
 
-    let updater = match app.updater() {
-        Ok(u) => u,
-        Err(e) => {
-            state.updating.store(false, Ordering::SeqCst);
-            return Err(e.to_string());
-        }
-    };
-
-    let update = match updater.check().await {
-        Ok(Some(u)) => u,
-        Ok(None) => {
-            state.updating.store(false, Ordering::SeqCst);
-            return Ok(());
-        }
-        Err(e) => {
-            state.updating.store(false, Ordering::SeqCst);
-            let msg = e.to_string();
-            return if is_missing_release_error(&msg) {
-                Ok(())
-            } else {
-                Err(msg)
-            };
-        }
+    // Forced: we need the `Update` handle, which a cached status does not carry.
+    let outcome = shared_check(&app, false).await;
+    let Some(update) = outcome.payload else {
+        state.updating.store(false, Ordering::SeqCst);
+        return match outcome.status.last_result {
+            Some(UpdateResult::Failed(msg)) => Err(msg),
+            _ => Ok(()),
+        };
     };
 
     let downloaded = Arc::new(AtomicU64::new(0));
@@ -351,6 +395,7 @@ fn main() {
             get_desktop_prefs,
             set_desktop_prefs,
             get_app_version,
+            get_update_status,
             check_for_update,
             install_update,
         ])
@@ -397,6 +442,8 @@ fn main() {
                 true,
                 None::<&str>,
             )?;
+            let update_item =
+                MenuItem::with_id(app, MENU_UPDATE, LABEL_CHECK_UPDATES, true, None::<&str>)?;
             let unload_item = CheckMenuItem::with_id(
                 app,
                 MENU_UNLOAD_UI,
@@ -412,6 +459,7 @@ fn main() {
                     &open_item,
                     &copy_mcp_item,
                     &open_browser_item,
+                    &update_item,
                     &unload_item,
                     &quit_item,
                 ],
@@ -426,9 +474,14 @@ fn main() {
                 app_url: setup_app_url.clone(),
                 server: Arc::clone(&setup_server),
                 tray_unload_item: unload_item,
+                tray_update_item: update_item,
+                update: UpdateCore::default(),
             });
 
             build_main_window(app.handle(), &setup_app_url)?;
+
+            // Rust-side timer so checks keep running with the webview closed.
+            tauri::async_runtime::spawn(update_timer(app.handle().clone(), interval_from_env()));
 
             let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
             let menu_app_url = setup_app_url.clone();
@@ -450,6 +503,22 @@ fn main() {
                         if let Err(e) = open_browser(&menu_app_url) {
                             eprintln!("cboard-desktop: open browser failed: {e}");
                         }
+                    }
+                    MENU_UPDATE => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let available = matches!(
+                                app.state::<DesktopState>().update.status().last_result,
+                                Some(UpdateResult::Available(_))
+                            );
+                            if available {
+                                if let Err(e) = install_update(app.clone()).await {
+                                    eprintln!("cboard-desktop: tray install failed: {e}");
+                                }
+                            } else {
+                                shared_check(&app, true).await;
+                            }
+                        });
                     }
                     MENU_UNLOAD_UI => {
                         let state = app.state::<DesktopState>();

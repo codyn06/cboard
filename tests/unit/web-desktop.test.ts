@@ -5,12 +5,15 @@ import {
   formatUpdatePercent,
   getAppVersion,
   getDesktopPrefs,
+  getUpdateStatus,
   installUpdate,
   isDesktop,
   onDesktopPrefsChanged,
   onUpdateProgress,
+  onUpdateStatus,
   setDesktopPrefs,
   type UpdateProgress,
+  type UpdateStatus,
 } from "../../apps/web/src/lib/desktop.js";
 
 const mockInvoke = vi.fn();
@@ -30,6 +33,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const noStatus = {
+  getUpdateStatus: () => Promise.resolve<UpdateStatus>({ last_checked: null, last_result: null }),
+  onUpdateStatus: () => Promise.resolve(() => {}),
+};
+
 describe("desktop bridge in browser mode", () => {
   it("reports non-desktop and returns safe fallbacks without invoking Tauri", async () => {
     expect(isDesktop()).toBe(false);
@@ -38,6 +46,8 @@ describe("desktop bridge in browser mode", () => {
     expect(await getAppVersion()).toBeNull();
     expect(await checkForUpdate()).toBeNull();
     await expect(installUpdate()).resolves.toBeUndefined();
+    expect(await getUpdateStatus()).toEqual({ last_checked: null, last_result: null });
+    (await onUpdateStatus(() => {}))();
 
     const unsubProgress = await onUpdateProgress(() => {});
     const unsubPrefs = await onDesktopPrefsChanged(() => {});
@@ -124,6 +134,7 @@ describe("desktop updater state machine", () => {
       isDesktop: () => true,
       getAppVersion: () => Promise.resolve("0.1.0"),
       checkForUpdate: check,
+      ...noStatus,
       installUpdate: () => Promise.resolve(),
       onUpdateProgress: () => Promise.resolve(() => {}),
     });
@@ -160,6 +171,7 @@ describe("desktop updater state machine", () => {
       isDesktop: () => true,
       getAppVersion: () => Promise.resolve("0.1.0"),
       checkForUpdate: () => Promise.resolve({ version: "0.2.0", body: "Notes" }),
+      ...noStatus,
       installUpdate: install,
       onUpdateProgress: (cb) => {
         progressHook.emit = cb;
@@ -199,6 +211,7 @@ describe("desktop updater state machine", () => {
       isDesktop: () => true,
       getAppVersion: () => Promise.resolve("0.1.0"),
       checkForUpdate: check,
+      ...noStatus,
       installUpdate: () => Promise.resolve(),
       onUpdateProgress: () => Promise.resolve(() => {}),
     });
@@ -215,5 +228,97 @@ describe("desktop updater state machine", () => {
     // Subsequent checks must not be blocked after a no-restart resolution.
     await store.runCheck(false);
     expect(check).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("desktop updater status mirroring", () => {
+  const available: UpdateStatus = {
+    last_checked: 2_000,
+    last_result: { kind: "available", value: { version: "0.4.0", body: null } },
+  };
+  const upToDate: UpdateStatus = { last_checked: 1_000, last_result: { kind: "up_to_date" } };
+  const base = {
+    isDesktop: () => true,
+    getAppVersion: () => Promise.resolve("0.1.0"),
+    checkForUpdate: () => Promise.resolve(null),
+    installUpdate: () => Promise.resolve(),
+    onUpdateProgress: () => Promise.resolve(() => {}),
+  };
+
+  it("keeps the event status when it arrives before the read resolves with an older one", async () => {
+    let push!: (s: UpdateStatus) => void;
+    let resolveRead!: (s: UpdateStatus) => void;
+    const order: string[] = [];
+    const store = createDesktopUpdaterStore({
+      ...base,
+      onUpdateStatus: (h) => {
+        order.push("listen");
+        push = h;
+        return Promise.resolve(() => {});
+      },
+      getUpdateStatus: () => {
+        order.push("read");
+        return new Promise<UpdateStatus>((r) => {
+          resolveRead = r;
+        });
+      },
+    });
+
+    const watching = store.watchStatus();
+    await vi.waitFor(() => {
+      expect(order).toEqual(["listen", "read"]);
+    });
+    push(available);
+    resolveRead(upToDate);
+    await watching;
+
+    expect(store.getState().lastChecked).toBe(2_000);
+    expect(store.getState().available?.version).toBe("0.4.0");
+  });
+
+  it("takes the read status when it is newer than an earlier event", async () => {
+    let push!: (s: UpdateStatus) => void;
+    const store = createDesktopUpdaterStore({
+      ...base,
+      onUpdateStatus: (h) => {
+        push = h;
+        return Promise.resolve(() => {});
+      },
+      getUpdateStatus: () => Promise.resolve(available),
+    });
+    await store.watchStatus();
+    push(upToDate);
+    expect(store.getState().lastChecked).toBe(2_000);
+    expect(store.getState().available?.version).toBe("0.4.0");
+  });
+
+  it("does not mark a failed check as up to date and returns the unsubscribe", async () => {
+    const unlisten = vi.fn();
+    const store = createDesktopUpdaterStore({
+      ...base,
+      onUpdateStatus: () => Promise.resolve(unlisten),
+      getUpdateStatus: () =>
+        Promise.resolve<UpdateStatus>({
+          last_checked: 5,
+          last_result: { kind: "failed", value: "timed out" },
+        }),
+    });
+    const stop = await store.watchStatus();
+    expect(store.getState().checkedOnce).toBe(false);
+    expect(store.getState().lastResult).toEqual({ kind: "failed", value: "timed out" });
+    stop();
+    expect(unlisten).toHaveBeenCalledOnce();
+  });
+
+  it("is a no-op outside Tauri", async () => {
+    const onStatus = vi.fn();
+    const store = createDesktopUpdaterStore({
+      ...base,
+      isDesktop: () => false,
+      onUpdateStatus: onStatus,
+      getUpdateStatus: onStatus,
+    });
+    (await store.watchStatus())();
+    expect(onStatus).not.toHaveBeenCalled();
   });
 });
