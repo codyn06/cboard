@@ -7,8 +7,8 @@
 //! drops the fork, so memory and SQLite never diverge.
 
 use crate::scene::{
-    add_legacy, apply_ops, prepare_doc, project as project_rows, update_backlinks, Created,
-    LegacyBoard, LegacyElement, LegacyJournalEntry,
+    add_legacy, apply_ops, only_scene_roots, prepare_doc, project as project_rows,
+    update_backlinks, Created, LegacyBoard, LegacyElement, LegacyJournalEntry,
 };
 use cboard_core::scene::{SceneError, SceneOp};
 use cboard_storage::{Db, DbError};
@@ -264,6 +264,9 @@ impl SceneStore {
     ) -> Result<WriteOutcome, SceneError> {
         self.mutate(project, Origin::Remote, |doc| {
             doc.import(bytes).map_err(|e| storage(format!("{e:?}")))?;
+            if !only_scene_roots(doc) {
+                return Err(storage("remote update is not a scene document"));
+            }
             update_backlinks(doc)?;
             doc.commit();
             Ok(Vec::new())

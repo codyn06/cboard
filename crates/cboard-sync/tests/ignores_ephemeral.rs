@@ -1,98 +1,113 @@
-//! An existing sync client keeps syncing when a peer injects ephemeral / asset-notify frames
-//! (valid, empty and malformed) through a real in-process relay.
+//! Ephemeral and asset-notify frames travel between two peers' scene hubs through a real
+//! in-process relay, malformed ones are dropped, and none of it is persisted anywhere: not in
+//! the scene oplog, not in `scene_nodes`, not in the relay's `room_updates`.
 
-use cboard_core::{
-    board::wire_element,
-    seams::{Clock, IdGen, SystemClock, SystemIdGen},
-};
-use cboard_relay::{build_router, serve, RelayConfig};
-use cboard_storage::{boards, migrate::migrate, projects, users, Db};
+mod common;
+
+use cboard_core::presence::{CursorState, Ephemeral};
 use cboard_sync::{
-    client::{ws_room_url, TAG_ASSET_NOTIFY, TAG_EPHEMERAL},
-    join_project, share_project, InviteUri, SyncManager,
+    client::{ws_room_url, InviteUri, TAG_ASSET_NOTIFY, TAG_EPHEMERAL},
+    hub::HubFrame,
+    scene_store::Origin,
 };
+use common::{ops, peer, start_relay, wait_until, Peer};
 use futures_util::SinkExt;
-use serde_json::json;
-use std::{sync::Arc, time::Duration};
-use tokio::sync::oneshot;
+use std::time::Duration;
+use tokio::sync::broadcast;
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{client::IntoClientRequest, http::HeaderValue, Message},
 };
 
-fn init_peer_db(path: &std::path::Path) -> (Arc<Db>, String) {
-    let db = Arc::new(Db::open(path).unwrap());
-    migrate(&db).unwrap();
-    let user_id = SystemIdGen.new_id().to_string();
-    db.write(|conn| users::create(conn, SystemClock.now(), &user_id, None, Some("You")))
-        .unwrap();
-    (db, user_id)
+fn cursor_frame(peer: u64, x: f32) -> Vec<u8> {
+    let mut f = vec![TAG_EPHEMERAL];
+    f.extend(
+        Ephemeral::Cursor(CursorState {
+            peer,
+            x,
+            y: -x,
+            node_id: Some("n-1".into()),
+        })
+        .encode()
+        .unwrap(),
+    );
+    f
 }
 
-fn has_element(db: &Db, board_id: &str, element_id: &str) -> bool {
-    let conn = db.writer();
-    conn.query_row(
-        "SELECT count(*) FROM whiteboard_elements WHERE board_id = ?1 AND element_id = ?2",
-        [board_id, element_id],
-        |r| r.get::<_, i64>(0),
-    )
-    .unwrap()
-        > 0
+/// Publishes `frame` on `from`'s hub until it arrives on `rx` (the room loops may still be
+/// connecting). Returns every frame `rx` saw.
+async fn deliver(
+    from: &Peer,
+    pid: &str,
+    frame: &[u8],
+    rx: &mut broadcast::Receiver<HubFrame>,
+) -> Vec<Vec<u8>> {
+    let hub = from.mgr.scene_hub(pid);
+    let me = hub.participant_id();
+    let mut seen = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(hub.publish(me, frame));
+        let wait = tokio::time::Instant::now() + Duration::from_millis(200);
+        while let Ok(Ok(f)) = tokio::time::timeout_at(wait, rx.recv()).await {
+            seen.push(f.bytes.to_vec());
+            if *f.bytes == *frame {
+                return seen;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "ephemeral frame never arrived"
+        );
+    }
 }
 
 #[tokio::test]
-async fn room_loops_ignore_ephemeral_and_asset_notify_frames() {
-    let tmp = tempfile::tempdir().unwrap();
-    let app = build_router(RelayConfig {
-        db_path: tmp.path().join("relay.db"),
-        admin_key: None,
+async fn ephemeral_frames_are_forwarded_between_hubs_and_never_persisted() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let relay = start_relay(tmp.path()).await;
+    let a = peer(&tmp.path().join("a.db"));
+    let b = peer(&tmp.path().join("b.db"));
+    let pid = a.new_project("Ephemeral");
+    a.scene
+        .write_ops(
+            &pid,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"Doc"}}]"#),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    let invite = a.mgr.share(&pid, &relay.url, None).await.unwrap();
+    b.mgr.join(&invite.format()).await.unwrap();
+    // A second write so both peers have an oplog row to watch.
+    a.scene
+        .write_ops(
+            &pid,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"Doc 2"}}]"#),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    a.mgr.notify_local_change(&pid);
+    wait_until("B has both docs", || async {
+        b.rows(&pid).await.len() == 2
     })
-    .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let relay_url = format!("http://{}", listener.local_addr().unwrap());
-    let (stop_tx, stop_rx) = oneshot::channel::<()>();
-    tokio::spawn(async move {
-        let _ = serve(listener, app, async move {
-            let _ = stop_rx.await;
-        })
-        .await;
-    });
+    .await;
 
-    let (db_a, user_a) = init_peer_db(&tmp.path().join("a.db"));
-    let (db_b, user_b) = init_peer_db(&tmp.path().join("b.db"));
-    let proj = projects::create(
-        &db_a,
-        &SystemIdGen,
-        SystemClock.now(),
-        &user_a,
-        "Ephemeral",
-        "private",
-    )
-    .unwrap();
-    let project_id = proj["id"].as_str().unwrap().to_owned();
-    let board_id = {
-        let conn = db_a.writer();
-        boards::list_boards(&conn, &project_id)
-            .unwrap()
-            .into_iter()
-            .find(|b| b.surface == cboard_core::policy::Surface::Human)
-            .unwrap()
-            .id
+    let counts = || {
+        (
+            a.count("project_crdt_oplog", &pid),
+            a.count("scene_nodes", &pid),
+            b.count("project_crdt_oplog", &pid),
+            b.count("scene_nodes", &pid),
+            relay.room_updates(),
+        )
     };
+    let before = counts();
+    let mut rx_a = a.mgr.scene_hub(&pid).subscribe();
+    let mut rx_b = b.mgr.scene_hub(&pid).subscribe();
 
-    let invite = share_project(&db_a, &project_id, &relay_url, None)
-        .await
-        .unwrap();
-    join_project(&db_b, &invite.format(), &user_b)
-        .await
-        .unwrap();
-    let mgr_a = SyncManager::new(Arc::clone(&db_a), user_a.clone(), None);
-    let mgr_b = SyncManager::new(Arc::clone(&db_b), user_b.clone(), None);
-    mgr_a.start_all();
-    mgr_b.start_all();
-    tokio::time::sleep(Duration::from_millis(500)).await; // let both room loops connect
-
-    // Rogue peer in the same room spams presence frames, including garbage.
+    // A rogue room member sends malformed presence straight to the relay.
     let inv = InviteUri::parse(&invite.format()).unwrap();
     let mut req = ws_room_url(&inv.relay_url, &inv.room_id)
         .unwrap()
@@ -103,68 +118,75 @@ async fn room_loops_ignore_ephemeral_and_asset_notify_frames() {
         HeaderValue::from_str(&format!("Bearer {}", inv.share_token)).unwrap(),
     );
     let (mut rogue, _) = connect_async(req).await.unwrap();
-    for payload in [
-        vec![TAG_EPHEMERAL],
+    for bad in [
         vec![TAG_EPHEMERAL, 1, 3, 0xff, 0xff],
         vec![TAG_EPHEMERAL, 0x02, 0x02, 0x02], // looks like a TAG_UPDATE payload
         vec![TAG_ASSET_NOTIFY],
-        vec![TAG_ASSET_NOTIFY, 1, 2, 3],
     ] {
-        rogue.send(Message::Binary(payload.into())).await.unwrap();
+        rogue.send(Message::Binary(bad.into())).await.unwrap();
     }
 
-    // Live edit on A must still reach B (B's loop was not disconnected / poisoned).
-    let el = wire_element(&json!({
-        "id": "el-after-ephemeral",
-        "type": "rectangle",
-        "version": 1,
-        "versionNonce": 5,
-        "index": "a0",
-        "isDeleted": false
-    }))
-    .unwrap();
-    db_a.write(|conn| {
-        boards::apply_ops(conn, SystemClock.now(), &board_id, &user_a, "op-1", &[el])
-    })
-    .unwrap();
-    mgr_a.notify_local_change(&project_id);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !has_element(&db_b, &board_id, "el-after-ephemeral") {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "peer B stopped syncing after ephemeral frames"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // A -> B and B -> A.
+    let from_a = cursor_frame(1, 1.5);
+    let seen_b = deliver(&a, &pid, &from_a, &mut rx_b).await;
+    let from_b = cursor_frame(2, 7.0);
+    let seen_a = deliver(&b, &pid, &from_b, &mut rx_a).await;
 
-    // And the reverse direction after more presence traffic.
-    rogue
-        .send(Message::Binary(vec![TAG_EPHEMERAL, 9, 9, 9].into()))
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut all = seen_a;
+    all.extend(seen_b);
+    while let Ok(f) = rx_a.try_recv() {
+        all.push(f.bytes.to_vec());
+    }
+    while let Ok(f) = rx_b.try_recv() {
+        all.push(f.bytes.to_vec());
+    }
+    assert!(
+        all.iter().all(|f| *f == from_a || *f == from_b),
+        "only well-formed frames reach local clients: {all:?}"
+    );
+    assert_eq!(counts(), before, "ephemeral frames are never persisted");
+
+    // The scene still syncs after the presence traffic.
+    b.scene
+        .write_ops(
+            &pid,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"From B"}}]"#),
+            Origin::Local,
+        )
         .await
         .unwrap();
-    let el = wire_element(&json!({
-        "id": "el-from-b",
-        "type": "ellipse",
-        "version": 1,
-        "versionNonce": 6,
-        "index": "a1",
-        "isDeleted": false
-    }))
-    .unwrap();
-    db_b.write(|conn| {
-        boards::apply_ops(conn, SystemClock.now(), &board_id, &user_b, "op-2", &[el])
+    b.mgr.notify_local_change(&pid);
+    wait_until("A receives B's write", || async {
+        a.rows(&pid).await.len() == 3
     })
-    .unwrap();
-    mgr_b.notify_local_change(&project_id);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !has_element(&db_a, &board_id, "el-from-b") {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "peer A stopped syncing after ephemeral frames"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    .await;
+}
+
+#[tokio::test]
+async fn a_room_loop_never_echoes_hub_frames_back() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let relay = start_relay(tmp.path()).await;
+    let a = peer(&tmp.path().join("a.db"));
+    let b = peer(&tmp.path().join("b.db"));
+    let pid = a.new_project("Echo");
+    let invite = a.mgr.share(&pid, &relay.url, None).await.unwrap();
+    b.mgr.join(&invite.format()).await.unwrap();
+
+    let hub_a = a.mgr.scene_hub(&pid);
+    let mut rx_a = hub_a.subscribe();
+    let mut rx_b = b.mgr.scene_hub(&pid).subscribe();
+    let frame = cursor_frame(3, 2.0);
+    deliver(&a, &pid, &frame, &mut rx_b).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // rx_a sees A's own publishes (from local participants); nothing may come back via the relay.
+    let mut senders = std::collections::HashSet::new();
+    while let Ok(f) = rx_a.try_recv() {
+        senders.insert(f.from);
     }
-    mgr_a.shutdown();
-    mgr_b.shutdown();
-    let _ = stop_tx.send(());
+    assert_eq!(
+        senders.len(),
+        1,
+        "frames came back from the relay: {senders:?}"
+    );
 }

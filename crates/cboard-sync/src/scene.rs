@@ -36,6 +36,17 @@ pub fn prepare_doc(doc: &LoroDoc) {
     doc.get_tree(SCENE_TREE).enable_fractional_index(0);
 }
 
+/// Whether every root container is one a scene document uses. A foreign document (such as a
+/// pre-scene relay room's maps) fails this, so its updates are never merged into a scene.
+pub fn only_scene_roots(doc: &LoroDoc) -> bool {
+    match doc.get_value() {
+        LoroValue::Map(roots) => roots
+            .keys()
+            .all(|k| matches!(k.as_str(), SCENE_TREE | TOKENS | BACKLINKS)),
+        _ => false,
+    }
+}
+
 fn storage(e: impl std::fmt::Debug) -> SceneError {
     SceneError::Storage(format!("{e:?}"))
 }

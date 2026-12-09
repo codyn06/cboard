@@ -104,6 +104,7 @@ pub struct AppState {
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
     pub(crate) boards: ws::Hub,
+    /// Relay room loops, plus each project's ephemeral frame hub (`sync.scene_hub(project)`).
     pub sync: Arc<cboard_sync::SyncManager>,
     /// Per-project scene documents (notebook, journal, canvas, studio); see `cboard_sync::scene_store`.
     pub scene: Arc<cboard_sync::scene_store::SceneStore>,
@@ -301,25 +302,18 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
         None => None,
     };
     let initial_active = cfg.initial_active_project.map(|s| s.to_ascii_lowercase());
-    let state = Arc::new_cyclic(|weak: &std::sync::Weak<AppState>| {
-        let weak_cb = weak.clone();
-        let on_board_changed: cboard_sync::BoardChangedFn = Arc::new(move |board_id: String| {
-            let weak_cb = weak_cb.clone();
-            Box::pin(async move {
-                if let Some(st) = weak_cb.upgrade() {
-                    ws::notify_board_changed(&st, &board_id).await;
-                }
-            })
-        });
-        let sync = Arc::new(cboard_sync::SyncManager::new(
-            Arc::clone(&cfg.db),
-            cfg.local_user.clone(),
-            Some(on_board_changed),
-        ));
+    let state = {
         let scene = Arc::new(cboard_sync::scene_store::SceneStore::new(Arc::clone(
             &cfg.db,
         )));
-        AppState {
+        // The room loops sync this same SceneStore, so remote imports and local writes share
+        // one lock per project.
+        let sync = Arc::new(cboard_sync::SyncManager::new(
+            Arc::clone(&cfg.db),
+            Arc::clone(&scene),
+            cfg.local_user.clone(),
+        ));
+        Arc::new(AppState {
             db: cfg.db,
             key,
             local_user: cfg.local_user,
@@ -334,8 +328,8 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             scene,
             mcp_body_timeout: cfg.mcp_body_timeout,
             active_project_id: Arc::new(RwLock::new(initial_active)),
-        }
-    });
+        })
+    };
     if tokio::runtime::Handle::try_current().is_ok() {
         state.sync.start_all();
         // Phase B of the scene migration: legacy rows written since the last start (the legacy
@@ -350,8 +344,10 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
                 rows.unwrap_or_default()
             };
             for p in projects {
-                if let Err(e) = st.scene.catch_up_legacy(&p).await {
-                    eprintln!("cboard: scene catch-up for project {p} failed: {e}");
+                match st.scene.catch_up_legacy(&p).await {
+                    Ok(0) => {}
+                    Ok(_) => st.sync.notify_local_change(&p),
+                    Err(e) => eprintln!("cboard: scene catch-up for project {p} failed: {e}"),
                 }
             }
         });
