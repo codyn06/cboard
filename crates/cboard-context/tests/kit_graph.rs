@@ -44,11 +44,21 @@ fn instant_wake(budget: u64) -> WakeOptions {
     }
 }
 
+#[test]
+fn only_the_cli_options_turn_the_release_drift_check_on() {
+    let e = env(&[]);
+    let dir = std::path::Path::new(".");
+    assert_eq!(BriefForRoot::new(dir, &e).version, None);
+    assert_eq!(
+        BriefForRoot::cli(dir, &e).version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+}
+
 async fn brief_of(dir: &std::path::Path, pairs: &[(&str, &str)]) -> String {
     let e = env(pairs);
     let mut options = BriefForRoot::new(dir, &e);
     options.wait_local = false;
-    options.version = None;
     brief_for_root(options).await
 }
 
@@ -249,7 +259,6 @@ async fn an_unreachable_graph_gives_a_one_line_fix_pointing_at_the_kit_check() {
     let e = env(&[("CBOARD_PAT", "t")]);
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
-    options.version = None;
     options.wake = Some(WakeOptions {
         budget_ms: Some(0),
         ..WakeOptions::default()
@@ -552,7 +561,6 @@ async fn the_brief_succeeds_after_a_delay_caches_itself_then_falls_back_to_the_s
     let e = pat();
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
-    options.version = None;
     options.wake = Some(instant_wake(60_000));
     let fresh = brief_for_root(options).await;
     assert!(fresh.contains("project \"Wake project\""), "{fresh}");
@@ -571,7 +579,6 @@ async fn the_brief_succeeds_after_a_delay_caches_itself_then_falls_back_to_the_s
     );
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
-    options.version = None;
     options.wake = Some(WakeOptions {
         budget_ms: Some(0),
         ..WakeOptions::default()
@@ -591,7 +598,6 @@ async fn a_brief_without_a_cache_says_the_graph_is_unavailable() {
     let e = pat();
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
-    options.version = None;
     options.wake = Some(WakeOptions {
         budget_ms: Some(0),
         ..WakeOptions::default()
@@ -648,7 +654,7 @@ fn release_calls(m: &Mock) -> usize {
 
 async fn drift_brief(dir: &std::path::Path, m: &Mock) -> String {
     let e = pat();
-    let mut options = BriefForRoot::new(dir, &e);
+    let mut options = BriefForRoot::cli(dir, &e);
     options.wait_local = false;
     options.release_url = Some(format!("{}/release", m.url));
     brief_for_root(options).await
@@ -765,7 +771,7 @@ async fn an_unreachable_release_url_gives_none_within_the_timeout_and_the_brief_
     let m = drift_mock(200, tag(&next_patch())).await;
     let repo_dir = repo(Some(config(&m.url)));
     let e = pat();
-    let mut options = BriefForRoot::new(repo_dir.path(), &e);
+    let mut options = BriefForRoot::cli(repo_dir.path(), &e);
     options.wait_local = false;
     options.release_url = Some(dead.into());
     let brief = brief_for_root(options).await;

@@ -901,12 +901,21 @@ impl<'a> BriefForRoot<'a> {
         Self {
             root: root.into(),
             env,
-            version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            version: None,
             fix_hint: None,
             wake: None,
             release_url: None,
             wait_local: true,
         }
+    }
+
+    /// The options `cboard brief` runs with: this binary's version turns the release drift
+    /// check on. Only the CLI does this, so other callers (and tests) never reach GitHub.
+    pub fn cli(root: impl Into<PathBuf>, env: Env<'a>) -> Self {
+        let mut options = Self::new(root, env);
+        options.version = Some(env!("CARGO_PKG_VERSION").to_string());
+        options.fix_hint = Some("run `cboard graph up`".into());
+        options
     }
 }
 
@@ -984,8 +993,7 @@ pub async fn brief_for_root(options: BriefForRoot<'_>) -> String {
 pub async fn run_brief(_argv: &[String]) -> i32 {
     let root = locate_root(&std::env::current_dir().unwrap_or_default());
     let env = super::util::dotenv_env(&root);
-    let mut options = BriefForRoot::new(root, &*env);
-    options.fix_hint = Some("run `cboard graph up`".into());
+    let options = BriefForRoot::cli(root, &*env);
     println!("{}", hook_output(&brief_for_root(options).await));
     0
 }
