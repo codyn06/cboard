@@ -51,6 +51,8 @@ struct Remote {
     seen: f64,
 }
 
+type Then = Box<dyn FnOnce(&Notes)>;
+
 pub(crate) struct State {
     root: HtmlElement,
     list_el: HtmlElement,
@@ -68,6 +70,15 @@ pub(crate) struct State {
     timer: Option<i32>,
     fetching: bool,
     refetch_again: bool,
+    /// Continuations waiting for the next completed refetch (never dropped while one runs).
+    after_fetch: Vec<Then>,
+    /// One ops POST at a time, so positional ops reach the server in order.
+    posting: bool,
+    /// Continuations waiting for the batch they follow to be sent.
+    after_flush: Vec<Then>,
+    /// Blocks whose server text must replace the local one on the next reconcile, even when
+    /// focused (their ops were rejected).
+    force: HashSet<String>,
     peer: u64,
     last_caret: f64,
     remotes: HashMap<u64, Remote>,
@@ -195,6 +206,10 @@ impl Notes {
             timer: None,
             fetching: false,
             refetch_again: false,
+            after_fetch: Vec::new(),
+            posting: false,
+            after_flush: Vec::new(),
+            force: HashSet::new(),
             peer,
             last_caret: 0.0,
             remotes: HashMap::new(),
@@ -301,6 +316,8 @@ impl Notes {
             let mut s = self.0.borrow_mut();
             s.current = Some(id);
             s.root.set_inner_html("");
+            // The carets lived in the cleared container; new frames recreate them.
+            s.remotes.clear();
         }
         let nbs = self.0.borrow().list.clone();
         self.render_list(&nbs);
@@ -332,7 +349,7 @@ impl Notes {
         let me = self.clone();
         let cb = Closure::once_into_js(move || {
             me.0.borrow_mut().timer = None;
-            me.flush(None::<fn(&Notes)>);
+            me.flush(None);
         });
         let id = window()
             .set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), BATCH_MS)
@@ -341,11 +358,18 @@ impl Notes {
     }
 
     /// Sends the batch; `then` runs after the server answered (or at once when nothing is pending).
-    fn flush(&self, then: Option<impl FnOnce(&Notes) + 'static>) {
-        let ops = {
+    /// One POST is in flight at a time: ops typed meanwhile wait in the batch and go next.
+    fn flush(&self, then: Option<Then>) {
+        let (ops, waiters) = {
             let mut s = self.0.borrow_mut();
+            if let Some(f) = then {
+                s.after_flush.push(f);
+            }
             if let Some(t) = s.timer.take() {
                 window().clear_timeout_with_handle(t);
+            }
+            if s.posting {
+                return; // The running POST flushes again when it ends.
             }
             let ops = s.batch.take();
             for op in &ops {
@@ -353,10 +377,11 @@ impl Notes {
                     s.in_flight.insert(node.clone());
                 }
             }
-            ops
+            s.posting = !ops.is_empty();
+            (ops, std::mem::take(&mut s.after_flush))
         };
         if ops.is_empty() {
-            if let Some(f) = then {
+            for f in waiters {
                 f(self);
             }
             return;
@@ -366,52 +391,75 @@ impl Notes {
             let (url, csrf) = me.ops_url();
             let body = serde_json::to_value(&ops).unwrap_or(Value::Null);
             let res = fetch_json("POST", &url, Some(&body), Some(&csrf)).await;
-            me.0.borrow_mut().in_flight.clear();
+            {
+                let mut s = me.0.borrow_mut();
+                s.posting = false;
+                s.in_flight.clear();
+            }
             match res {
-                Ok(_) => {}
-                // Positions went stale (a remote edit landed first): reload, then replay the typed
-                // text at the caret so it is never dropped silently.
+                // Reconcile after the flush: blocks without pending ops take the server's text.
+                Ok(_) => me.refetch(),
+                // Positions went stale (a remote edit landed first): the whole batch was refused.
+                // Take the server's text for those blocks, then replay the typed text at the
+                // caret so it is never dropped silently.
                 Err(e) if e.contains("INVALID_RANGE") => {
                     let blocks: HashSet<String> = ops
                         .iter()
                         .filter_map(|o| match o {
-                            SceneOp::EditText { node, .. } => Some(node.clone()),
+                            SceneOp::EditText { node, .. } | SceneOp::Mark { node, .. } => {
+                                Some(node.clone())
+                            }
                             _ => None,
                         })
                         .collect();
                     me.status("Someone edited the same text; your typing was re-applied.");
-                    let replay: Vec<(String, String)> = blocks
-                        .into_iter()
-                        .map(|b| {
-                            let t = inserted_text(&ops, &b);
-                            (b, t)
-                        })
-                        .filter(|(_, t)| !t.is_empty())
+                    let replay: Vec<(String, String, Option<usize>)> = blocks
+                        .iter()
+                        .map(|b| (b.clone(), inserted_text(&ops, b), me.caret_scalar(b)))
+                        .filter(|(_, t, _)| !t.is_empty())
                         .collect();
+                    me.0.borrow_mut().force.extend(blocks);
                     me.refetch_then(move |me| me.replay(replay));
                 }
                 Err(e) => {
                     me.status(format!("Edit refused: {e}"));
+                    let blocks = ops.iter().filter_map(|o| match o {
+                        SceneOp::EditText { node, .. } | SceneOp::Mark { node, .. } => {
+                            Some(node.clone())
+                        }
+                        _ => None,
+                    });
+                    me.0.borrow_mut().force.extend(blocks);
                     me.refetch();
                 }
             }
-            if let Some(f) = then {
+            for f in waiters {
                 f(&me);
+            }
+            let more = {
+                let s = me.0.borrow();
+                !s.batch.is_empty() || !s.after_flush.is_empty()
+            };
+            if more {
+                me.flush(None);
             }
         });
     }
 
-    fn replay(&self, texts: Vec<(String, String)>) {
-        for (block, text) in texts {
-            let Some((len, el)) = self.block_len_el(&block) else {
+    /// The caret in `block` as a scalar offset of the local text, when it is there.
+    fn caret_scalar(&self, block: &str) -> Option<usize> {
+        let (_, el) = self.block_len_el(block)?;
+        let (_, f) = selection_in(el.as_ref()?)?;
+        let text = text_of(&self.block(block)?.spans);
+        Some(utf16_to_scalar(&text, f))
+    }
+
+    fn replay(&self, texts: Vec<(String, String, Option<usize>)>) {
+        for (block, text, caret) in texts {
+            let Some((len, _)) = self.block_len_el(&block) else {
                 continue;
             };
-            let caret = el.as_ref().and_then(selection_in).map(|(_, f)| f);
-            let spans_text = self
-                .block(&block)
-                .map(|b| text_of(&b.spans))
-                .unwrap_or_default();
-            let at = caret.map_or(len, |c| utf16_to_scalar(&spans_text, c));
+            let at = caret.map_or(len, |c| c.min(len));
             self.local_ops(
                 &block,
                 vec![SceneOp::EditText {
@@ -479,10 +527,12 @@ impl Notes {
         self.refetch_then(|_| {});
     }
 
-    /// Reloads the open notebook and reconciles the DOM; `then` runs after.
+    /// Reloads the open notebook and reconciles the DOM; `then` runs after a fetch that started
+    /// after this call (a running fetch is followed by one more, never dropped).
     fn refetch_then(&self, then: impl FnOnce(&Notes) + 'static) {
-        let nb = {
+        let (nb, waiters) = {
             let mut s = self.0.borrow_mut();
+            s.after_fetch.push(Box::new(then));
             let Some(nb) = s.current.clone() else {
                 return;
             };
@@ -491,7 +541,7 @@ impl Notes {
                 return;
             }
             s.fetching = true;
-            nb
+            (nb, std::mem::take(&mut s.after_fetch))
         };
         let url = format!("/v1/projects/{}/scene?root={nb}", self.0.borrow().project);
         let me = self.clone();
@@ -508,7 +558,9 @@ impl Notes {
                 Ok(resp) => me.reconcile(pages_of(&resp, &nb)),
                 Err(e) => me.status(format!("Could not load the notebook: {e}")),
             }
-            then(&me);
+            for f in waiters {
+                f(&me);
+            }
             if again {
                 me.refetch();
             }
@@ -526,13 +578,15 @@ impl Notes {
                 .iter()
                 .flat_map(|p| p.blocks.iter().map(|b| b.id.clone()))
                 .collect();
-            let rerender: HashSet<String> = blocks_to_rerender(
+            let mut rerender: HashSet<String> = blocks_to_rerender(
                 s.focused.as_deref(),
                 &pending,
                 ids.iter().map(String::as_str),
             )
             .into_iter()
             .collect();
+            // Refused ops: the server's text wins even for the focused block.
+            rerender.extend(s.force.iter().filter(|b| !pending.contains(*b)).cloned());
             let keep: HashMap<String, crate::notes::Block> = s
                 .pages
                 .iter()
@@ -542,6 +596,7 @@ impl Notes {
                 .collect();
             (keep, rerender)
         };
+        self.0.borrow_mut().force.retain(|b| !rerender.contains(b));
         for p in &mut pages {
             for b in &mut p.blocks {
                 if let Some(local) = keep.get(&b.id) {
@@ -621,7 +676,13 @@ impl Notes {
                 if rerender.contains(&b.id) {
                     let html = render_html(&b.spans);
                     if bel.inner_html() != html {
+                        // A forced focused block keeps its caret (clamped to the new text).
+                        let caret = selection_in(&bel).map(|(_, f)| f);
                         bel.set_inner_html(&html);
+                        if let Some(c) = caret {
+                            let len = text_of(&b.spans).encode_utf16().count();
+                            set_caret(&bel, c.min(len));
+                        }
                     }
                 }
                 if doc_page {
@@ -776,7 +837,10 @@ impl Notes {
         };
         let b = page.blocks[bi].clone();
         let text = text_of(&b.spans);
-        let sel = selection_in(&bel).unwrap_or((0, 0));
+        // A selection that leaves this block (across blocks) is not one edit: ignore the input.
+        let Some(sel) = selection_in(&bel) else {
+            return;
+        };
         let sel = (utf16_to_scalar(&text, sel.0), utf16_to_scalar(&text, sel.1));
         let data = ev.data().or_else(|| {
             ev.data_transfer()
@@ -805,8 +869,8 @@ impl Notes {
                 }
             }
             InputAction::Split(at) => {
-                let ops = split_ops(&page.id, bi, &b, at);
-                self.flush(Some(move |me: &Notes| {
+                let ops = split_ops(&page.id, &b, at);
+                self.flush(Some(Box::new(move |me: &Notes| {
                     me.post(
                         serde_json::to_value(&ops).unwrap_or(Value::Null),
                         |me, r| {
@@ -818,7 +882,7 @@ impl Notes {
                             }
                         },
                     );
-                }));
+                })));
             }
             InputAction::MergeBack if bi > 0 => {
                 let prev = page.blocks[bi - 1].clone();
@@ -826,7 +890,7 @@ impl Notes {
                 let prev_text = text_of(&prev.spans);
                 let ops = merge_ops(&prev, &b);
                 let pid = prev.id.clone();
-                self.flush(Some(move |me: &Notes| {
+                self.flush(Some(Box::new(move |me: &Notes| {
                     me.0.borrow_mut().focused = Some(pid.clone());
                     me.post(
                         serde_json::to_value(&ops).unwrap_or(Value::Null),
@@ -837,7 +901,7 @@ impl Notes {
                             });
                         },
                     );
-                }));
+                })));
             }
             InputAction::MergeBack | InputAction::Ignore => {}
         }
@@ -1031,7 +1095,7 @@ impl Notes {
             return;
         };
         let ops = if page.template == PageTemplate::Doc {
-            add_block_ops(&page.id, Some(page.blocks.len()), None)
+            add_block_ops(&page.id, None, None)
         } else {
             let r = pel.get_bounding_client_rect();
             add_block_ops(
@@ -1173,9 +1237,11 @@ impl Notes {
                 }
                 Some("changed") => {
                     // Pending edits go first so their positions match the server's text.
-                    for step in on_changed_hint(&me.0.borrow().batch) {
+                    // Bound first: the borrow must end before flush/refetch borrow mutably.
+                    let steps = on_changed_hint(&me.0.borrow().batch);
+                    for step in steps {
                         match step {
-                            HintStep::Flush => me.flush(None::<fn(&Notes)>),
+                            HintStep::Flush => me.flush(None),
                             HintStep::Refetch => me.refetch(),
                         }
                     }
@@ -1239,7 +1305,7 @@ impl Notes {
         let blur = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
             me.0.borrow_mut().focused = None;
             // Leaving a block sends its edits at once.
-            me.flush(None::<fn(&Notes)>);
+            me.flush(None);
         });
         let _ = target.add_event_listener_with_callback("focusout", blur.as_ref().unchecked_ref());
         blur.forget();

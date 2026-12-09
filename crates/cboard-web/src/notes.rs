@@ -5,10 +5,8 @@
 
 use crate::model::{SceneNode, SceneResponse};
 use cboard_core::notes::{merge_block_ops, spans_from_delta, spans_len, split_block_ops, Span};
-use cboard_core::scene::{
-    PageTemplate, RichBlockKind, SceneNodeKind, SceneOp, PAGE_DEFAULT_H, PAGE_DEFAULT_W,
-};
-use serde_json::{json, Map, Value};
+use cboard_core::scene::{PageTemplate, RichBlockKind, SceneOp, PAGE_DEFAULT_H, PAGE_DEFAULT_W};
+use serde_json::{json, Value};
 use std::collections::HashSet;
 
 /// Width of a free-placed text box created by a click, in world px.
@@ -49,6 +47,8 @@ pub struct Block {
     pub id: String,
     pub kind: RichBlockKind,
     pub spans: Vec<Span>,
+    /// Child index on the page (the server's `position`), used to insert after this block.
+    pub pos: usize,
     /// Free-placed boxes (non-`doc` pages) only; page-local.
     pub x: Option<f64>,
     pub y: Option<f64>,
@@ -87,6 +87,7 @@ fn block_of(n: &SceneNode) -> Block {
             .and_then(RichBlockKind::parse)
             .unwrap_or(RichBlockKind::Paragraph),
         spans,
+        pos: usize::try_from(n.position).unwrap_or(0),
         x: num(&n.meta, "x"),
         y: num(&n.meta, "y"),
         w: num(&n.meta, "w"),
@@ -115,12 +116,8 @@ pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
                 .and_then(Value::as_str)
                 .and_then(PageTemplate::parse)
                 .unwrap_or(PageTemplate::Blank),
-            w: num(&p.meta, "w")
-                .filter(|v| *v > 0.0)
-                .unwrap_or(PAGE_DEFAULT_W),
-            h: num(&p.meta, "h")
-                .filter(|v| *v > 0.0)
-                .unwrap_or(PAGE_DEFAULT_H),
+            w: page_dim(&p.meta, "w", PAGE_DEFAULT_W),
+            h: page_dim(&p.meta, "h", PAGE_DEFAULT_H),
             blocks: rows(&p.id)
                 .into_iter()
                 .filter(|b| b.kind == "RichBlock")
@@ -128,6 +125,16 @@ pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
                 .collect(),
         })
         .collect()
+}
+
+/// Largest page side the client lays out and draws; larger (peer-written) sizes are clamped so a
+/// bad `w`/`h` cannot make the tab allocate a giant canvas.
+pub const PAGE_MAX: f64 = 20_000.0;
+
+fn page_dim(meta: &Value, k: &str, default: f64) -> f64 {
+    num(meta, k)
+        .filter(|v| *v > 0.0)
+        .map_or(default, |v| v.clamp(1.0, PAGE_MAX))
 }
 
 fn page_meta(template: PageTemplate) -> Value {
@@ -682,30 +689,26 @@ pub fn picker_rows(reply: &Value) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// Split and merge, re-exported for the browser side with the page context it knows.
-pub fn split_ops(page: &str, index: usize, b: &Block, at: usize) -> Vec<SceneOp> {
-    split_block_ops(&b.id, page, index, Some(b.kind), &b.spans, at, "split")
+/// Split and merge, re-exported for the browser side with the page context it knows. The new
+/// block goes right after `b` by its real child index, which hidden or non-text siblings
+/// (ink strokes) can make differ from its index among the page's blocks.
+pub fn split_ops(page: &str, b: &Block, at: usize) -> Vec<SceneOp> {
+    split_block_ops(&b.id, page, b.pos, Some(b.kind), &b.spans, at, "split")
 }
 
 pub fn merge_ops(prev: &Block, cur: &Block) -> Vec<SceneOp> {
     merge_block_ops(&prev.id, &prev.spans, &cur.id, &cur.spans)
 }
 
-/// `SceneNodeKind` of a row, for callers that only have the string.
-pub fn kind(n: &SceneNode) -> Option<SceneNodeKind> {
-    SceneNodeKind::parse(&n.kind)
-}
-
-/// A mark map with one key (tests and toolbar buttons).
-pub fn mark(key: &str, value: Value) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(key.into(), value);
-    m
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mark(key: &str, value: Value) -> serde_json::Map<String, Value> {
+        let mut m = serde_json::Map::new();
+        m.insert(key.into(), value);
+        m
+    }
 
     fn bold(t: &str) -> Span {
         Span {
@@ -728,8 +731,10 @@ mod tests {
             {"id": "2@1", "kind": "SpatialCanvas", "parent": "1@1", "position": 0, "title": "", "meta": {"template": "doc", "w": 816, "h": 1200}},
             {"id": "4@1", "kind": "RichBlock", "parent": "2@1", "position": 0, "title": "", "text": "Hi",
              "meta": {"block": "heading"}, "richtext": [{"insert": "Hi", "attributes": {"bold": true}}]},
-            {"id": "5@1", "kind": "RichBlock", "parent": "3@1", "position": 0, "title": "", "text": "box",
-             "meta": {"x": 10, "y": 20, "w": 300}}
+            {"id": "5@1", "kind": "RichBlock", "parent": "3@1", "position": 1, "title": "", "text": "box",
+             "meta": {"x": 10, "y": 20, "w": 300}},
+            {"id": "6@1", "kind": "InkStroke", "parent": "3@1", "position": 0, "title": "", "meta": {}},
+            {"id": "7@1", "kind": "SpatialCanvas", "parent": "1@1", "position": 2, "title": "", "meta": {"template": "grid", "w": 1e12, "h": -5}}
         ]));
         assert_eq!(
             notebooks(&r),
@@ -739,7 +744,12 @@ mod tests {
             }]
         );
         let pages = pages_of(&r, "1@1");
-        assert_eq!(pages.len(), 2);
+        assert_eq!(pages.len(), 3);
+        assert_eq!(
+            (pages[2].w, pages[2].h),
+            (PAGE_MAX, PAGE_DEFAULT_H),
+            "huge sizes clamp, invalid ones fall back"
+        );
         assert_eq!(
             (pages[0].id.as_str(), pages[0].template, pages[0].h),
             ("2@1", PageTemplate::Doc, 1200.0)
@@ -752,6 +762,11 @@ mod tests {
         assert_eq!(pages[0].blocks[0].spans, vec![bold("Hi")]);
         let b = &pages[1].blocks[0];
         assert_eq!((b.x, b.y, b.w), (Some(10.0), Some(20.0), Some(300.0)));
+        assert_eq!(
+            (pages[1].blocks.len(), b.pos),
+            (1, 1),
+            "ink is not a block, but the block keeps its child index"
+        );
         assert_eq!(
             b.spans,
             vec![Span::plain("box")],
@@ -1043,13 +1058,15 @@ mod tests {
             id: "4@1".into(),
             kind: RichBlockKind::List,
             spans: vec![Span::plain("abc")],
+            pos: 2,
             x: None,
             y: None,
             w: None,
         };
-        let ops = split_ops("2@1", 0, &b, 1);
+        let ops = split_ops("2@1", &b, 1);
         assert!(
-            matches!(&ops[0], SceneOp::Create { index: Some(1), meta, .. } if meta["block"] == "list")
+            matches!(&ops[0], SceneOp::Create { index: Some(3), meta, .. } if meta["block"] == "list"),
+            "inserted after the block's real child index, not its index among blocks"
         );
         let prev = Block {
             id: "3@1".into(),
