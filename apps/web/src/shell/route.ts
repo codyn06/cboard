@@ -7,7 +7,6 @@ import { useEffect, useState } from "react";
  *   /projects/{id}/docs[/{doc}[/{pageId}]]  documents and their pages (a doc is its slug)
  *   /projects/{id}/journal              the human and AI journals
  * Anything else (including `/`) is the graph of the first project the visitor can see.
- * `/legacy` is handled before this router (main.tsx).
  */
 export type Surface = "boards" | "graph" | "docs" | "journal";
 export const DOC_KINDS = ["prd", "research", "plan", "handoff"] as const;

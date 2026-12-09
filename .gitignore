@@ -46,3 +46,6 @@ playwright-report/
 # Local export files
 cboard-export.json
 *.export.json
+
+# Local tool caches written to the current directory (e.g. cboard/sync head caches)
+.cache/
