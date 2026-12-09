@@ -175,10 +175,9 @@ pub async fn run_scene_room_loop(
         };
 
         let (mut ws, _) = match conn_res {
-            Ok(pair) => {
-                backoff = Duration::from_millis(250);
-                pair
-            }
+            // Backoff resets only once the relay answers (TAG_VV): a relay that accepts and then
+            // drops the socket must not turn this into a hot reconnect loop.
+            Ok(pair) => pair,
             Err(_) => {
                 tokio::select! {
                     _ = shutdown_rx.changed() => break,
@@ -203,6 +202,11 @@ pub async fn run_scene_room_loop(
             .await
             .is_err()
         {
+            tokio::select! {
+                _ = shutdown_rx.changed() => break,
+                _ = tokio::time::sleep(backoff) => {}
+            }
+            backoff = (backoff * 2).min(max_backoff);
             continue;
         }
         // Unknown until the relay's TAG_VV arrives; nothing is pushed before then.
@@ -239,6 +243,7 @@ pub async fn run_scene_room_loop(
                             let payload = &data[1..];
                             match data[0] {
                                 TAG_VV => {
+                                    backoff = Duration::from_millis(250);
                                     let vv = relay_vv.insert(VersionVector::decode(payload).unwrap_or_default());
                                     if !push_local(&mut ws, &scene, project, vv).await {
                                         break;
@@ -272,5 +277,10 @@ pub async fn run_scene_room_loop(
                 }
             }
         }
+        tokio::select! {
+            _ = shutdown_rx.changed() => break,
+            _ = tokio::time::sleep(backoff) => {}
+        }
+        backoff = (backoff * 2).min(max_backoff);
     }
 }
