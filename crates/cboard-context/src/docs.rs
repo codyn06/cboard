@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 
 use crate::api::{reconcile, ContextApi, ContextApiOptions};
 use crate::cache::{FileHeadStore, HeadStore};
-use crate::config::{options, process_env, resolve_sync};
+use crate::config::{options, process_env, resolve_sync, sync_deadline, with_timeout_hint};
 use crate::docs_parse::{is_js_space, js_trim, re, ulen};
 use crate::extract::repository_at;
 use crate::issues::{
@@ -830,6 +830,7 @@ pub async fn docs_sync(
     let root = std::path::absolute(args.get("repo").map_or(Path::new("."), Path::new))
         .map_err(|e| SyncError(e.to_string()))?;
     let resolved = resolve_sync(&args, &root, env)?;
+    let deadline = sync_deadline(&args, resolved.local)?;
     let snapshot = extract_docs(&root, &docs_config(&root))?;
     let api = ContextApi::new(
         &resolved.server,
@@ -838,10 +839,13 @@ pub async fn docs_sync(
         ContextApiOptions {
             heads: Some(heads),
             local: resolved.local,
+            deadline: Some(deadline),
             ..ContextApiOptions::default()
         },
     )?;
-    let result = sync_docs(&api, &snapshot).await?;
+    let result = sync_docs(&api, &snapshot)
+        .await
+        .map_err(|e| SyncError(with_timeout_hint(e.to_string())))?;
     let line = format!(
         r#"{{"commit":{},"nodes":{},"edges":{},"contributions":{},"summary":{}}}"#,
         json!(snapshot.commit),

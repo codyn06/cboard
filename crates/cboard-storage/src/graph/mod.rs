@@ -7,6 +7,8 @@ pub mod documents;
 pub mod health;
 pub mod read;
 pub mod search;
+#[cfg(test)]
+pub(crate) mod test_seed;
 pub mod visibility;
 
 use crate::DbError;

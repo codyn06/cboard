@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -43,7 +44,7 @@ pub fn options(argv: &[String]) -> Result<Args, ConfigError> {
         match value {
             Some(value)
                 if !name.is_empty()
-                    && ["project", "repo", "server", "token-env", "state"].contains(&name)
+                    && ["project", "repo", "server", "token-env", "state", "timeout"].contains(&name)
                     && !value.is_empty()
                     && !value.starts_with("--") =>
             {
@@ -51,12 +52,40 @@ pub fn options(argv: &[String]) -> Result<Args, ConfigError> {
             }
             _ => {
                 return fail(
-                    "Invalid arguments; use [--repo PATH (default: current directory)] [--project UUID --server URL --token-env ENV_NAME --state PATH] (project, server and token come from .cboard.json when omitted)",
+                    "Invalid arguments; use [--repo PATH (default: current directory)] [--project UUID --server URL --token-env ENV_NAME --state PATH --timeout SECONDS] (project, server and token come from .cboard.json when omitted)",
                 )
             }
         }
     }
     Ok(result)
+}
+
+/// Default bound of one sync run against a local server: a first sync of a large repository writes
+/// thousands of nodes, and a local server has no request quota to protect.
+pub const LOCAL_SYNC_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// The overall bound of one sync run: `--timeout SECONDS` (1 to 86400), else 30 minutes for a local
+/// server and `RECONCILE_DEADLINE` (10 minutes) for a hosted one. Decided after `resolve_sync`,
+/// which is what knows whether the server is local.
+pub fn sync_deadline(args: &Args, local: bool) -> Result<Duration, ConfigError> {
+    match args.get("timeout") {
+        None if local => Ok(LOCAL_SYNC_TIMEOUT),
+        None => Ok(crate::api::RECONCILE_DEADLINE),
+        Some(text) => match text.trim().parse::<u64>() {
+            Ok(secs @ 1..=86_400) => Ok(Duration::from_secs(secs)),
+            _ => fail("--timeout must be a whole number of seconds between 1 and 86400"),
+        },
+    }
+}
+
+/// Points a deadline error of `cboard sync` or `cboard docs sync` at `--timeout` (other commands that
+/// share the reconcile have no such flag, so the shared message does not name it).
+pub fn with_timeout_hint(message: String) -> String {
+    if message.starts_with("Reconcile gave up") {
+        format!("{message}; or raise --timeout")
+    } else {
+        message
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

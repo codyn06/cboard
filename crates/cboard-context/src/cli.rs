@@ -2,15 +2,17 @@
 
 use crate::api::{sync_snapshot, ContextApi, ContextApiOptions, SyncInfo};
 use crate::cache::FileHeadStore;
-use crate::config::{options, resolve_sync};
+use crate::config::{options, resolve_sync, sync_deadline, with_timeout_hint};
 use crate::extract::{code_config, extract};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const SYNC_HELP: &str = "Usage: cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH]
+pub const SYNC_HELP: &str = "Usage: cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH] [--timeout SECONDS]
 
 Project, server and token come from .cboard.json and the repo token file when the flags are omitted.
+--timeout bounds one run (default 1800 for a local server, 600 for a hosted one); a run that stops
+early continues where it left off when run again.
 ";
 
 /// Extracts the repository at HEAD and reconciles it with the graph. Errors are the messages the
@@ -30,6 +32,7 @@ pub async fn sync(
     )
     .map_err(|e| e.to_string())?;
     let resolved = resolve_sync(&args, &root, env).map_err(|e| e.to_string())?;
+    let deadline = sync_deadline(&args, resolved.local).map_err(|e| e.to_string())?;
     let heads = Arc::new(FileHeadStore::new(FileHeadStore::default_dir(env)));
     let api = ContextApi::new(
         &resolved.server,
@@ -38,6 +41,7 @@ pub async fn sync(
         ContextApiOptions {
             heads: Some(heads),
             local: resolved.local,
+            deadline: Some(deadline),
             ..Default::default()
         },
     )
@@ -69,7 +73,7 @@ pub async fn sync(
         err,
     )
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| with_timeout_hint(e.to_string()))?;
     Ok(())
 }
 

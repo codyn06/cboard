@@ -11,7 +11,7 @@ pub const USAGE: &str = "usage:
   cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--project ID_OR_NAME] [--open]
   cboard db migrate [--data-dir PATH]
   cboard db import <FILE> [--data-dir PATH]
-  cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH]
+  cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH] [--timeout SECONDS]
                         sync this repository's code layer to the cboard graph
   cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
   cboard issues sync [--state all|open] [--limit N] [--link-code on|off] [--repo PATH] ...
