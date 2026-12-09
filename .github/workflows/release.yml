@@ -56,13 +56,51 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Read the wasm-bindgen version from Cargo.lock
+        id: wasm-bindgen
+        shell: bash
+        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      # scripts/build-next.sh refuses a CLI whose version differs from Cargo.lock.
+      - name: Install wasm-bindgen-cli
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
+      - name: Build the /next wasm bundle
+        shell: bash
+        run: bash scripts/build-next.sh
+
       - name: Build release binary
         run: cargo build --release -p cboard-cli --target ${{ matrix.target }}
+
+      # Fails a binary that shipped the "not built" page instead of the /next bundle.
+      - name: Smoke test /next in the built binary
+        shell: bash
+        run: |
+          bin="target/${{ matrix.target }}/release/cboard"
+          data="$(mktemp -d)"
+          py="$(command -v python3 || command -v python)"
+          port="$("$py" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+          "$bin" serve --data-dir "$data" --port "$port" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && break
+            sleep 1
+          done
+          body="$(curl -fsS "http://127.0.0.1:$port/next/")"
+          if grep -q cboard-next-not-built <<<"$body" || ! grep -q '<script' <<<"$body"; then
+            echo "::error::/next/ is not the built wasm bundle"
+            echo "$body"
+            exit 1
+          fi
+          echo "/next/ serves the wasm bundle"
 
       - name: Package Windows archive
         if: matrix.ext == 'zip'
@@ -129,10 +167,25 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Read the wasm-bindgen version from Cargo.lock
+        id: wasm-bindgen
+        shell: bash
+        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      # scripts/build-next.sh refuses a CLI whose version differs from Cargo.lock.
+      - name: Install wasm-bindgen-cli
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
+      - name: Build the /next wasm bundle
+        shell: bash
+        run: bash scripts/build-next.sh
 
       - name: Build Tauri desktop bundle
         working-directory: crates/cboard-desktop
