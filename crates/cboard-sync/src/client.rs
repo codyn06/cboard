@@ -1,11 +1,21 @@
 //! HTTP + WebSocket sync client for `cboard-relay`.
 
-use crate::{hub::SceneHub, scene_store::SceneStore, RoomRecord, SyncError};
-use futures_util::{Sink, SinkExt, StreamExt};
-use loro::{ExportMode, LoroDoc, VersionVector};
+use crate::{
+    doc::{
+        apply_pending_archive, capture_project_into_doc, load_doc, project_doc_to_sqlite,
+        MissingBlob,
+    },
+    RoomRecord, SyncError,
+};
+use cboard_core::seams::{Clock, SystemClock};
+use cboard_storage::Db;
+use futures_util::{SinkExt, StreamExt};
+use loro::{ExportMode, VersionVector};
+use rusqlite::params;
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
-use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, future::Future, pin::Pin, sync::Arc, time::Duration};
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{client::IntoClientRequest, http::HeaderValue, Message},
@@ -13,26 +23,34 @@ use tokio_tungstenite::{
 
 pub const TAG_VV: u8 = 0x01;
 pub const TAG_UPDATE: u8 = 0x02;
-/// Presence frames: forwarded between the relay and the project's [`SceneHub`], never imported
-/// or persisted, and never a reason to disconnect.
+/// Presence frames. Room loops deliberately ignore them (the `_ => {}` arms below): they carry no
+/// CRDT state and must never trigger an import or a disconnect.
 pub const TAG_EPHEMERAL: u8 = 0x03;
 pub const TAG_ASSET_NOTIFY: u8 = 0x04;
 
-/// Commands routed into a room loop.
+/// Commands routed into a room loop so `run_room_loop` remains the sole owner of its `LoroDoc`.
 #[derive(Debug, Clone)]
 pub enum RoomCmd {
-    /// The scene changed locally: push what the relay lacks.
     NotifyLocal,
 }
+
+pub type BoardChangedFn =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InviteUri {
     pub relay_url: String,
     pub room_id: String,
     pub share_token: String,
-    /// Set by scene shares; an invite without it comes from a pre-scene (legacy) room.
-    pub project_id: Option<String>,
-    pub title: Option<String>,
+    /// The project's scene room (optional: invites from cboard 0.3.0 and earlier lack it, and
+    /// join only the legacy room).
+    pub scene_room: Option<SceneRoomInvite>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneRoomInvite {
+    pub room_id: String,
+    pub share_token: String,
 }
 
 impl InviteUri {
@@ -41,11 +59,9 @@ impl InviteUri {
         qs.append_pair("relay", self.relay_url.trim_end_matches('/'));
         qs.append_pair("room", &self.room_id);
         qs.append_pair("token", &self.share_token);
-        if let Some(p) = &self.project_id {
-            qs.append_pair("project", p);
-        }
-        if let Some(t) = &self.title {
-            qs.append_pair("title", t);
+        if let Some(s) = &self.scene_room {
+            qs.append_pair("scene_room", &s.room_id);
+            qs.append_pair("scene_token", &s.share_token);
         }
         format!("cboard://join?{}", qs.finish())
     }
@@ -58,15 +74,15 @@ impl InviteUri {
         let mut relay_url = None;
         let mut room_id = None;
         let mut share_token = None;
-        let mut project_id = None;
-        let mut title = None;
+        let mut scene_room_id = None;
+        let mut scene_token = None;
         for (k, v) in form_urlencoded::parse(query.as_bytes()) {
             match k.as_ref() {
                 "relay" if !v.is_empty() => relay_url = Some(v.trim_end_matches('/').to_owned()),
                 "room" if !v.is_empty() => room_id = Some(v.into_owned()),
                 "token" if !v.is_empty() => share_token = Some(v.into_owned()),
-                "project" if !v.is_empty() => project_id = Some(v.to_ascii_lowercase()),
-                "title" if !v.is_empty() => title = Some(v.into_owned()),
+                "scene_room" if !v.is_empty() => scene_room_id = Some(v.into_owned()),
+                "scene_token" if !v.is_empty() => scene_token = Some(v.into_owned()),
                 _ => {}
             }
         }
@@ -77,8 +93,12 @@ impl InviteUri {
                 .ok_or_else(|| SyncError::InvalidInvite("missing `room` parameter".into()))?,
             share_token: share_token
                 .ok_or_else(|| SyncError::InvalidInvite("missing `token` parameter".into()))?,
-            project_id,
-            title,
+            scene_room: scene_room_id
+                .zip(scene_token)
+                .map(|(room_id, share_token)| SceneRoomInvite {
+                    room_id,
+                    share_token,
+                }),
         })
     }
 }
@@ -193,7 +213,90 @@ pub async fn download_blob(
         .map_err(|e| SyncError::Http(e.to_string()))
 }
 
-fn build_ws_request(
+pub async fn upload_project_blobs(
+    db: Arc<Db>,
+    http: &reqwest::Client,
+    project_id: &str,
+    relay_url: &str,
+    room_id: &str,
+    share_token: &str,
+    uploaded_shas: &mut HashSet<String>,
+) -> Result<(), SyncError> {
+    let pid = project_id.to_owned();
+    let known = uploaded_shas.clone();
+    let blobs: Vec<(String, String, Vec<u8>)> = tokio::task::spawn_blocking(move || {
+        let conn = db.writer();
+        let mut stmt = conn.prepare(
+            "SELECT f.sha256, f.mime, f.data
+               FROM whiteboard_files f
+               JOIN whiteboards b ON b.id = f.board_id
+              WHERE b.project_id = ?1",
+        )?;
+        let rows = stmt.query_map([pid], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (sha, mime, data) = row?;
+            if !known.contains(&sha) {
+                out.push((sha, mime, data));
+            }
+        }
+        Ok::<_, rusqlite::Error>(out)
+    })
+    .await
+    .map_err(|e| SyncError::Protocol(e.to_string()))??;
+    for (sha, mime, data) in blobs {
+        upload_blob(http, relay_url, room_id, share_token, &sha, &mime, data).await?;
+        uploaded_shas.insert(sha);
+    }
+    Ok(())
+}
+
+pub async fn fetch_missing_blobs(
+    db: &Db,
+    http: &reqwest::Client,
+    relay_url: &str,
+    room_id: &str,
+    share_token: &str,
+    missing: &[MissingBlob],
+) {
+    for blob in missing {
+        let Ok(bytes) = download_blob(http, relay_url, room_id, share_token, &blob.sha256).await
+        else {
+            continue;
+        };
+        let computed = format!("{:x}", Sha256::digest(&bytes));
+        if computed != blob.sha256 {
+            continue;
+        }
+        let byte_size = bytes.len() as i64;
+        let _ = db.write(|conn| -> Result<(), crate::SyncError> {
+            conn.execute(
+                "INSERT OR IGNORE INTO whiteboard_files
+                   (board_id, sha256, mime, byte_size, data, created_by, author_kind, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    blob.board_id,
+                    blob.sha256,
+                    blob.mime,
+                    byte_size,
+                    bytes,
+                    blob.created_by,
+                    blob.author_kind,
+                    blob.created_at
+                ],
+            )?;
+            Ok(())
+        });
+    }
+}
+
+pub(crate) fn build_ws_request(
     relay_url: &str,
     room_id: &str,
     share_token: &str,
@@ -208,7 +311,7 @@ fn build_ws_request(
     Ok(req)
 }
 
-fn encode_frame(tag: u8, payload: &[u8]) -> Message {
+pub(crate) fn encode_frame(tag: u8, payload: &[u8]) -> Message {
     let mut buf = Vec::with_capacity(1 + payload.len());
     buf.push(tag);
     buf.extend_from_slice(payload);
@@ -324,56 +427,36 @@ pub async fn pull_initial_snapshot(
         .map_err(|e| SyncError::Loro(format!("{e:?}")))
 }
 
-/// Sends the scene changes the relay is not known to have. Returns false when the socket failed.
-async fn push_local<S>(
-    ws: &mut S,
-    scene: &SceneStore,
-    project: &str,
-    relay_vv: &mut VersionVector,
-) -> bool
-where
-    S: Sink<Message> + Unpin,
-{
-    let read = scene
-        .read(project, |doc| {
-            let vv = doc.oplog_vv();
-            if relay_vv.includes_vv(&vv) {
-                return None;
-            }
-            doc.export(ExportMode::updates(relay_vv))
-                .ok()
-                .map(|delta| (delta, vv))
-        })
-        .await;
-    let Ok(Some((delta, vv))) = read else {
-        return true;
-    };
-    if ws.send(encode_frame(TAG_UPDATE, &delta)).await.is_err() {
-        return false;
-    }
-    relay_vv.merge(&vv);
-    true
+fn persist_room_doc(db: &Db, project_id: &str, doc: &loro::LoroDoc) -> Result<(), SyncError> {
+    let snapshot = doc
+        .export(ExportMode::Snapshot)
+        .map_err(|e| SyncError::Loro(format!("{e:?}")))?;
+    let vv = doc.oplog_vv().encode();
+    let now = SystemClock.now().to_string();
+    db.write(|conn| -> Result<(), SyncError> {
+        conn.execute(
+            "UPDATE project_sync_rooms
+                SET loro_snapshot = ?2, last_synced_vv = ?3, updated_at = ?4
+              WHERE project_id = ?1",
+            params![project_id, snapshot, vv, now],
+        )?;
+        Ok(())
+    })
 }
 
-/// Persistent background WebSocket sync loop for one `doc_kind = 'scene'` room.
-///
-/// Reconnects with exponential backoff. On connect it exchanges version vectors with the relay,
-/// so the scene's local backlog is pushed and missing remote updates arrive. Remote updates go
-/// through [`SceneStore::import_remote`] (project lock, fork, validate, commit, swap); one that
-/// fails validation is dropped and changes nothing. Ephemeral and asset-notify frames are
-/// forwarded both ways between the relay and the project's [`SceneHub`], never persisted.
+/// Persistent background WebSocket sync loop for one linked project.
+/// Automatically reconnects with exponential backoff when offline, exchanges `VersionVector`s on
+/// connect/reconnect to transfer only missing deltas in both directions, and projects incoming
+/// updates into local SQLite.
 pub async fn run_room_loop(
-    scene: Arc<SceneStore>,
-    hub: Arc<SceneHub>,
+    db: Arc<Db>,
+    http: reqwest::Client,
+    local_user_id: String,
     room: RoomRecord,
     mut cmd_rx: mpsc::UnboundedReceiver<RoomCmd>,
     mut shutdown_rx: watch::Receiver<bool>,
+    on_board_changed: Option<BoardChangedFn>,
 ) {
-    if !room.is_scene() {
-        return;
-    }
-    let project = room.project_id.as_str();
-    let hub_id = hub.participant_id();
     let mut backoff = Duration::from_millis(250);
     let max_backoff = Duration::from_secs(30);
 
@@ -406,25 +489,47 @@ pub async fn run_room_loop(
             }
         };
 
-        let our_vv = match scene.read(project, |doc| doc.oplog_vv()).await {
-            Ok(vv) => vv,
-            Err(e) => {
-                eprintln!("cboard-sync: cannot load scene of project {project}: {e}");
-                let _ = ws.close(None).await;
-                break;
+        // Load latest persisted doc and capture any offline local SQLite changes before handshake.
+        let doc = {
+            let snap: Vec<u8> = db
+                .writer()
+                .query_row(
+                    "SELECT loro_snapshot FROM project_sync_rooms WHERE project_id = ?1",
+                    [&room.project_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            match load_doc(&snap, room.peer_id as u64) {
+                Ok(d) => d,
+                Err(_) => break,
             }
         };
-        // The relay answers with its VV and the updates we lack; its VV triggers our backlog push.
-        if ws
-            .send(encode_frame(TAG_VV, &our_vv.encode()))
-            .await
-            .is_err()
         {
+            let conn = db.writer();
+            let _ = capture_project_into_doc(&conn, &room.project_id, &doc);
+        }
+        let _ = persist_room_doc(&db, &room.project_id, &doc);
+
+        // Send our VersionVector to initiate bidirectional catch-up.
+        let our_vv = doc.oplog_vv().encode();
+        if ws.send(encode_frame(TAG_VV, &our_vv)).await.is_err() {
             continue;
         }
-        // Unknown until the relay's TAG_VV arrives; nothing is pushed before then.
-        let mut relay_vv: Option<VersionVector> = None;
-        let mut hub_rx = hub.subscribe();
+
+        // Upload any local blobs not yet sent in this session before exchanging deltas.
+        let mut uploaded_shas: HashSet<String> = HashSet::new();
+        let _ = upload_project_blobs(
+            Arc::clone(&db),
+            &http,
+            &room.project_id,
+            &room.relay_url,
+            &room.room_id,
+            &room.share_token,
+            &mut uploaded_shas,
+        )
+        .await;
+
+        let mut last_sent_vv = doc.oplog_vv();
 
         loop {
             tokio::select! {
@@ -434,48 +539,72 @@ pub async fn run_room_loop(
                 }
                 Some(_) = cmd_rx.recv() => {
                     while cmd_rx.try_recv().is_ok() {}
-                    if let Some(vv) = relay_vv.as_mut() {
-                        if !push_local(&mut ws, &scene, project, vv).await {
-                            break;
+                    let changed = {
+                        let conn = db.writer();
+                        capture_project_into_doc(&conn, &room.project_id, &doc).unwrap_or(false)
+                    };
+                    if changed {
+                        // Persist snapshot and upload any newly added blobs BEFORE broadcasting
+                        // TAG_UPDATE so connected peers never race a 404 on blob download.
+                        let _ = persist_room_doc(&db, &room.project_id, &doc);
+                        let _ = upload_project_blobs(
+                            Arc::clone(&db),
+                            &http,
+                            &room.project_id,
+                            &room.relay_url,
+                            &room.room_id,
+                            &room.share_token,
+                            &mut uploaded_shas,
+                        ).await;
+                        if let Ok(delta) = doc.export(ExportMode::updates(&last_sent_vv)) {
+                            if !delta.is_empty() && ws.send(encode_frame(TAG_UPDATE, &delta)).await.is_err() {
+                                break;
+                            }
+                            last_sent_vv = doc.oplog_vv();
                         }
                     }
                 }
-                frame = hub_rx.recv() => match frame {
-                    Ok(f) if f.from != hub_id => {
-                        if ws.send(Message::Binary(f.bytes.to_vec().into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    // Own frames, and frames lost to lag: presence is best effort.
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
-                    Err(RecvError::Closed) => {}
-                },
                 msg = ws.next() => {
                     match msg {
                         Some(Ok(Message::Binary(data))) if !data.is_empty() => {
+                            let tag = data[0];
                             let payload = &data[1..];
-                            match data[0] {
+                            match tag {
                                 TAG_VV => {
-                                    let vv = relay_vv.insert(VersionVector::decode(payload).unwrap_or_default());
-                                    if !push_local(&mut ws, &scene, project, vv).await {
-                                        break;
+                                    // Relay told us its VV: send everything we have that relay lacks.
+                                    let relay_vv = VersionVector::decode(payload).unwrap_or_default();
+                                    if let Ok(missing_for_relay) = doc.export(ExportMode::updates(&relay_vv)) {
+                                        if !missing_for_relay.is_empty()
+                                            && ws.send(encode_frame(TAG_UPDATE, &missing_for_relay)).await.is_err()
+                                        {
+                                            break;
+                                        }
                                     }
+                                    last_sent_vv = doc.oplog_vv();
                                 }
-                                TAG_UPDATE if !payload.is_empty() => {
-                                    match scene.import_remote(project, payload).await {
-                                        Ok(_) => {
-                                            // The relay has what it sent us: never echo it back.
-                                            if let (Some(vv), Ok(meta)) = (relay_vv.as_mut(), LoroDoc::decode_import_blob_meta(payload, false)) {
-                                                vv.merge(&meta.partial_end_vv);
+                                TAG_UPDATE
+                                    if !payload.is_empty() && doc.import(payload).is_ok() =>
+                                {
+                                    if let Ok(outcome) = project_doc_to_sqlite(&db, &doc, &local_user_id) {
+                                        if !outcome.missing_blobs.is_empty() {
+                                            fetch_missing_blobs(
+                                                &db,
+                                                &http,
+                                                &room.relay_url,
+                                                &room.room_id,
+                                                &room.share_token,
+                                                &outcome.missing_blobs,
+                                            ).await;
+                                        }
+                                        let _ = apply_pending_archive(&db, &outcome);
+                                        if let Some(cb) = &on_board_changed {
+                                            for bid in outcome.changed_boards {
+                                                cb(bid).await;
                                             }
                                         }
-                                        Err(e) => eprintln!(
-                                            "cboard-sync: dropped remote update for project {project}: {e}"
-                                        ),
                                     }
-                                }
-                                TAG_EPHEMERAL | TAG_ASSET_NOTIFY => {
-                                    hub.publish(hub_id, &data);
+                                    last_sent_vv = doc.oplog_vv();
+                                    let _ = persist_room_doc(&db, &room.project_id, &doc);
                                 }
                                 _ => {}
                             }

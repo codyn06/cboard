@@ -26,8 +26,8 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 4,
-        name: "sync_doc_kind",
-        sql: include_str!("../migrations/0004_sync_doc_kind.sql"),
+        name: "scene_rooms",
+        sql: include_str!("../migrations/0004_scene_rooms.sql"),
     },
 ];
 
