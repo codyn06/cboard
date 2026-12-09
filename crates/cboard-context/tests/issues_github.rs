@@ -72,7 +72,8 @@ fn stub(dir: &Path, name: &str, stdout: &str, code: i32, sleep: bool) -> PathBuf
 
 #[cfg(not(windows))]
 fn stub(dir: &Path, name: &str, stdout: &str, code: i32, sleep: bool) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
     let path = dir.join(name);
     let mut body = String::from("#!/bin/sh\n");
     if sleep {
@@ -82,8 +83,27 @@ fn stub(dir: &Path, name: &str, stdout: &str, code: i32, sleep: bool) -> PathBuf
         body.push_str(&format!("echo '{line}'\n"));
     }
     body.push_str(&format!("exit {code}\n"));
-    std::fs::write(&path, body).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A short-lived sh writes and chmods the script, so this process never holds a writable fd
+    // to it. With fs::write, a test thread forking at that moment kept a copy of the fd open, and
+    // running the stub then failed with ETXTBSY ("Text file busy"); see #278.
+    let mut child = Command::new("sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // A write error (sh died early) is reported by the status check below, with sh's stderr.
+    let _ = stdin.write_all(body.as_bytes());
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "writing stub {path:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     path
 }
 
