@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cboard-context",
  "cboard-core",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-context"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cboard-core",
  "cboard-server",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-relay"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "cboard-core",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-storage"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "cboard-core",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-sync"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cboard-core",
  "cboard-relay",
