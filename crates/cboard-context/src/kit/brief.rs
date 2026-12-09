@@ -886,12 +886,12 @@ pub async fn run_brief_with(options: &RunBrief) -> String {
 pub struct BriefForRoot<'a> {
     pub root: PathBuf,
     pub env: Env<'a>,
-    /// Directory of a generated kit (holds `package.json` with its version); None for no kit version.
-    pub kit_dir: Option<PathBuf>,
+    /// Version of this binary, compared with the latest release; None skips the drift check.
+    pub version: Option<String>,
     pub fix_hint: Option<String>,
     pub wake: Option<WakeOptions>,
-    /// npm registry URL override (tests).
-    pub registry_url: Option<String>,
+    /// GitHub latest-release URL override (tests).
+    pub release_url: Option<String>,
     /// Wait (bounded) for a local API to come up: SessionStart hooks run in parallel.
     pub wait_local: bool,
 }
@@ -901,10 +901,10 @@ impl<'a> BriefForRoot<'a> {
         Self {
             root: root.into(),
             env,
-            kit_dir: None,
+            version: Some(env!("CARGO_PKG_VERSION").to_string()),
             fix_hint: None,
             wake: None,
-            registry_url: None,
+            release_url: None,
             wait_local: true,
         }
     }
@@ -934,18 +934,10 @@ pub async fn brief_for_root(options: BriefForRoot<'_>) -> String {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
-    let kit = options.kit_dir.as_ref().and_then(|dir| {
-        let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
-        let parsed: Value = serde_json::from_str(&text).ok()?;
-        parsed.get("version")?.as_str().map(String::from)
-    });
+    let kit = options.version.clone();
     let latest = match &kit {
         Some(_) => {
-            let dir = options
-                .kit_dir
-                .clone()
-                .unwrap_or_else(|| root.join(".cboard"));
-            latest_version(&dir, options.registry_url.as_deref(), None).await
+            latest_version(&root.join(".cboard"), options.release_url.as_deref(), None).await
         }
         None => None,
     };

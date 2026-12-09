@@ -446,3 +446,11 @@ fn a_stale_api_port_in_dot_env_cannot_redirect_the_local_graph() {
         (false, "http://127.0.0.1:3847")
     );
 }
+
+#[test]
+fn legacy_npx_sync_commands_are_still_recognised_as_stale() {
+    use cboard_context::kit::config::is_stale_sync_command;
+    assert!(is_stale_sync_command("npx @codyn06/cboard"));
+    assert!(is_stale_sync_command("  npx @codyn06/cboard@1.2.3"));
+    assert!(!is_stale_sync_command("cboard"));
+}

@@ -48,6 +48,7 @@ async fn brief_of(dir: &std::path::Path, pairs: &[(&str, &str)]) -> String {
     let e = env(pairs);
     let mut options = BriefForRoot::new(dir, &e);
     options.wait_local = false;
+    options.version = None;
     brief_for_root(options).await
 }
 
@@ -248,7 +249,7 @@ async fn an_unreachable_graph_gives_a_one_line_fix_pointing_at_the_kit_check() {
     let e = env(&[("CBOARD_PAT", "t")]);
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
-    options.kit_dir = Some(dir.path().join(".cboard"));
+    options.version = None;
     options.wake = Some(WakeOptions {
         budget_ms: Some(0),
         ..WakeOptions::default()
@@ -551,6 +552,7 @@ async fn the_brief_succeeds_after_a_delay_caches_itself_then_falls_back_to_the_s
     let e = pat();
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
+    options.version = None;
     options.wake = Some(instant_wake(60_000));
     let fresh = brief_for_root(options).await;
     assert!(fresh.contains("project \"Wake project\""), "{fresh}");
@@ -569,6 +571,7 @@ async fn the_brief_succeeds_after_a_delay_caches_itself_then_falls_back_to_the_s
     );
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
+    options.version = None;
     options.wake = Some(WakeOptions {
         budget_ms: Some(0),
         ..WakeOptions::default()
@@ -588,6 +591,7 @@ async fn a_brief_without_a_cache_says_the_graph_is_unavailable() {
     let e = pat();
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
+    options.version = None;
     options.wake = Some(WakeOptions {
         budget_ms: Some(0),
         ..WakeOptions::default()
@@ -599,20 +603,29 @@ async fn a_brief_without_a_cache_says_the_graph_is_unavailable() {
 
 // ---- version drift
 
-fn kit_repo(server: &str, kit: &str) -> tempfile::TempDir {
-    let dir = repo(Some(config(server)));
-    write(
-        dir.path(),
-        ".cboard/package.json",
-        &json!({"version": kit}).to_string(),
-    );
-    dir
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+
+fn next_patch() -> String {
+    let mut v: Vec<u64> = CURRENT.split('.').map(|p| p.parse().unwrap()).collect();
+    v[2] += 1;
+    format!("{}.{}.{}", v[0], v[1], v[2])
 }
 
-async fn drift_mock(latest: &'static str) -> Mock {
+fn older_patch() -> String {
+    let mut v: Vec<u64> = CURRENT.split('.').map(|p| p.parse().unwrap()).collect();
+    if v[2] > 0 {
+        v[2] -= 1;
+    } else {
+        // 0.x.0: step the minor back instead; a 0.0.0 crate has nothing older to test.
+        v[1] -= 1;
+    }
+    format!("{}.{}.{}", v[0], v[1], v[2])
+}
+
+/// A mock of GitHub `releases/latest` (path `/release`) plus the graph endpoints.
+async fn drift_mock(status: u16, body: Value) -> Mock {
     Mock::start(move |req| match req.path.as_str() {
-        "/registry" if latest == "fail" => Resp::status(500),
-        "/registry" => Resp::json(200, json!({"version": latest})),
+        "/release" => Resp::json(status, body.clone()),
         "/healthz" => Resp::status(200),
         _ => match tool_name(req).as_deref() {
             Some("list_projects") => {
@@ -625,20 +638,24 @@ async fn drift_mock(latest: &'static str) -> Mock {
     .await
 }
 
-fn registry_calls(m: &Mock) -> usize {
-    m.requests()
-        .iter()
-        .filter(|r| r.path == "/registry")
-        .count()
+fn tag(version: &str) -> Value {
+    json!({"tag_name": format!("v{version}")})
+}
+
+fn release_calls(m: &Mock) -> usize {
+    m.requests().iter().filter(|r| r.path == "/release").count()
 }
 
 async fn drift_brief(dir: &std::path::Path, m: &Mock) -> String {
     let e = pat();
     let mut options = BriefForRoot::new(dir, &e);
     options.wait_local = false;
-    options.kit_dir = Some(dir.join(".cboard"));
-    options.registry_url = Some(format!("{}/registry", m.url));
+    options.release_url = Some(format!("{}/release", m.url));
     brief_for_root(options).await
+}
+
+fn release_url(m: &Mock) -> String {
+    format!("{}/release", m.url)
 }
 
 #[test]
@@ -654,23 +671,113 @@ fn versions_compare_numerically() {
 }
 
 #[tokio::test]
-async fn the_brief_suggests_reconnecting_when_the_kit_is_older_and_fetches_once_a_day() {
-    let m = drift_mock("0.2.0").await;
-    let dir = kit_repo(&m.url, "0.1.0");
+async fn the_brief_suggests_updating_when_a_newer_release_exists_and_fetches_once_a_day() {
+    let newer = next_patch();
+    let m = drift_mock(200, tag(&newer)).await;
+    let dir = repo(Some(config(&m.url)));
     let brief = drift_brief(dir.path(), &m).await;
-    assert!(brief.contains("cboard connect"), "{brief}");
-    assert!(brief.contains("latest 0.2.0"));
-    assert!(brief.contains("(kit 0.1.0)"));
+    let line = format!(
+        "cboard {CURRENT} is behind the latest release {newer}: update cboard, then rerun `cboard connect`."
+    );
+    assert!(brief.contains(&line), "{brief}");
     let again = drift_brief(dir.path(), &m).await;
-    assert!(again.contains("latest 0.2.0"));
-    assert_eq!(registry_calls(&m), 1);
+    assert!(again.contains(&line));
+    assert_eq!(release_calls(&m), 1);
 }
 
 #[tokio::test]
-async fn the_version_cache_expires_after_a_day() {
-    let m = drift_mock("0.2.0").await;
+async fn the_brief_is_silent_when_current_or_ahead_of_the_latest_release() {
+    for latest in [CURRENT.to_string(), older_patch()] {
+        let m = drift_mock(200, tag(&latest)).await;
+        let dir = repo(Some(config(&m.url)));
+        let brief = drift_brief(dir.path(), &m).await;
+        assert!(brief.contains("project \"Connected project\""), "{brief}");
+        assert!(!brief.contains("is behind the latest release"), "{brief}");
+        assert_eq!(release_calls(&m), 1);
+    }
+}
+
+#[tokio::test]
+async fn only_rust_release_tags_are_accepted() {
+    for tag_name in [
+        "cboard-v0.3.11",
+        "desktop-v1",
+        "v0.3.1-rc1",
+        "0.3.1",
+        "v1.2",
+    ] {
+        let m = drift_mock(200, json!({"tag_name": tag_name})).await;
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            latest_version(dir.path(), Some(&release_url(&m)), None).await,
+            None,
+            "{tag_name}"
+        );
+        assert!(!dir.path().join("latest-version.json").exists());
+    }
+}
+
+#[tokio::test]
+async fn failures_are_silent_and_the_brief_still_renders() {
+    for (status, body) in [
+        (403, json!({"message": "rate limited"})),
+        (404, json!({"message": "Not Found"})),
+        (200, json!("not a release")),
+        (200, json!({"tag_name": 7})),
+    ] {
+        let m = drift_mock(status, body).await;
+        let dir = repo(Some(config(&m.url)));
+        assert_eq!(
+            latest_version(dir.path(), Some(&release_url(&m)), None).await,
+            None
+        );
+        let brief = drift_brief(dir.path(), &m).await;
+        assert!(brief.contains("project \"Connected project\""), "{brief}");
+        assert!(!brief.contains("is behind the latest release"));
+    }
+    let malformed = Mock::start(|req| {
+        if req.path == "/release" {
+            Resp {
+                status: 200,
+                body: "{not json".into(),
+                headers: vec![],
+            }
+        } else {
+            Resp::status(200)
+        }
+    })
+    .await;
     let dir = tempfile::tempdir().unwrap();
-    let url = format!("{}/registry", m.url);
+    assert_eq!(
+        latest_version(dir.path(), Some(&release_url(&malformed)), None).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_release_url_gives_none_within_the_timeout_and_the_brief_renders() {
+    let dead = "http://127.0.0.1:1/release";
+    let dir = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(latest_version(dir.path(), Some(dead), None).await, None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+    let m = drift_mock(200, tag(&next_patch())).await;
+    let repo_dir = repo(Some(config(&m.url)));
+    let e = pat();
+    let mut options = BriefForRoot::new(repo_dir.path(), &e);
+    options.wait_local = false;
+    options.release_url = Some(dead.into());
+    let brief = brief_for_root(options).await;
+    assert!(brief.contains("project \"Connected project\""), "{brief}");
+    assert!(!brief.contains("is behind the latest release"));
+}
+
+#[tokio::test]
+async fn the_version_cache_expires_after_a_day_and_records_its_source() {
+    let m = drift_mock(200, tag("0.2.0")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = release_url(&m);
     assert_eq!(
         latest_version(dir.path(), Some(&url), Some(1_000.0))
             .await
@@ -683,14 +790,16 @@ async fn the_version_cache_expires_after_a_day() {
             .as_deref(),
         Some("0.2.0")
     );
-    assert_eq!(registry_calls(&m), 1);
+    assert_eq!(release_calls(&m), 1);
     let cache = std::fs::read_to_string(dir.path().join("latest-version.json")).unwrap();
-    assert_eq!(cache, r#"{"version":"0.2.0","checkedAt":1000}"#);
-    let newer = drift_mock("0.3.0").await;
-    let url = format!("{}/registry", newer.url);
+    assert_eq!(
+        cache,
+        r#"{"version":"0.2.0","checkedAt":1000,"source":"github"}"#
+    );
+    let newer = drift_mock(200, tag("0.3.0")).await;
     let later = latest_version(
         dir.path(),
-        Some(&url),
+        Some(&release_url(&newer)),
         Some(1_000.0 + 25.0 * 3600.0 * 1000.0),
     )
     .await;
@@ -698,17 +807,17 @@ async fn the_version_cache_expires_after_a_day() {
 }
 
 #[tokio::test]
-async fn drift_stays_silent_when_the_registry_is_down_or_the_kit_is_current() {
-    let down = drift_mock("fail").await;
-    let dir = kit_repo(&down.url, "0.1.0");
-    let brief = drift_brief(dir.path(), &down).await;
-    assert!(brief.contains("project \"Connected project\""));
-    assert!(!brief.contains("behind npm latest"));
-    let current = drift_mock("0.2.0").await;
-    let dir = kit_repo(&current.url, "0.2.0");
-    assert!(!drift_brief(dir.path(), &current)
-        .await
-        .contains("behind npm latest"));
+async fn an_old_format_cache_without_a_source_is_ignored_and_refetched() {
+    let m = drift_mock(200, tag("0.4.0")).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("latest-version.json"),
+        r#"{"version":"0.3.11","checkedAt":1000}"#,
+    )
+    .unwrap();
+    let got = latest_version(dir.path(), Some(&release_url(&m)), Some(2_000.0)).await;
+    assert_eq!(got.as_deref(), Some("0.4.0"));
+    assert_eq!(release_calls(&m), 1);
 }
 
 // ---- local connection check (desktop app / `cboard serve`: tokenless, no list_projects)
