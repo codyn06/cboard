@@ -146,10 +146,8 @@ views per project: whiteboards (`/projects/{id}/boards`), the read-only knowledg
 (`/projects/{id}/graph`, the home page) and generated documents (`/projects/{id}/docs`). See
 `apps/web/README.md`.
 
-For a direct server launch after building:
-`node --env-file=.env apps/server/dist/main.js`.
-The importable `@cboard/server` factory has no startup side effects; callers own
-the supplied database and the returned HTTP server's lifecycle.
+To start the Rust server directly, run `cboard serve`. It listens on `127.0.0.1:5393` by default (`--port N`)
+and serves MCP at `/mcp`. This is separate from the `npm start` dev stack above.
 
 ### Testing on a tablet or phone
 
@@ -240,31 +238,12 @@ contradiction highlighting, provenance details, neighbour expansion and polling.
 Requirements, Research, Plan and Handoff views are read-only and export Markdown.
 The separate Claude Code client/model-service test is deferred by the owner.
 
-### Running the published CLI inside this repository
-
-Inside this checkout, `npx @codyn06/cboard@<version>` runs the workspace package
-(`packages/code-context`) whenever its version matches, not the copy on npm. If
-`packages/code-context/dist` was built before your last pull, old code runs. Rebuild it with
-`npx tsc -b packages/code-context`, or run the npm copy from outside the workspace:
-`npx --prefix "$TMPDIR" @codyn06/cboard@latest <command>` (PowerShell: `--prefix "$env:TEMP"`).
-
 ## Packages
 
 | Package                      | Purpose                                                          |
 | ---------------------------- | ---------------------------------------------------------------- |
 | `packages/contracts`         | Records, envelope, receipts, reason codes, validator/evaluator seams |
-| `packages/authorization`     | Cedar policy set and evaluator (cedar-wasm) behind an interface   |
-| `packages/postgres`          | Migrations, append-only store, transaction adapter (private)      |
-| `packages/access`            | Graph Cedar policy, project grants and hashed PAT authentication |
-| `packages/graph`             | Typed revisions, provenance, bounded reads, deterministic Reviewer and views |
-| `packages/mcp`               | Stateless graph MCP and authenticated graph HTTP routes |
-| `packages/code-context`      | Deterministic tree-sitter extractor and contribution CLI |
-| `packages/api`               | `node:http` API: sessions, CSRF/origin checks, board and evidence routes |
 | `packages/board-protocol`    | Board sync wire protocol shared by server and client |
-| `packages/board-sync`        | WebSocket board relay with PostgreSQL element rows |
-| `packages/board-snapshot`    | Headless Chromium page that renders board snapshots as SVG |
-| `packages/ingest`            | Source ingestion (URL, paste, upload) for the evidence workflow |
 | `packages/ink`               | Pen ink capture, digest and IndexedDB store with sync |
-| `packages/operation-service` | The only semantic writer: the 15 named operations                 |
-| `apps/server`                | Local API/MCP startup and database health |
+| `crates/*`                   | Rust workspace: core, storage, sync, relay, context, server, CLI and desktop app |
 | `apps/web`                   | React + Vite web app: boards, graph, documents (see its README) |
