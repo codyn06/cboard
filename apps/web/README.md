@@ -17,7 +17,6 @@ project, each with its own address:
 | `/projects/{id}/graph[?node=&focus=]`  | Read-only knowledge graph; `focus=1` or `2` shows that many levels around the node |
 | `/projects/{id}/docs[/{kind}]`         | Generated Requirements, Research, Plan and Handoff views (Markdown export) |
 | `/` (anything else)                    | Graph of the first project you can see                           |
-| `/legacy`                              | Preserved Phase 1 evidence workspace (`src/ui/`)                 |
 
 The graph and board canvases share one navigation standard (`src/shell/CanvasNav.tsx`) for zoom
 and fit with mouse, trackpad, keyboard, touch and pen.
@@ -33,7 +32,6 @@ Development sessions only: the sign-in form takes a principal ID and the dev min
 - `src/boards/`: board list, Excalidraw canvas, sync client and image files
 - `src/graph/`: graph view (Cytoscape), cards and focus mode
 - `src/docs/`: document views
-- `src/ui/`, `src/board/`, `src/reassess/`: the legacy evidence workspace
 
 ## Rules
 
