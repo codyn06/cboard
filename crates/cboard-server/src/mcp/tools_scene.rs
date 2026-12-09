@@ -152,6 +152,9 @@ pub async fn write_scene_ops(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
         )
     })?;
     let out = st.scene.write_ops(&id, &ops, Origin::Agent).await?;
+    if !out.update.is_empty() {
+        st.sync.notify_scene_change(&id);
+    }
     Ok(json!({"applied": ops.len(), "created": out.created}))
 }
 

@@ -99,7 +99,7 @@ fn a_failing_hook_rolls_the_migration_back_to_v2() {
         )
         .unwrap();
     assert_eq!(has_scene, 0, "no 0003 table survives a failed hook");
-    assert_eq!(migrate(&db).unwrap(), vec![3]);
+    assert_eq!(migrate(&db).unwrap(), vec![3, 4]);
 }
 
 #[test]

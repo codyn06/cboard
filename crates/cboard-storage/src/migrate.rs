@@ -24,6 +24,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "unified_scene",
         sql: include_str!("../migrations/0003_unified_scene.sql"),
     },
+    Migration {
+        version: 4,
+        name: "scene_rooms",
+        sql: include_str!("../migrations/0004_scene_rooms.sql"),
+    },
 ];
 
 /// Work that must commit atomically with a migration's SQL (e.g. the scene layer's legacy

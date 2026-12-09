@@ -42,6 +42,15 @@ pub struct InviteUri {
     pub relay_url: String,
     pub room_id: String,
     pub share_token: String,
+    /// The project's scene room (optional: invites from cboard 0.3.0 and earlier lack it, and
+    /// join only the legacy room).
+    pub scene_room: Option<SceneRoomInvite>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneRoomInvite {
+    pub room_id: String,
+    pub share_token: String,
 }
 
 impl InviteUri {
@@ -50,6 +59,10 @@ impl InviteUri {
         qs.append_pair("relay", self.relay_url.trim_end_matches('/'));
         qs.append_pair("room", &self.room_id);
         qs.append_pair("token", &self.share_token);
+        if let Some(s) = &self.scene_room {
+            qs.append_pair("scene_room", &s.room_id);
+            qs.append_pair("scene_token", &s.share_token);
+        }
         format!("cboard://join?{}", qs.finish())
     }
 
@@ -61,11 +74,15 @@ impl InviteUri {
         let mut relay_url = None;
         let mut room_id = None;
         let mut share_token = None;
+        let mut scene_room_id = None;
+        let mut scene_token = None;
         for (k, v) in form_urlencoded::parse(query.as_bytes()) {
             match k.as_ref() {
                 "relay" if !v.is_empty() => relay_url = Some(v.trim_end_matches('/').to_owned()),
                 "room" if !v.is_empty() => room_id = Some(v.into_owned()),
                 "token" if !v.is_empty() => share_token = Some(v.into_owned()),
+                "scene_room" if !v.is_empty() => scene_room_id = Some(v.into_owned()),
+                "scene_token" if !v.is_empty() => scene_token = Some(v.into_owned()),
                 _ => {}
             }
         }
@@ -76,6 +93,12 @@ impl InviteUri {
                 .ok_or_else(|| SyncError::InvalidInvite("missing `room` parameter".into()))?,
             share_token: share_token
                 .ok_or_else(|| SyncError::InvalidInvite("missing `token` parameter".into()))?,
+            scene_room: scene_room_id
+                .zip(scene_token)
+                .map(|(room_id, share_token)| SceneRoomInvite {
+                    room_id,
+                    share_token,
+                }),
         })
     }
 }
@@ -273,7 +296,7 @@ pub async fn fetch_missing_blobs(
     }
 }
 
-fn build_ws_request(
+pub(crate) fn build_ws_request(
     relay_url: &str,
     room_id: &str,
     share_token: &str,
@@ -288,7 +311,7 @@ fn build_ws_request(
     Ok(req)
 }
 
-fn encode_frame(tag: u8, payload: &[u8]) -> Message {
+pub(crate) fn encode_frame(tag: u8, payload: &[u8]) -> Message {
     let mut buf = Vec::with_capacity(1 + payload.len());
     buf.push(tag);
     buf.extend_from_slice(payload);

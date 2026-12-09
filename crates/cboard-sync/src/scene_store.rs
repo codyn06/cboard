@@ -7,15 +7,18 @@
 //! drops the fork, so memory and SQLite never diverge.
 
 use crate::scene::{
-    add_legacy, apply_ops, prepare_doc, project as project_rows, update_backlinks, Created,
-    LegacyBoard, LegacyElement, LegacyJournalEntry,
+    add_legacy, apply_ops, only_scene_roots, prepare_doc, project as project_rows,
+    update_backlinks, Created, LegacyBoard, LegacyElement, LegacyJournalEntry,
 };
 use cboard_core::scene::{SceneError, SceneOp};
 use cboard_storage::{Db, DbError};
 use loro::{ExportMode, LoroDoc};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
 
 /// Oplog entries folded into the snapshot once this many accumulate.
 pub const COMPACT_AFTER: i64 = 1000;
@@ -51,6 +54,8 @@ pub enum Fault {
     AfterOplog,
     /// During compaction, after the snapshot rewrite and before the oplog truncation.
     MidCompaction,
+    /// On a project's first write, after the snapshot row is written, before the projection.
+    AfterFirstSnapshot,
 }
 
 fn storage(e: impl std::fmt::Display) -> SceneError {
@@ -93,6 +98,8 @@ pub struct SceneStore {
     slots: Mutex<HashMap<String, Slot>>,
     compact_after: i64,
     fault: Mutex<Option<Fault>>,
+    /// Remote imports rejected so far (lets tests wait for a rejection instead of sleeping).
+    rejected_remote: AtomicU64,
 }
 
 /// Result of one committed write.
@@ -201,6 +208,7 @@ impl SceneStore {
             slots: Mutex::new(HashMap::new()),
             compact_after: COMPACT_AFTER,
             fault: Mutex::new(None),
+            rejected_remote: AtomicU64::new(0),
         }
     }
 
@@ -262,13 +270,26 @@ impl SceneStore {
         project: &str,
         bytes: &[u8],
     ) -> Result<WriteOutcome, SceneError> {
-        self.mutate(project, Origin::Remote, |doc| {
-            doc.import(bytes).map_err(|e| storage(format!("{e:?}")))?;
-            update_backlinks(doc)?;
-            doc.commit();
-            Ok(Vec::new())
-        })
-        .await
+        let out = self
+            .mutate(project, Origin::Remote, |doc| {
+                doc.import(bytes).map_err(|e| storage(format!("{e:?}")))?;
+                if !only_scene_roots(doc) {
+                    return Err(storage("remote update is not a scene document"));
+                }
+                update_backlinks(doc)?;
+                doc.commit();
+                Ok(Vec::new())
+            })
+            .await;
+        if out.is_err() {
+            self.rejected_remote.fetch_add(1, Ordering::Relaxed);
+        }
+        out
+    }
+
+    #[doc(hidden)]
+    pub fn rejected_remote_imports(&self) -> u64 {
+        self.rejected_remote.load(Ordering::Relaxed)
     }
 
     /// Phase B: adds legacy rows not yet in the scene through the normal write path.
@@ -326,6 +347,9 @@ impl SceneStore {
                     params![project, snap, peer as i64],
                 )
                 .map_err(storage)?;
+                if fault == Some(Fault::AfterFirstSnapshot) {
+                    return Err(TxError(SceneError::Storage("injected fault after first snapshot".into())));
+                }
                 next = 0;
             } else {
                 conn.execute(

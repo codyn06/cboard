@@ -2,11 +2,14 @@
 
 pub mod client;
 pub mod doc;
+pub mod hub;
 pub mod manager;
 pub mod scene;
+pub mod scene_room;
 pub mod scene_store;
 
-pub use client::{BoardChangedFn, InviteUri};
+pub use client::{BoardChangedFn, InviteUri, SceneRoomInvite};
+pub use hub::{SceneHub, SceneHubs};
 pub use manager::{join_project, share_project, SyncManager};
 
 use cboard_storage::{Db, DbError};
@@ -43,6 +46,8 @@ pub struct RoomRecord {
     pub loro_snapshot: Vec<u8>,
     pub last_synced_vv: Vec<u8>,
     pub updated_at: String,
+    /// The project's scene room, when one was created or learned from an invite.
+    pub scene_room: Option<SceneRoomInvite>,
 }
 
 impl RoomRecord {
@@ -51,18 +56,27 @@ impl RoomRecord {
             relay_url: self.relay_url.clone(),
             room_id: self.room_id.clone(),
             share_token: self.share_token.clone(),
+            scene_room: self.scene_room.clone(),
         }
         .format()
     }
 }
 
+fn scene_invite(room_id: Option<String>, share_token: Option<String>) -> Option<SceneRoomInvite> {
+    Some(SceneRoomInvite {
+        room_id: room_id?,
+        share_token: share_token?,
+    })
+}
+
 pub fn list_sync_rooms(db: &Db) -> Result<Vec<RoomRecord>, SyncError> {
     let conn = db.writer();
     let mut stmt = conn.prepare(
-        "SELECT project_id, room_id, relay_url, share_token, peer_id,
-                loro_snapshot, last_synced_vv, updated_at
-           FROM project_sync_rooms
-          ORDER BY updated_at DESC, project_id",
+        "SELECT r.project_id, r.room_id, r.relay_url, r.share_token, r.peer_id,
+                r.loro_snapshot, r.last_synced_vv, r.updated_at, s.room_id, s.share_token
+           FROM project_sync_rooms r
+           LEFT JOIN project_scene_rooms s ON s.project_id = r.project_id
+          ORDER BY r.updated_at DESC, r.project_id",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok(RoomRecord {
@@ -74,6 +88,7 @@ pub fn list_sync_rooms(db: &Db) -> Result<Vec<RoomRecord>, SyncError> {
             loro_snapshot: r.get(5)?,
             last_synced_vv: r.get(6)?,
             updated_at: r.get(7)?,
+            scene_room: scene_invite(r.get(8)?, r.get(9)?),
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -83,10 +98,11 @@ pub fn get_project_sync(db: &Db, project_id: &str) -> Result<Option<RoomRecord>,
     let conn = db.writer();
     Ok(conn
         .query_row(
-            "SELECT project_id, room_id, relay_url, share_token, peer_id,
-                    loro_snapshot, last_synced_vv, updated_at
-               FROM project_sync_rooms
-              WHERE project_id = ?1",
+            "SELECT r.project_id, r.room_id, r.relay_url, r.share_token, r.peer_id,
+                    r.loro_snapshot, r.last_synced_vv, r.updated_at, s.room_id, s.share_token
+               FROM project_sync_rooms r
+               LEFT JOIN project_scene_rooms s ON s.project_id = r.project_id
+              WHERE r.project_id = ?1",
             [project_id],
             |r| {
                 Ok(RoomRecord {
@@ -98,6 +114,7 @@ pub fn get_project_sync(db: &Db, project_id: &str) -> Result<Option<RoomRecord>,
                     loro_snapshot: r.get(5)?,
                     last_synced_vv: r.get(6)?,
                     updated_at: r.get(7)?,
+                    scene_room: scene_invite(r.get(8)?, r.get(9)?),
                 })
             },
         )

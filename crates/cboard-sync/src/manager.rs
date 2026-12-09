@@ -6,7 +6,15 @@ use crate::{
         upload_project_blobs, BoardChangedFn, InviteUri, RoomCmd,
     },
     doc::{apply_pending_archive, capture_project_into_doc, load_doc, project_doc_to_sqlite},
-    get_project_sync, list_sync_rooms, RoomRecord, SyncError,
+    get_project_sync,
+    hub::{SceneHub, SceneHubs},
+    list_sync_rooms,
+    scene_room::{
+        create_scene_room, get_scene_room, list_scene_rooms, run_scene_room_loop, store_scene_room,
+        SceneRoomRecord,
+    },
+    scene_store::SceneStore,
+    RoomRecord, SyncError,
 };
 use cboard_core::seams::{Clock, SystemClock};
 use cboard_storage::Db;
@@ -29,6 +37,38 @@ pub struct SyncManager {
     local_user_id: String,
     on_board_changed: Option<BoardChangedFn>,
     rooms: Mutex<HashMap<String, RoomHandle>>,
+    /// Scene room loops run only when a `SceneStore` is attached ([`Self::with_scene`]).
+    scene: Option<Arc<SceneStore>>,
+    scene_rooms: Mutex<HashMap<String, RoomHandle>>,
+    hubs: SceneHubs,
+}
+
+/// Registers a new loop for `project_id` in `rooms`, stopping any previous one.
+fn replace_handle(
+    rooms: &Mutex<HashMap<String, RoomHandle>>,
+    project_id: &str,
+) -> (mpsc::UnboundedReceiver<RoomCmd>, watch::Receiver<bool>) {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut rooms = rooms.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(old) = rooms.insert(
+        project_id.to_owned(),
+        RoomHandle {
+            cmd_tx,
+            shutdown_tx,
+        },
+    ) {
+        let _ = old.shutdown_tx.send(true);
+    }
+    (cmd_rx, shutdown_rx)
+}
+
+fn send_cmd(rooms: &Mutex<HashMap<String, RoomHandle>>, project_id: &str) {
+    let key = project_id.to_ascii_lowercase();
+    let rooms = rooms.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(handle) = rooms.get(&key) {
+        let _ = handle.cmd_tx.send(RoomCmd::NotifyLocal);
+    }
 }
 
 fn random_peer_id() -> Result<u64, SyncError> {
@@ -51,7 +91,43 @@ impl SyncManager {
             local_user_id,
             on_board_changed,
             rooms: Mutex::new(HashMap::new()),
+            scene: None,
+            scene_rooms: Mutex::new(HashMap::new()),
+            hubs: SceneHubs::default(),
         }
+    }
+
+    /// Enables scene room sync through `scene` (the same store the app writes to).
+    pub fn with_scene(mut self, scene: Arc<SceneStore>) -> Self {
+        self.scene = Some(scene);
+        self
+    }
+
+    /// The project's ephemeral frame hub, created on first use. Works with or without a room.
+    pub fn scene_hub(&self, project_id: &str) -> Arc<SceneHub> {
+        self.hubs.get(project_id)
+    }
+
+    /// Starts the scene room loop for `room` (no-op without a `SceneStore`).
+    pub fn spawn_scene_room(&self, room: SceneRoomRecord) {
+        let Some(scene) = self.scene.clone() else {
+            return;
+        };
+        let (cmd_rx, shutdown_rx) = replace_handle(&self.scene_rooms, &room.project_id);
+        let hub = self.hubs.get(&room.project_id);
+        tokio::spawn(run_scene_room_loop(scene, hub, room, cmd_rx, shutdown_rx));
+    }
+
+    /// Signals the scene room loop for `project_id` to push local scene changes.
+    pub fn notify_scene_change(&self, project_id: &str) {
+        send_cmd(&self.scene_rooms, project_id);
+    }
+
+    fn spawn_scene_room_of(&self, project_id: &str) -> Result<(), SyncError> {
+        if let Some(room) = get_scene_room(&self.db, project_id)? {
+            self.spawn_scene_room(room);
+        }
+        Ok(())
     }
 
     /// Spawns background sync tasks for every room stored in `project_sync_rooms`.
@@ -61,6 +137,11 @@ impl SyncManager {
         };
         for record in records {
             self.spawn_room(record);
+        }
+        if self.scene.is_some() {
+            for room in list_scene_rooms(&self.db).unwrap_or_default() {
+                self.spawn_scene_room(room);
+            }
         }
     }
 
@@ -103,17 +184,21 @@ impl SyncManager {
     /// Stops and removes any active background sync task for `project_id` (e.g. on project delete).
     pub fn stop_room(&self, project_id: &str) {
         let key = project_id.to_ascii_lowercase();
-        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(handle) = rooms.remove(&key) {
-            let _ = handle.shutdown_tx.send(true);
+        for rooms in [&self.rooms, &self.scene_rooms] {
+            let mut rooms = rooms.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(handle) = rooms.remove(&key) {
+                let _ = handle.shutdown_tx.send(true);
+            }
         }
     }
 
     /// Stops all active background room loops cleanly.
     pub fn shutdown(&self) {
-        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        for (_, handle) in rooms.drain() {
-            let _ = handle.shutdown_tx.send(true);
+        for rooms in [&self.rooms, &self.scene_rooms] {
+            let mut rooms = rooms.lock().unwrap_or_else(|p| p.into_inner());
+            for (_, handle) in rooms.drain() {
+                let _ = handle.shutdown_tx.send(true);
+            }
         }
     }
 
@@ -126,9 +211,11 @@ impl SyncManager {
         admin_key: Option<&str>,
     ) -> Result<InviteUri, SyncError> {
         let invite = share_project(&self.db, project_id, relay_url, admin_key).await?;
-        if let Some(room) = get_project_sync(&self.db, &project_id.to_ascii_lowercase())? {
+        let project_id = project_id.to_ascii_lowercase();
+        if let Some(room) = get_project_sync(&self.db, &project_id)? {
             self.spawn_room(room);
         }
+        self.spawn_scene_room_of(&project_id)?;
         Ok(invite)
     }
 
@@ -139,6 +226,7 @@ impl SyncManager {
         if let Some(room) = get_project_sync(&self.db, &project_id)? {
             self.spawn_room(room);
         }
+        self.spawn_scene_room_of(&project_id)?;
         Ok(project_id)
     }
 }
@@ -155,10 +243,17 @@ pub async fn share_project(
     let http = reqwest::Client::new();
 
     if let Some(existing) = get_project_sync(db, &project_id)? {
+        // Shared before scene rooms existed: the scene room is created now, and only invites
+        // issued from here on carry it.
+        let scene_room = match existing.scene_room {
+            Some(s) => Some(s),
+            None => create_scene_room(db, &http, &project_id, &existing.relay_url, admin_key).await,
+        };
         return Ok(InviteUri {
             relay_url: existing.relay_url,
             room_id: existing.room_id,
             share_token: existing.share_token,
+            scene_room,
         });
     }
 
@@ -216,10 +311,12 @@ pub async fn share_project(
         Ok(())
     })?;
 
+    let scene_room = create_scene_room(db, &http, &project_id, &relay_url, admin_key).await;
     Ok(InviteUri {
         relay_url,
         room_id,
         share_token,
+        scene_room,
     })
 }
 
@@ -279,6 +376,9 @@ pub async fn join_project(
         )?;
         Ok(())
     })?;
+    if let Some(scene_room) = &invite.scene_room {
+        store_scene_room(db, &outcome.project_id, scene_room)?;
+    }
 
     Ok(outcome.project_id)
 }

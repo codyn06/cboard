@@ -309,7 +309,7 @@ async fn concurrent_writes_both_survive() {
 #[tokio::test]
 async fn phase_a_imports_legacy_inside_migration_three() {
     let db = legacy_db();
-    assert_eq!(migrate_all(&db).unwrap(), vec![3]);
+    assert_eq!(migrate_all(&db).unwrap(), vec![3, 4]);
     let (migrated, peer): (i64, i64) = db
         .writer()
         .query_row(

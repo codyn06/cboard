@@ -104,6 +104,8 @@ pub struct AppState {
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
     pub(crate) boards: ws::Hub,
+    /// Legacy and scene relay room loops, plus each project's ephemeral frame hub
+    /// (`sync.scene_hub(project)`).
     pub sync: Arc<cboard_sync::SyncManager>,
     /// Per-project scene documents (notebook, journal, canvas, studio); see `cboard_sync::scene_store`.
     pub scene: Arc<cboard_sync::scene_store::SceneStore>,
@@ -311,14 +313,19 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
                 }
             })
         });
-        let sync = Arc::new(cboard_sync::SyncManager::new(
-            Arc::clone(&cfg.db),
-            cfg.local_user.clone(),
-            Some(on_board_changed),
-        ));
         let scene = Arc::new(cboard_sync::scene_store::SceneStore::new(Arc::clone(
             &cfg.db,
         )));
+        // Scene room loops sync this same SceneStore, so remote imports and local writes share
+        // one lock per project.
+        let sync = Arc::new(
+            cboard_sync::SyncManager::new(
+                Arc::clone(&cfg.db),
+                cfg.local_user.clone(),
+                Some(on_board_changed),
+            )
+            .with_scene(Arc::clone(&scene)),
+        );
         AppState {
             db: cfg.db,
             key,
@@ -350,8 +357,10 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
                 rows.unwrap_or_default()
             };
             for p in projects {
-                if let Err(e) = st.scene.catch_up_legacy(&p).await {
-                    eprintln!("cboard: scene catch-up for project {p} failed: {e}");
+                match st.scene.catch_up_legacy(&p).await {
+                    Ok(0) => {}
+                    Ok(_) => st.sync.notify_scene_change(&p),
+                    Err(e) => eprintln!("cboard: scene catch-up for project {p} failed: {e}"),
                 }
             }
         });
