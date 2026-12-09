@@ -255,10 +255,12 @@ fn publish_update_status(app: &AppHandle, status: &UpdateStatus) {
 
 async fn update_timer(app: AppHandle, interval: std::time::Duration) {
     loop {
+        let status = app.state::<DesktopState>().update.status();
         let due = next_due(
-            app.state::<DesktopState>().update.status().last_checked,
+            status.last_checked,
             now_ms(),
             interval,
+            status.last_error.is_some(),
         );
         if due.is_zero() {
             shared_check(&app, true).await;
@@ -275,9 +277,12 @@ fn get_update_status(state: tauri::State<'_, DesktopState>) -> UpdateStatus {
 
 #[tauri::command]
 async fn check_for_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
-    match shared_check(&app, true).await.status.last_result {
+    let outcome = shared_check(&app, true).await;
+    if let Some(msg) = outcome.error {
+        return Err(msg);
+    }
+    match outcome.status.last_result {
         Some(UpdateResult::Available(info)) => Ok(Some(info)),
-        Some(UpdateResult::Failed(msg)) => Err(msg),
         _ => Ok(None),
     }
 }
@@ -297,10 +302,7 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
     let outcome = shared_check(&app, false).await;
     let Some(update) = outcome.payload else {
         state.updating.store(false, Ordering::SeqCst);
-        return match outcome.status.last_result {
-            Some(UpdateResult::Failed(msg)) => Err(msg),
-            _ => Ok(()),
-        };
+        return outcome.error.map_or(Ok(()), Err);
     };
 
     let downloaded = Arc::new(AtomicU64::new(0));

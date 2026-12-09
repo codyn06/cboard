@@ -23,6 +23,8 @@ export type UpdateResult =
 export interface UpdateStatus {
   last_checked: number | null;
   last_result: UpdateResult | null;
+  /** Message of the latest failed check; `last_result` can still be a known `available`. */
+  last_error?: string | null;
 }
 
 export interface DesktopUpdaterState {
@@ -262,6 +264,36 @@ export function createDesktopUpdaterStore(
 }
 
 /**
+ * Wires a store to a state callback and starts the Rust status watch. The returned cleanup stops
+ * the listener even when it runs before `watchStatus()` has resolved.
+ */
+export function subscribeUpdater(
+  store: DesktopUpdaterStore,
+  onStatus: (state: DesktopUpdaterState) => void,
+  enabled: boolean = isDesktop(),
+): () => void {
+  const unsubscribe = store.subscribe(onStatus);
+  if (!enabled) return unsubscribe;
+  void store.initVersion();
+  let cancelled = false;
+  let unwatch: (() => void) | null = null;
+  store
+    .watchStatus()
+    .then((stop) => {
+      if (cancelled) stop();
+      else unwatch = stop;
+    })
+    .catch((err: unknown) => {
+      console.error("desktop updater: watching status failed", err);
+    });
+  return () => {
+    cancelled = true;
+    unwatch?.();
+    unsubscribe();
+  };
+}
+
+/**
  * Shared desktop updater state for AppShell's top-bar button and SettingsDialog.
  * Checks are scheduled by the Rust side (works with the window closed); this only mirrors the
  * status. No-ops in browser sessions.
@@ -273,22 +305,7 @@ export function useDesktopUpdater(): DesktopUpdaterController {
 
   const [state, setState] = useState<DesktopUpdaterState>(() => store.getState());
 
-  useEffect(() => {
-    const unsubscribe = store.subscribe(setState);
-    if (!isDesktop()) return unsubscribe;
-    void store.initVersion();
-    let cancelled = false;
-    let unwatch: (() => void) | null = null;
-    void store.watchStatus().then((stop) => {
-      if (cancelled) stop();
-      else unwatch = stop;
-    });
-    return () => {
-      cancelled = true;
-      unwatch?.();
-      unsubscribe();
-    };
-  }, [store]);
+  useEffect(() => subscribeUpdater(store, setState), [store]);
 
   const checkNow = useCallback(async () => {
     await store.runCheck(false);

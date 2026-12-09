@@ -10,6 +10,8 @@ use std::{
 
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How soon to retry after a failed check (capped at the regular interval).
+pub const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5 * 60);
 const INTERVAL_ENV: &str = "CBOARD_UPDATE_INTERVAL_SECS";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -31,6 +33,9 @@ pub struct UpdateStatus {
     /// Unix milliseconds; `None` until the first check finishes.
     pub last_checked: Option<u64>,
     pub last_result: Option<UpdateResult>,
+    /// Message of the most recent check if it failed; cleared by the next success. Kept apart from
+    /// `last_result` so a known `Available` update survives a failed re-check.
+    pub last_error: Option<String>,
 }
 
 pub struct CheckOutcome<T> {
@@ -40,6 +45,8 @@ pub struct CheckOutcome<T> {
     pub payload: Option<T>,
     /// False when a concurrent check finished while we waited and its result was reused.
     pub fresh: bool,
+    /// Set when this check failed, even if `status.last_result` still holds a known update.
+    pub error: Option<String>,
 }
 
 pub fn now_ms() -> u64 {
@@ -50,7 +57,12 @@ pub fn now_ms() -> u64 {
 
 /// Milliseconds until the next check is due. A clock that went backwards (`now < last`) counts as
 /// due, otherwise a large backwards jump would silence checks until the clock catches up.
-pub fn next_due(last: Option<u64>, now: u64, interval: Duration) -> Duration {
+pub fn next_due(last: Option<u64>, now: u64, interval: Duration, last_failed: bool) -> Duration {
+    let interval = if last_failed {
+        interval.min(RETRY_AFTER_FAILURE)
+    } else {
+        interval
+    };
     let Some(last) = last else {
         return Duration::ZERO;
     };
@@ -118,6 +130,7 @@ impl UpdateCore {
                     status: inner.status.clone(),
                     payload: None,
                     fresh: false,
+                    error: inner.status.last_error.clone(),
                 };
             }
         }
@@ -125,25 +138,31 @@ impl UpdateCore {
         let outcome = tokio::time::timeout(timeout, checker())
             .await
             .unwrap_or_else(|_| Err("timed out".to_owned()));
-        let (result, payload) = match outcome {
-            Ok(Some((info, payload))) => (UpdateResult::Available(info), Some(payload)),
-            Ok(None) => (UpdateResult::UpToDate, None),
+        let mut inner = self.lock_inner();
+        let (result, payload, error) = match outcome {
+            Ok(Some((info, payload))) => (UpdateResult::Available(info), Some(payload), None),
+            Ok(None) => (UpdateResult::UpToDate, None, None),
             Err(msg) => {
                 eprintln!("cboard-desktop: update check failed: {msg}");
-                (UpdateResult::Failed(msg), None)
+                // A failed re-check says nothing about a release we already know about.
+                let result = match &inner.status.last_result {
+                    Some(known @ UpdateResult::Available(_)) => known.clone(),
+                    _ => UpdateResult::Failed(msg.clone()),
+                };
+                (result, None, Some(msg))
             }
         };
-
-        let mut inner = self.lock_inner();
         inner.status = UpdateStatus {
             last_checked: Some(now_ms()),
             last_result: Some(result),
+            last_error: error.clone(),
         };
         inner.generation += 1;
         CheckOutcome {
             status: inner.status.clone(),
             payload,
             fresh: true,
+            error,
         }
     }
 }
@@ -166,19 +185,31 @@ mod tests {
     #[test]
     fn next_due_waits_out_the_remaining_interval() {
         let h6 = Duration::from_secs(6 * 3600);
-        assert_eq!(next_due(None, 5, h6), Duration::ZERO);
-        assert_eq!(next_due(Some(1_000), 1_000, h6), h6);
+        assert_eq!(next_due(None, 5, h6, false), Duration::ZERO);
+        assert_eq!(next_due(Some(1_000), 1_000, h6, false), h6);
         assert_eq!(
-            next_due(Some(1_000), 3_000, h6),
+            next_due(Some(1_000), 3_000, h6, false),
             h6 - Duration::from_secs(2)
         );
-        assert_eq!(next_due(Some(0), 6 * 3600 * 1000, h6), Duration::ZERO);
+        assert_eq!(
+            next_due(Some(0), 6 * 3600 * 1000, h6, false),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn next_due_retries_a_failure_sooner_but_never_later_than_the_interval() {
+        let h6 = Duration::from_secs(6 * 3600);
+        assert_eq!(next_due(Some(1_000), 1_000, h6, true), RETRY_AFTER_FAILURE);
+        assert_eq!(next_due(Some(0), 5 * 60 * 1000, h6, true), Duration::ZERO);
+        let short = Duration::from_secs(60);
+        assert_eq!(next_due(Some(1_000), 1_000, short, true), short);
     }
 
     #[test]
     fn next_due_treats_a_backwards_clock_as_due() {
         assert_eq!(
-            next_due(Some(10_000), 5_000, DEFAULT_INTERVAL),
+            next_due(Some(10_000), 5_000, DEFAULT_INTERVAL, false),
             Duration::ZERO
         );
     }
@@ -249,6 +280,32 @@ mod tests {
             .await;
         assert_eq!(ok.status.last_result, Some(UpdateResult::UpToDate));
         assert!(ok.fresh);
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_keeps_a_known_available_update() {
+        let core = UpdateCore::default();
+        core.check(true, Duration::from_secs(5), || async {
+            Ok(Some((info("2.0.0"), ())))
+        })
+        .await;
+        let failed = core
+            .check::<(), _, _>(false, Duration::from_secs(5), || async {
+                Err("offline".to_owned())
+            })
+            .await;
+        assert_eq!(
+            failed.status.last_result,
+            Some(UpdateResult::Available(info("2.0.0")))
+        );
+        assert_eq!(failed.status.last_error.as_deref(), Some("offline"));
+        assert_eq!(failed.error.as_deref(), Some("offline"));
+        let ok = core
+            .check::<(), _, _>(false, Duration::from_secs(5), || async { Ok(None) })
+            .await;
+        assert_eq!(ok.status.last_result, Some(UpdateResult::UpToDate));
+        assert_eq!(ok.status.last_error, None);
+        assert_eq!(ok.error, None);
     }
 
     #[tokio::test]

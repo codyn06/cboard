@@ -12,6 +12,9 @@ import {
   onUpdateProgress,
   onUpdateStatus,
   setDesktopPrefs,
+  subscribeUpdater,
+  type DesktopUpdaterState,
+  type DesktopUpdaterStore,
   type UpdateProgress,
   type UpdateStatus,
 } from "../../apps/web/src/lib/desktop.js";
@@ -320,5 +323,73 @@ describe("desktop updater status mirroring", () => {
     });
     (await store.watchStatus())();
     expect(onStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe("subscribeUpdater", () => {
+  function fakeStore(watch: () => Promise<() => void>) {
+    let listener: ((s: DesktopUpdaterState) => void) | null = null;
+    const store = {
+      subscribe: (l: (s: DesktopUpdaterState) => void) => {
+        listener = l;
+        return () => {
+          listener = null;
+        };
+      },
+      initVersion: () => Promise.resolve(),
+      watchStatus: watch,
+    } as unknown as DesktopUpdaterStore;
+    return { store, emit: (s: DesktopUpdaterState) => listener?.(s) };
+  }
+  const state = { version: "1" } as unknown as DesktopUpdaterState;
+
+  it("stops the listener on cleanup after watchStatus resolved", async () => {
+    const unlisten = vi.fn();
+    const { store } = fakeStore(() => Promise.resolve(unlisten));
+    const cleanup = subscribeUpdater(store, () => {}, true);
+    await Promise.resolve();
+    await Promise.resolve();
+    cleanup();
+    expect(unlisten).toHaveBeenCalledOnce();
+  });
+
+  it("still stops the listener when cleanup runs before watchStatus resolves", async () => {
+    const unlisten = vi.fn();
+    let resolve!: (stop: () => void) => void;
+    const { store } = fakeStore(
+      () =>
+        new Promise<() => void>((r) => {
+          resolve = r;
+        }),
+    );
+    const cleanup = subscribeUpdater(store, () => {}, true);
+    cleanup();
+    expect(unlisten).not.toHaveBeenCalled();
+    resolve(unlisten);
+    await vi.waitFor(() => {
+      expect(unlisten).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("delivers state until cleanup and not after", () => {
+    const onStatus = vi.fn();
+    const { store, emit } = fakeStore(() => Promise.resolve(() => {}));
+    const cleanup = subscribeUpdater(store, onStatus, true);
+    emit(state);
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    cleanup();
+    emit(state);
+    expect(onStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs a rejected watchStatus instead of leaving it unhandled", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { store } = fakeStore(() => Promise.reject(new Error("listen failed")));
+    const cleanup = subscribeUpdater(store, () => {}, true);
+    await vi.waitFor(() => {
+      expect(error).toHaveBeenCalledOnce();
+    });
+    cleanup();
+    error.mockRestore();
   });
 });
