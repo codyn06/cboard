@@ -420,10 +420,10 @@ mod tests {
             .iter()
             .all(|(a, b)| a.x == 0.0 && b.x == 816.0 && b.y < page.max.y));
         let grid = template_lines("grid", &page, &all);
-        let (h, v): (Vec<(Point, Point)>, Vec<(Point, Point)>) =
-            grid.into_iter().partition(|(a, b)| a.y == b.y);
-        assert_eq!(h.len(), 43, "1056 / 24 = 44 cells, 43 inner lines");
-        assert_eq!(v.len(), 33, "816 / 24 = 34 cells, 33 inner lines");
+        let h = grid.iter().filter(|(a, b)| a.y == b.y).count();
+        let v = grid.len() - h;
+        assert_eq!(h, 43, "1056 / 24 = 44 cells, 43 inner lines");
+        assert_eq!(v, 33, "816 / 24 = 34 cells, 33 inner lines");
         // Only the visible part: a 100 px band on screen gives a handful of lines, clipped in x.
         let view = Aabb::from_xywh(100.0, 1500.0, 200.0, 100.0);
         let some = template_lines("ruled", &page, &view);
