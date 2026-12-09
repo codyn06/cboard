@@ -111,11 +111,9 @@ impl Peer {
         self.scene.read(project_id, |d| project(d).0).await.unwrap()
     }
 
-    pub async fn vv(&self, project_id: &str) -> Vec<u8> {
-        self.scene
-            .read(project_id, |d| d.oplog_vv().encode())
-            .await
-            .unwrap()
+    /// Compared decoded: the encoded bytes depend on hash-map order.
+    pub async fn vv(&self, project_id: &str) -> loro::VersionVector {
+        self.scene.read(project_id, |d| d.oplog_vv()).await.unwrap()
     }
 
     pub fn count(&self, table: &str, project_id: &str) -> i64 {
