@@ -1,0 +1,231 @@
+//! Scene HTTP for the `/next` shell (D3, thin client): viewport reads from the `scene_nodes`
+//! projection and writes through `SceneStore::write_ops`. The scene is the human layer, so reads
+//! need membership and writes a writer role on the human surface (the journal rules).
+
+use super::uuid_segment;
+use crate::{
+    app::{blocking, Call, Reply},
+    errors::{map_access, ApiError, ApiResult},
+    mcp::tools_scene::{row_json, COLUMNS},
+};
+use cboard_core::{
+    policy::{Action, Surface},
+    scene::{valid_node_id, SceneError, SceneOp, MAX_OPS_PER_CALL},
+};
+use cboard_storage::access::{self, Principal};
+use cboard_sync::scene_store::Origin;
+use rusqlite::types::Value as SqlValue;
+use serde_json::{json, Value};
+
+/// Rows one read returns at most (then `truncated` is true).
+pub(crate) const MAX_ROWS: usize = 2000;
+/// 500 operations with text splices and meta fit well inside this.
+const OPS_BODY_MAX: usize = 2 * 1024 * 1024;
+/// Root canvases listed with every read, so the shell can pick one to draw and create in.
+const MAX_CANVASES: usize = 100;
+
+async fn authorize(
+    st: &std::sync::Arc<crate::app::AppState>,
+    principal: Principal,
+    project: String,
+    action: Action,
+    surface: Option<Surface>,
+) -> ApiResult<String> {
+    blocking(st, move |st| {
+        st.read(|conn| {
+            access::authorize(conn, st.now(), &principal, &project, action, surface)
+                .map(|a| a.id)
+                .map_err(map_access)
+        })
+    })
+    .await
+}
+
+#[derive(Default)]
+struct Query {
+    bbox: Option<[f64; 4]>,
+    root: Option<String>,
+}
+
+/// `bbox=x0,y0,x1,y1` (world px, x0 <= x1, y0 <= y1) and `root=<node id>`; anything else is a 400.
+fn parse_query(raw: Option<&str>) -> ApiResult<Query> {
+    let mut q = Query::default();
+    for (name, value) in form_urlencoded::parse(raw.unwrap_or("").as_bytes()) {
+        match name.as_ref() {
+            "bbox" => {
+                let n: Vec<f64> = value
+                    .split(',')
+                    .map(|v| v.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| ApiError::bad_request("bbox must be x0,y0,x1,y1"))?;
+                match n[..] {
+                    [x0, y0, x1, y1] if n.iter().all(|v| v.is_finite()) && x0 <= x1 && y0 <= y1 => {
+                        q.bbox = Some([x0, y0, x1, y1]);
+                    }
+                    _ => return Err(ApiError::bad_request("bbox must be x0,y0,x1,y1")),
+                }
+            }
+            "root" if valid_node_id(&value) => q.root = Some(value.into_owned()),
+            "root" => return Err(ApiError::bad_request("root must be a scene node id")),
+            other => {
+                return Err(ApiError::bad_request(format!(
+                    "unknown query parameter {other}"
+                )))
+            }
+        }
+    }
+    Ok(q)
+}
+
+/// `GET /v1/projects/:id/scene?bbox=&root=`: valid projection rows (descendants of `root` when
+/// given; only nodes whose `x`/`y`/`w`/`h` box meets `bbox` when given), in depth then sibling
+/// order, at most [`MAX_ROWS`].
+pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
+    let project = uuid_segment(project, "project id")?;
+    let q = parse_query(call.query.as_deref())?;
+    let principal = Principal::Human { id: call.actor() };
+    let id = authorize(&call.st, principal, project, Action::JournalRead, None).await?;
+    let body = blocking(&call.st, move |st| {
+        st.read(|conn| {
+            let mut args: Vec<SqlValue> = vec![SqlValue::Text(id.clone())];
+            let mut sql = String::new();
+            if let Some(root) = &q.root {
+                args.push(SqlValue::Text(root.clone()));
+                sql.push_str(
+                    "WITH RECURSIVE sub(id) AS (
+                       SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND parent_id = ?2
+                       UNION ALL
+                       SELECT n.node_id FROM scene_nodes n JOIN sub ON n.parent_id = sub.id
+                        WHERE n.project_id = ?1) ",
+                );
+            }
+            sql.push_str(&format!(
+                "SELECT {COLUMNS} FROM scene_nodes WHERE project_id = ?1 AND valid = 1"
+            ));
+            if q.root.is_some() {
+                sql.push_str(" AND node_id IN (SELECT id FROM sub)");
+            }
+            if let Some([x0, y0, x1, y1]) = q.bbox {
+                let base = args.len();
+                args.extend([x0, y0, x1, y1].map(SqlValue::Real));
+                let num = |k: &str| {
+                    format!("json_type(meta, '$.{k}') IN ('integer', 'real')")
+                };
+                let (x, y, w, h) = (
+                    "json_extract(meta, '$.x')",
+                    "json_extract(meta, '$.y')",
+                    "json_extract(meta, '$.w')",
+                    "json_extract(meta, '$.h')",
+                );
+                sql.push_str(&format!(
+                    " AND {} AND {} AND {} AND {} AND {w} >= 0 AND {h} >= 0
+                      AND {x} <= ?{x1i} AND {x} + {w} >= ?{x0i}
+                      AND {y} <= ?{y1i} AND {y} + {h} >= ?{y0i}",
+                    num("x"),
+                    num("y"),
+                    num("w"),
+                    num("h"),
+                    x0i = base + 1,
+                    y0i = base + 2,
+                    x1i = base + 3,
+                    y1i = base + 4,
+                ));
+            }
+            sql.push_str(&format!(
+                " ORDER BY depth, parent_id, position LIMIT {}",
+                MAX_ROWS + 1
+            ));
+            let mut stmt = conn.prepare(&sql)?;
+            let mut nodes: Vec<Value> = stmt
+                .query_map(rusqlite::params_from_iter(args.iter()), row_json)?
+                .collect::<Result<_, _>>()?;
+            let truncated = nodes.len() > MAX_ROWS;
+            nodes.truncate(MAX_ROWS);
+            let mut canvases = conn.prepare(&format!(
+                "SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND valid = 1
+                   AND kind = 'SpatialCanvas' AND parent_id IS NULL ORDER BY position LIMIT {MAX_CANVASES}"
+            ))?;
+            let canvases: Vec<String> = canvases
+                .query_map([&id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            Ok(json!({"nodes": nodes, "truncated": truncated, "canvases": canvases}))
+        })
+    })
+    .await?;
+    Ok(Reply::ok(body))
+}
+
+fn scene_error(e: SceneError) -> ApiError {
+    match e {
+        SceneError::Storage(cause) => ApiError::internal(cause),
+        other => ApiError::new(400, other.code(), other.to_string()),
+    }
+}
+
+/// `POST /v1/projects/:id/scene/ops`: a JSON array of scene operations, applied atomically.
+pub async fn ops(call: &mut Call, project: &str) -> ApiResult<Reply> {
+    let project = uuid_segment(project, "project id")?;
+    let principal = Principal::Human { id: call.actor() };
+    let id = authorize(
+        &call.st,
+        principal,
+        project,
+        Action::JournalWrite,
+        Some(Surface::Human),
+    )
+    .await?;
+    let list = match call.json_body(OPS_BODY_MAX).await? {
+        Value::Array(list) => list,
+        _ => {
+            return Err(ApiError::bad_request(
+                "body must be an array of scene operations",
+            ))
+        }
+    };
+    if list.len() > MAX_OPS_PER_CALL {
+        return Err(scene_error(SceneError::TooManyOps(list.len())));
+    }
+    let ops: Vec<SceneOp> = serde_json::from_value(Value::Array(list)).map_err(|e| {
+        ApiError::new(
+            400,
+            "INVALID_OPS",
+            format!("ops do not match the scene operation schema: {e}"),
+        )
+    })?;
+    let out = call
+        .st
+        .scene
+        .write_ops(&id, &ops, Origin::Local)
+        .await
+        .map_err(scene_error)?;
+    if !out.update.is_empty() {
+        call.st.scene_committed(&id);
+    }
+    Ok(Reply::ok(
+        json!({"applied": ops.len(), "created": out.created}),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_parsing() {
+        let q = parse_query(Some("bbox=-10,0.5,20,30&root=1@2")).unwrap();
+        assert_eq!(q.bbox, Some([-10.0, 0.5, 20.0, 30.0]));
+        assert_eq!(q.root.as_deref(), Some("1@2"));
+        assert!(parse_query(None).unwrap().bbox.is_none());
+        for bad in [
+            "bbox=1,2,3",
+            "bbox=3,0,1,1",
+            "bbox=0,0,1,NaN",
+            "bbox=0,0,1,inf",
+            "bbox=a,b,c,d",
+            "root=x",
+            "limit=3",
+        ] {
+            assert!(parse_query(Some(bad)).is_err(), "{bad}");
+        }
+    }
+}

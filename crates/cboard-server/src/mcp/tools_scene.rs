@@ -62,7 +62,7 @@ async fn authorized(
     .await
 }
 
-fn row_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+pub(crate) fn row_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let meta: String = r.get(8)?;
     Ok(json!({
         "id": r.get::<_, String>(0)?,
@@ -77,7 +77,8 @@ fn row_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
-const COLUMNS: &str = "node_id, parent_id, kind, position, depth, title, text, valid, meta";
+pub(crate) const COLUMNS: &str =
+    "node_id, parent_id, kind, position, depth, title, text, valid, meta";
 
 pub async fn query_scene(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     let id = authorized(st, p, Action::BoardRead, None).await?;
@@ -153,7 +154,7 @@ pub async fn write_scene_ops(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     })?;
     let out = st.scene.write_ops(&id, &ops, Origin::Agent).await?;
     if !out.update.is_empty() {
-        st.sync.notify_local_change(&id);
+        st.scene_committed(&id);
     }
     Ok(json!({"applied": ops.len(), "created": out.created}))
 }

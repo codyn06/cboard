@@ -4,6 +4,13 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# Embeds the /next wasm bundle (crates/cboard-web/dist, built by scripts/build-next.sh).
+next-ui = []
+# PDF rendering (hayro arrives with the PDF task).
+pdf = []
+
 [dependencies]
 cboard-core.workspace = true
 cboard-storage = { path = "../cboard-storage" }
