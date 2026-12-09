@@ -23,6 +23,25 @@ pub fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
+/// The Unicode-scalar index (what scene `EditText`/`Mark` count) of UTF-16 offset `u16_off`
+/// (what the DOM counts). An offset inside a surrogate pair maps to that character; an offset past
+/// the end clamps to the scalar length.
+pub fn utf16_to_scalar(s: &str, u16_off: usize) -> usize {
+    let mut units = 0;
+    for (i, c) in s.chars().enumerate() {
+        units += c.len_utf16();
+        if units > u16_off {
+            return i;
+        }
+    }
+    s.chars().count()
+}
+
+/// The UTF-16 offset of Unicode-scalar index `idx`; an index past the end clamps to the UTF-16 length.
+pub fn scalar_to_utf16(s: &str, idx: usize) -> usize {
+    s.chars().take(idx).map(char::len_utf16).sum()
+}
+
 /// pg_trgm trigram set of `s` in the C locale: ASCII-lowercased, split into alphanumeric words, each
 /// padded with two leading spaces and one trailing space.
 pub fn trigrams(s: &str) -> HashSet<[u8; 3]> {
@@ -65,6 +84,35 @@ pub fn similarity_sets(ta: &HashSet<[u8; 3]>, tb: &HashSet<[u8; 3]>) -> f64 {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn utf16_and_scalar_offsets_convert_both_ways() {
+        // ASCII and BMP: one unit per character.
+        for s in ["hello", "héllo wörld", "日本語"] {
+            for i in 0..=s.chars().count() {
+                assert_eq!(utf16_to_scalar(s, scalar_to_utf16(s, i)), i, "{s} {i}");
+            }
+        }
+        // Astral (surrogate pairs): "a😀b🎉" is 4 scalars, 6 UTF-16 units.
+        let s = "a\u{1F600}b\u{1F389}";
+        assert_eq!(scalar_to_utf16(s, 0), 0);
+        assert_eq!(scalar_to_utf16(s, 1), 1);
+        assert_eq!(scalar_to_utf16(s, 2), 3);
+        assert_eq!(scalar_to_utf16(s, 3), 4);
+        assert_eq!(scalar_to_utf16(s, 4), 6);
+        assert_eq!(utf16_to_scalar(s, 3), 2);
+        assert_eq!(utf16_to_scalar(s, 6), 4);
+        assert_eq!(
+            utf16_to_scalar(s, 2),
+            1,
+            "inside a pair maps to that character"
+        );
+        assert_eq!(utf16_to_scalar(s, 5), 3);
+        // Out of range clamps to the end.
+        assert_eq!(utf16_to_scalar(s, 99), 4);
+        assert_eq!(scalar_to_utf16(s, 99), 6);
+        assert_eq!(utf16_to_scalar("", 3), 0);
+    }
 
     #[test]
     fn js_trim_and_utf16_len_follow_javascript() {
