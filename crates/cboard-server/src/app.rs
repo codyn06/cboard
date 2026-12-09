@@ -109,7 +109,7 @@ pub struct AppState {
     pub ids: Arc<dyn IdGen>,
     pub(crate) boards: ws::Hub,
     /// `/ws/scene/:project` sockets and their "changed" hints.
-    pub(crate) scene_rooms: crate::scene_ws::Rooms,
+    pub(crate) scene_rooms: Arc<crate::scene_ws::Rooms>,
     /// Legacy and scene relay room loops, plus each project's ephemeral frame hub
     /// (`sync.scene_hub(project)`).
     pub sync: Arc<cboard_sync::SyncManager>,
@@ -326,6 +326,11 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
                 }
             })
         });
+        let scene_rooms = Arc::new(crate::scene_ws::Rooms::default());
+        // Only the hint: pushing the imported update back to the relay would echo it.
+        let hint_rooms = Arc::clone(&scene_rooms);
+        let on_scene_changed: cboard_sync::scene_room::SceneChangedFn =
+            Arc::new(move |project: &str| hint_rooms.changed(project));
         let scene = Arc::new(cboard_sync::scene_store::SceneStore::new(Arc::clone(
             &cfg.db,
         )));
@@ -337,7 +342,8 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
                 cfg.local_user.clone(),
                 Some(on_board_changed),
             )
-            .with_scene(Arc::clone(&scene)),
+            .with_scene(Arc::clone(&scene))
+            .with_scene_changed(on_scene_changed),
         );
         AppState {
             db: cfg.db,
@@ -351,7 +357,7 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             clock: cfg.clock,
             ids: cfg.ids,
             boards: ws::Hub::new(cfg.board_sync),
-            scene_rooms: crate::scene_ws::Rooms::default(),
+            scene_rooms,
             sync,
             scene,
             mcp_body_timeout: cfg.mcp_body_timeout,

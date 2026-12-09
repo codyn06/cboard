@@ -368,6 +368,7 @@ async fn a_relay_that_drops_every_connection_is_retried_with_backoff() {
         room,
         cmd_rx,
         stop_rx,
+        None,
     ));
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let _ = stop_tx.send(true);
@@ -375,4 +376,45 @@ async fn a_relay_that_drops_every_connection_is_retried_with_backoff() {
     // 250 + 500 ms of backoff fit in 1.5 s: about 3 attempts. A hot loop makes hundreds.
     let n = accepted.load(Ordering::SeqCst);
     assert!((1..=6).contains(&n), "{n} connection attempts in 1.5 s");
+}
+
+#[tokio::test]
+async fn a_restored_scene_room_calls_the_scene_changed_callback_for_remote_updates() {
+    use cboard_sync::SyncManager;
+    use std::sync::{Arc, Mutex};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let relay = start_relay(tmp.path()).await;
+    let a = peer(&tmp.path().join("a.db"));
+    let b = peer(&tmp.path().join("b.db"));
+    let pid = a.new_project("Restored");
+    let invite = a.mgr.share(&pid, &relay.url, None).await.unwrap();
+    b.mgr.join(&invite.format()).await.unwrap();
+    // B restarts: a fresh manager with the callback finds the stored scene room in start_all.
+    b.mgr.shutdown();
+    let hinted = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&hinted);
+    let restarted = SyncManager::new(Arc::clone(&b.db), b.user.clone(), None)
+        .with_scene(Arc::clone(&b.scene))
+        .with_scene_changed(Arc::new(move |project: &str| {
+            sink.lock().unwrap().push(project.to_owned());
+        }));
+    restarted.start_all();
+
+    a.scene
+        .write_ops(
+            &pid,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"Remote"}}]"#),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    a.mgr.notify_scene_change(&pid);
+    wait_until("the callback fires for the remote update", || async {
+        !hinted.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(hinted.lock().unwrap()[0], pid);
+    assert_eq!(titles(&b.rows(&pid).await), ["Remote"]);
+    restarted.shutdown();
 }
