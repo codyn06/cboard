@@ -6,6 +6,5 @@ CREATE TABLE project_scene_rooms (
   project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
   room_id TEXT NOT NULL UNIQUE,
   share_token TEXT NOT NULL,
-  last_synced_vv BLOB NOT NULL DEFAULT X'',
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );

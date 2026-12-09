@@ -39,6 +39,8 @@ pub fn prepare_doc(doc: &LoroDoc) {
 /// Whether every root container is one a scene document uses. A foreign document (such as a
 /// pre-scene relay room's maps) fails this, so its updates are never merged into a scene.
 pub fn only_scene_roots(doc: &LoroDoc) -> bool {
+    // get_value() is Loro's shallow document value: one container id per root, so this costs
+    // O(root containers), not O(document) (loro 1.20 DocState::get_value).
     match doc.get_value() {
         LoroValue::Map(roots) => roots
             .keys()

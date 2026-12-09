@@ -75,7 +75,7 @@ pub(crate) fn store_scene_room(
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(project_id) DO UPDATE SET
                room_id = excluded.room_id, share_token = excluded.share_token,
-               last_synced_vv = X'', updated_at = excluded.updated_at",
+               updated_at = excluded.updated_at",
             params![project_id, room.room_id, room.share_token, now],
         )?;
         Ok(())

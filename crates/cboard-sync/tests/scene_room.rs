@@ -162,15 +162,20 @@ async fn foreign_updates_from_the_relay_change_nothing() {
     legacy.commit();
     let legacy_update = legacy.export(loro::ExportMode::Snapshot).unwrap();
     let scene_room = invite.scene_room.clone().unwrap();
+    let rejected = b.scene.rejected_remote_imports();
     let mut rogue = connect_room(&relay.url, &scene_room.room_id, &scene_room.share_token).await;
     let mut frame = vec![TAG_UPDATE];
     frame.extend_from_slice(&legacy_update);
     rogue.send(Message::Binary(frame.into())).await.unwrap();
+    // Garbage never reaches B: the relay drops what is not a Loro update.
     rogue
         .send(Message::Binary(vec![TAG_UPDATE, 0xde, 0xad].into()))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait_until("B rejects the foreign update", || async {
+        b.scene.rejected_remote_imports() > rejected
+    })
+    .await;
     let after = (
         b.vv(&pid).await,
         b.count("project_crdt_oplog", &pid),
@@ -322,4 +327,52 @@ async fn old_invites_join_the_legacy_room_only_and_re_share_adds_a_scene_room() 
         titles(&b.rows(&pid).await) == ["After re-share"]
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_relay_that_drops_every_connection_is_retried_with_backoff() {
+    use cboard_sync::scene_room::{run_scene_room_loop, SceneRoomRecord};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::sync::{mpsc, watch};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let a = peer(&tmp.path().join("a.db"));
+    let pid = a.new_project("Flaky relay");
+
+    // Accepts the WebSocket handshake, then closes at once.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_url = format!("http://{}", listener.local_addr().unwrap());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await {
+                let _ = ws.close(None).await;
+            }
+        }
+    });
+
+    let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let room = SceneRoomRecord {
+        project_id: pid.clone(),
+        relay_url,
+        room_id: "room".into(),
+        share_token: "tok".into(),
+    };
+    let task = tokio::spawn(run_scene_room_loop(
+        Arc::clone(&a.scene),
+        a.mgr.scene_hub(&pid),
+        room,
+        cmd_rx,
+        stop_rx,
+    ));
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let _ = stop_tx.send(true);
+    task.await.unwrap();
+    // 250 + 500 ms of backoff fit in 1.5 s: about 3 attempts. A hot loop makes hundreds.
+    let n = accepted.load(Ordering::SeqCst);
+    assert!((1..=6).contains(&n), "{n} connection attempts in 1.5 s");
 }

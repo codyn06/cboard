@@ -55,15 +55,25 @@ fn scene_rooms_table_is_added_next_to_existing_legacy_rooms() {
         [PROJECT],
     )
     .unwrap();
-    let (vv, updated): (Vec<u8>, String) = conn
+    let updated: String = conn
         .query_row(
-            "SELECT last_synced_vv, updated_at FROM project_scene_rooms WHERE project_id = ?1",
+            "SELECT updated_at FROM project_scene_rooms WHERE project_id = ?1",
             [PROJECT],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .unwrap();
-    assert!(vv.is_empty());
     assert!(!updated.is_empty());
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('project_scene_rooms') ORDER BY cid")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        columns,
+        ["project_id", "room_id", "share_token", "updated_at"]
+    );
     // One scene room per project, and room ids are unique.
     assert!(conn
         .execute(
