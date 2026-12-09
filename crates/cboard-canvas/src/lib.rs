@@ -222,10 +222,18 @@ impl SceneIndex {
         (c(b.min.x), c(b.min.y), c(b.max.x), c(b.max.y))
     }
 
+    /// Number of cells a cell range covers. Computed in i128 and saturated: scene meta is
+    /// untrusted, and huge bounds saturate the cell coordinates to the i64 limits.
+    fn span(x0: i64, y0: i64, x1: i64, y1: i64) -> i64 {
+        let w = i128::from(x1) - i128::from(x0) + 1;
+        let h = i128::from(y1) - i128::from(y0) + 1;
+        w.saturating_mul(h).clamp(0, i128::from(i64::MAX)) as i64
+    }
+
     pub fn insert(&mut self, item: Item) {
         let i = self.items.len();
         let (x0, y0, x1, y1) = self.cells(&item.bounds);
-        let span = (x1 - x0 + 1).saturating_mul(y1 - y0 + 1);
+        let span = Self::span(x0, y0, x1, y1);
         if !(1..=MAX_CELLS_PER_ITEM).contains(&span) {
             self.oversized.push(i);
         } else {
@@ -241,7 +249,7 @@ impl SceneIndex {
     /// Items intersecting `area`, unordered and without duplicates.
     fn query(&self, area: &Aabb) -> Vec<usize> {
         let (x0, y0, x1, y1) = self.cells(area);
-        let span = (x1 - x0 + 1).saturating_mul(y1 - y0 + 1);
+        let span = Self::span(x0, y0, x1, y1);
         let mut seen = vec![false; self.items.len()];
         let mut out = Vec::new();
         let mut take = |i: usize, out: &mut Vec<usize>| {
@@ -251,7 +259,7 @@ impl SceneIndex {
             }
         };
         // A huge area (zoomed far out) is cheaper to answer with a scan than cell by cell.
-        if span > self.grid.len() as i64 {
+        if span == 0 || span > self.grid.len() as i64 {
             for i in 0..self.items.len() {
                 take(i, &mut out);
             }
@@ -272,24 +280,22 @@ impl SceneIndex {
 
     /// Items intersecting `viewport`, in draw order (lowest `z` first).
     pub fn visible(&self, viewport: &Aabb) -> Vec<&Item> {
-        let mut v: Vec<&Item> = self
-            .query(viewport)
-            .into_iter()
-            .map(|i| &self.items[i])
-            .collect();
-        v.sort_by_key(|i| i.z);
-        v
+        // Ties in `z` keep insertion order, so drawing does not depend on grid traversal.
+        let mut v = self.query(viewport);
+        v.sort_by_key(|&i| (self.items[i].z, i));
+        v.into_iter().map(|i| &self.items[i]).collect()
     }
 
     /// The topmost item (highest `z`) within `tolerance` world pixels of `p`.
     pub fn hit_test(&self, p: Point, tolerance: f64) -> Option<&Item> {
         let t = tolerance.max(0.0);
         let probe = Aabb::from_corners(p, p).inflate(t);
+        // Ties in `z` go to the item inserted last, which is also the one drawn on top.
         self.query(&probe)
             .into_iter()
+            .filter(|&i| self.items[i].bounds.inflate(t).contains(p))
+            .max_by_key(|&i| (self.items[i].z, i))
             .map(|i| &self.items[i])
-            .filter(|i| i.bounds.inflate(t).contains(p))
-            .max_by_key(|i| i.z)
     }
 }
 
@@ -459,5 +465,52 @@ mod tests {
             None
         );
         assert_eq!(bounds_from_meta(&json!(null)), None);
+    }
+
+    #[test]
+    fn huge_bounds_neither_overflow_nor_hang() {
+        let idx = SceneIndex::new(
+            32.0,
+            vec![
+                item("huge", 0, -1e300, -1e300, 2e300, 2e300),
+                item("small", 1, 0.0, 0.0, 10.0, 10.0),
+            ],
+        );
+        let ids =
+            |a: Aabb| -> Vec<String> { idx.visible(&a).iter().map(|i| i.id.clone()).collect() };
+        assert_eq!(
+            ids(Aabb::from_xywh(0.0, 0.0, 100.0, 100.0)),
+            ["huge", "small"]
+        );
+        assert_eq!(
+            ids(Aabb::from_xywh(-1e300, -1e300, 2e300, 2e300)),
+            ["huge", "small"]
+        );
+        let far = idx
+            .hit_test(Point::new(1e299, 1e299), 0.0)
+            .map(|i| i.id.clone());
+        assert_eq!(far.as_deref(), Some("huge"));
+    }
+
+    #[test]
+    fn equal_z_ties_go_to_the_last_inserted() {
+        let idx = SceneIndex::new(
+            32.0,
+            vec![
+                item("first", 1, 0.0, 0.0, 50.0, 50.0),
+                item("second", 1, 0.0, 0.0, 50.0, 50.0),
+                item("third", 1, 0.0, 0.0, 50.0, 50.0),
+            ],
+        );
+        let hit = idx
+            .hit_test(Point::new(10.0, 10.0), 0.0)
+            .map(|i| i.id.clone());
+        assert_eq!(hit.as_deref(), Some("third"));
+        let order: Vec<&str> = idx
+            .visible(&Aabb::from_xywh(0.0, 0.0, 50.0, 50.0))
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(order, ["first", "second", "third"]);
     }
 }

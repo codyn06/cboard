@@ -92,9 +92,10 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
             if let Some(root) = &q.root {
                 args.push(SqlValue::Text(root.clone()));
                 sql.push_str(
+                    // UNION (not UNION ALL) stops at revisited ids, so a parent cycle cannot recurse forever.
                     "WITH RECURSIVE sub(id) AS (
                        SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND parent_id = ?2
-                       UNION ALL
+                       UNION
                        SELECT n.node_id FROM scene_nodes n JOIN sub ON n.parent_id = sub.id
                         WHERE n.project_id = ?1) ",
                 );
