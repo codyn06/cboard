@@ -1,0 +1,1063 @@
+//! The Unified Notes editor's logic, free of the DOM (#283): notebooks and pages from scene rows,
+//! local text edits on rich-text spans, `beforeinput` mapping to scene ops, the ~150 ms op batch,
+//! which blocks a refetch may re-render, HTML rendering and the `[[` link picker. Offsets here
+//! are Unicode scalars (scene `EditText`/`Mark`); the browser side converts from UTF-16.
+
+use crate::model::{SceneNode, SceneResponse};
+use cboard_core::notes::{merge_block_ops, spans_from_delta, spans_len, split_block_ops, Span};
+use cboard_core::scene::{
+    PageTemplate, RichBlockKind, SceneNodeKind, SceneOp, PAGE_DEFAULT_H, PAGE_DEFAULT_W,
+};
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+
+/// Width of a free-placed text box created by a click, in world px.
+pub const BOX_W: f64 = 300.0;
+/// Batching window for text ops (#283: about 150 ms).
+pub const BATCH_MS: i32 = 150;
+
+/// S7: journal nodes and anything imported from legacy whiteboards or the journal stay hidden.
+pub fn hidden_in_next(n: &SceneNode) -> bool {
+    matches!(n.kind.as_str(), "JournalDay" | "JournalEntry")
+        || n.meta.get("legacy_id").is_some_and(|v| !v.is_null())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notebook {
+    pub id: String,
+    pub title: String,
+}
+
+/// Root `NotebookDoc`s, in server order.
+pub fn notebooks(resp: &SceneResponse) -> Vec<Notebook> {
+    resp.nodes
+        .iter()
+        .filter(|n| n.kind == "NotebookDoc" && n.parent.is_none() && !hidden_in_next(n))
+        .map(|n| Notebook {
+            id: n.id.clone(),
+            title: if n.title.is_empty() {
+                "Untitled notebook".into()
+            } else {
+                n.title.clone()
+            },
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub id: String,
+    pub kind: RichBlockKind,
+    pub spans: Vec<Span>,
+    /// Free-placed boxes (non-`doc` pages) only; page-local.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub w: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    pub id: String,
+    pub template: PageTemplate,
+    pub w: f64,
+    pub h: f64,
+    pub blocks: Vec<Block>,
+}
+
+fn num(meta: &Value, k: &str) -> Option<f64> {
+    meta.get(k)
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+}
+
+fn block_of(n: &SceneNode) -> Block {
+    let spans = if n.richtext.is_array() {
+        spans_from_delta(&n.richtext)
+    } else if n.text.is_empty() {
+        Vec::new()
+    } else {
+        vec![Span::plain(&n.text)]
+    };
+    Block {
+        id: n.id.clone(),
+        kind: n
+            .meta
+            .get("block")
+            .and_then(Value::as_str)
+            .and_then(RichBlockKind::parse)
+            .unwrap_or(RichBlockKind::Paragraph),
+        spans,
+        x: num(&n.meta, "x"),
+        y: num(&n.meta, "y"),
+        w: num(&n.meta, "w"),
+    }
+}
+
+/// The pages of `notebook` (from a `?root=<notebook>` read) with their blocks, in child order.
+pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
+    let rows = |parent: &str| {
+        let mut v: Vec<&SceneNode> = resp
+            .nodes
+            .iter()
+            .filter(|n| n.parent.as_deref() == Some(parent) && !hidden_in_next(n))
+            .collect();
+        v.sort_by_key(|n| n.position);
+        v
+    };
+    rows(notebook)
+        .into_iter()
+        .filter(|n| n.kind == "SpatialCanvas")
+        .map(|p| Page {
+            id: p.id.clone(),
+            template: p
+                .meta
+                .get("template")
+                .and_then(Value::as_str)
+                .and_then(PageTemplate::parse)
+                .unwrap_or(PageTemplate::Blank),
+            w: num(&p.meta, "w")
+                .filter(|v| *v > 0.0)
+                .unwrap_or(PAGE_DEFAULT_W),
+            h: num(&p.meta, "h")
+                .filter(|v| *v > 0.0)
+                .unwrap_or(PAGE_DEFAULT_H),
+            blocks: rows(&p.id)
+                .into_iter()
+                .filter(|b| b.kind == "RichBlock")
+                .map(block_of)
+                .collect(),
+        })
+        .collect()
+}
+
+fn page_meta(template: PageTemplate) -> Value {
+    json!({"template": template.as_str(), "w": PAGE_DEFAULT_W, "h": PAGE_DEFAULT_H})
+}
+
+/// A new notebook with one `doc` page.
+pub fn create_notebook_ops(title: &str) -> Value {
+    json!([
+        {"op": "create", "kind": "NotebookDoc", "client_id": "nb", "meta": {"title": title}},
+        {"op": "create", "kind": "SpatialCanvas", "parent": "$nb", "meta": page_meta(PageTemplate::Doc)},
+    ])
+}
+
+/// A page appended to `notebook`.
+pub fn add_page_ops(notebook: &str, template: PageTemplate) -> Value {
+    json!([{"op": "create", "kind": "SpatialCanvas", "parent": notebook, "meta": page_meta(template)}])
+}
+
+/// An empty paragraph: flowing at `index` on a `doc` page, or a box at page-local `at`.
+pub fn add_block_ops(page: &str, index: Option<usize>, at: Option<(f64, f64)>) -> Value {
+    let mut meta = json!({"block": "paragraph"});
+    if let Some((x, y)) = at {
+        meta["x"] = json!(x.round());
+        meta["y"] = json!(y.round());
+        meta["w"] = json!(BOX_W);
+    }
+    let mut op = json!({"op": "create", "kind": "RichBlock", "parent": page, "client_id": "b", "meta": meta});
+    if let Some(i) = index {
+        op["index"] = json!(i);
+    }
+    json!([op])
+}
+
+pub fn text_of(spans: &[Span]) -> String {
+    spans.iter().map(|s| s.text.as_str()).collect()
+}
+
+/// Joins neighbours with equal marks and drops empty spans.
+fn normalize(spans: Vec<Span>) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    for s in spans.into_iter().filter(|s| !s.text.is_empty()) {
+        match out.last_mut() {
+            Some(l) if l.marks == s.marks => l.text.push_str(&s.text),
+            _ => out.push(s),
+        }
+    }
+    out
+}
+
+/// Splits spans at scalar `at` (no-op at a boundary).
+fn cut(spans: &[Span], at: usize) -> (Vec<Span>, Vec<Span>) {
+    let (mut l, mut r, mut pos) = (Vec::new(), Vec::new(), 0);
+    for s in spans {
+        let n = s.text.chars().count();
+        if pos + n <= at {
+            l.push(s.clone());
+        } else if pos >= at {
+            r.push(s.clone());
+        } else {
+            let k = at - pos;
+            l.push(Span {
+                text: s.text.chars().take(k).collect(),
+                marks: s.marks.clone(),
+            });
+            r.push(Span {
+                text: s.text.chars().skip(k).collect(),
+                marks: s.marks.clone(),
+            });
+        }
+        pos += n;
+    }
+    (l, r)
+}
+
+/// The local mirror of `EditText`: inserted text takes the style marks of the character before it
+/// (Loro's `ExpandType::After`), never `link` or `cite` (`ExpandType::None`).
+pub fn apply_edit(spans: &[Span], pos: usize, delete: usize, insert: &str) -> Vec<Span> {
+    let len = spans_len(spans);
+    let pos = pos.min(len);
+    let (left, rest) = cut(spans, pos);
+    let (_, right) = cut(&rest, delete.min(len - pos));
+    let mut marks = left.last().map(|s| s.marks.clone()).unwrap_or_default();
+    marks.retain(|k, _| k != "link" && k != "cite");
+    let mut out = left;
+    out.push(Span {
+        text: insert.into(),
+        marks,
+    });
+    out.extend(right);
+    normalize(out)
+}
+
+/// The local mirror of `Mark` (null or false removes the key).
+pub fn apply_mark(spans: &[Span], start: usize, end: usize, key: &str, value: &Value) -> Vec<Span> {
+    let (left, rest) = cut(spans, start);
+    let (mid, right) = cut(&rest, end.saturating_sub(start));
+    let mut out = left;
+    for mut s in mid {
+        if value.is_null() || *value == Value::Bool(false) {
+            s.marks.remove(key);
+        } else {
+            s.marks.insert(key.into(), value.clone());
+        }
+        out.push(s);
+    }
+    out.extend(right);
+    normalize(out)
+}
+
+/// Whether every character in `start..end` carries `key`.
+pub fn has_mark(spans: &[Span], start: usize, end: usize, key: &str) -> bool {
+    let (_, rest) = cut(spans, start);
+    let (mid, _) = cut(&rest, end.saturating_sub(start));
+    !mid.is_empty() && mid.iter().all(|s| s.marks.contains_key(key))
+}
+
+/// Toggles `key` over a non-empty selection: removed when all of it has the mark, else set.
+pub fn toggle_mark_ops(
+    block: &str,
+    spans: &[Span],
+    start: usize,
+    end: usize,
+    key: &str,
+    value: Value,
+) -> Vec<SceneOp> {
+    if start >= end {
+        return Vec::new();
+    }
+    let value = if has_mark(spans, start, end, key) {
+        Value::Null
+    } else {
+        value
+    };
+    vec![SceneOp::Mark {
+        node: block.into(),
+        start,
+        end,
+        key: key.into(),
+        value,
+    }]
+}
+
+/// What a `beforeinput` does to a block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputAction {
+    /// Ops to batch, and the caret (scalar) after them.
+    Ops(Vec<SceneOp>, usize),
+    /// Enter on a `doc` page: split at this scalar.
+    Split(usize),
+    /// Backspace at the start: merge into the previous block.
+    MergeBack,
+    /// Not handled; the caller lets the browser act (IME composition) or blocks it.
+    Ignore,
+}
+
+fn edit(block: &str, pos: usize, delete: usize, insert: &str) -> SceneOp {
+    SceneOp::EditText {
+        node: block.into(),
+        pos,
+        delete,
+        insert: insert.into(),
+    }
+}
+
+fn word_start(chars: &[char], from: usize) -> usize {
+    let mut i = from;
+    while i > 0 && chars[i - 1].is_whitespace() {
+        i -= 1;
+    }
+    while i > 0 && !chars[i - 1].is_whitespace() {
+        i -= 1;
+    }
+    i
+}
+
+fn word_end(chars: &[char], from: usize) -> usize {
+    let mut i = from;
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    while i < chars.len() && !chars[i].is_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// Maps a `beforeinput` (`input_type`, `data`) on `block` with selection `sel` (scalars) to an
+/// action. `flowing` is true on `doc` pages (Enter splits) and false in free boxes (Enter is a
+/// line break).
+pub fn input_action(
+    input_type: &str,
+    data: Option<&str>,
+    block: &str,
+    spans: &[Span],
+    sel: (usize, usize),
+    flowing: bool,
+) -> InputAction {
+    let len = spans_len(spans);
+    let (start, end) = (sel.0.min(sel.1).min(len), sel.0.max(sel.1).min(len));
+    let replace = |text: &str| {
+        InputAction::Ops(
+            vec![edit(block, start, end - start, text)],
+            start + text.chars().count(),
+        )
+    };
+    match input_type {
+        "insertText" | "insertReplacementText" | "insertFromDrop" | "insertFromPaste" => {
+            let text = data.unwrap_or_default();
+            // Flowing blocks are single paragraphs: pasted newlines become spaces.
+            let text = if flowing {
+                text.replace(['\r', '\n'], " ")
+            } else {
+                text.replace('\r', "")
+            };
+            if text.is_empty() && start == end {
+                InputAction::Ignore
+            } else {
+                replace(&text)
+            }
+        }
+        "insertParagraph" if flowing => {
+            if start == end {
+                InputAction::Split(start)
+            } else {
+                replace("")
+            }
+        }
+        "insertParagraph" | "insertLineBreak" => replace("\n"),
+        "deleteContentBackward"
+        | "deleteWordBackward"
+        | "deleteSoftLineBackward"
+        | "deleteHardLineBackward" => {
+            if start != end {
+                return replace("");
+            }
+            if start == 0 {
+                return if flowing {
+                    InputAction::MergeBack
+                } else {
+                    InputAction::Ignore
+                };
+            }
+            let chars: Vec<char> = text_of(spans).chars().collect();
+            let from = match input_type {
+                "deleteContentBackward" => start - 1,
+                "deleteWordBackward" => word_start(&chars, start),
+                _ => 0,
+            };
+            InputAction::Ops(vec![edit(block, from, start - from, "")], from)
+        }
+        "deleteContentForward"
+        | "deleteWordForward"
+        | "deleteSoftLineForward"
+        | "deleteHardLineForward" => {
+            if start != end {
+                return replace("");
+            }
+            if start == len {
+                return InputAction::Ignore;
+            }
+            let chars: Vec<char> = text_of(spans).chars().collect();
+            let to = match input_type {
+                "deleteContentForward" => start + 1,
+                "deleteWordForward" => word_end(&chars, start),
+                _ => len,
+            };
+            InputAction::Ops(vec![edit(block, start, to - start, "")], start)
+        }
+        "deleteByCut" | "deleteByDrag" => replace(""),
+        "formatBold" => InputAction::Ops(
+            toggle_mark_ops(block, spans, start, end, "bold", json!(true)),
+            end,
+        ),
+        "formatItalic" => InputAction::Ops(
+            toggle_mark_ops(block, spans, start, end, "italic", json!(true)),
+            end,
+        ),
+        "formatUnderline" => InputAction::Ops(
+            toggle_mark_ops(block, spans, start, end, "underline", json!(true)),
+            end,
+        ),
+        "formatStrikeThrough" => InputAction::Ops(
+            toggle_mark_ops(block, spans, start, end, "strike", json!(true)),
+            end,
+        ),
+        _ => InputAction::Ignore,
+    }
+}
+
+/// Applies batched ops to a block's local spans (ops on other nodes are skipped).
+pub fn apply_local(spans: &[Span], block: &str, ops: &[SceneOp]) -> Vec<Span> {
+    let mut s = spans.to_vec();
+    for op in ops {
+        match op {
+            SceneOp::EditText {
+                node,
+                pos,
+                delete,
+                insert,
+            } if node == block => s = apply_edit(&s, *pos, *delete, insert),
+            SceneOp::Mark {
+                node,
+                start,
+                end,
+                key,
+                value,
+            } if node == block => s = apply_mark(&s, *start, *end, key, value),
+            _ => {}
+        }
+    }
+    s
+}
+
+/// The single edit turning `old` into `new` (common prefix and suffix, in scalars); used after
+/// IME composition, which the browser applies itself.
+pub fn diff_edit(old: &str, new: &str) -> Option<(usize, usize, String)> {
+    if old == new {
+        return None;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let max_suf = a.len().min(b.len()) - pre;
+    let suf = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(max_suf)
+        .take_while(|(x, y)| x == y)
+        .count();
+    Some((
+        pre,
+        a.len() - pre - suf,
+        b[pre..b.len() - suf].iter().collect(),
+    ))
+}
+
+/// Text ops waiting for the next flush (#283: batched about every [`BATCH_MS`]).
+#[derive(Debug, Default)]
+pub struct Batch {
+    ops: Vec<SceneOp>,
+    blocks: HashSet<String>,
+}
+
+impl Batch {
+    pub fn push(&mut self, ops: Vec<SceneOp>) {
+        for op in ops {
+            if let SceneOp::EditText { node, .. } | SceneOp::Mark { node, .. } = &op {
+                self.blocks.insert(node.clone());
+            }
+            self.ops.push(op);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    pub fn pending(&self) -> &HashSet<String> {
+        &self.blocks
+    }
+
+    /// Everything to send now; the batch is empty afterwards.
+    pub fn take(&mut self) -> Vec<SceneOp> {
+        self.blocks.clear();
+        std::mem::take(&mut self.ops)
+    }
+}
+
+/// Text a refused batch inserted into `block`, replayed as a fresh insert after a refetch so the
+/// user's typing is never dropped silently.
+pub fn inserted_text(ops: &[SceneOp], block: &str) -> String {
+    ops.iter()
+        .filter_map(|op| match op {
+            SceneOp::EditText { node, insert, .. } if node == block => Some(insert.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a `changed` hint does, in order: pending edits are sent before the refetch so their
+/// positions still match the server's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintStep {
+    Flush,
+    Refetch,
+}
+
+pub fn on_changed_hint(batch: &Batch) -> Vec<HintStep> {
+    if batch.is_empty() {
+        vec![HintStep::Refetch]
+    } else {
+        vec![HintStep::Flush, HintStep::Refetch]
+    }
+}
+
+/// Blocks a refetch may re-render: never the focused one or one with unsent ops (they are
+/// reconciled after the flush).
+pub fn blocks_to_rerender<'a>(
+    focused: Option<&str>,
+    pending: &HashSet<String>,
+    changed: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    changed
+        .into_iter()
+        .filter(|id| Some(*id) != focused && !pending.contains(*id))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&#39;"),
+            _ => o.push(c),
+        }
+    }
+    o
+}
+
+/// Only web and mail links become `href`s.
+fn safe_href(v: &Value) -> Option<String> {
+    let s = v.as_str()?.trim();
+    let lower = s.to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:"))
+        .then(|| escape(s))
+}
+
+/// `[[wikilink:…]]` / `[[cite:…]]` tokens of one span's text drawn as chips. The chip keeps the
+/// raw token as its text, so DOM text offsets stay equal to the block's text.
+fn chips(text: &str) -> String {
+    let mut out = String::new();
+    let mut last = 0;
+    for l in cboard_core::scene::parse_links(text) {
+        out.push_str(&escape(&text[last..l.start]));
+        out.push_str(&format!(
+            "<span class=\"chip {}\" data-target=\"{}\">{}</span>",
+            l.kind.as_str(),
+            escape(&l.target),
+            escape(&text[l.start..l.end])
+        ));
+        last = l.end;
+    }
+    out.push_str(&escape(&text[last..]));
+    out
+}
+
+/// The block's HTML: one element per mark around each span, link tokens as chips. A trailing
+/// `<br>` keeps an empty or newline-ended block one line tall.
+pub fn render_html(spans: &[Span]) -> String {
+    let mut html = String::new();
+    for s in spans {
+        let mut open = String::new();
+        let mut close = Vec::new();
+        let m = &s.marks;
+        let mut wrap = |o: String, c: &'static str| {
+            open.push_str(&o);
+            close.push(c);
+        };
+        if m.contains_key("bold") {
+            wrap("<strong>".into(), "</strong>");
+        }
+        if m.contains_key("italic") {
+            wrap("<em>".into(), "</em>");
+        }
+        if m.contains_key("underline") {
+            wrap("<u>".into(), "</u>");
+        }
+        if m.contains_key("strike") {
+            wrap("<s>".into(), "</s>");
+        }
+        if m.contains_key("code") {
+            wrap("<code>".into(), "</code>");
+        }
+        if let Some(href) = m.get("link").and_then(safe_href) {
+            wrap(
+                format!("<a href=\"{href}\" target=\"_blank\" rel=\"noopener noreferrer\">"),
+                "</a>",
+            );
+        }
+        if let Some(id) = m.get("cite").and_then(Value::as_str) {
+            wrap(
+                format!("<span class=\"chip cite\" data-target=\"{}\">", escape(id)),
+                "</span>",
+            );
+        }
+        html.push_str(&open);
+        html.push_str(&chips(&s.text));
+        for c in close.into_iter().rev() {
+            html.push_str(c);
+        }
+    }
+    if spans.is_empty() || text_of(spans).ends_with('\n') {
+        html.push_str("<br>");
+    }
+    html
+}
+
+/// Whether the two characters before `caret` are `[[` (opens the link picker).
+pub fn picker_trigger(text: &str, caret: usize) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    caret >= 2 && caret <= chars.len() && chars[caret - 2] == '[' && chars[caret - 1] == '['
+}
+
+/// Replaces the `[[` before `caret` with a `[[wikilink:<id>]]` or `[[cite:<id>]]` token; returns the
+/// ops and the caret after the token.
+pub fn insert_link_ops(
+    block: &str,
+    caret: usize,
+    cite: bool,
+    target: &str,
+) -> (Vec<SceneOp>, usize) {
+    let token = format!("[[{}:{target}]]", if cite { "cite" } else { "wikilink" });
+    let at = caret.saturating_sub(2);
+    let n = token.chars().count();
+    (vec![edit(block, at, caret - at, &token)], at + n)
+}
+
+/// Picker query URL on the existing graph read route (no new route, #283).
+pub fn picker_url(project: &str, q: &str) -> String {
+    let enc: String = q
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("/v1/graph/projects/{project}/query?text={enc}&limit=8")
+}
+
+/// Picker rows from a graph query reply: (id, title, type).
+pub fn picker_rows(reply: &Value) -> Vec<(String, String, String)> {
+    reply["data"]["nodes"]
+        .as_array()
+        .or_else(|| reply["nodes"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            Some((
+                n["id"].as_str()?.to_owned(),
+                n["title"].as_str().unwrap_or("").to_owned(),
+                n["type"].as_str().unwrap_or("").to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// Split and merge, re-exported for the browser side with the page context it knows.
+pub fn split_ops(page: &str, index: usize, b: &Block, at: usize) -> Vec<SceneOp> {
+    split_block_ops(&b.id, page, index, Some(b.kind), &b.spans, at, "split")
+}
+
+pub fn merge_ops(prev: &Block, cur: &Block) -> Vec<SceneOp> {
+    merge_block_ops(&prev.id, &prev.spans, &cur.id, &cur.spans)
+}
+
+/// `SceneNodeKind` of a row, for callers that only have the string.
+pub fn kind(n: &SceneNode) -> Option<SceneNodeKind> {
+    SceneNodeKind::parse(&n.kind)
+}
+
+/// A mark map with one key (tests and toolbar buttons).
+pub fn mark(key: &str, value: Value) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert(key.into(), value);
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bold(t: &str) -> Span {
+        Span {
+            text: t.into(),
+            marks: mark("bold", json!(true)),
+        }
+    }
+
+    fn resp(nodes: Value) -> SceneResponse {
+        serde_json::from_value(json!({"nodes": nodes, "truncated": false, "canvases": []})).unwrap()
+    }
+
+    #[test]
+    fn notebooks_pages_and_blocks_from_rows_hiding_journal_and_legacy() {
+        let r = resp(json!([
+            {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "N", "meta": {"title": "N"}},
+            {"id": "9@1", "kind": "JournalDay", "parent": null, "position": 1, "title": "2026-01-01", "meta": {}},
+            {"id": "8@1", "kind": "SpatialCanvas", "parent": null, "position": 2, "title": "Old", "meta": {"legacy_id": "board:x"}},
+            {"id": "3@1", "kind": "SpatialCanvas", "parent": "1@1", "position": 1, "title": "", "meta": {"template": "ruled"}},
+            {"id": "2@1", "kind": "SpatialCanvas", "parent": "1@1", "position": 0, "title": "", "meta": {"template": "doc", "w": 816, "h": 1200}},
+            {"id": "4@1", "kind": "RichBlock", "parent": "2@1", "position": 0, "title": "", "text": "Hi",
+             "meta": {"block": "heading"}, "richtext": [{"insert": "Hi", "attributes": {"bold": true}}]},
+            {"id": "5@1", "kind": "RichBlock", "parent": "3@1", "position": 0, "title": "", "text": "box",
+             "meta": {"x": 10, "y": 20, "w": 300}}
+        ]));
+        assert_eq!(
+            notebooks(&r),
+            [Notebook {
+                id: "1@1".into(),
+                title: "N".into()
+            }]
+        );
+        let pages = pages_of(&r, "1@1");
+        assert_eq!(pages.len(), 2);
+        assert_eq!(
+            (pages[0].id.as_str(), pages[0].template, pages[0].h),
+            ("2@1", PageTemplate::Doc, 1200.0)
+        );
+        assert_eq!(
+            (pages[1].template, pages[1].w),
+            (PageTemplate::Ruled, PAGE_DEFAULT_W)
+        );
+        assert_eq!(pages[0].blocks[0].kind, RichBlockKind::Heading);
+        assert_eq!(pages[0].blocks[0].spans, vec![bold("Hi")]);
+        let b = &pages[1].blocks[0];
+        assert_eq!((b.x, b.y, b.w), (Some(10.0), Some(20.0), Some(300.0)));
+        assert_eq!(
+            b.spans,
+            vec![Span::plain("box")],
+            "plain text without a delta"
+        );
+    }
+
+    #[test]
+    fn ops_builders_match_the_server_schema() {
+        for v in [
+            create_notebook_ops("N"),
+            add_page_ops("1@1", PageTemplate::Grid),
+            add_block_ops("2@1", Some(3), None),
+            add_block_ops("2@1", None, Some((10.4, 20.6))),
+        ] {
+            let ops: Vec<SceneOp> =
+                serde_json::from_value(v.clone()).unwrap_or_else(|e| panic!("{v}: {e}"));
+            assert!(!ops.is_empty());
+        }
+        let v = add_block_ops("2@1", None, Some((10.4, 20.6)));
+        assert_eq!(
+            v[0]["meta"],
+            json!({"block": "paragraph", "x": 10.0, "y": 21.0, "w": BOX_W})
+        );
+    }
+
+    #[test]
+    fn local_edits_follow_loro_mark_expansion() {
+        let s = vec![Span::plain("ab"), bold("cd")];
+        assert_eq!(
+            apply_edit(&s, 4, 0, "e"),
+            vec![Span::plain("ab"), bold("cde")],
+            "bold extends after"
+        );
+        assert_eq!(
+            apply_edit(&s, 0, 0, "x"),
+            vec![Span::plain("xab"), bold("cd")]
+        );
+        assert_eq!(apply_edit(&s, 1, 2, ""), vec![Span::plain("a"), bold("d")]);
+        assert_eq!(
+            apply_edit(&s, 99, 5, "z"),
+            vec![Span::plain("ab"), bold("cdz")],
+            "clamped"
+        );
+        let linked = vec![Span {
+            text: "l".into(),
+            marks: mark("link", json!("https://x")),
+        }];
+        assert_eq!(
+            apply_edit(&linked, 1, 0, "m")[1],
+            Span::plain("m"),
+            "links do not extend"
+        );
+        let m = apply_mark(&s, 1, 3, "italic", &json!(true));
+        assert_eq!(text_of(&m), "abcd");
+        assert!(has_mark(&m, 1, 3, "italic") && !has_mark(&m, 0, 3, "italic"));
+        assert_eq!(
+            apply_mark(&s, 2, 4, "bold", &Value::Null),
+            vec![Span::plain("abcd")]
+        );
+    }
+
+    #[test]
+    fn beforeinput_maps_to_ops_split_and_merge() {
+        let s = vec![Span::plain("ab"), bold("\u{1F600}d")];
+        let ops = |a: InputAction| match a {
+            InputAction::Ops(o, c) => (o, c),
+            o => panic!("{o:?}"),
+        };
+        let (o, c) = ops(input_action("insertText", Some("X"), "b", &s, (2, 2), true));
+        assert_eq!((o, c), (vec![edit("b", 2, 0, "X")], 3));
+        let (o, c) = ops(input_action("insertText", Some("Y"), "b", &s, (3, 1), true));
+        assert_eq!(
+            (o, c),
+            (vec![edit("b", 1, 2, "Y")], 2),
+            "a backwards selection is replaced"
+        );
+        assert_eq!(
+            input_action("insertParagraph", None, "b", &s, (2, 2), true),
+            InputAction::Split(2)
+        );
+        assert_eq!(
+            ops(input_action(
+                "insertParagraph",
+                None,
+                "b",
+                &s,
+                (2, 2),
+                false
+            ))
+            .0,
+            vec![edit("b", 2, 0, "\n")]
+        );
+        assert_eq!(
+            input_action("deleteContentBackward", None, "b", &s, (0, 0), true),
+            InputAction::MergeBack
+        );
+        assert_eq!(
+            input_action("deleteContentBackward", None, "b", &s, (0, 0), false),
+            InputAction::Ignore
+        );
+        assert_eq!(
+            ops(input_action(
+                "deleteContentBackward",
+                None,
+                "b",
+                &s,
+                (3, 3),
+                true
+            )),
+            (vec![edit("b", 2, 1, "")], 2),
+            "an emoji is one scalar"
+        );
+        assert_eq!(
+            ops(input_action(
+                "deleteContentForward",
+                None,
+                "b",
+                &s,
+                (0, 0),
+                true
+            ))
+            .0,
+            vec![edit("b", 0, 1, "")]
+        );
+        assert_eq!(
+            input_action("deleteContentForward", None, "b", &s, (4, 4), true),
+            InputAction::Ignore
+        );
+        let words = vec![Span::plain("one two  ")];
+        assert_eq!(
+            ops(input_action(
+                "deleteWordBackward",
+                None,
+                "b",
+                &words,
+                (9, 9),
+                true
+            ))
+            .0,
+            vec![edit("b", 4, 5, "")]
+        );
+        assert_eq!(
+            ops(input_action(
+                "insertFromPaste",
+                Some("a\r\nb"),
+                "b",
+                &s,
+                (0, 0),
+                true
+            ))
+            .0,
+            vec![edit("b", 0, 0, "a  b")]
+        );
+        let (o, _) = ops(input_action("formatBold", None, "b", &s, (2, 4), true));
+        assert_eq!(
+            o,
+            vec![SceneOp::Mark {
+                node: "b".into(),
+                start: 2,
+                end: 4,
+                key: "bold".into(),
+                value: Value::Null
+            }],
+            "all bold: unbold"
+        );
+        let (o, _) = ops(input_action("formatBold", None, "b", &s, (0, 4), true));
+        assert_eq!(
+            o[0],
+            SceneOp::Mark {
+                node: "b".into(),
+                start: 0,
+                end: 4,
+                key: "bold".into(),
+                value: json!(true)
+            }
+        );
+        assert_eq!(
+            input_action("insertCompositionText", Some("k"), "b", &s, (0, 0), true),
+            InputAction::Ignore
+        );
+        let after = apply_local(&s, "b", &[edit("b", 2, 0, "X"), edit("other", 0, 0, "Z")]);
+        assert_eq!(text_of(&after), "abX\u{1F600}d");
+    }
+
+    #[test]
+    fn composition_diff_finds_the_single_edit() {
+        assert_eq!(diff_edit("abc", "abc"), None);
+        assert_eq!(diff_edit("abc", "abXc"), Some((2, 0, "X".into())));
+        assert_eq!(diff_edit("aaa", "aa"), Some((2, 1, String::new())));
+        assert_eq!(diff_edit("ka", "\u{304B}"), Some((0, 2, "\u{304B}".into())));
+    }
+
+    #[test]
+    fn batch_and_hint_order() {
+        let mut b = Batch::default();
+        assert_eq!(on_changed_hint(&b), [HintStep::Refetch]);
+        b.push(vec![edit("1@1", 0, 0, "a"), edit("1@1", 1, 0, "b")]);
+        assert_eq!(
+            on_changed_hint(&b),
+            [HintStep::Flush, HintStep::Refetch],
+            "flush precedes the refetch"
+        );
+        assert!(b.pending().contains("1@1"));
+        let sent = b.take();
+        assert_eq!(sent.len(), 2);
+        assert!(b.is_empty() && b.pending().is_empty());
+        assert_eq!(inserted_text(&sent, "1@1"), "ab");
+        assert_eq!(inserted_text(&sent, "2@1"), "");
+    }
+
+    #[test]
+    fn rerender_skips_focused_and_pending_blocks() {
+        let pending: HashSet<String> = ["p".to_owned()].into();
+        let changed = ["f", "p", "x", "y"];
+        assert_eq!(
+            blocks_to_rerender(Some("f"), &pending, changed),
+            ["x", "y"],
+            "focused and pending kept"
+        );
+        assert_eq!(
+            blocks_to_rerender(Some("f"), &HashSet::new(), changed),
+            ["p", "x", "y"],
+            "freed after the flush"
+        );
+        assert_eq!(blocks_to_rerender(None, &pending, ["f", "p"]), ["f"]);
+    }
+
+    #[test]
+    fn html_escapes_marks_links_and_chips() {
+        let spans = vec![
+            Span::plain("<b>&\"'"),
+            bold("B"),
+            Span {
+                text: "go".into(),
+                marks: mark("link", json!("javascript:alert(1)")),
+            },
+            Span {
+                text: "w".into(),
+                marks: mark("link", json!("https://e.x/?a=1&b=2")),
+            },
+            Span::plain(" [[wikilink:n-1]] x"),
+        ];
+        let h = render_html(&spans);
+        assert!(
+            h.starts_with("&lt;b&gt;&amp;&quot;&#39;<strong>B</strong>go"),
+            "{h}"
+        );
+        assert!(!h.contains("javascript"), "unsafe hrefs are dropped");
+        assert!(h.contains("<a href=\"https://e.x/?a=1&amp;b=2\""));
+        assert!(h.contains(
+            "<span class=\"chip wikilink\" data-target=\"n-1\">[[wikilink:n-1]]</span> x"
+        ));
+        assert_eq!(render_html(&[]), "<br>");
+        assert!(render_html(&[Span::plain("a\n")]).ends_with("a\n<br>"));
+        let cite = render_html(&[Span {
+            text: "c".into(),
+            marks: mark("cite", json!("s\"1")),
+        }]);
+        assert_eq!(
+            cite,
+            "<span class=\"chip cite\" data-target=\"s&quot;1\">c</span>"
+        );
+    }
+
+    #[test]
+    fn picker_trigger_and_token_insert() {
+        assert!(picker_trigger("see [[", 6));
+        assert!(!picker_trigger("see [", 5));
+        assert!(!picker_trigger("[[x", 3));
+        let (ops, caret) = insert_link_ops("b", 6, false, "019a-1");
+        assert_eq!(ops, vec![edit("b", 4, 2, "[[wikilink:019a-1]]")]);
+        assert_eq!(caret, 4 + 19);
+        let (ops, _) = insert_link_ops("b", 2, true, "s1");
+        assert_eq!(ops, vec![edit("b", 0, 2, "[[cite:s1]]")]);
+        assert_eq!(
+            picker_url("p", "a b&c"),
+            "/v1/graph/projects/p/query?text=a%20b%26c&limit=8"
+        );
+        let rows = picker_rows(
+            &json!({"nodes": [{"id": "i", "title": "T", "type": "decision"}, {"title": "no id"}]}),
+        );
+        assert_eq!(rows, [("i".into(), "T".into(), "decision".into())]);
+    }
+
+    #[test]
+    fn split_and_merge_use_the_core_builders() {
+        let b = Block {
+            id: "4@1".into(),
+            kind: RichBlockKind::List,
+            spans: vec![Span::plain("abc")],
+            x: None,
+            y: None,
+            w: None,
+        };
+        let ops = split_ops("2@1", 0, &b, 1);
+        assert!(
+            matches!(&ops[0], SceneOp::Create { index: Some(1), meta, .. } if meta["block"] == "list")
+        );
+        let prev = Block {
+            id: "3@1".into(),
+            ..b.clone()
+        };
+        assert_eq!(
+            merge_ops(&prev, &b).last(),
+            Some(&SceneOp::Delete { node: "4@1".into() })
+        );
+    }
+}

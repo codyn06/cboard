@@ -18,9 +18,18 @@ pub struct SceneNode {
     pub id: String,
     pub kind: String,
     #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
     pub title: String,
     #[serde(default)]
+    pub text: String,
+    #[serde(default)]
     pub meta: Value,
+    /// Text rows only: the Loro rich-text delta.
+    #[serde(default)]
+    pub richtext: Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -32,13 +41,14 @@ pub struct SceneResponse {
     pub canvases: Vec<String>,
 }
 
-/// The drawable nodes (those with `x`/`y`/`w`/`h`); server order (depth, then siblings) is
-/// draw order, so children paint over their parents.
+/// The drawable nodes (those with `x`/`y`/`w`/`h`, minus journal and legacy imports, S7); server
+/// order (depth, then siblings) is draw order, so children paint over their parents.
 pub fn index_of(resp: &SceneResponse) -> SceneIndex {
     let items = resp
         .nodes
         .iter()
         .enumerate()
+        .filter(|(_, n)| !crate::notes::hidden_in_next(n))
         .filter_map(|(z, n)| {
             Some(Item {
                 id: n.id.clone(),

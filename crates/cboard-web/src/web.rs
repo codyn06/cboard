@@ -18,6 +18,12 @@ use web_sys::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Canvas,
+    Notes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Select,
     Rect,
@@ -31,7 +37,19 @@ pub fn start() {
 #[component]
 fn App() -> impl IntoView {
     let status = RwSignal::new(String::from("Loading…"));
+    let notes_status = RwSignal::new(String::new());
     let tool = RwSignal::new(Tool::Select);
+    // `?notes` in the URL opens the notes view first.
+    let start_notes = window()
+        .location()
+        .search()
+        .is_ok_and(|s| web_sys::UrlSearchParams::new_with_str(&s).is_ok_and(|q| q.has("notes")));
+    let mode = RwSignal::new(if start_notes {
+        Mode::Notes
+    } else {
+        Mode::Canvas
+    });
+    let notes_started = RwSignal::new(start_notes);
     let canvas = NodeRef::<leptos::html::Canvas>::new();
     let started = std::cell::Cell::new(false);
     Effect::new(move |_| {
@@ -43,15 +61,31 @@ fn App() -> impl IntoView {
     });
     view! {
         <div class="bar">
-            <button class:active=move || tool.get() == Tool::Select on:click=move |_| tool.set(Tool::Select)>
+            <button class:active=move || mode.get() == Mode::Canvas on:click=move |_| mode.set(Mode::Canvas)>
+                "Canvas"
+            </button>
+            <button class:active=move || mode.get() == Mode::Notes
+                on:click=move |_| { notes_started.set(true); mode.set(Mode::Notes) }>
+                "Notes"
+            </button>
+            <span class="sep"></span>
+            <button class:active=move || tool.get() == Tool::Select class:hidden=move || mode.get() != Mode::Canvas
+                on:click=move |_| tool.set(Tool::Select)>
                 "Select"
             </button>
-            <button class:active=move || tool.get() == Tool::Rect on:click=move |_| tool.set(Tool::Rect)>
+            <button class:active=move || tool.get() == Tool::Rect class:hidden=move || mode.get() != Mode::Canvas
+                on:click=move |_| tool.set(Tool::Rect)>
                 "Rectangle"
             </button>
-            <span class="status">{move || status.get()}</span>
+            <span class="status">
+                {move || if mode.get() == Mode::Notes { notes_status.get() } else { status.get() }}
+            </span>
         </div>
-        <canvas node_ref=canvas></canvas>
+        // Both views stay mounted once started (their shells hold DOM references); CSS hides one.
+        <canvas node_ref=canvas class:hidden=move || mode.get() != Mode::Canvas></canvas>
+        <div class="notes-wrap" class:hidden=move || mode.get() != Mode::Notes>
+            <crate::notes_web::NotesView status=notes_status active=notes_started />
+        </div>
     }
 }
 
@@ -98,18 +132,18 @@ struct State {
 #[derive(Clone)]
 struct Shell(Rc<RefCell<State>>);
 
-fn window() -> web_sys::Window {
+pub(crate) fn window() -> web_sys::Window {
     web_sys::window().expect("a browser window")
 }
 
-fn js_err(e: JsValue) -> String {
+pub(crate) fn js_err(e: JsValue) -> String {
     e.as_string()
         .or_else(|| js_sys::JSON::stringify(&e).ok().and_then(|s| s.as_string()))
         .unwrap_or_else(|| "browser error".into())
 }
 
 /// A JSON request with the session cookie (same origin) and, for writes, the CSRF header.
-async fn fetch_json(
+pub(crate) async fn fetch_json(
     method: &str,
     url: &str,
     body: Option<&Value>,
@@ -147,7 +181,7 @@ async fn fetch_json(
 }
 
 /// `?project=<id>` in the URL, else the project open in the main app.
-async fn resolve_project() -> Result<Option<String>, String> {
+pub(crate) async fn resolve_project() -> Result<Option<String>, String> {
     let search = window().location().search().map_err(js_err)?;
     if let Some(p) = web_sys::UrlSearchParams::new_with_str(&search)
         .ok()
