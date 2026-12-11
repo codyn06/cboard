@@ -566,13 +566,17 @@ pub fn replay_fetch_applies(gen: u64, replay_after: u64, current: Option<&str>, 
     gen > replay_after && current == Some(nb)
 }
 
-/// Gives up a replay after the last refetch failed: the held ops are dropped (never returned to
-/// the batch) and their blocks are returned, to take the server text.
-pub fn give_up_replay(held: Vec<SceneOp>) -> HashSet<String> {
-    held.iter()
+/// Gives up a replay after the last refetch failed: the held ops, and any typed on their blocks
+/// since (still in `batch`), are dropped and never sent. Returns those blocks, to take the server
+/// text. Ops on other blocks stay in the batch.
+pub fn give_up_replay(held: Vec<SceneOp>, batch: &mut Batch) -> HashSet<String> {
+    let forced: HashSet<String> = held
+        .iter()
         .filter_map(op_block)
         .map(str::to_owned)
-        .collect()
+        .collect();
+    batch.take_blocks(&forced);
+    forced
 }
 
 /// A structural op (split, merge) waiting on a flush is sent only when that flush was accepted:
@@ -1191,9 +1195,11 @@ mod tests {
     #[test]
     fn giving_up_a_replay_returns_nothing_to_the_batch() {
         let mut batch = Batch::default();
-        let forced = give_up_replay(vec![ins("a", 0, "x"), ins("b", 0, "y")]);
+        // Typed during the failed retries: on a replaying block, and on another one.
+        batch.push(vec![ins("a", 1, "late"), ins("c", 0, "other")]);
+        let forced = give_up_replay(vec![ins("a", 0, "x"), ins("b", 0, "y")], &mut batch);
         assert_eq!(forced, HashSet::from(["a".to_owned(), "b".to_owned()]));
-        assert!(batch.take().is_empty());
+        assert_eq!(batch.take(), vec![ins("c", 0, "other")]);
     }
 
     #[test]

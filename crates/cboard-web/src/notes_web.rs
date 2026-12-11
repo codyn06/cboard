@@ -89,6 +89,8 @@ pub(crate) struct State {
     fetch_gen: u64,
     /// `fetch_gen` at the refusal: only later fetches may finish the replay.
     replay_after: u64,
+    /// Identifies the running replay, so a stale retry timer does nothing.
+    replay_id: u64,
     /// The refused ops, and the ops queued on their blocks (taken out of the batch).
     replay_refused: Vec<SceneOp>,
     replay_queued: Vec<SceneOp>,
@@ -236,6 +238,7 @@ impl Notes {
             replaying: false,
             fetch_gen: 0,
             replay_after: 0,
+            replay_id: 0,
             replay_refused: Vec::new(),
             replay_queued: Vec::new(),
             stalled: false,
@@ -447,18 +450,24 @@ impl Notes {
                 Err(e) if e.contains("INVALID_RANGE") => {
                     let blocks: HashSet<String> =
                         ops.iter().filter_map(op_block).map(str::to_owned).collect();
-                    me.status("Someone edited the same text; your typing was re-applied.");
-                    let after = {
+                    me.status("Someone edited the same text; re-applying your typing…");
+                    let (id, early) = {
                         let mut s = me.0.borrow_mut();
                         let queued = s.batch.take_blocks(&blocks);
                         s.force.extend(blocks);
                         s.replaying = true;
+                        s.replay_id += 1;
                         s.replay_after = s.fetch_gen;
                         s.replay_refused = ops;
                         s.replay_queued = queued;
-                        s.replay_after
+                        // Structural ops queued before the refusal were built from text the
+                        // replay replaces: they fail like the refused flush's own waiters.
+                        (s.replay_id, std::mem::take(&mut s.after_flush))
                     };
-                    me.refetch_then_ok(move |me, ok| me.replay_step(after, ok, 0));
+                    for f in early {
+                        f(&me, false);
+                    }
+                    me.refetch_then_ok(move |me, ok| me.replay_step(id, ok, 0));
                 }
                 Err(e) => {
                     me.status(format!("Edit refused: {e}"));
@@ -484,17 +493,20 @@ impl Notes {
     /// re-inserted at the start of the refused run (clamped to the server text) and the batch is
     /// flushed. A failed fetch is retried (1 s, 2 s, 4 s); after the last one the typing is
     /// dropped and the notebook turns read only until it is reopened.
-    fn replay_step(&self, after: u64, ok: bool, attempt: u32) {
-        {
-            let s = self.0.borrow();
-            if !s.replaying || s.replay_after != after {
-                return; // Cleared by open() or a notebook switch.
-            }
+    fn replay_step(&self, id: u64, ok: bool, attempt: u32) {
+        let live = move |me: &Notes| {
+            let s = me.0.borrow();
+            s.replaying && s.replay_id == id
+        };
+        if !live(self) {
+            return; // Cleared by open() or a notebook switch.
         }
         if !ok && attempt < REPLAY_RETRIES {
             let me = self.clone();
             let cb = Closure::once_into_js(move || {
-                me.refetch_then_ok(move |me, ok| me.replay_step(after, ok, attempt + 1));
+                if live(&me) {
+                    me.refetch_then_ok(move |me, ok| me.replay_step(id, ok, attempt + 1));
+                }
             });
             let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(
                 cb.unchecked_ref(),
@@ -507,7 +519,7 @@ impl Notes {
                 let mut s = self.0.borrow_mut();
                 let mut held = std::mem::take(&mut s.replay_refused);
                 held.append(&mut s.replay_queued);
-                let forced = give_up_replay(held);
+                let forced = give_up_replay(held, &mut s.batch);
                 s.force.extend(forced);
                 s.stalled = true;
                 clear_replay(&mut s);
@@ -539,6 +551,7 @@ impl Notes {
             );
         }
         clear_replay(&mut self.0.borrow_mut());
+        self.status("Someone edited the same text; your typing was re-applied.");
         self.flush(None);
     }
 
@@ -608,6 +621,8 @@ impl Notes {
         let (nb, gen, waiters) = {
             let mut s = self.0.borrow_mut();
             let Some(nb) = s.current.clone() else {
+                // Nothing to fetch: a replay waiting on this fetch can never finish.
+                clear_replay(&mut s);
                 return;
             };
             s.after_fetch.push(Box::new(then));
