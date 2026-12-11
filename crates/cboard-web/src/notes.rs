@@ -133,9 +133,10 @@ pub fn stroke_from_meta(id: &str, meta: &Value) -> Option<Stroke> {
         y: num(meta, "y")?,
         w: num(meta, "w")?,
         h: num(meta, "h")?,
+        // Peer data: a huge width would mean a huge line and eraser reach.
         stroke_width: num(meta, "stroke_width")
             .filter(|w| *w > 0.0)
-            .unwrap_or(PEN_WIDTH),
+            .map_or(PEN_WIDTH, |w| w.clamp(0.1, 64.0)),
         color: meta
             .get("color")
             .and_then(Value::as_str)

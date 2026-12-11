@@ -8,7 +8,7 @@ use crate::notes::{ink_create_ops, ink_delete_ops, still_present, stroke_meta, E
 use crate::web::window;
 use cboard_canvas::ink::{
     cap_points, epsilon, erase_hits, pick_anchor, smooth, width_at, LiveSender, Sample, ERASER_TOL,
-    PEN_COLOR, PEN_WIDTH, SMOOTH_STEPS,
+    MAX_STROKE_POINTS, PEN_COLOR, PEN_WIDTH, SMOOTH_STEPS,
 };
 use cboard_canvas::{Aabb, Point};
 use cboard_core::ink::InkPoint;
@@ -20,6 +20,9 @@ use web_sys::{CanvasRenderingContext2d, Element, HtmlCanvasElement, HtmlElement,
 
 /// A remote preview goes 5 s after its last frame.
 const PREVIEW_TTL_MS: f64 = 5000.0;
+/// Bounds on what peers can make this tab hold and draw.
+const MAX_PREVIEWS: usize = 64;
+const MAX_PREVIEW_POINTS: usize = MAX_STROKE_POINTS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Tool {
@@ -72,6 +75,13 @@ pub(super) struct InkState {
     erasing: bool,
     pub(super) eraser: Eraser,
     previews: HashMap<(u64, [u8; 16]), Preview>,
+    /// A `requestAnimationFrame` loop is pacing live frames.
+    pumping: bool,
+    /// Saved strokes, erasures or previews changed: the next draw repaints every page.
+    pub(super) dirty: bool,
+    /// What each page was last painted from (box, pixel ratio, anchor positions); a relayout that
+    /// changes none of it (typing that moves no anchor) repaints nothing.
+    drawn: HashMap<String, String>,
 }
 
 impl InkState {
@@ -81,6 +91,7 @@ impl InkState {
         self.erasing = false;
         self.eraser = Eraser::default();
         self.previews.clear();
+        self.dirty = true;
     }
 }
 
@@ -247,8 +258,11 @@ impl Notes {
     }
 
     /// The page's strokes in page coordinates, erased ones left out.
-    fn placed_strokes(&self, page: &Page) -> Vec<(String, Vec<Sample>, f64, String)> {
-        let rects = self.block_rects(&page.id);
+    fn placed_strokes(
+        &self,
+        page: &Page,
+        rects: &HashMap<String, (Point, f64)>,
+    ) -> Vec<(String, Vec<Sample>, f64, String)> {
         let s = self.0.borrow();
         page.strokes
             .iter()
@@ -285,36 +299,58 @@ impl Notes {
             (b.height() * dpr).round() as u32,
         );
         if c.width() != w || c.height() != h {
+            // Resizing clears the canvas.
             c.set_width(w);
             c.set_height(h);
+            self.0.borrow_mut().ink.dirty = true;
         }
     }
 
-    /// Redraws every page's ink: saved strokes, remote previews, then the local stroke. No
-    /// viewport culling: a page paints once and scrolls natively (#284, deferred).
+    /// Repaints the ink of pages whose drawing inputs changed (all of them when `dirty`): saved
+    /// strokes, remote previews, then the local stroke. No viewport culling: a page paints once
+    /// and scrolls natively (#284, deferred).
     pub(super) fn draw_ink(&self) {
-        let pages: Vec<(Page, Aabb)> = {
-            let s = self.0.borrow();
-            s.pages
+        let force = std::mem::take(&mut self.0.borrow_mut().ink.dirty);
+        let dpr = window().device_pixel_ratio();
+        let n = self.0.borrow().pages.len();
+        let mut drawn = Vec::new();
+        for i in 0..n {
+            let (page, b) = {
+                let s = self.0.borrow();
+                let (Some(p), Some(b)) = (s.pages.get(i), s.boxes.get(i)) else {
+                    continue;
+                };
+                (p.clone(), *b)
+            };
+            let anchored = page.strokes.iter().any(|st| st.anchor.is_some());
+            let rects = if anchored {
+                self.block_rects(&page.id)
+            } else {
+                HashMap::new()
+            };
+            let mut anchors: Vec<(&String, (i64, i64))> = rects
                 .iter()
-                .cloned()
-                .zip(s.boxes.iter().copied())
-                .collect()
-        };
-        for (page, b) in pages {
+                .map(|(id, r)| (id, ((r.0.x * 10.0) as i64, (r.0.y * 10.0) as i64)))
+                .collect();
+            anchors.sort();
+            let sig = format!("{b:?}|{dpr}|{anchors:?}");
+            if !force && self.0.borrow().ink.drawn.get(&page.id) == Some(&sig) {
+                continue;
+            }
+            drawn.push((page.id.clone(), sig));
             let Some(ctx) = self.ink_ctx(&page.id) else {
                 continue;
             };
             ctx.clear_rect(0.0, 0.0, b.width(), b.height());
-            for (_, samples, w, color) in self.placed_strokes(&page) {
+            for (_, samples, w, color) in self.placed_strokes(&page, &rects) {
                 draw_samples(&ctx, &samples, w, &color);
             }
             let s = self.0.borrow();
             for ((peer, _), pv) in &s.ink.previews {
+                // Translated to this page; the canvas clips what lies on other pages.
                 let local: Vec<(f64, f64)> = pv
                     .points
                     .iter()
-                    .filter(|p| b.contains(Point::new(p.0, p.1)))
                     .map(|p| (p.0 - b.min.x, p.1 - b.min.y))
                     .collect();
                 draw_polyline(&ctx, &local, PEN_WIDTH, &colour(*peer));
@@ -323,6 +359,13 @@ impl Notes {
                 draw_samples(&ctx, &d.samples, PEN_WIDTH, PEN_COLOR);
             }
         }
+        self.0.borrow_mut().ink.drawn.extend(drawn);
+    }
+
+    /// Marks every page for repainting and repaints.
+    fn redraw_ink(&self) {
+        self.0.borrow_mut().ink.dirty = true;
+        self.draw_ink();
     }
 
     /// Switches the tool. Pen and eraser need edit rights and a complete read; switching to
@@ -337,7 +380,9 @@ impl Notes {
             return;
         }
         self.abort_stroke();
+        self.end_erase(true);
         self.0.borrow_mut().ink.tool = tool;
+        self.redraw_ink();
         if tool != Tool::Text {
             if let Some(a) = doc()
                 .active_element()
@@ -360,7 +405,10 @@ impl Notes {
         let allowed = self.ink_allowed();
         if !allowed && self.0.borrow().ink.tool != Tool::Text {
             self.abort_stroke();
+            // Editing is gone: hidden strokes that were not sent show again.
+            self.end_erase(false);
             self.0.borrow_mut().ink.tool = Tool::Text;
+            self.redraw_ink();
         }
         let (root, tool) = {
             let s = self.0.borrow();
@@ -415,7 +463,9 @@ impl Notes {
         let rect = canvas.get_bounding_client_rect();
         match (tool, kind.as_str()) {
             (Tool::Pen, "pointerdown") => {
-                self.abort_stroke();
+                if self.0.borrow().ink.drawing.is_some() {
+                    return; // A second pointer (a palm) never ends the stroke being drawn.
+                }
                 let samples = samples_of(ev, &rect);
                 let mut sender = LiveSender::new();
                 sender.push(&samples);
@@ -427,11 +477,12 @@ impl Notes {
                     id: stroke_id(),
                 });
                 self.draw_local_tail(&page, 1);
+                self.start_pump();
             }
             (Tool::Pen, "pointermove") => {
                 let new = samples_of(ev, &rect);
                 let n = new.len();
-                let frame = {
+                {
                     let mut s = self.0.borrow_mut();
                     let Some(d) = s
                         .ink
@@ -443,14 +494,8 @@ impl Notes {
                     };
                     d.samples.extend_from_slice(&new);
                     d.sender.push(&new);
-                    // shortcut: frames are paced from pointer moves, not a rAF loop; points held
-                    // when the pen stops go out with the pen-up frames.
-                    d.sender.tick(now()).map(|(seq, pts)| (d.id, seq, pts))
-                };
-                self.draw_local_tail(&page, n + 1);
-                if let Some((id, seq, pts)) = frame {
-                    self.send_live(&page, id, seq, &pts, false);
                 }
+                self.draw_local_tail(&page, n + 1);
             }
             (Tool::Pen, "pointerup") => self.finish_stroke(ev.pointer_id()),
             (Tool::Pen, _) => {
@@ -465,7 +510,6 @@ impl Notes {
                     .is_some_and(|d| d.pointer == ev.pointer_id());
                 if ours {
                     self.abort_stroke();
-                    self.draw_ink();
                 }
             }
             (Tool::Eraser, "pointerdown") => {
@@ -477,12 +521,7 @@ impl Notes {
                     self.erase_at(&page, &samples_of(ev, &rect));
                 }
             }
-            (Tool::Eraser, _) => {
-                let was = std::mem::replace(&mut self.0.borrow_mut().ink.erasing, false);
-                if was {
-                    self.send_erase();
-                }
-            }
+            (Tool::Eraser, _) => self.end_erase(true),
             (Tool::Text, _) => {}
         }
     }
@@ -496,6 +535,56 @@ impl Notes {
         if let Some(d) = &s.ink.drawing {
             let from = d.samples.len().saturating_sub(n);
             draw_samples(&ctx, &d.samples[from..], PEN_WIDTH, PEN_COLOR);
+        }
+    }
+
+    /// Starts the live-frame loop unless it runs already.
+    fn start_pump(&self) {
+        if !std::mem::replace(&mut self.0.borrow_mut().ink.pumping, true) {
+            self.pump();
+        }
+    }
+
+    /// One live frame per animation frame while a stroke is drawn (Decision 3); the loop ends
+    /// with the stroke.
+    fn pump(&self) {
+        let frame = {
+            let mut s = self.0.borrow_mut();
+            let t = now();
+            let Some(d) = s.ink.drawing.as_mut() else {
+                s.ink.pumping = false;
+                return;
+            };
+            d.sender
+                .tick(t)
+                .map(|(seq, pts)| (d.page.clone(), d.id, seq, pts))
+        };
+        if let Some((page, id, seq, pts)) = frame {
+            self.send_live(&page, id, seq, &pts, false);
+        }
+        let me = self.clone();
+        let cb = wasm_bindgen::closure::Closure::once_into_js(move || me.pump());
+        if window()
+            .request_animation_frame(cb.unchecked_ref())
+            .is_err()
+        {
+            self.0.borrow_mut().ink.pumping = false;
+        }
+    }
+
+    /// Ends an eraser gesture: its hits are sent (one Delete batch per lift), or shown again when
+    /// editing is no longer allowed.
+    fn end_erase(&self, send: bool) {
+        let was = std::mem::replace(&mut self.0.borrow_mut().ink.erasing, false);
+        if !was {
+            return;
+        }
+        if send && self.ink_allowed() {
+            self.send_erase();
+        } else {
+            let mut s = self.0.borrow_mut();
+            let unsent = s.ink.eraser.take_unsent();
+            s.ink.eraser.forget(&unsent);
         }
     }
 
@@ -539,6 +628,7 @@ impl Notes {
             for (seq, pts, done) in d.sender.finish() {
                 self.send_live(&d.page, d.id, seq, &pts, done);
             }
+            self.redraw_ink();
         }
     }
 
@@ -588,7 +678,8 @@ impl Notes {
         let Some((page, _)) = self.page_at(page_id) else {
             return;
         };
-        let placed = self.placed_strokes(&page);
+        let rects = self.block_rects(&page.id);
+        let placed = self.placed_strokes(&page, &rects);
         let mut hit = false;
         for p in pts {
             let ids: Vec<String> = erase_hits(
@@ -607,7 +698,7 @@ impl Notes {
             }
         }
         if hit {
-            self.draw_ink();
+            self.redraw_ink();
         }
     }
 
@@ -631,7 +722,7 @@ impl Notes {
                     if r.is_err() {
                         me.status("Erase not saved");
                         me.0.borrow_mut().ink.eraser.forget(&left);
-                        me.draw_ink();
+                        me.redraw_ink();
                     }
                 });
             });
@@ -655,22 +746,24 @@ impl Notes {
             .collect();
         let tail = {
             let mut s = self.0.borrow_mut();
-            let pv = s
-                .ink
-                .previews
-                .entry((c.peer, c.stroke_id))
-                .or_insert(Preview {
-                    points: Vec::new(),
-                    seen: 0.0,
-                    done_gen: None,
-                });
+            let key = (c.peer, c.stroke_id);
+            if !s.ink.previews.contains_key(&key) && s.ink.previews.len() >= MAX_PREVIEWS {
+                return;
+            }
+            let pv = s.ink.previews.entry(key).or_insert(Preview {
+                points: Vec::new(),
+                seen: 0.0,
+                done_gen: None,
+            });
             pv.seen = now();
             if c.done {
                 pv.done_gen = Some(gen);
             }
+            let room = MAX_PREVIEW_POINTS.saturating_sub(pv.points.len());
+            let new = &new[..new.len().min(room)];
             let mut tail: Vec<(f64, f64)> = pv.points.last().copied().into_iter().collect();
-            tail.extend(&new);
-            pv.points.extend(new);
+            tail.extend(new);
+            pv.points.extend_from_slice(new);
             tail
         };
         let Some(&(x, y)) = tail.last() else { return };
@@ -692,15 +785,20 @@ impl Notes {
         }
     }
 
-    /// Drops previews whose stroke a fetch (`gen`) after their `done` frame has brought in, and
-    /// those silent for 5 s. Returns whether any went.
-    pub(super) fn drop_previews(&self, gen: Option<u64>) -> bool {
+    /// Drops finished previews once a fetch that started after their `done` frame (`gen`)
+    /// brought in a stroke this tab did not have, and any preview silent for 5 s. Returns
+    /// whether any went (and marks the ink for repainting).
+    pub(super) fn drop_previews(&self, gen: Option<u64>, new_stroke: bool) -> bool {
         let t = now();
         let mut s = self.0.borrow_mut();
         let before = s.ink.previews.len();
-        s.ink.previews.retain(|_, p| {
-            t - p.seen <= PREVIEW_TTL_MS && !gen.is_some_and(|g| p.done_gen.is_some_and(|d| d < g))
-        });
-        s.ink.previews.len() != before
+        let saved =
+            |p: &Preview| new_stroke && gen.is_some_and(|g| p.done_gen.is_some_and(|d| d < g));
+        s.ink
+            .previews
+            .retain(|_, p| t - p.seen <= PREVIEW_TTL_MS && !saved(p));
+        let gone = s.ink.previews.len() != before;
+        s.ink.dirty |= gone;
+        gone
     }
 }

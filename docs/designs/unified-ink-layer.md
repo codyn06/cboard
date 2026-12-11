@@ -233,7 +233,8 @@ and the page width never changes. Text edits move blocks **up and down** but not
 ### Text tool isolation (review blocker B1)
 
 *   In pen or eraser mode, `on_page_click` (`notes_web.rs:1080-1116`) returns early, and the ink
-    overlay stops propagation of its `pointerdown` and `click` events. A pen tap never creates or
+    overlay stops propagation of its `click` events (its `pointerdown` must reach the root
+    listener that drives the pen, and its default is prevented). A pen tap never creates or
     focuses a text block.
 
 ### Pen-up save failure
@@ -412,8 +413,8 @@ All cargo commands run as `env -u CARGO_TARGET_DIR cargo …` (in-repo `./target
     *   `pointerdown`: `setPointerCapture`, a new `stroke_id` (16 random bytes) and a new `LiveSender`.
         `pointermove`: read `getCoalescedEvents` through `js_sys::Reflect` (if missing, use the event
         itself), convert to page-local coordinates, push to the local stroke and `LiveSender`, and draw the
-        new segment. Each pointer move calls `tick` (at most one frame per 16 ms; points held when the
-        pen stops go out with the pen-up frames) and sends `Ephemeral::LiveStroke` frames with points in world coordinates (page-local plus the page's
+        new segment. A `requestAnimationFrame` loop (one per stroke) calls `tick` and sends
+        `Ephemeral::LiveStroke` frames with points in world coordinates (page-local plus the page's
         `layout_pages` origin).
     *   `pointerup`: `finish`, send the remaining chunks, then `smooth` → `cap_points(epsilon(1.0))` →
         anchor (doc pages: `pick_anchor` over the block rectangles measured from the page's bounding
@@ -423,7 +424,8 @@ All cargo commands run as `env -u CARGO_TARGET_DIR cargo …` (in-repo `./target
     *   Eraser: hit-test on pointer moves against strokes placed by `place_anchored`, add to `erased` and
         redraw. On pointer up, POST one `Delete` batch of ids not already sent. On any failure:
         refetch, `still_present`, send once more.
-    *   The overlay stops propagation of `pointerdown` and `click` (review blocker B1).
+    *   The overlay stops propagation of `click` (review blocker B1). A second pointer while a stroke
+        is drawn is ignored. Remote previews are capped at 64 strokes of at most 4096 points.
     *   Drawing: per page, draw every stroke (no viewport culling) as polylines with segment widths from
         `width_at(stroke_width, p)`, then draw remote previews. Previews are keyed by
         `(peer, stroke_id)`, in the default width tinted with the peer's caret colour, and dropped after a

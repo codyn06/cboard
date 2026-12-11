@@ -539,6 +539,7 @@ impl Notes {
                 s.stalled = true;
                 clear_replay(&mut s);
             }
+            self.sync_tool_ui();
             self.status("Typing not saved — reload the notebook");
             // Ops on other blocks still go out; the refetch shows the server text read only.
             self.flush(None);
@@ -700,8 +701,21 @@ impl Notes {
                         if resp.truncated {
                             me.status("Notebook too large for ink (over 2000 scene rows)");
                         }
-                        me.drop_previews(Some(gen));
-                        me.reconcile(pages_of(&resp, &nb), &hold);
+                        let pages = pages_of(&resp, &nb);
+                        let new_stroke = {
+                            let s = me.0.borrow();
+                            let old: HashSet<&str> = s
+                                .pages
+                                .iter()
+                                .flat_map(|p| p.strokes.iter().map(|x| x.id.as_str()))
+                                .collect();
+                            pages
+                                .iter()
+                                .flat_map(|p| &p.strokes)
+                                .any(|x| !old.contains(x.id.as_str()))
+                        };
+                        me.drop_previews(Some(gen), new_stroke);
+                        me.reconcile(pages, &hold);
                     }
                     Err(e) => me.status(format!("Could not load the notebook: {e}")),
                 }
@@ -878,6 +892,7 @@ impl Notes {
         {
             let mut s = self.0.borrow_mut();
             s.ink.eraser.prune(&pages);
+            s.ink.dirty = true;
             s.pages = pages;
         }
         self.sync_tool_ui();
@@ -1359,7 +1374,7 @@ impl Notes {
 
     /// Stale remote carets fade, then go (5 s after their last frame).
     fn fade_carets(&self) {
-        if self.drop_previews(None) {
+        if self.drop_previews(None, false) {
             self.draw_ink();
         }
         let t = now();
