@@ -6,9 +6,10 @@
 use crate::model::SceneResponse;
 use crate::notes::{
     add_block_ops, add_page_ops, apply_local, blocks_to_rerender, create_notebook_ops, diff_edit,
-    input_action, insert_link_ops, inserted_text, merge_ops, notebooks, on_changed_hint, pages_of,
-    picker_rows, picker_trigger, picker_url, render_html, split_ops, text_of, toggle_mark_ops,
-    Batch, HintStep, InputAction, Notebook, Page, BATCH_MS,
+    give_up_replay, input_action, insert_link_ops, merge_ops, notebooks, on_changed_hint, op_block,
+    pages_of, picker_rows, picker_trigger, picker_url, render_html, replay_fetch_applies,
+    replay_plan, split_ops, structural_after_flush, text_of, toggle_mark_ops, Batch, HintStep,
+    InputAction, Notebook, Page, BATCH_MS,
 };
 use crate::web::{fetch_json, window};
 use cboard_canvas::{layout_pages, template_lines, Aabb};
@@ -51,7 +52,10 @@ struct Remote {
     seen: f64,
 }
 
-type Then = Box<dyn FnOnce(&Notes)>;
+/// A continuation after a fetch or a flush; the flag says whether it succeeded.
+type Then = Box<dyn FnOnce(&Notes, bool)>;
+/// Refetch attempts after a refused batch before the typing is given up (1 s, 2 s, 4 s apart).
+const REPLAY_RETRIES: u32 = 3;
 
 pub(crate) struct State {
     root: HtmlElement,
@@ -79,6 +83,18 @@ pub(crate) struct State {
     /// Blocks whose server text must replace the local one on the next reconcile, even when
     /// focused (their ops were rejected).
     force: HashSet<String>,
+    /// #298 replay: set from a refused batch until its typing is re-applied; `flush()` holds.
+    replaying: bool,
+    /// Incremented when a fetch starts; each fetch captures its own value.
+    fetch_gen: u64,
+    /// `fetch_gen` at the refusal: only later fetches may finish the replay.
+    replay_after: u64,
+    /// The refused ops, and the ops queued on their blocks (taken out of the batch).
+    replay_refused: Vec<SceneOp>,
+    replay_queued: Vec<SceneOp>,
+    /// Read only after a replay was given up, until the notebook is reopened. Kept apart from
+    /// `editable`, which the socket's ready/perm frames reset.
+    stalled: bool,
     peer: u64,
     last_caret: f64,
     remotes: HashMap<u64, Remote>,
@@ -180,6 +196,13 @@ fn set_caret(block: &HtmlElement, at: usize) {
     }
 }
 
+/// Ends a replay (done, given up, or its notebook closed).
+fn clear_replay(s: &mut State) {
+    s.replaying = false;
+    s.replay_refused.clear();
+    s.replay_queued.clear();
+}
+
 impl Notes {
     pub(crate) fn start(
         root: HtmlElement,
@@ -210,6 +233,12 @@ impl Notes {
             posting: false,
             after_flush: Vec::new(),
             force: HashSet::new(),
+            replaying: false,
+            fetch_gen: 0,
+            replay_after: 0,
+            replay_refused: Vec::new(),
+            replay_queued: Vec::new(),
+            stalled: false,
             peer,
             last_caret: 0.0,
             remotes: HashMap::new(),
@@ -227,6 +256,12 @@ impl Notes {
         );
         fade.forget();
         me
+    }
+
+    /// Editing is allowed: the socket grants edit and no replay was given up.
+    fn can_edit(&self) -> bool {
+        let s = self.0.borrow();
+        s.editable && !s.stalled
     }
 
     fn status(&self, s: impl Into<String>) {
@@ -325,6 +360,11 @@ impl Notes {
             let mut s = self.0.borrow_mut();
             s.pages.clear();
             s.focused = None;
+            // A pending replay belongs to the notebook being left.
+            s.after_fetch.clear();
+            s.stalled = false;
+            s.force.clear();
+            clear_replay(&mut s);
         }
         self.refetch();
     }
@@ -368,8 +408,9 @@ impl Notes {
             if let Some(t) = s.timer.take() {
                 window().clear_timeout_with_handle(t);
             }
-            if s.posting {
-                return; // The running POST flushes again when it ends.
+            if s.posting || s.replaying {
+                // The running POST flushes again when it ends; a replay flushes when it is done.
+                return;
             }
             let ops = s.batch.take();
             for op in &ops {
@@ -382,7 +423,7 @@ impl Notes {
         };
         if ops.is_empty() {
             for f in waiters {
-                f(self);
+                f(self, true);
             }
             return;
         }
@@ -396,45 +437,38 @@ impl Notes {
                 s.posting = false;
                 s.in_flight.clear();
             }
+            let ok = res.is_ok();
             match res {
                 // Reconcile after the flush: blocks without pending ops take the server's text.
                 Ok(_) => me.refetch(),
                 // Positions went stale (a remote edit landed first): the whole batch was refused.
-                // Take the server's text for those blocks, then replay the typed text at the
-                // caret so it is never dropped silently.
+                // The ops queued on those blocks are held with it, the server's text is taken,
+                // and the typing is re-applied once a fetch that started after the refusal is in.
                 Err(e) if e.contains("INVALID_RANGE") => {
-                    let blocks: HashSet<String> = ops
-                        .iter()
-                        .filter_map(|o| match o {
-                            SceneOp::EditText { node, .. } | SceneOp::Mark { node, .. } => {
-                                Some(node.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect();
+                    let blocks: HashSet<String> =
+                        ops.iter().filter_map(op_block).map(str::to_owned).collect();
                     me.status("Someone edited the same text; your typing was re-applied.");
-                    let replay: Vec<(String, String, Option<usize>)> = blocks
-                        .iter()
-                        .map(|b| (b.clone(), inserted_text(&ops, b), me.caret_scalar(b)))
-                        .filter(|(_, t, _)| !t.is_empty())
-                        .collect();
-                    me.0.borrow_mut().force.extend(blocks);
-                    me.refetch_then(move |me| me.replay(replay));
+                    let after = {
+                        let mut s = me.0.borrow_mut();
+                        let queued = s.batch.take_blocks(&blocks);
+                        s.force.extend(blocks);
+                        s.replaying = true;
+                        s.replay_after = s.fetch_gen;
+                        s.replay_refused = ops;
+                        s.replay_queued = queued;
+                        s.replay_after
+                    };
+                    me.refetch_then_ok(move |me, ok| me.replay_step(after, ok, 0));
                 }
                 Err(e) => {
                     me.status(format!("Edit refused: {e}"));
-                    let blocks = ops.iter().filter_map(|o| match o {
-                        SceneOp::EditText { node, .. } | SceneOp::Mark { node, .. } => {
-                            Some(node.clone())
-                        }
-                        _ => None,
-                    });
+                    let blocks = ops.iter().filter_map(op_block).map(str::to_owned);
                     me.0.borrow_mut().force.extend(blocks);
                     me.refetch();
                 }
             }
             for f in waiters {
-                f(&me);
+                f(&me, ok);
             }
             let more = {
                 let s = me.0.borrow();
@@ -446,20 +480,53 @@ impl Notes {
         });
     }
 
-    /// The caret in `block` as a scalar offset of the local text, when it is there.
-    fn caret_scalar(&self, block: &str) -> Option<usize> {
-        let (_, el) = self.block_len_el(block)?;
-        let (_, f) = selection_in(el.as_ref()?)?;
-        let text = text_of(&self.block(block)?.spans);
-        Some(utf16_to_scalar(&text, f))
-    }
-
-    fn replay(&self, texts: Vec<(String, String, Option<usize>)>) {
-        for (block, text, caret) in texts {
+    /// Continues the replay of refusal `after` once a fetch ended. On success the held typing is
+    /// re-inserted at the start of the refused run (clamped to the server text) and the batch is
+    /// flushed. A failed fetch is retried (1 s, 2 s, 4 s); after the last one the typing is
+    /// dropped and the notebook turns read only until it is reopened.
+    fn replay_step(&self, after: u64, ok: bool, attempt: u32) {
+        {
+            let s = self.0.borrow();
+            if !s.replaying || s.replay_after != after {
+                return; // Cleared by open() or a notebook switch.
+            }
+        }
+        if !ok && attempt < REPLAY_RETRIES {
+            let me = self.clone();
+            let cb = Closure::once_into_js(move || {
+                me.refetch_then_ok(move |me, ok| me.replay_step(after, ok, attempt + 1));
+            });
+            let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(
+                cb.unchecked_ref(),
+                1000 << attempt,
+            );
+            return;
+        }
+        if !ok {
+            {
+                let mut s = self.0.borrow_mut();
+                let mut held = std::mem::take(&mut s.replay_refused);
+                held.append(&mut s.replay_queued);
+                let forced = give_up_replay(held);
+                s.force.extend(forced);
+                s.stalled = true;
+                clear_replay(&mut s);
+            }
+            self.status("Typing not saved — reload the notebook");
+            // Ops on other blocks still go out; the refetch shows the server text read only.
+            self.flush(None);
+            self.refetch();
+            return;
+        }
+        let plan = {
+            let s = self.0.borrow();
+            replay_plan(&s.replay_refused, &s.replay_queued)
+        };
+        for (block, at, text) in plan {
             let Some((len, _)) = self.block_len_el(&block) else {
                 continue;
             };
-            let at = caret.map_or(len, |c| c.min(len));
+            let at = at.min(len);
             self.local_ops(
                 &block,
                 vec![SceneOp::EditText {
@@ -471,6 +538,8 @@ impl Notes {
                 at + text.chars().count(),
             );
         }
+        clear_replay(&mut self.0.borrow_mut());
+        self.flush(None);
     }
 
     fn block(&self, id: &str) -> Option<crate::notes::Block> {
@@ -530,18 +599,25 @@ impl Notes {
     /// Reloads the open notebook and reconciles the DOM; `then` runs after a fetch that started
     /// after this call (a running fetch is followed by one more, never dropped).
     fn refetch_then(&self, then: impl FnOnce(&Notes) + 'static) {
-        let (nb, waiters) = {
+        self.refetch_then_ok(move |me, _| then(me));
+    }
+
+    /// Like [`Self::refetch_then`]; `then` also learns whether the fetch succeeded. With no
+    /// notebook open `then` is dropped.
+    fn refetch_then_ok(&self, then: impl FnOnce(&Notes, bool) + 'static) {
+        let (nb, gen, waiters) = {
             let mut s = self.0.borrow_mut();
-            s.after_fetch.push(Box::new(then));
             let Some(nb) = s.current.clone() else {
                 return;
             };
+            s.after_fetch.push(Box::new(then));
             if s.fetching {
                 s.refetch_again = true;
                 return;
             }
             s.fetching = true;
-            (nb, std::mem::take(&mut s.after_fetch))
+            s.fetch_gen += 1;
+            (nb, s.fetch_gen, std::mem::take(&mut s.after_fetch))
         };
         let url = format!("/v1/projects/{}/scene?root={nb}", self.0.borrow().project);
         let me = self.clone();
@@ -549,17 +625,54 @@ impl Notes {
             let got = fetch_json("GET", &url, None, None).await.and_then(|v| {
                 serde_json::from_value::<SceneResponse>(v).map_err(|e| e.to_string())
             });
-            let again = {
+            let (again, same_nb) = {
                 let mut s = me.0.borrow_mut();
                 s.fetching = false;
-                std::mem::take(&mut s.refetch_again)
+                let same_nb = s.current.as_deref() == Some(nb.as_str());
+                if !same_nb {
+                    clear_replay(&mut s);
+                }
+                (std::mem::take(&mut s.refetch_again), same_nb)
             };
-            match got {
-                Ok(resp) => me.reconcile(pages_of(&resp, &nb)),
-                Err(e) => me.status(format!("Could not load the notebook: {e}")),
-            }
-            for f in waiters {
-                f(&me);
+            // Another notebook was opened meanwhile: this reply and its waiters are stale.
+            if same_nb {
+                let ok = got.is_ok();
+                match got {
+                    Ok(resp) => {
+                        // Order matters (#298): a fetch that started after the refusal first moves
+                        // the typing queued on the replaying blocks into `replay_queued`, so those
+                        // blocks have no pending ops and take the server text below. An earlier
+                        // fetch leaves the replaying blocks (and their `force`) alone.
+                        let hold = {
+                            let mut s = me.0.borrow_mut();
+                            let blocks: HashSet<String> = s
+                                .replay_refused
+                                .iter()
+                                .filter_map(op_block)
+                                .map(str::to_owned)
+                                .collect();
+                            if !s.replaying {
+                                HashSet::new()
+                            } else if replay_fetch_applies(
+                                gen,
+                                s.replay_after,
+                                s.current.as_deref(),
+                                &nb,
+                            ) {
+                                let mut queued = s.batch.take_blocks(&blocks);
+                                s.replay_queued.append(&mut queued);
+                                HashSet::new()
+                            } else {
+                                blocks
+                            }
+                        };
+                        me.reconcile(pages_of(&resp, &nb), &hold);
+                    }
+                    Err(e) => me.status(format!("Could not load the notebook: {e}")),
+                }
+                for f in waiters {
+                    f(&me, ok);
+                }
             }
             if again {
                 me.refetch();
@@ -569,7 +682,9 @@ impl Notes {
 
     /// Replaces the model with `pages` and updates the DOM. A focused block, or one with unsent or
     /// in-flight ops, keeps its local text and DOM (reconciled after the flush).
-    fn reconcile(&self, mut pages: Vec<Page>) {
+    /// `hold` blocks are never re-rendered here and keep their `force` entries (a replay is
+    /// waiting for a later fetch).
+    fn reconcile(&self, mut pages: Vec<Page>, hold: &HashSet<String>) {
         let (keep, rerender) = {
             let s = self.0.borrow();
             let mut pending: HashSet<String> = s.batch.pending().clone();
@@ -587,6 +702,7 @@ impl Notes {
             .collect();
             // Refused ops: the server's text wins even for the focused block.
             rerender.extend(s.force.iter().filter(|b| !pending.contains(*b)).cloned());
+            rerender.retain(|b| !hold.contains(b));
             let keep: HashMap<String, crate::notes::Block> = s
                 .pages
                 .iter()
@@ -605,7 +721,7 @@ impl Notes {
             }
         }
         let root = self.0.borrow().root.clone();
-        let editable = self.0.borrow().editable;
+        let editable = self.can_edit();
         let mut seen = HashSet::new();
         for (pi, page) in pages.iter().enumerate() {
             let pel: HtmlElement = match root
@@ -829,7 +945,7 @@ impl Notes {
             return; // IME: the browser edits; compositionend diffs it into an op.
         }
         ev.prevent_default();
-        if !self.0.borrow().editable {
+        if !self.can_edit() {
             return;
         }
         let Some((_, page, bi)) = self.locate(&id) else {
@@ -868,9 +984,15 @@ impl Notes {
                     }
                 }
             }
+            // While a replay runs, no structural op is built from pre-replay text.
+            InputAction::Split(_) | InputAction::MergeBack if self.0.borrow().replaying => {}
             InputAction::Split(at) => {
                 let ops = split_ops(&page.id, &b, at);
-                self.flush(Some(Box::new(move |me: &Notes| {
+                self.flush(Some(Box::new(move |me: &Notes, ok| {
+                    let Some(ops) = structural_after_flush(ok, ops) else {
+                        me.status("Line break not applied — press Enter again");
+                        return;
+                    };
                     me.post(
                         serde_json::to_value(&ops).unwrap_or(Value::Null),
                         |me, r| {
@@ -890,7 +1012,11 @@ impl Notes {
                 let prev_text = text_of(&prev.spans);
                 let ops = merge_ops(&prev, &b);
                 let pid = prev.id.clone();
-                self.flush(Some(Box::new(move |me: &Notes| {
+                self.flush(Some(Box::new(move |me: &Notes, ok| {
+                    let Some(ops) = structural_after_flush(ok, ops) else {
+                        me.status("Lines not joined — press Backspace again");
+                        return;
+                    };
                     me.0.borrow_mut().focused = Some(pid.clone());
                     me.post(
                         serde_json::to_value(&ops).unwrap_or(Value::Null),
@@ -971,7 +1097,7 @@ impl Notes {
             self.close_picker();
             return;
         }
-        if !(ev.ctrl_key() || ev.meta_key()) {
+        if !(ev.ctrl_key() || ev.meta_key()) || !self.can_edit() {
             return;
         }
         let key = match ev.key().as_str() {
@@ -1078,7 +1204,7 @@ impl Notes {
     /// Click on the empty part of a page: a free box on `blank`/`ruled`/`grid`, or a new last
     /// paragraph on a `doc` page.
     fn on_page_click(&self, ev: &MouseEvent) {
-        if !self.0.borrow().editable {
+        if !self.can_edit() {
             return;
         }
         let Some(t) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {

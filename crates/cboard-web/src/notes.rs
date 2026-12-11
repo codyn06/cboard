@@ -502,17 +502,83 @@ impl Batch {
         self.blocks.clear();
         std::mem::take(&mut self.ops)
     }
+
+    /// Removes only the text and mark ops on `blocks` (#298 replay); ops on other blocks stay.
+    pub fn take_blocks(&mut self, blocks: &HashSet<String>) -> Vec<SceneOp> {
+        let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ops)
+            .into_iter()
+            .partition(|op| op_block(op).is_some_and(|b| blocks.contains(b)));
+        self.blocks.clear();
+        self.push(kept);
+        taken
+    }
 }
 
-/// Text a refused batch inserted into `block`, replayed as a fresh insert after a refetch so the
-/// user's typing is never dropped silently.
-pub fn inserted_text(ops: &[SceneOp], block: &str) -> String {
-    ops.iter()
-        .filter_map(|op| match op {
-            SceneOp::EditText { node, insert, .. } if node == block => Some(insert.as_str()),
-            _ => None,
+/// The block a text or mark op edits.
+pub fn op_block(op: &SceneOp) -> Option<&str> {
+    match op {
+        SceneOp::EditText { node, .. } | SceneOp::Mark { node, .. } => Some(node),
+        _ => None,
+    }
+}
+
+/// What to re-insert after a refused batch (#298): per block touched by an insert, `at` is the
+/// smallest `pos` among the refused inserts (the smallest queued one when only queued ops touch
+/// it) and `text` is the refused inserts then the queued ones, each op once. Marks and deletes
+/// are dropped, empty texts omitted. `at` is unclamped: the caller clamps it to the server text.
+pub fn replay_plan(refused: &[SceneOp], queued: &[SceneOp]) -> Vec<(String, usize, String)> {
+    let mut order: Vec<String> = Vec::new();
+    let mut plan: std::collections::HashMap<String, (Option<usize>, Option<usize>, String)> =
+        std::collections::HashMap::new();
+    for (is_refused, ops) in [(true, refused), (false, queued)] {
+        for op in ops {
+            let SceneOp::EditText {
+                node, pos, insert, ..
+            } = op
+            else {
+                continue;
+            };
+            if insert.is_empty() {
+                continue;
+            }
+            let e = plan.entry(node.clone()).or_insert_with(|| {
+                order.push(node.clone());
+                (None, None, String::new())
+            });
+            let slot = if is_refused { &mut e.0 } else { &mut e.1 };
+            *slot = Some(slot.map_or(*pos, |p| p.min(*pos)));
+            e.2.push_str(insert);
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|b| {
+            let (r, q, text) = plan.remove(&b)?;
+            Some((b, r.or(q)?, text))
         })
         .collect()
+}
+
+/// Whether a finished fetch may fold typing into the replay and clear `force` for the replaying
+/// blocks: only a fetch that started after the refusal (`gen > replay_after`), for the notebook
+/// that is still open. An earlier fetch could carry text from before the refusal.
+pub fn replay_fetch_applies(gen: u64, replay_after: u64, current: Option<&str>, nb: &str) -> bool {
+    gen > replay_after && current == Some(nb)
+}
+
+/// Gives up a replay after the last refetch failed: the held ops are dropped (never returned to
+/// the batch) and their blocks are returned, to take the server text.
+pub fn give_up_replay(held: Vec<SceneOp>) -> HashSet<String> {
+    held.iter()
+        .filter_map(op_block)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A structural op (split, merge) waiting on a flush is sent only when that flush was accepted:
+/// after a refused one its positions were built from text the server never had.
+pub fn structural_after_flush(flushed_ok: bool, ops: Vec<SceneOp>) -> Option<Vec<SceneOp>> {
+    flushed_ok.then_some(ops)
 }
 
 /// What a `changed` hint does, in order: pending edits are sent before the refetch so their
@@ -974,8 +1040,7 @@ mod tests {
         let sent = b.take();
         assert_eq!(sent.len(), 2);
         assert!(b.is_empty() && b.pending().is_empty());
-        assert_eq!(inserted_text(&sent, "1@1"), "ab");
-        assert_eq!(inserted_text(&sent, "2@1"), "");
+        assert_eq!(replay_plan(&sent, &[]), [("1@1".into(), 0, "ab".into())]);
     }
 
     #[test]
@@ -1050,6 +1115,92 @@ mod tests {
             &json!({"nodes": [{"id": "i", "title": "T", "type": "decision"}, {"title": "no id"}]}),
         );
         assert_eq!(rows, [("i".into(), "T".into(), "decision".into())]);
+    }
+
+    fn ins(b: &str, pos: usize, t: &str) -> SceneOp {
+        SceneOp::EditText {
+            node: b.into(),
+            pos,
+            delete: 0,
+            insert: t.into(),
+        }
+    }
+
+    #[test]
+    fn take_blocks_takes_only_ops_on_the_given_blocks() {
+        let mut batch = Batch::default();
+        batch.push(vec![ins("a", 0, "x"), ins("b", 0, "y"), ins("a", 1, "z")]);
+        let taken = batch.take_blocks(&HashSet::from(["a".to_owned()]));
+        assert_eq!(taken, vec![ins("a", 0, "x"), ins("a", 1, "z")]);
+        assert_eq!(batch.pending(), &HashSet::from(["b".to_owned()]));
+        assert_eq!(batch.take(), vec![ins("b", 0, "y")]);
+    }
+
+    #[test]
+    fn replay_plan_folds_queued_typing_once_from_the_refused_start() {
+        let mark = SceneOp::Mark {
+            node: "a".into(),
+            start: 0,
+            end: 1,
+            key: "bold".into(),
+            value: json!(true),
+        };
+        let del = SceneOp::EditText {
+            node: "a".into(),
+            pos: 0,
+            delete: 1,
+            insert: String::new(),
+        };
+        let refused = vec![ins("a", 5, "b"), ins("a", 3, "a"), mark, del];
+        let mut batch = Batch::default();
+        batch.push(vec![
+            ins("a", 7, "c"),
+            ins("q", 9, "only"),
+            ins("q", 2, "-"),
+        ]);
+        let queued = batch.take_blocks(&HashSet::from(["a".to_owned(), "q".to_owned()]));
+        assert_eq!(
+            replay_plan(&refused, &queued),
+            vec![
+                ("a".into(), 3, "bac".into()),
+                ("q".into(), 2, "only-".into())
+            ],
+            "smallest refused pos, queued text once, marks and deletes dropped, queued-only block uses its smallest pos"
+        );
+        assert!(
+            batch.is_empty(),
+            "the queued typing is not sent a second time"
+        );
+        assert!(replay_plan(&[ins("a", 0, "")], &[]).is_empty());
+    }
+
+    #[test]
+    fn replay_applies_only_to_later_fetches_of_the_open_notebook() {
+        assert!(replay_fetch_applies(4, 3, Some("nb"), "nb"));
+        assert!(
+            !replay_fetch_applies(3, 3, Some("nb"), "nb"),
+            "started before the refusal"
+        );
+        assert!(
+            !replay_fetch_applies(4, 3, Some("other"), "nb"),
+            "notebook switched"
+        );
+        assert!(!replay_fetch_applies(4, 3, None, "nb"));
+    }
+
+    #[test]
+    fn giving_up_a_replay_returns_nothing_to_the_batch() {
+        let mut batch = Batch::default();
+        let forced = give_up_replay(vec![ins("a", 0, "x"), ins("b", 0, "y")]);
+        assert_eq!(forced, HashSet::from(["a".to_owned(), "b".to_owned()]));
+        assert!(batch.take().is_empty());
+    }
+
+    #[test]
+    fn a_refused_flush_sends_no_pending_split() {
+        let split = vec![SceneOp::Delete { node: "x".into() }];
+        assert_eq!(structural_after_flush(false, split.clone()), None);
+        assert_eq!(structural_after_flush(true, split.clone()), Some(split));
     }
 
     #[test]
