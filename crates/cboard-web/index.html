@@ -115,6 +115,21 @@
         position: relative;
         box-sizing: border-box;
       }
+      /* #284: ink overlay above the text; it takes pointer input only in pen/eraser mode. */
+      .page .ink {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        z-index: 1;
+      }
+      .pages.tool-pen .page .ink,
+      .pages.tool-eraser .page .ink {
+        pointer-events: auto;
+        touch-action: none;
+        cursor: crosshair;
+      }
       .block {
         position: relative;
         min-height: 1.5em;

@@ -190,3 +190,73 @@ async fn picker_reads_the_existing_graph_query_route_with_the_session_cookie() {
         .await;
     assert_eq!(r.status, 400);
 }
+
+/// Hand-built stroke meta (Decision 1) with `n` points; decimation is unit-tested in
+/// `cboard-canvas`, so the server only has to keep what it is given.
+fn stroke_meta(n: usize) -> Value {
+    let points: Vec<Value> = (0..n)
+        .flat_map(|i| {
+            [
+                json!(i as f64 * 0.25),
+                json!((i % 7) as f64 + 0.5),
+                json!(0.5),
+            ]
+        })
+        .collect();
+    json!({"v": 1, "x": 10.5, "y": 20.25, "w": n as f64 * 0.25 + 2.0, "h": 8.5,
+           "points": points, "stroke_width": 2.0, "color": "#1e293b", "tool": "pen"})
+}
+
+/// A notebook page with one layer and one stroke of `n` points, read back.
+async fn stroke_round_trip(n: usize) {
+    let (mut app, p) = owner_app().await;
+    let ops = format!("/v1/projects/{p}/scene/ops");
+    let r = app
+        .post(
+            &ops,
+            json!([
+                {"op": "create", "kind": "NotebookDoc", "client_id": "n", "meta": {"title": "Ink"}},
+                {"op": "create", "kind": "SpatialCanvas", "parent": "$n", "client_id": "pg",
+                 "meta": {"template": "ruled", "w": 816, "h": 1056}}
+            ]),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let (nb, page) = (created(&r, "n"), created(&r, "pg"));
+    let meta = stroke_meta(n);
+    // The pen-up batch of an empty page: the layer and the stroke, `$layer` referencing it.
+    let r = app
+        .post(
+            &ops,
+            json!([
+                {"op": "create", "kind": "InkLayer", "parent": page, "client_id": "layer"},
+                {"op": "create", "kind": "InkStroke", "parent": "$layer", "client_id": "s", "meta": meta}
+            ]),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let (layer, stroke) = (created(&r, "layer"), created(&r, "s"));
+    let tree = app
+        .get(&format!("/v1/projects/{p}/scene?root={nb}"))
+        .await
+        .json();
+    assert_eq!(tree["truncated"], false);
+    assert_eq!(node(&tree, &layer)["parent"], page.as_str());
+    let got = node(&tree, &stroke);
+    assert_eq!(got["parent"], layer.as_str());
+    assert_eq!(got["meta"]["points"].as_array().unwrap().len(), 3 * n);
+    for k in ["points", "x", "y", "w", "h", "stroke_width", "color", "v"] {
+        assert_eq!(got["meta"][k], meta[k], "{k} is stored as sent");
+    }
+}
+
+#[tokio::test]
+async fn ink_stroke_points_round_trip() {
+    stroke_round_trip(300).await;
+}
+
+#[tokio::test]
+async fn ink_stroke_at_point_cap_round_trips() {
+    // MAX_STROKE_POINTS (cboard-canvas::ink).
+    stroke_round_trip(4096).await;
+}

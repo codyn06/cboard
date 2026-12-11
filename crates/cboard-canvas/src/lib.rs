@@ -3,6 +3,8 @@
 //! index by viewport or probe box, so work is bounded by what is on screen.
 
 use cboard_core::scene::SceneNodeKind;
+
+pub mod ink;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;

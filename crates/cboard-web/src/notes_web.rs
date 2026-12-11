@@ -12,10 +12,13 @@ use crate::notes::{
     InputAction, Notebook, Page, BATCH_MS,
 };
 use crate::web::{fetch_json, window};
+#[path = "ink_web.rs"]
+mod ink_web;
 use cboard_canvas::{layout_pages, template_lines, Aabb};
 use cboard_core::presence::{CursorState, Ephemeral, SelectionState};
 use cboard_core::scene::{PageTemplate, SceneOp};
 use cboard_core::text::{scalar_to_utf16, utf16_to_scalar};
+use ink_web::{InkState, Tool};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 use std::{
@@ -97,6 +100,9 @@ pub(crate) struct State {
     /// Read only after a replay was given up, until the notebook is reopened. Kept apart from
     /// `editable`, which the socket's ready/perm frames reset.
     stalled: bool,
+    /// The last notebook read hit the server's row cap: pen and eraser are off.
+    truncated: bool,
+    ink: InkState,
     peer: u64,
     last_caret: f64,
     remotes: HashMap<u64, Remote>,
@@ -242,6 +248,8 @@ impl Notes {
             replay_refused: Vec::new(),
             replay_queued: Vec::new(),
             stalled: false,
+            truncated: false,
+            ink: InkState::default(),
             peer,
             last_caret: 0.0,
             remotes: HashMap::new(),
@@ -366,7 +374,9 @@ impl Notes {
             // A pending replay belongs to the notebook being left.
             s.after_fetch.clear();
             s.stalled = false;
+            s.truncated = false;
             s.force.clear();
+            s.ink.reset();
             clear_replay(&mut s);
         }
         self.refetch();
@@ -374,13 +384,18 @@ impl Notes {
 
     /// Sends ops now (structural edits); `then` gets the reply and this shell.
     fn post(&self, ops: Value, then: impl FnOnce(&Notes, Value) + 'static) {
+        self.post_result(ops, move |me, r| match r {
+            Ok(v) => then(me, v),
+            Err(e) => me.status(format!("Edit refused: {e}")),
+        });
+    }
+
+    /// Like [`Self::post`], but `then` also gets failures (ink saves and deletes need them).
+    fn post_result(&self, ops: Value, then: impl FnOnce(&Notes, Result<Value, String>) + 'static) {
         let me = self.clone();
         spawn_local(async move {
             let (url, csrf) = me.ops_url();
-            match fetch_json("POST", &url, Some(&ops), Some(&csrf)).await {
-                Ok(r) => then(&me, r),
-                Err(e) => me.status(format!("Edit refused: {e}")),
-            }
+            then(&me, fetch_json("POST", &url, Some(&ops), Some(&csrf)).await);
             me.refetch();
         });
     }
@@ -681,6 +696,11 @@ impl Notes {
                                 blocks
                             }
                         };
+                        me.0.borrow_mut().truncated = resp.truncated;
+                        if resp.truncated {
+                            me.status("Notebook too large for ink (over 2000 scene rows)");
+                        }
+                        me.drop_previews(Some(gen));
                         me.reconcile(pages_of(&resp, &nb), &hold);
                     }
                     Err(e) => me.status(format!("Could not load the notebook: {e}")),
@@ -756,6 +776,8 @@ impl Notes {
                     let _ = e.append_child(&bg);
                     let flow = el("div", "flow");
                     let _ = e.append_child(&flow);
+                    // After the text, so it is drawn above it.
+                    let _ = e.append_child(&ink_web::overlay());
                     e
                 }
             };
@@ -853,7 +875,12 @@ impl Notes {
                 }
             }
         }
-        self.0.borrow_mut().pages = pages;
+        {
+            let mut s = self.0.borrow_mut();
+            s.ink.eraser.prune(&pages);
+            s.pages = pages;
+        }
+        self.sync_tool_ui();
         self.relayout();
     }
 
@@ -892,6 +919,7 @@ impl Notes {
             px(&pel, "top", b.min.y + LEFT);
             px(&pel, "left", LEFT);
             px(&pel, "height", b.height());
+            self.size_ink(&pel, b);
             if let Some(c) = pel.query_selector("canvas.bg").ok().flatten() {
                 let c: HtmlCanvasElement = c.unchecked_into();
                 let (w, h) = (b.width() as u32, b.height() as u32);
@@ -935,6 +963,7 @@ impl Notes {
             let _ = root.append_child(&s);
         }
         self.0.borrow_mut().boxes = boxes;
+        self.draw_ink();
     }
 
     /// The page (index, page) holding `block`, and the block's index on it.
@@ -1219,7 +1248,8 @@ impl Notes {
     /// Click on the empty part of a page: a free box on `blank`/`ruled`/`grid`, or a new last
     /// paragraph on a `doc` page.
     fn on_page_click(&self, ev: &MouseEvent) {
-        if !self.can_edit() {
+        // A pen or eraser tap never creates or focuses a text block (#284 review B1).
+        if !self.can_edit() || self.0.borrow().ink.tool != Tool::Text {
             return;
         }
         let Some(t) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
@@ -1305,8 +1335,10 @@ impl Notes {
         let Some((&TAG_EPHEMERAL, payload)) = bytes.split_first() else {
             return;
         };
-        let Ok(Ephemeral::Cursor(c)) = Ephemeral::decode(payload) else {
-            return;
+        let c = match Ephemeral::decode(payload) {
+            Ok(Ephemeral::Cursor(c)) => c,
+            Ok(Ephemeral::LiveStroke(l)) => return self.on_live(l),
+            _ => return,
         };
         if c.peer == self.0.borrow().peer {
             return;
@@ -1327,6 +1359,9 @@ impl Notes {
 
     /// Stale remote carets fade, then go (5 s after their last frame).
     fn fade_carets(&self) {
+        if self.drop_previews(None) {
+            self.draw_ink();
+        }
         let t = now();
         let mut s = self.0.borrow_mut();
         s.remotes.retain(|_, r| {
@@ -1374,6 +1409,7 @@ impl Notes {
                     let edit = msg["mode"] == "edit";
                     me.0.borrow_mut().editable = edit;
                     me.status(if edit { "Ready" } else { "Read only" });
+                    me.sync_tool_ui();
                     me.refetch();
                 }
                 Some("changed") => {
@@ -1397,6 +1433,7 @@ impl Notes {
         let on_close = Closure::<dyn FnMut(web_sys::CloseEvent)>::new(move |_| {
             me.0.borrow_mut().editable = false;
             me.0.borrow_mut().ws = None;
+            me.sync_tool_ui();
             me.status("Disconnected. Reconnecting…");
             let again = me.clone();
             let retry = Closure::once_into_js(move || again.connect());
@@ -1456,6 +1493,21 @@ impl Notes {
         let _ = target.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
         click.forget();
         let me = self.clone();
+        let pointer =
+            Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |ev: web_sys::PointerEvent| {
+                me.on_pointer(&ev)
+            });
+        for kind in [
+            "pointerdown",
+            "pointermove",
+            "pointerup",
+            "pointercancel",
+            "lostpointercapture",
+        ] {
+            let _ = target.add_event_listener_with_callback(kind, pointer.as_ref().unchecked_ref());
+        }
+        pointer.forget();
+        let me = self.clone();
         let selchange = Closure::<dyn FnMut()>::new(move || me.send_caret());
         let _ = doc().add_event_listener_with_callback(
             "selectionchange",
@@ -1473,6 +1525,8 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
          <div class=\"notes-main\"><div class=\"bar\">\
          <button data-mark=\"bold\"><b>B</b></button><button data-mark=\"italic\"><i>I</i></button>\
          <button data-mark=\"code\">Code</button><button data-mark=\"link\">Link</button>\
+         <span class=\"sep\"></span><button data-tool=\"text\" class=\"active\">Text</button>\
+         <button data-tool=\"pen\">Pen</button><button data-tool=\"eraser\">Eraser</button>\
          <span class=\"sep\"></span><span>Add page:</span>\
          <button data-page=\"doc\">doc</button><button data-page=\"ruled\">ruled</button>\
          <button data-page=\"grid\">grid</button><button data-page=\"blank\">blank</button>\
@@ -1508,6 +1562,8 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
         };
         if let Some(m) = b.get_attribute("data-mark") {
             s.toggle(&m);
+        } else if let Some(t) = b.get_attribute("data-tool").and_then(|t| Tool::parse(&t)) {
+            s.set_tool(t);
         } else if let Some(p) = b
             .get_attribute("data-page")
             .and_then(|p| PageTemplate::parse(&p))

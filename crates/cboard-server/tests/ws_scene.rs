@@ -4,7 +4,8 @@
 
 mod common;
 
-use cboard_core::presence::{CursorState, Ephemeral};
+use cboard_core::ink::InkPoint;
+use cboard_core::presence::{CursorState, Ephemeral, LiveStrokeChunk, SelectionState};
 use cboard_server::ws::SyncOptions;
 use cboard_sync::client::TAG_EPHEMERAL;
 use common::{TestApp, ORIGIN};
@@ -340,4 +341,121 @@ async fn ws_scene_plain_http_is_404() {
     let p = app.project("Plain").await;
     let r = app.get(&format!("/ws/scene/{p}")).await;
     assert_eq!(r.status, 404);
+}
+
+fn live(peer: u64, seq: u32, n: usize, done: bool) -> Vec<u8> {
+    let mut f = vec![TAG_EPHEMERAL];
+    f.extend(
+        Ephemeral::LiveStroke(LiveStrokeChunk {
+            peer,
+            stroke_id: [7; 16],
+            seq,
+            points: (0..n)
+                .map(|i| InkPoint {
+                    x: i as f32,
+                    y: seq as f32,
+                    pressure: 0.5,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                })
+                .collect(),
+            done,
+        })
+        .encode()
+        .unwrap(),
+    );
+    f
+}
+
+fn oplog_rows(app: &TestApp) -> i64 {
+    app.db
+        .writer()
+        .query_row("SELECT count(*) FROM project_crdt_oplog", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ws_scene_live_stroke_reaches_peer_without_oplog() {
+    let (mut app, addr) = app().await;
+    let p = app.project("Ink").await;
+    let (mut a, _) = join(addr, &p, &app).await;
+    let (mut b, _) = join(addr, &p, &app).await;
+    let before = oplog_rows(&app);
+    let frame = live(5, 0, 40, false);
+    a.send(Message::Binary(frame.clone().into())).await.unwrap();
+    assert_eq!(binary(&mut b).await, frame);
+    let done = live(5, 1, 0, true);
+    a.send(Message::Binary(done.clone().into())).await.unwrap();
+    assert_eq!(binary(&mut b).await, done);
+    assert_eq!(oplog_rows(&app), before, "live frames are never stored");
+}
+
+#[tokio::test]
+async fn ws_scene_paced_live_strokes_and_cursors_stay_open() {
+    let (mut app, addr) = app().await;
+    let p = app.project("Paced").await;
+    let (mut a, _) = join(addr, &p, &app).await;
+    let (mut b, _) = join(addr, &p, &app).await;
+    // B reads while A sends; it keeps the live-stroke seqs and ignores caret frames.
+    let reader = tokio::spawn(async move {
+        let mut seqs = Vec::new();
+        while let Some(Got::Binary(f)) = next(&mut b, WAIT).await {
+            if let Ok(Ephemeral::LiveStroke(c)) = Ephemeral::decode(&f[1..]) {
+                seqs.push(c.seq);
+                if c.done {
+                    break;
+                }
+            }
+        }
+        seqs
+    });
+    // 5 s: well past the 120-frame burst, so the steady 120/s refill is what is tested. The real
+    // caret path sends a Selection and a Cursor frame together every 100 ms.
+    let mut tick = tokio::time::interval(Duration::from_millis(16));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let start = tokio::time::Instant::now();
+    let (mut seq, mut last_caret, mut frames) = (0u32, start, 0u32);
+    while start.elapsed() < Duration::from_secs(5) {
+        tick.tick().await;
+        a.send(Message::Binary(live(9, seq, 8, false).into()))
+            .await
+            .unwrap();
+        seq += 1;
+        frames += 1;
+        if last_caret.elapsed() >= Duration::from_millis(100) {
+            last_caret = tokio::time::Instant::now();
+            let sel = Ephemeral::Selection(SelectionState {
+                peer: 9,
+                node_ids: vec!["n".into()],
+            });
+            let mut f = vec![TAG_EPHEMERAL];
+            f.extend(sel.encode().unwrap());
+            a.send(Message::Binary(f.into())).await.unwrap();
+            a.send(Message::Binary(cursor(9, 1.0).into()))
+                .await
+                .unwrap();
+            frames += 2;
+        }
+    }
+    a.send(Message::Binary(live(9, seq, 0, true).into()))
+        .await
+        .unwrap();
+    let seqs = reader.await.unwrap();
+    // Timer granularity (about 15.6 ms on Windows) can stretch the 16 ms interval; what matters
+    // is that more frames went out than the burst alone allows.
+    assert!(frames > 150, "sent {frames} frames");
+    // Ordered and nearly complete. A stalled receiver can still miss frames under load (the
+    // hub drops for a lagging socket); the saved stroke covers that, so gaps are not failures.
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "in order");
+    assert_eq!(seqs.last(), Some(&seq), "the done frame arrives");
+    assert!(
+        seqs.len() as f64 >= 0.9 * f64::from(seq + 1),
+        "{} of {} chunks arrived",
+        seqs.len(),
+        seq + 1
+    );
+    assert!(
+        next(&mut a, Duration::from_millis(300)).await.is_none(),
+        "the sender's socket stays open"
+    );
 }
