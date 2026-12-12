@@ -1033,6 +1033,17 @@ impl SplitGate {
     }
 }
 
+/// The tool a notebook opens with, from its first page (#298/#300 UX split): a typed document
+/// (`doc`) opens in Text; a handwritten notebook (`blank`/`ruled`/`grid`) opens in Pen so a tap
+/// inks. `Some(true)` is Pen, `Some(false)` Text; `None` until ink is allowed (retry later).
+pub fn default_pen(first: PageTemplate, ink_allowed: bool) -> Option<bool> {
+    match (first, ink_allowed) {
+        (PageTemplate::Doc, _) => Some(false),
+        (_, true) => Some(true),
+        (_, false) => None,
+    }
+}
+
 /// Clicks this close (page px) to a block focus it instead of making a new box.
 pub const NEAR_BLOCK_PX: f64 = 24.0;
 
@@ -1711,5 +1722,15 @@ mod tests {
             None,
             "25 px right"
         );
+    }
+
+    #[test]
+    fn default_tool_follows_the_first_page() {
+        assert_eq!(default_pen(PageTemplate::Doc, true), Some(false));
+        assert_eq!(default_pen(PageTemplate::Doc, false), Some(false));
+        for t in [PageTemplate::Ruled, PageTemplate::Grid, PageTemplate::Blank] {
+            assert_eq!(default_pen(t, true), Some(true), "{t:?} opens in pen");
+            assert_eq!(default_pen(t, false), None, "{t:?} waits for edit rights");
+        }
     }
 }

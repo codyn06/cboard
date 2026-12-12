@@ -4,7 +4,9 @@
 //! `cboard_canvas::ink` and the stroke model in `crate::notes`; this file only touches the DOM.
 
 use super::{colour, doc, now, Notes, TAG_EPHEMERAL};
-use crate::notes::{ink_create_ops, ink_delete_ops, still_present, stroke_meta, Eraser, Page};
+use crate::notes::{
+    default_pen, ink_create_ops, ink_delete_ops, still_present, stroke_meta, Eraser, Page,
+};
 use crate::web::window;
 use cboard_canvas::ink::{
     cap_points, epsilon, erase_hits, pick_anchor, smooth, width_at, LiveSender, Sample, ERASER_TOL,
@@ -379,6 +381,13 @@ impl Notes {
             });
             return;
         }
+        // An explicit choice: the first-page default never overrides it.
+        self.0.borrow_mut().tool_defaulted = true;
+        self.apply_tool(tool);
+    }
+
+    /// Switches to `tool` (already allowed) without recording a user choice.
+    fn apply_tool(&self, tool: Tool) {
         self.abort_stroke();
         self.end_erase(true);
         self.0.borrow_mut().ink.tool = tool;
@@ -403,6 +412,20 @@ impl Notes {
     /// a complete read is no longer there.
     pub(super) fn sync_tool_ui(&self) {
         let allowed = self.ink_allowed();
+        // The open notebook's starting tool, once its pages are in. A handwritten notebook waits
+        // for edit rights (they can arrive after the first fetch) and never takes the caret from
+        // a focused block. The flag is set before `apply_tool`, which calls back in here.
+        let first = {
+            let s = self.0.borrow();
+            (!s.tool_defaulted && s.focused.is_none())
+                .then(|| s.pages.first().map(|p| p.template))
+                .flatten()
+        };
+        if let Some(pen) = first.and_then(|t| default_pen(t, allowed)) {
+            self.0.borrow_mut().tool_defaulted = true;
+            self.apply_tool(if pen { Tool::Pen } else { Tool::Text });
+            return;
+        }
         if !allowed && self.0.borrow().ink.tool != Tool::Text {
             self.abort_stroke();
             // Editing is gone: hidden strokes that were not sent show again.

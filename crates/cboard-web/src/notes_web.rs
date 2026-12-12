@@ -110,6 +110,8 @@ pub(crate) struct State {
     split_timer: Option<i32>,
     /// A page click's new block is being created: further page clicks wait for it.
     creating_block: bool,
+    /// The open notebook's starting tool was chosen (by its first page or by the user).
+    tool_defaulted: bool,
     peer: u64,
     last_caret: f64,
     remotes: HashMap<u64, Remote>,
@@ -260,6 +262,7 @@ impl Notes {
             split: SplitGate::default(),
             split_timer: None,
             creating_block: false,
+            tool_defaulted: false,
             peer,
             last_caret: 0.0,
             remotes: HashMap::new(),
@@ -401,7 +404,12 @@ impl Notes {
                 window().clear_timeout_with_handle(t);
             }
             s.creating_block = false;
+            // Not through `set_tool`, which records a user choice: a pen carried over from the
+            // last notebook must not ink this one before its first page decides the tool.
+            s.ink.tool = Tool::Text;
+            s.tool_defaulted = false;
         }
+        self.sync_tool_ui();
         self.refetch();
     }
 
