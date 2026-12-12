@@ -148,7 +148,7 @@ Read the current status node (`query_graph` with `types: ["status_update"]`) for
 
 ### Starting an empty project
 
-The first node needs something to link to. `npx @codyn06/cboard connect --goal "<one line>"` creates the
+The first node needs something to link to. `cboard connect --goal "<one line>"` creates the
 project's goal, one `requirement` node whose id is `goalNodeId` in `.cboard.json` (the session brief
 names it). Link the first decisions to it with `answers`, then create the first `status_update`. With
 no goal, ask the owner for one line first. Rerunning with a different text revises the node.

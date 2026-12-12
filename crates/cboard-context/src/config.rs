@@ -96,7 +96,7 @@ pub struct RepoConfig {
     pub token_env: Option<String>,
 }
 
-/// The repository's .cboard.json (written by cboard-connect), or the default when absent.
+/// The repository's .cboard.json (written by `cboard connect`), or the default when absent.
 /// Unknown fields are ignored.
 pub fn repo_config(root: &Path) -> Result<RepoConfig, ConfigError> {
     let file = root.join(".cboard.json");
@@ -185,10 +185,10 @@ pub fn resolve_sync(
         .or_else(|| env("CBOARD_PROJECT_ID"))
         .or(config.project_id.clone())
     else {
-        return fail("--project is required (or run cboard-connect so .cboard.json names it)");
+        return fail("--project is required (or run `cboard connect` so .cboard.json names it)");
     };
     if project.is_empty() {
-        return fail("--project is required (or run cboard-connect so .cboard.json names it)");
+        return fail("--project is required (or run `cboard connect` so .cboard.json names it)");
     }
     let trusted = args
         .get("server")

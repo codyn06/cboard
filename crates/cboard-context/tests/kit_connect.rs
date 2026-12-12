@@ -1365,3 +1365,19 @@ async fn leaves_a_result_without_agents_untouched() {
     let before = result.lines.clone();
     assert_eq!(finish_agents(result, &d, false).await.lines, before);
 }
+
+#[test]
+fn the_shipped_skill_and_agents_block_point_at_the_binary_not_npm() {
+    let dir = git_repo();
+    run(dir.path());
+    for (name, text) in [
+        ("SKILL.md", read(dir.path(), SKILL_PATH)),
+        ("AGENTS.md", read(dir.path(), "AGENTS.md")),
+        ("embedded skill", cboard_context::kit::SKILL_MD.to_string()),
+    ] {
+        for banned in ["npx", "npmjs", "@codyn06/cboard connect"] {
+            assert!(!text.contains(banned), "{name} still mentions {banned}");
+        }
+    }
+    assert!(cboard_context::kit::SKILL_MD.contains("`cboard connect --goal"));
+}

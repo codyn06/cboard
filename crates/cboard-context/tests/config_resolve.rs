@@ -531,3 +531,12 @@ fn only_a_deadline_error_points_at_timeout() {
     );
     assert_eq!(with_timeout_hint("Graph HTTP 401".into()), "Graph HTTP 401");
 }
+
+#[test]
+fn the_missing_project_hint_names_the_connect_command() {
+    let dir = repo_with(None);
+    let e = env(&[]);
+    let err = resolve(&args(&[]), dir.path(), &e).unwrap_err();
+    assert!(err.contains("run `cboard connect`"), "{err}");
+    assert!(!err.contains("cboard-connect"));
+}
