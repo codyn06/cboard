@@ -18,8 +18,9 @@ pub const MAX_SIDE_PT: f64 = 14_400.0;
 pub const MAX_PX: f64 = 4096.0;
 /// Byte budget of the rendered-page cache.
 pub const PAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
-/// Parsed documents kept in memory.
+/// Parsed documents kept in memory, and their byte budget (each holds its whole file).
 pub const DOC_CACHE_ENTRIES: usize = 8;
+pub const DOC_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// One parse or render may take this long before the request answers 503.
 pub const RENDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Parses and renders running at once (hostile PDFs can be slow).
@@ -70,10 +71,11 @@ pub fn page_size_ok(w_pt: f64, h_pt: f64) -> bool {
         .all(|v| v.is_finite() && *v > 0.0 && *v <= MAX_SIDE_PT)
 }
 
-/// A least-recently-used map with a cost budget (bytes for pages, 1 per entry for documents).
-/// An entry costing more than the whole budget is not kept.
+/// A least-recently-used map with a cost budget (bytes) and an optional entry cap. An entry
+/// costing more than the whole budget is not kept.
 pub struct Lru<K, V> {
     budget: usize,
+    max_len: usize,
     used: usize,
     tick: u64,
     map: HashMap<K, (V, usize, u64)>,
@@ -83,10 +85,16 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
     pub fn new(budget: usize) -> Self {
         Self {
             budget,
+            max_len: usize::MAX,
             used: 0,
             tick: 0,
             map: HashMap::new(),
         }
+    }
+
+    pub fn with_max_len(mut self, n: usize) -> Self {
+        self.max_len = n.max(1);
+        self
     }
 
     pub fn get(&mut self, k: &K) -> Option<V> {
@@ -105,7 +113,7 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
         if cost > self.budget {
             return;
         }
-        while self.used + cost > self.budget {
+        while self.used + cost > self.budget || self.map.len() >= self.max_len {
             let Some(oldest) = self
                 .map
                 .iter()
@@ -168,6 +176,8 @@ mod service {
     pub struct Doc {
         pub pdf: Pdf,
         pub sizes: Vec<(f64, f64)>,
+        /// File size: the document cache's cost.
+        pub bytes: usize,
     }
 
     /// Test hooks run inside the guarded closure, before the real work.
@@ -206,7 +216,7 @@ mod service {
             Self {
                 permits: Arc::new(Semaphore::new(MAX_CONCURRENT)),
                 pages: Mutex::new(Lru::new(page_cache_bytes)),
-                docs: Mutex::new(Lru::new(DOC_CACHE_ENTRIES)),
+                docs: Mutex::new(Lru::new(DOC_CACHE_BYTES).with_max_len(DOC_CACHE_ENTRIES)),
                 renders: AtomicU64::new(0),
                 page_hits: AtomicU64::new(0),
                 timeout: Mutex::new(RENDER_TIMEOUT),
@@ -244,7 +254,8 @@ mod service {
         }
 
         pub fn keep_doc(&self, asset: &str, doc: Arc<Doc>) {
-            lock(&self.docs).insert(asset.to_owned(), doc, 1);
+            let cost = doc.bytes;
+            lock(&self.docs).insert(asset.to_owned(), doc, cost);
         }
 
         /// Runs `f` on the blocking pool under a render permit, with a timeout and `catch_unwind`.
@@ -312,6 +323,7 @@ mod service {
         if !bytes.starts_with(b"%PDF-") {
             return Err(PdfError::Invalid("not a PDF (no %PDF- header)".into()));
         }
+        let bytes_len = bytes.len();
         let pdf = Pdf::new(bytes).map_err(|e| PdfError::Invalid(format!("unreadable PDF: {e}")))?;
         let pages = pdf.pages();
         if pages.is_empty() {
@@ -335,7 +347,11 @@ mod service {
             }
             sizes.push((w, h));
         }
-        Ok(Doc { pdf, sizes })
+        Ok(Doc {
+            pdf,
+            sizes,
+            bytes: bytes_len,
+        })
     }
 
     fn render_png(doc: &Doc, index: u32, bucket: u32) -> Result<Vec<u8>, PdfError> {
@@ -422,6 +438,15 @@ mod tests {
         // Re-inserting a key replaces its cost.
         l.insert("a", 7, 2);
         assert_eq!((l.used(), l.get(&"a")), (6, Some(7)));
+        // The entry cap evicts by count even within the byte budget.
+        let mut capped: Lru<u32, ()> = Lru::new(100).with_max_len(2);
+        for k in 0..3 {
+            capped.insert(k, (), 1);
+        }
+        assert_eq!(
+            (capped.len(), capped.get(&0), capped.get(&2)),
+            (2, None, Some(()))
+        );
         let mut one: Lru<u32, ()> = Lru::new(1);
         one.insert(1, (), 1);
         one.insert(2, (), 1);

@@ -368,8 +368,15 @@ pub fn query_escape(s: &str) -> String {
         .collect()
 }
 
-/// `POST` target of a PDF import into `notebook` (or a new notebook when `None`).
+/// `POST` target of a PDF import into `notebook` (or a new notebook when `None`). The title (the
+/// file name) is cut to the server's 200 characters; a blank one becomes "PDF".
 pub fn pdf_import_url(project: &str, notebook: Option<&str>, title: &str) -> String {
+    let title: String = title.trim().chars().take(200).collect();
+    let title = if title.trim().is_empty() {
+        "PDF"
+    } else {
+        title.trim()
+    };
     let mut url = format!("/v1/projects/{project}/pdf?title={}", query_escape(title));
     if let Some(nb) = notebook {
         url.push_str(&format!("&notebook={}", query_escape(nb)));
@@ -1856,6 +1863,12 @@ mod tests {
             "/v1/projects/P/pdf?title=x.pdf&notebook=3%404"
         );
         assert_eq!(pdf_import_url("P", None, "x"), "/v1/projects/P/pdf?title=x");
+        assert_eq!(
+            pdf_import_url("P", None, "  "),
+            "/v1/projects/P/pdf?title=PDF"
+        );
+        let long = pdf_import_url("P", None, &"é".repeat(300));
+        assert_eq!(long.matches("%C3%A9").count(), 200);
         let r = PdfRef {
             asset: "ab".into(),
             index: 2,
