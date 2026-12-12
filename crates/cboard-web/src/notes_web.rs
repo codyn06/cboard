@@ -6,10 +6,10 @@
 use crate::model::SceneResponse;
 use crate::notes::{
     add_block_ops, add_page_ops, apply_local, blocks_to_rerender, create_notebook_ops, diff_edit,
-    give_up_replay, input_action, insert_link_ops, merge_ops, notebooks, on_changed_hint, op_block,
-    pages_of, picker_rows, picker_trigger, picker_url, render_html, replay_fetch_applies,
-    replay_plan, split_ops, structural_after_flush, text_of, toggle_mark_ops, Batch, HintStep,
-    InputAction, Notebook, Page, BATCH_MS,
+    give_up_replay, input_action, insert_link_ops, merge_ops, nearest_block, notebooks,
+    on_changed_hint, op_block, pages_of, picker_rows, picker_trigger, picker_url, render_html,
+    replay_fetch_applies, replay_plan, split_ops, structural_after_flush, text_of, toggle_mark_ops,
+    Batch, HintStep, InputAction, Notebook, Page, SplitGate, BATCH_MS, NEAR_BLOCK_PX,
 };
 use crate::web::{fetch_json, window};
 #[path = "ink_web.rs"]
@@ -59,6 +59,8 @@ struct Remote {
 type Then = Box<dyn FnOnce(&Notes, bool)>;
 /// Refetch attempts after a refused batch before the typing is given up (1 s, 2 s, 4 s apart).
 const REPLAY_RETRIES: u32 = 3;
+/// A line break that has not settled after this long frees the editor again (#298 P1).
+const SPLIT_WATCHDOG_MS: i32 = 8000;
 
 pub(crate) struct State {
     root: HtmlElement,
@@ -103,6 +105,11 @@ pub(crate) struct State {
     /// The last notebook read hit the server's row cap: pen and eraser are off.
     truncated: bool,
     ink: InkState,
+    /// One line break in flight; editor input waits for it (#298 P1).
+    split: SplitGate,
+    split_timer: Option<i32>,
+    /// A page click's new block is being created: further page clicks wait for it.
+    creating_block: bool,
     peer: u64,
     last_caret: f64,
     remotes: HashMap<u64, Remote>,
@@ -250,6 +257,9 @@ impl Notes {
             stalled: false,
             truncated: false,
             ink: InkState::default(),
+            split: SplitGate::default(),
+            split_timer: None,
+            creating_block: false,
             peer,
             last_caret: 0.0,
             remotes: HashMap::new(),
@@ -331,9 +341,16 @@ impl Notes {
         }
     }
 
-    pub(crate) fn create_notebook(&self) {
+    /// "New document" (`doc`) or "New notebook" (`ruled`). One counter numbers both, so titles
+    /// can skip numbers.
+    pub(crate) fn create_notebook(&self, template: PageTemplate) {
         let n = self.0.borrow().list.len() + 1;
-        let ops = create_notebook_ops(&format!("Notebook {n}"));
+        let name = if template == PageTemplate::Doc {
+            "Document"
+        } else {
+            "Notebook"
+        };
+        let ops = create_notebook_ops(&format!("{name} {n}"), template);
         let me = self.clone();
         spawn_local(async move {
             let (url, csrf) = me.ops_url();
@@ -378,6 +395,12 @@ impl Notes {
             s.force.clear();
             s.ink.reset();
             clear_replay(&mut s);
+            // A split or block create still in flight belongs to the notebook being left.
+            s.split.reset();
+            if let Some(t) = s.split_timer.take() {
+                window().clear_timeout_with_handle(t);
+            }
+            s.creating_block = false;
         }
         self.refetch();
     }
@@ -471,6 +494,8 @@ impl Notes {
                         let queued = s.batch.take_blocks(&blocks);
                         s.force.extend(blocks);
                         s.replaying = true;
+                        // A line break in flight must not focus over the replayed text.
+                        s.split.bump();
                         s.replay_id += 1;
                         s.replay_after = s.fetch_gen;
                         s.replay_refused = ops;
@@ -1007,6 +1032,11 @@ impl Notes {
         if !self.can_edit() {
             return;
         }
+        // A line break is saving: input built now would use the pre-split text (#298 P1).
+        if self.0.borrow().split.busy() {
+            self.status("Saving line break…");
+            return;
+        }
         let Some((_, page, bi)) = self.locate(&id) else {
             return;
         };
@@ -1046,21 +1076,49 @@ impl Notes {
             // While a replay runs, no structural op is built from pre-replay text.
             InputAction::Split(_) | InputAction::MergeBack if self.0.borrow().replaying => {}
             InputAction::Split(at) => {
+                let Some((ticket, epoch)) = self.0.borrow_mut().split.begin() else {
+                    return;
+                };
+                self.arm_split_watchdog(ticket);
+                let nb = self.0.borrow().current.clone();
                 let ops = split_ops(&page.id, &b, at);
                 self.flush(Some(Box::new(move |me: &Notes, ok| {
                     let Some(ops) = structural_after_flush(ok, ops) else {
-                        me.status("Line break not applied — press Enter again");
+                        // Nothing was sent: the split is over.
+                        if me.split_settled(ticket) && me.0.borrow().split.live(epoch) {
+                            me.status("Line break not applied — press Enter again");
+                        }
                         return;
                     };
-                    me.post(
+                    me.post_result(
                         serde_json::to_value(&ops).unwrap_or(Value::Null),
-                        |me, r| {
-                            if let Some(new) =
-                                r["created"][0]["node_id"].as_str().map(str::to_owned)
-                            {
-                                me.0.borrow_mut().focused = Some(new.clone());
-                                me.refetch_then(move |me| me.focus_block(&new, 0));
+                        move |me, r| {
+                            let new = match &r {
+                                Ok(v) => v["created"][0]["node_id"].as_str().map(str::to_owned),
+                                Err(_) => None,
+                            };
+                            if let Some(new) = &new {
+                                // Set before the refetch whatever the epoch: a focused block keeps
+                                // its DOM on reconcile, so the old block must stop being the
+                                // focused one to show its truncated server text. Skipped only
+                                // when another notebook is open now.
+                                let mut s = me.0.borrow_mut();
+                                if s.current == nb {
+                                    s.focused = Some(new.clone());
+                                }
                             }
+                            me.refetch_then_ok(move |me, fetched| {
+                                me.split_settled(ticket);
+                                if !me.0.borrow().split.live(epoch) {
+                                    return;
+                                }
+                                match (r, new) {
+                                    (Err(e), _) => me.status(format!("Edit refused: {e}")),
+                                    (Ok(_), None) => me.status("Line break not applied"),
+                                    (Ok(_), Some(new)) if fetched => me.focus_block(&new, 0),
+                                    (Ok(_), Some(_)) => {}
+                                }
+                            });
                         },
                     );
                 })));
@@ -1089,6 +1147,47 @@ impl Notes {
                 })));
             }
             InputAction::MergeBack | InputAction::Ignore => {}
+        }
+    }
+
+    /// Ends split `ticket` if it is the current one (its watchdog is cleared with it).
+    fn split_settled(&self, ticket: u64) -> bool {
+        let mut s = self.0.borrow_mut();
+        let current = s.split.settle(ticket);
+        if current {
+            if let Some(t) = s.split_timer.take() {
+                window().clear_timeout_with_handle(t);
+            }
+            if s.status.get_untracked() == "Saving line break…" {
+                s.status.set(String::new());
+            }
+        }
+        current
+    }
+
+    /// Frees the editor if split `ticket` has not settled within [`SPLIT_WATCHDOG_MS`] (a hung
+    /// request); a late reply is then ignored, though its server write stands.
+    fn arm_split_watchdog(&self, ticket: u64) {
+        let me = self.clone();
+        let cb = Closure::once_into_js(move || {
+            let expired = {
+                let mut s = me.0.borrow_mut();
+                s.split_timer = None;
+                s.split.expire(ticket)
+            };
+            if expired {
+                me.status("Line break may not have saved — reload if lines look wrong");
+            }
+        });
+        let id = window()
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                cb.unchecked_ref(),
+                SPLIT_WATCHDOG_MS,
+            )
+            .ok();
+        let mut s = self.0.borrow_mut();
+        if let Some(old) = std::mem::replace(&mut s.split_timer, id) {
+            window().clear_timeout_with_handle(old);
         }
     }
 
@@ -1125,6 +1224,9 @@ impl Notes {
 
     /// Toolbar and shortcut marks over the focused block's selection.
     pub(crate) fn toggle(&self, key: &str) {
+        if self.0.borrow().split.busy() {
+            return;
+        }
         let Some(id) = self.0.borrow().focused.clone() else {
             return;
         };
@@ -1264,7 +1366,10 @@ impl Notes {
     /// paragraph on a `doc` page.
     fn on_page_click(&self, ev: &MouseEvent) {
         // A pen or eraser tap never creates or focuses a text block (#284 review B1).
-        if !self.can_edit() || self.0.borrow().ink.tool != Tool::Text {
+        if !self.can_edit()
+            || self.0.borrow().ink.tool != Tool::Text
+            || self.0.borrow().creating_block
+        {
             return;
         }
         let Some(t) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
@@ -1273,31 +1378,83 @@ impl Notes {
         if t.closest("[data-block]").ok().flatten().is_some() {
             return;
         }
-        let Some(pel) = t.closest("[data-page]").ok().flatten() else {
+        // A drag-select that ends on the page keeps its selection.
+        if window()
+            .get_selection()
+            .ok()
+            .flatten()
+            .is_some_and(|s| !s.is_collapsed())
+        {
+            return;
+        }
+        let Some(pel) = t.closest(".page[data-page]").ok().flatten() else {
             return;
         };
         let pid = pel.get_attribute("data-page").unwrap_or_default();
         let Some(page) = self.0.borrow().pages.iter().find(|p| p.id == pid).cloned() else {
             return;
         };
+        let pr = pel.get_bounding_client_rect();
+        let at = (
+            f64::from(ev.client_x()) - pr.left(),
+            f64::from(ev.client_y()) - pr.top(),
+        );
+        // Like a document editor: clicking a doc page's blank space continues its last line;
+        // a free-form page focuses the box the click is next to. Only an empty spot makes one.
+        let near = if page.template == PageTemplate::Doc {
+            page.blocks.len().checked_sub(1)
+        } else {
+            let rects: Vec<_> = page
+                .blocks
+                .iter()
+                .map(|b| {
+                    self.block_len_el(&b.id)
+                        .and_then(|(_, el)| el)
+                        .map(|el| {
+                            let r = el.get_bounding_client_rect();
+                            (
+                                r.left() - pr.left(),
+                                r.top() - pr.top(),
+                                r.width(),
+                                r.height(),
+                            )
+                        })
+                        .unwrap_or((f64::INFINITY, f64::INFINITY, 0.0, 0.0))
+                })
+                .collect();
+            nearest_block(&rects, at, NEAR_BLOCK_PX)
+        };
+        if let Some(i) = near {
+            let id = page.blocks[i].id.clone();
+            let end = scalar_to_utf16(&text_of(&page.blocks[i].spans), usize::MAX);
+            self.0.borrow_mut().focused = Some(id.clone());
+            self.focus_block(&id, end);
+            return;
+        }
         let ops = if page.template == PageTemplate::Doc {
             add_block_ops(&page.id, None, None)
         } else {
-            let r = pel.get_bounding_client_rect();
-            add_block_ops(
-                &page.id,
-                None,
-                Some((
-                    f64::from(ev.client_x()) - r.left(),
-                    f64::from(ev.client_y()) - r.top(),
-                )),
-            )
+            add_block_ops(&page.id, None, Some(at))
         };
-        self.post(ops, |me, r| {
-            if let Some(id) = r["created"][0]["node_id"].as_str().map(str::to_owned) {
+        self.0.borrow_mut().creating_block = true;
+        self.post_result(ops, |me, r| {
+            let id = match r {
+                Ok(v) => v["created"][0]["node_id"].as_str().map(str::to_owned),
+                Err(e) => {
+                    me.status(format!("Edit refused: {e}"));
+                    None
+                }
+            };
+            if let Some(id) = &id {
                 me.0.borrow_mut().focused = Some(id.clone());
-                me.refetch_then(move |me| me.focus_block(&id, 0));
             }
+            // Cleared once the new block is in `pages`, so a second click sees it.
+            me.refetch_then_ok(move |me, _| {
+                me.0.borrow_mut().creating_block = false;
+                if let Some(id) = id {
+                    me.focus_block(&id, 0);
+                }
+            });
         });
     }
 
@@ -1478,6 +1635,19 @@ impl Notes {
         let _ = target
             .add_event_listener_with_callback("compositionend", comp.as_ref().unchecked_ref());
         comp.forget();
+        // IME text cannot be cancelled: a line break in flight stops acting on its reply.
+        let me = self.clone();
+        let comp_start = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+            let mut s = me.0.borrow_mut();
+            if s.split.busy() {
+                s.split.bump();
+            }
+        });
+        let _ = target.add_event_listener_with_callback(
+            "compositionstart",
+            comp_start.as_ref().unchecked_ref(),
+        );
+        comp_start.forget();
         let me = self.clone();
         let key =
             Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| me.on_keydown(&ev));
@@ -1536,7 +1706,8 @@ impl Notes {
 /// few static buttons) and returns the scroll area and the notebook list element.
 fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement, HtmlElement) {
     host.set_inner_html(
-        "<aside class=\"nblist\"><button data-act=\"new\">New notebook</button><div class=\"nbs\"></div></aside>\
+        "<aside class=\"nblist\"><button data-act=\"new-doc\">New document</button>\
+         <button data-act=\"new-notebook\">New notebook</button><div class=\"nbs\"></div></aside>\
          <div class=\"notes-main\"><div class=\"bar\">\
          <button data-mark=\"bold\"><b>B</b></button><button data-mark=\"italic\"><i>I</i></button>\
          <button data-mark=\"code\">Code</button><button data-mark=\"link\">Link</button>\
@@ -1584,8 +1755,12 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
             .and_then(|p| PageTemplate::parse(&p))
         {
             s.add_page(p);
-        } else if b.get_attribute("data-act").as_deref() == Some("new") {
-            s.create_notebook();
+        } else if let Some(t) = match b.get_attribute("data-act").as_deref() {
+            Some("new-doc") => Some(PageTemplate::Doc),
+            Some("new-notebook") => Some(PageTemplate::Ruled),
+            _ => None,
+        } {
+            s.create_notebook(t);
         }
     });
     let bar = q(".bar");

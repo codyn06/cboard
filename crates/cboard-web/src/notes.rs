@@ -339,11 +339,12 @@ fn page_meta(template: PageTemplate) -> Value {
     json!({"template": template.as_str(), "w": PAGE_DEFAULT_W, "h": PAGE_DEFAULT_H})
 }
 
-/// A new notebook with one `doc` page.
-pub fn create_notebook_ops(title: &str) -> Value {
+/// A new notebook whose first page has `template`: `doc` for a typed document, `ruled` for a
+/// handwritten notebook.
+pub fn create_notebook_ops(title: &str, template: PageTemplate) -> Value {
     json!([
         {"op": "create", "kind": "NotebookDoc", "client_id": "nb", "meta": {"title": title}},
-        {"op": "create", "kind": "SpatialCanvas", "parent": "$nb", "meta": page_meta(PageTemplate::Doc)},
+        {"op": "create", "kind": "SpatialCanvas", "parent": "$nb", "meta": page_meta(template)},
     ])
 }
 
@@ -968,6 +969,88 @@ pub fn merge_ops(prev: &Block, cur: &Block) -> Vec<SceneOp> {
     merge_block_ops(&prev.id, &prev.spans, &cur.id, &cur.spans)
 }
 
+/// One line break in flight at a time (#298 P1). Holding Enter fires `Split` faster than a split
+/// round trip; each one built from the pre-split block made concurrent splits of the same block,
+/// refused with `INVALID_RANGE`/`NODE_NOT_FOUND`. While `busy`, every editor input is dropped.
+/// A split stays busy until its POST and the refetch after it have both finished, so the next one
+/// is built from the server's text. Each split has a `ticket`: only the current split's settle,
+/// or its watchdog, ends `busy`. The `epoch` only silences focus and status of earlier splits.
+#[derive(Debug, Default)]
+pub struct SplitGate {
+    busy: bool,
+    ticket: u64,
+    epoch: u64,
+}
+
+impl SplitGate {
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Starts a split when idle: its `(ticket, epoch)`. `None` while one is in flight.
+    pub fn begin(&mut self) -> Option<(u64, u64)> {
+        if self.busy {
+            return None;
+        }
+        self.busy = true;
+        self.ticket += 1;
+        Some((self.ticket, self.epoch))
+    }
+
+    /// Split `ticket` finished (POST and refetch, any outcome). Returns whether it was current.
+    pub fn settle(&mut self, ticket: u64) -> bool {
+        let current = self.busy && ticket == self.ticket;
+        if current {
+            self.busy = false;
+        }
+        current
+    }
+
+    /// Focus and status of splits begun before now are dropped; a running split stays busy
+    /// (a replay start, an IME composition).
+    pub fn bump(&mut self) {
+        self.epoch += 1;
+    }
+
+    /// Idle now and earlier splits silenced (a notebook switch).
+    pub fn reset(&mut self) {
+        self.busy = false;
+        self.epoch += 1;
+    }
+
+    /// Split `ticket`'s watchdog fired: resets only when that split is still the busy one.
+    pub fn expire(&mut self, ticket: u64) -> bool {
+        let stuck = self.busy && ticket == self.ticket;
+        if stuck {
+            self.reset();
+        }
+        stuck
+    }
+
+    /// Whether replies of a split begun at `epoch` may still focus and report.
+    pub fn live(&self, epoch: u64) -> bool {
+        epoch == self.epoch
+    }
+}
+
+/// Clicks this close (page px) to a block focus it instead of making a new box.
+pub const NEAR_BLOCK_PX: f64 = 24.0;
+
+/// The block a page click at `pt` belongs to: the first of `rects` (`x, y, w, h`, page-relative,
+/// in block order) whose edge is at most `max` away (0 inside). Ties go to the earlier block.
+pub fn nearest_block(rects: &[(f64, f64, f64, f64)], pt: (f64, f64), max: f64) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for (i, &(x, y, w, h)) in rects.iter().enumerate() {
+        let dx = (x - pt.0).max(pt.0 - (x + w)).max(0.0);
+        let dy = (y - pt.1).max(pt.1 - (y + h)).max(0.0);
+        let d = dx.hypot(dy);
+        if d <= max && best.is_none_or(|(_, b)| d < b) {
+            best = Some((i, d));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1045,7 +1128,8 @@ mod tests {
     #[test]
     fn ops_builders_match_the_server_schema() {
         for v in [
-            create_notebook_ops("N"),
+            create_notebook_ops("N", PageTemplate::Doc),
+            create_notebook_ops("N", PageTemplate::Ruled),
             add_page_ops("1@1", PageTemplate::Grid),
             add_block_ops("2@1", Some(3), None),
             add_block_ops("2@1", None, Some((10.4, 20.6))),
@@ -1532,6 +1616,100 @@ mod tests {
         assert_eq!(
             merge_ops(&prev, &b).last(),
             Some(&SceneOp::Delete { node: "4@1".into() })
+        );
+    }
+
+    #[test]
+    fn split_gate_allows_one_split_in_flight() {
+        let mut g = SplitGate::default();
+        let (t1, e1) = g.begin().expect("idle");
+        for _ in 0..40 {
+            assert_eq!(g.begin(), None, "held Enter while busy is dropped");
+        }
+        assert!(g.busy());
+        assert!(g.settle(t1));
+        assert!(!g.busy() && g.live(e1));
+        let (t2, _) = g.begin().expect("next split after the first settled");
+        assert_ne!(t1, t2);
+    }
+
+    #[test]
+    fn split_gate_epoch_bump_silences_but_keeps_busy() {
+        let mut g = SplitGate::default();
+        let (t, e) = g.begin().unwrap();
+        g.bump(); // replay start or IME composition while the POST is out
+        assert!(g.busy(), "a bump never lets a second split through");
+        assert_eq!(g.begin(), None);
+        assert!(!g.live(e), "the old split no longer focuses");
+        assert!(g.settle(t), "it still ends busy when it settles");
+        assert!(!g.busy());
+    }
+
+    #[test]
+    fn split_gate_stale_tickets_never_free_a_newer_split() {
+        // A notebook switch, then a split there, then the old split's late settle.
+        let mut g = SplitGate::default();
+        let (old, _) = g.begin().unwrap();
+        g.reset();
+        assert!(!g.busy());
+        let (new, e) = g.begin().unwrap();
+        assert!(!g.settle(old));
+        assert!(g.busy(), "the new split stays guarded");
+        assert!(g.live(e));
+        // A watchdog reset, then a split, then the old split's settle and its old watchdog.
+        assert!(g.expire(new));
+        let (newer, _) = g.begin().unwrap();
+        assert!(!g.settle(new));
+        assert!(!g.expire(new), "an old watchdog is a no-op");
+        assert!(g.busy());
+        assert!(g.settle(newer));
+    }
+
+    #[test]
+    fn split_gate_watchdog_resets_only_a_stuck_split() {
+        let mut g = SplitGate::default();
+        let (t, e) = g.begin().unwrap();
+        assert!(g.expire(t));
+        assert!(!g.busy() && !g.live(e));
+        assert!(!g.expire(t), "already reset");
+        let (t2, _) = g.begin().unwrap();
+        assert!(g.settle(t2));
+        assert!(!g.expire(t2), "settled splits are not reset");
+    }
+
+    #[test]
+    fn nearest_block_inside_near_far_and_ties() {
+        let rects = [(0.0, 0.0, 100.0, 20.0), (0.0, 40.0, 100.0, 20.0)];
+        assert_eq!(
+            nearest_block(&[], (5.0, 5.0), NEAR_BLOCK_PX),
+            None,
+            "no blocks"
+        );
+        assert_eq!(
+            nearest_block(&rects, (50.0, 10.0), NEAR_BLOCK_PX),
+            Some(0),
+            "inside"
+        );
+        assert_eq!(nearest_block(&rects, (50.0, 55.0), NEAR_BLOCK_PX), Some(1));
+        assert_eq!(
+            nearest_block(&rects, (120.0, 50.0), NEAR_BLOCK_PX),
+            Some(1),
+            "20 px right"
+        );
+        assert_eq!(
+            nearest_block(&rects, (50.0, 30.0), NEAR_BLOCK_PX),
+            Some(0),
+            "tie: earlier"
+        );
+        assert_eq!(
+            nearest_block(&rects, (50.0, 90.0), NEAR_BLOCK_PX),
+            None,
+            "30 px below"
+        );
+        assert_eq!(
+            nearest_block(&rects, (125.0, 10.0), NEAR_BLOCK_PX),
+            None,
+            "25 px right"
         );
     }
 }
