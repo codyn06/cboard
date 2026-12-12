@@ -45,8 +45,9 @@ Single-context: one root `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.
   (`debug = "line-tables-only"` in `~/.cargo/config.toml` or a Cargo profile); never switch to
   full debuginfo.
 - **Before finishing a task:** remove temporary git worktrees you created once their commits are
-  merged or pushed (never with uncommitted work); stop only the `cboard` servers you started (never
-  the Desktop App or the owner's `cboard serve`); delete temp data dirs you created
+  merged or pushed (never with uncommitted work); stop only the `cboard` servers you started, by PID
+  only (never `taskkill /IM cboard.exe`, which can kill the Desktop App or the owner's
+  `cboard serve`); delete temp data dirs you created
   (`%TEMP%\cboard-*`) and untracked `egm_lite_*.md` and `*_report.md` files. Never commit them;
   never delete tracked files that match.
 - **Live data:** never read, modify or point a server at `%LOCALAPPDATA%\cboard\` (`cboard.db`),

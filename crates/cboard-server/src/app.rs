@@ -499,7 +499,7 @@ pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<B
         return ApiError::not_found("no such route").into_response();
     }
     let served = if under(&path, "/next") {
-        st.next.serve(&parts.method, &path).await
+        st.next.serve(&parts.method, &path, parts.uri.query()).await
     } else if let Some(web) = st.web.as_ref() {
         web.serve(&parts.method, &path).await
     } else {

@@ -57,6 +57,11 @@ async fn next_serves_index_and_spa_fallback() {
     let r = app.get("/next").await;
     assert_eq!(r.status, 308);
     assert_eq!(r.header("location"), Some("/next/"));
+    let r = app.get("/next?project=foo").await;
+    assert_eq!(r.status, 308);
+    assert_eq!(r.header("location"), Some("/next/?project=foo"));
+    let r = app.get("/next/?x=1").await;
+    assert_eq!(r.status, 200, "the slash form is served, not redirected");
     let r = app.get("/next/assets/missing.js").await;
     assert_eq!(r.status, 404);
     let r = app.get("/next/../index.html").await;

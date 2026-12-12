@@ -59,6 +59,16 @@ pub enum NextUi {
 /// Marker the release smoke test looks for to fail a binary that shipped without the bundle.
 pub const NEXT_NOT_BUILT_MARKER: &str = "cboard-next-not-built";
 
+/// The `/next` redirect target, keeping the query (for example `?project=`). A query that is not
+/// a valid header value falls back to the bare `/next/`.
+fn next_location(query: Option<&str>) -> HeaderValue {
+    match query.filter(|q| !q.is_empty()) {
+        Some(q) => HeaderValue::from_str(&format!("/next/?{q}"))
+            .unwrap_or_else(|_| HeaderValue::from_static("/next/")),
+        None => HeaderValue::from_static("/next/"),
+    }
+}
+
 impl NextUi {
     /// `dir` overrides the compiled-in bundle; a directory without `index.html` is "not built".
     pub fn open(dir: Option<PathBuf>) -> Result<Self, String> {
@@ -96,6 +106,7 @@ impl NextUi {
         &self,
         method: &Method,
         url_path: &str,
+        query: Option<&str>,
     ) -> Result<(Response<Body>, bool), ApiError> {
         let rel = &url_path["/next".len()..];
         if rel.is_empty() {
@@ -103,7 +114,7 @@ impl NextUi {
             let mut res = Response::new(Body::empty());
             *res.status_mut() = axum::http::StatusCode::PERMANENT_REDIRECT;
             res.headers_mut()
-                .insert(header::LOCATION, HeaderValue::from_static("/next/"));
+                .insert(header::LOCATION, next_location(query));
             return Ok((res, false));
         }
         let (status, body) = match self {
@@ -317,5 +328,17 @@ mod tests {
         assert!(err.contains("no index.html"), "{err}");
         let err = WebRoot::open(dir.path().join("nope")).unwrap_err();
         assert!(err.contains("not usable"), "{err}");
+    }
+
+    #[test]
+    fn next_location_keeps_a_valid_query_only() {
+        assert_eq!(next_location(None), "/next/");
+        assert_eq!(next_location(Some("")), "/next/");
+        assert_eq!(next_location(Some("project=foo")), "/next/?project=foo");
+        assert_eq!(
+            next_location(Some("a\nb")),
+            "/next/",
+            "invalid header value"
+        );
     }
 }
