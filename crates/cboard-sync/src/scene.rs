@@ -6,8 +6,8 @@
 //! and importing legacy whiteboards and journal entries. Persistence lives in `scene_store`.
 
 use cboard_core::scene::{
-    parse_links, valid_journal_day, valid_node_id, LinkKind, RichBlockKind, SceneError,
-    SceneNodeKind, SceneOp, MAX_OPS_PER_CALL, PROTECTED_META, TEXT_MARKS,
+    check_page_meta, parse_links, valid_journal_day, valid_node_id, LinkKind, RichBlockKind,
+    SceneError, SceneNodeKind, SceneOp, MAX_OPS_PER_CALL, PROTECTED_META, TEXT_MARKS,
 };
 use loro::{
     Container, ExpandType, LoroDoc, LoroMap, LoroText, LoroTree, LoroValue, StyleConfig,
@@ -207,6 +207,9 @@ fn check_meta(kind: SceneNodeKind, meta: &Map<String, Value>) -> Result<(), Scen
             return Err(SceneError::InvalidJournalDay(date.to_owned()));
         }
     }
+    if kind == SceneNodeKind::SpatialCanvas {
+        check_page_meta(meta)?;
+    }
     if kind == SceneNodeKind::RichBlock {
         if let Some(b) = meta.get("block") {
             if b.as_str().and_then(RichBlockKind::parse).is_none() {
@@ -349,6 +352,9 @@ pub fn apply_ops(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneEr
                 probe.insert(key.clone(), value.clone());
                 if (kind == SceneNodeKind::JournalDay && key == "date")
                     || (kind == SceneNodeKind::RichBlock && key == "block")
+                    || (kind == SceneNodeKind::SpatialCanvas
+                        && key == "template"
+                        && !value.is_null())
                 {
                     check_meta(kind, &probe)?;
                 }
@@ -589,6 +595,22 @@ pub fn node_json(doc: &LoroDoc, node: &str) -> Result<Value, SceneError> {
         "children": tree.children(id).unwrap_or_default().iter().map(|c| c.to_string()).collect::<Vec<_>>(),
         "backlinks": backlinks_of(doc, node),
     }))
+}
+
+/// The rich-text delta of each live text node in `ids` (others are left out), for the `/next`
+/// editor: the projection keeps plain text only.
+pub fn richtext_of(doc: &LoroDoc, ids: &[String]) -> HashMap<String, Value> {
+    let tree = doc.get_tree(SCENE_TREE);
+    ids.iter()
+        .filter_map(|node| {
+            let id = TreeID::try_from(node.as_str()).ok()?;
+            if !alive(&tree, id) {
+                return None;
+            }
+            let text = meta_text(&tree.get_meta(id).ok()?)?;
+            Some((node.clone(), loro_to_json(&text.get_richtext_value())))
+        })
+        .collect()
 }
 
 /// Design tokens: `{mode: {name: value}}` with `{"$alias": "other.name"}` values resolved
@@ -895,6 +917,114 @@ mod tests {
         let (rows, _) = project(&b);
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.valid));
+    }
+
+    #[test]
+    fn page_templates_are_validated_on_create_and_set_meta() {
+        let d = doc(1);
+        let c = apply_ops(
+            &d,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","client_id":"n"},
+                     {"op":"create","kind":"SpatialCanvas","parent":"$n","client_id":"p","meta":{"template":"ruled","w":816,"h":1056}}]"#),
+        )
+        .unwrap();
+        let page = c[1].node_id.clone();
+        let code = |json: String| apply_ops(&d, &ops(&json)).unwrap_err().code();
+        assert_eq!(
+            code(r#"[{"op":"create","kind":"SpatialCanvas","meta":{"template":"dotted"}}]"#.into()),
+            "INVALID_META"
+        );
+        assert_eq!(
+            code(format!(
+                r#"[{{"op":"set_meta","node":"{page}","key":"template","value":"lined"}}]"#
+            )),
+            "INVALID_META"
+        );
+        apply_ops(
+            &d,
+            &ops(&format!(
+                r#"[{{"op":"set_meta","node":"{page}","key":"template","value":"doc"}}]"#
+            )),
+        )
+        .unwrap();
+        assert_eq!(node_json(&d, &page).unwrap()["meta"]["template"], "doc");
+        // Removing the key is allowed (the default template applies).
+        apply_ops(
+            &d,
+            &ops(&format!(
+                r#"[{{"op":"set_meta","node":"{page}","key":"template","value":null}}]"#
+            )),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn split_and_merge_op_sequences_keep_text_and_marks() {
+        use cboard_core::notes::{merge_block_ops, spans_from_delta, split_block_ops};
+        let d = doc(1);
+        let c = apply_ops(
+            &d,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","client_id":"n"},
+                     {"op":"create","kind":"SpatialCanvas","parent":"$n","client_id":"p","meta":{"template":"doc"}},
+                     {"op":"create","kind":"RichBlock","parent":"$p","client_id":"b","meta":{"block":"heading"},"text":"Hi 😀 bold"},
+                     {"op":"mark","node":"$b","start":5,"end":9,"key":"bold","value":true}]"#),
+        )
+        .unwrap();
+        let (page, b) = (c[1].node_id.clone(), c[2].node_id.clone());
+        let spans = |id: &str| spans_from_delta(&node_json(&d, id).unwrap()["richtext"]);
+        // Enter after the emoji: "Hi 😀" stays, " bold" (bold on "bold") moves to a new paragraph.
+        let created = apply_ops(
+            &d,
+            &split_block_ops(
+                &b,
+                &page,
+                0,
+                Some(RichBlockKind::Heading),
+                &spans(&b),
+                4,
+                "s",
+            ),
+        )
+        .unwrap();
+        let nb = created[0].node_id.clone();
+        assert_eq!(node_json(&d, &b).unwrap()["text"], "Hi \u{1F600}");
+        let moved = node_json(&d, &nb).unwrap();
+        assert_eq!(moved["text"], " bold");
+        assert_eq!(moved["meta"]["block"], "paragraph");
+        assert_eq!(
+            moved["richtext"],
+            json!([{"insert": " "}, {"insert": "bold", "attributes": {"bold": true}}])
+        );
+        let children = node_json(&d, &page).unwrap()["children"].clone();
+        assert_eq!(
+            children,
+            json!([b, nb]),
+            "the new block follows the split one"
+        );
+        // Backspace at the start of the new block merges it back; the boundary is not bolded.
+        apply_ops(&d, &merge_block_ops(&b, &spans(&b), &nb, &spans(&nb))).unwrap();
+        let merged = node_json(&d, &b).unwrap();
+        assert_eq!(merged["text"], "Hi \u{1F600} bold");
+        assert_eq!(
+            merged["richtext"],
+            json!([{"insert": "Hi \u{1F600} "}, {"insert": "bold", "attributes": {"bold": true}}])
+        );
+        assert!(node_json(&d, &nb).is_err(), "the merged block is gone");
+        // Merging plain text after a bold ending clears the inherited bold.
+        let c = apply_ops(
+            &d,
+            &ops(&format!(r#"[{{"op":"create","kind":"RichBlock","parent":"{page}","client_id":"x","text":"plain"}}]"#)),
+        )
+        .unwrap();
+        let x = c[0].node_id.clone();
+        apply_ops(&d, &merge_block_ops(&b, &spans(&b), &x, &spans(&x))).unwrap();
+        assert_eq!(
+            node_json(&d, &b).unwrap()["richtext"],
+            json!([{"insert": "Hi \u{1F600} "}, {"insert": "bold", "attributes": {"bold": true}}, {"insert": "plain"}])
+        );
+        let rt = richtext_of(&d, &[b.clone(), "99@99".into(), page.clone()]);
+        assert_eq!(rt.len(), 1, "only live text nodes");
+        assert!(rt.contains_key(&b));
     }
 
     #[test]

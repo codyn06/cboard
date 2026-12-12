@@ -146,6 +146,53 @@ impl RichBlockKind {
     }
 }
 
+/// Background template of a notebook page (`SpatialCanvas` meta key `template`, S2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PageTemplate {
+    Blank,
+    Ruled,
+    Grid,
+    Doc,
+}
+
+impl PageTemplate {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "blank" => Self::Blank,
+            "ruled" => Self::Ruled,
+            "grid" => Self::Grid,
+            "doc" => Self::Doc,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Blank => "blank",
+            Self::Ruled => "ruled",
+            Self::Grid => "grid",
+            Self::Doc => "doc",
+        }
+    }
+}
+
+/// Default page size in world px (US Letter at 96 dpi, S1/S2).
+pub const PAGE_DEFAULT_W: f64 = 816.0;
+pub const PAGE_DEFAULT_H: f64 = 1056.0;
+
+/// `SpatialCanvas` meta rules: `template`, when set, is one of [`PageTemplate`].
+pub fn check_page_meta(meta: &Map<String, Value>) -> Result<(), SceneError> {
+    match meta.get("template") {
+        None => Ok(()),
+        Some(t) if t.as_str().and_then(PageTemplate::parse).is_some() => Ok(()),
+        Some(_) => Err(SceneError::InvalidMeta {
+            key: "template".into(),
+            reason: "expected blank, ruled, grid or doc".into(),
+        }),
+    }
+}
+
 /// Text marks a `RichBlock` may carry; anything else is rejected.
 pub const TEXT_MARKS: [&str; 7] = [
     "bold",
@@ -382,6 +429,28 @@ pub fn parse_links(text: &str) -> Vec<Link> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_template_is_checked_only_when_set() {
+        let meta = |v: Value| v.as_object().cloned().unwrap();
+        assert!(check_page_meta(&meta(serde_json::json!({"title": "Canvas"}))).is_ok());
+        for t in ["blank", "ruled", "grid", "doc"] {
+            assert!(
+                check_page_meta(&meta(serde_json::json!({"template": t}))).is_ok(),
+                "{t}"
+            );
+            assert_eq!(PageTemplate::parse(t).map(PageTemplate::as_str), Some(t));
+        }
+        for bad in [
+            serde_json::json!({"template": "dotted"}),
+            serde_json::json!({"template": "Doc"}),
+            serde_json::json!({"template": 1}),
+            serde_json::json!({"template": null}),
+        ] {
+            let e = check_page_meta(&meta(bad.clone())).unwrap_err();
+            assert_eq!(e.code(), "INVALID_META", "{bad}");
+        }
+    }
     use SceneNodeKind as K;
 
     #[test]

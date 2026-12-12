@@ -4,6 +4,9 @@
 //! [`model`] is plain Rust and tested natively; the browser code is wasm32-only.
 
 pub mod model;
+pub mod notes;
 
+#[cfg(target_arch = "wasm32")]
+mod notes_web;
 #[cfg(target_arch = "wasm32")]
 mod web;

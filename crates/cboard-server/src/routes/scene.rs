@@ -13,7 +13,7 @@ use cboard_core::{
     scene::{valid_node_id, SceneError, SceneOp, MAX_OPS_PER_CALL},
 };
 use cboard_storage::access::{self, Principal};
-use cboard_sync::scene_store::Origin;
+use cboard_sync::{scene::richtext_of, scene_store::Origin};
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Value};
 
@@ -79,13 +79,16 @@ fn parse_query(raw: Option<&str>) -> ApiResult<Query> {
 
 /// `GET /v1/projects/:id/scene?bbox=&root=`: valid projection rows (descendants of `root` when
 /// given; only nodes whose `x`/`y`/`w`/`h` box meets `bbox` when given), in depth then sibling
-/// order, at most [`MAX_ROWS`].
+/// order, at most [`MAX_ROWS`]. Text rows also carry `richtext` (the Loro delta with marks), which
+/// the projection does not keep, so the editor can split and merge blocks without losing marks.
+/// `canvases` lists root canvases that were not imported from legacy whiteboards (S7).
 pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
     let q = parse_query(call.query.as_deref())?;
     let principal = Principal::Human { id: call.actor() };
     let id = authorize(&call.st, principal, project, Action::JournalRead, None).await?;
-    let body = blocking(&call.st, move |st| {
+    let project_id = id.clone();
+    let mut body = blocking(&call.st, move |st| {
         st.read(|conn| {
             let mut args: Vec<SqlValue> = vec![SqlValue::Text(id.clone())];
             let mut sql = String::new();
@@ -109,9 +112,7 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
             if let Some([x0, y0, x1, y1]) = q.bbox {
                 let base = args.len();
                 args.extend([x0, y0, x1, y1].map(SqlValue::Real));
-                let num = |k: &str| {
-                    format!("json_type(meta, '$.{k}') IN ('integer', 'real')")
-                };
+                let num = |k: &str| format!("json_type(meta, '$.{k}') IN ('integer', 'real')");
                 let (x, y, w, h) = (
                     "json_extract(meta, '$.x')",
                     "json_extract(meta, '$.y')",
@@ -144,7 +145,9 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
             nodes.truncate(MAX_ROWS);
             let mut canvases = conn.prepare(&format!(
                 "SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND valid = 1
-                   AND kind = 'SpatialCanvas' AND parent_id IS NULL ORDER BY position LIMIT {MAX_CANVASES}"
+                   AND kind = 'SpatialCanvas' AND parent_id IS NULL
+                   AND json_extract(meta, '$.legacy_id') IS NULL
+                 ORDER BY position LIMIT {MAX_CANVASES}"
             ))?;
             let canvases: Vec<String> = canvases
                 .query_map([&id], |r| r.get(0))?
@@ -153,6 +156,31 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
         })
     })
     .await?;
+    let text_ids: Vec<String> = body["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| {
+            matches!(
+                n["kind"].as_str(),
+                Some("RichBlock" | "TextNode" | "JournalEntry")
+            )
+        })
+        .filter_map(|n| n["id"].as_str().map(str::to_owned))
+        .collect();
+    if !text_ids.is_empty() {
+        let mut rich = call
+            .st
+            .scene
+            .read(&project_id, |doc| richtext_of(doc, &text_ids))
+            .await
+            .map_err(scene_error)?;
+        for n in body["nodes"].as_array_mut().into_iter().flatten() {
+            if let Some(r) = n["id"].as_str().and_then(|id| rich.remove(id)) {
+                n["richtext"] = r;
+            }
+        }
+    }
     Ok(Reply::ok(body))
 }
 
