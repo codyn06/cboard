@@ -392,22 +392,34 @@ async fn ws_scene_live_stroke_reaches_peer_without_oplog() {
 
 #[tokio::test]
 async fn ws_scene_paced_live_strokes_and_cursors_stay_open() {
-    let (mut app, addr) = app().await;
+    // The default 2 s permission poll, not app()'s 50 ms: each poll is a blocking database read
+    // that takes hundreds of ms when tests run in parallel, and back-to-back polls starved both
+    // sockets' loops (#302). This test is about pacing, not permission changes.
+    let mut app = TestApp::with_config(|c| c.board_sync = SyncOptions::default());
+    app.login().await;
+    let addr = app.serve().await;
     let p = app.project("Paced").await;
     let (mut a, _) = join(addr, &p, &app).await;
     let (mut b, _) = join(addr, &p, &app).await;
     // B reads while A sends; it keeps the live-stroke seqs and ignores caret frames.
     let reader = tokio::spawn(async move {
         let mut seqs = Vec::new();
-        while let Some(Got::Binary(f)) = next(&mut b, WAIT).await {
-            if let Ok(Ephemeral::LiveStroke(c)) = Ephemeral::decode(&f[1..]) {
-                seqs.push(c.seq);
-                if c.done {
-                    break;
+        let stop = loop {
+            match next(&mut b, WAIT).await {
+                Some(Got::Binary(f)) => {
+                    if let Ok(Ephemeral::LiveStroke(c)) = Ephemeral::decode(&f[1..]) {
+                        seqs.push(c.seq);
+                        if c.done {
+                            break "done".to_owned();
+                        }
+                    }
                 }
+                Some(Got::Text(v)) => break format!("text frame {v}"),
+                Some(Got::Closed(c, r)) => break format!("closed {c} {r}"),
+                None => break "no frame within 5 s".to_owned(),
             }
-        }
-        seqs
+        };
+        (seqs, stop)
     });
     // 5 s: well past the 120-frame burst, so the steady 120/s refill is what is tested. The real
     // caret path sends a Selection and a Cursor frame together every 100 ms.
@@ -440,14 +452,18 @@ async fn ws_scene_paced_live_strokes_and_cursors_stay_open() {
     a.send(Message::Binary(live(9, seq, 0, true).into()))
         .await
         .unwrap();
-    let seqs = reader.await.unwrap();
+    let (seqs, stop) = reader.await.unwrap();
     // Timer granularity (about 15.6 ms on Windows) can stretch the 16 ms interval; what matters
     // is that more frames went out than the burst alone allows.
     assert!(frames > 150, "sent {frames} frames");
     // Ordered and nearly complete. A stalled receiver can still miss frames under load (the
     // hub drops for a lagging socket); the saved stroke covers that, so gaps are not failures.
     assert!(seqs.windows(2).all(|w| w[0] < w[1]), "in order");
-    assert_eq!(seqs.last(), Some(&seq), "the done frame arrives");
+    assert_eq!(
+        seqs.last(),
+        Some(&seq),
+        "the done frame arrives (B's reader stopped: {stop})"
+    );
     assert!(
         seqs.len() as f64 >= 0.9 * f64::from(seq + 1),
         "{} of {} chunks arrived",
