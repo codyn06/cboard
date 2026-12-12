@@ -6,8 +6,6 @@
 - `docs/cboard_prd.md` and `docs/cboard.research.md` are historical where they conflict.
 - Superseded work: `docs/archive/README.md`.
 
-## Agent skills
-
 ## Graph-first orientation (owner D-23)
 
 - Connect to the cboard graph at the start of every session. Local MCP and agent configs are
@@ -17,29 +15,15 @@
   or run `cboard serve` (`http://127.0.0.1:5393/mcp`). Localhost MCP requires no auth tokens and
   scopes automatically to the open (or `--project`-pinned) project.
 - **Remote / connected graph (optional):** Configure `server`, `projectId`, and `tokenFile` in
-  your local `.cboard.json` (or `CBOARD_PAT` in your environment). If you enable the optional
-  `.claude/settings.json` `SessionStart` hooks, `cboard graph up` checks connectivity and
-  `cboard brief` prints the status brief. Confirm with `list_projects` or
+  your local `.cboard.json` (or `CBOARD_PAT`). Optional `.claude/settings.json` `SessionStart`
+  hooks run `cboard graph up` and `cboard brief`; confirm with `list_projects` or
   `npm run graph:status`.
-- Orient with the cboard MCP `query_graph` before rereading project docs. `get_project` returns
-  the registry.
-- Submit decisions, progress/status and handoff notes through `submit_contribution`
-  with provenance. Never write SQLite/graph tables or local prototype state directly.
-  Structural application does not mean factual verification.
-- Link every new node to an existing node with a specific relation: a decision `answers` the
-  issue or question; a task `implements` a requirement or decision; an acceptance criterion
-  `tests` a requirement; evidence `supports`/`contradicts`. `mentions` is for loose references
-  only. Revise the status node rather than adding a second one. Update a node's status when
-  its work merges or its GitHub issue closes. Provenance SHAs come from `git rev-parse`, never
-  from memory. Act on the `warnings` that `submit_contribution` returns; `graph_guide` has the
-  full rules and status vocabulary, and `graph_health` lists unlinked and stale nodes.
-- Use `graph_paths`, `graph_changed_since` and `graph_activity` for dependency and
-  recency questions. Follow explicit continuation/truncation metadata.
-- Explore, Plan and reviewer briefs start with `query_graph` (or the Graphify fallback when
-  offline). Keep the graph current: contribute when a decision is made, a PR is opened or merged,
-  a task changes status, and before ending a session. Run `cboard sync` when code
-  nodes lag `HEAD`.
-- Do not edit global agent configuration.
+- Follow the `cboard-graph` skill for orientation (`query_graph`, `get_project`), contributions
+  (`submit_contribution`), relation types, superseding status nodes, and `graph_health`.
+- Explore, Plan, and reviewer briefs start with `query_graph` (or the Graphify fallback when
+  offline). Contribute when a decision is made, a PR is opened/merged, a task changes status, and
+  before ending a session.
+- Structural application does not mean factual verification. Do not edit global agent configuration.
 
 ### Issue tracker
 
