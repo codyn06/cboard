@@ -392,12 +392,9 @@ async fn ws_scene_live_stroke_reaches_peer_without_oplog() {
 
 #[tokio::test]
 async fn ws_scene_paced_live_strokes_and_cursors_stay_open() {
-    // The default 2 s permission poll, not app()'s 50 ms: each poll is a blocking database read
-    // that takes hundreds of ms when tests run in parallel, and back-to-back polls starved both
-    // sockets' loops (#302). This test is about pacing, not permission changes.
-    let mut app = TestApp::with_config(|c| c.board_sync = SyncOptions::default());
-    app.login().await;
-    let addr = app.serve().await;
+    // app()'s 50 ms permission poll: each poll is a database read that can take hundreds of ms
+    // when tests run in parallel, and frame relay must keep flowing while one is in flight (#306).
+    let (mut app, addr) = app().await;
     let p = app.project("Paced").await;
     let (mut a, _) = join(addr, &p, &app).await;
     let (mut b, _) = join(addr, &p, &app).await;

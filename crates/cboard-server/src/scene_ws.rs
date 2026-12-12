@@ -39,7 +39,11 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{broadcast, mpsc};
+use tokio::{
+    sync::{broadcast, mpsc},
+    task::JoinHandle,
+    time::MissedTickBehavior,
+};
 
 pub const PATH_PREFIX: &str = "/ws/scene/";
 /// Open scene sockets per project; one more is refused (4429 `too_many_connections`).
@@ -162,34 +166,38 @@ struct Admitted {
     mode: Mode,
 }
 
-/// Edit for writers, read for other members, None for outsiders (and unknown projects).
-async fn access_mode(st: &Arc<AppState>, project: &str, user: &str) -> ApiResult<Option<Mode>> {
-    let (project, user) = (project.to_owned(), user.to_owned());
-    blocking(st, move |st| {
-        st.read(|conn| {
-            let p = Principal::Human { id: user };
-            let now = st.now();
-            let write = access::authorize(
-                conn,
-                now,
-                &p,
-                &project,
-                Action::JournalWrite,
-                Some(Surface::Human),
-            );
-            let read = || access::authorize(conn, now, &p, &project, Action::JournalRead, None);
-            Ok(match write {
-                Ok(_) => Some(Mode::Edit),
-                Err(AccessError::Db(e)) => return Err(map_access(AccessError::Db(e))),
-                Err(AccessError::Denied { .. }) => match read() {
-                    Ok(_) => Some(Mode::Read),
-                    Err(AccessError::Denied { .. }) => None,
-                    Err(e) => return Err(map_access(e)),
-                },
-            })
+/// Edit for writers, read for other members, None for outsiders (and unknown projects). A
+/// blocking database read: call it on the blocking pool.
+fn access_mode_sync(st: &AppState, project: &str, user: &str) -> ApiResult<Option<Mode>> {
+    st.read(|conn| {
+        let p = Principal::Human {
+            id: user.to_owned(),
+        };
+        let now = st.now();
+        let write = access::authorize(
+            conn,
+            now,
+            &p,
+            project,
+            Action::JournalWrite,
+            Some(Surface::Human),
+        );
+        let read = || access::authorize(conn, now, &p, project, Action::JournalRead, None);
+        Ok(match write {
+            Ok(_) => Some(Mode::Edit),
+            Err(AccessError::Db(e)) => return Err(map_access(AccessError::Db(e))),
+            Err(AccessError::Denied { .. }) => match read() {
+                Ok(_) => Some(Mode::Read),
+                Err(AccessError::Denied { .. }) => None,
+                Err(e) => return Err(map_access(e)),
+            },
         })
     })
-    .await
+}
+
+async fn access_mode(st: &Arc<AppState>, project: &str, user: &str) -> ApiResult<Option<Mode>> {
+    let (project, user) = (project.to_owned(), user.to_owned());
+    blocking(st, move |st| access_mode_sync(st, &project, &user)).await
 }
 
 async fn admit(
@@ -272,6 +280,11 @@ async fn serve(
     let (mut window, mut drops) = (Instant::now(), 0u32);
     let start = tokio::time::Instant::now();
     let mut poll = tokio::time::interval_at(start + opts.permission_poll, opts.permission_poll);
+    // A check slower than the interval must not be followed straight away by another (#306).
+    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // The permission check in flight, if any. It runs on the blocking pool and is polled as its
+    // own branch, so frame relay never waits on the database (#306).
+    let mut check: Option<JoinHandle<ApiResult<Option<Mode>>>> = None;
     let mut heartbeat = tokio::time::interval_at(start + opts.heartbeat, opts.heartbeat);
     let mut alive = true;
     while !c.is_closing() {
@@ -315,11 +328,22 @@ async fn serve(
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             _ = poll.tick() => {
+                // Expiry first: it needs no database read, so it closes even while a check runs.
                 if st.now().unix_ms() >= a.expires_at_ms {
                     c.close(close::UNAUTHENTICATED, "session_expired");
                     continue;
                 }
-                match access_mode(st, project, &a.user).await {
+                if check.is_none() {
+                    let (st, project, user) = (Arc::clone(st), project.to_owned(), a.user.clone());
+                    check = Some(tokio::task::spawn_blocking(move || {
+                        access_mode_sync(&st, &project, &user)
+                    }));
+                }
+            }
+            // The guard runs before the future is built, so the unwrap never sees None.
+            r = async { check.as_mut().unwrap().await }, if check.is_some() => {
+                check = None;
+                match r.map_err(ApiError::internal).and_then(|r| r) {
                     Ok(None) => c.close(close::FORBIDDEN, "permission_revoked"),
                     Ok(Some(m)) if m != mode => {
                         mode = m;
@@ -340,6 +364,11 @@ async fn serve(
                 let _ = c.out.send(Out::Ping);
             }
         }
+    }
+    // Cancels a check still queued on the blocking pool; one already running cannot be stopped,
+    // so it finishes on its own (it owns its Arc<AppState>) and its result is dropped.
+    if let Some(h) = check {
+        h.abort();
     }
 }
 
