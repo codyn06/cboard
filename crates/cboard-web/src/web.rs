@@ -3,7 +3,7 @@
 
 use crate::model::{
     bbox_param, create_rect_ops, fetch_window, fill_of, index_of, move_ops, SceneResponse,
-    CLICK_SLOP, DEFAULT_RECT,
+    Settling, CLICK_SLOP, DEFAULT_RECT,
 };
 use cboard_canvas::{Aabb, Camera, Point, SceneIndex};
 use leptos::prelude::*;
@@ -124,6 +124,9 @@ struct State {
     fetched: Option<Aabb>,
     fetching: bool,
     refetch_again: bool,
+    /// Numbers fetches as they start.
+    fetch_seq: u64,
+    settling: Option<Settling>,
     drag: Drag,
     pointers: HashMap<i32, Point>,
     frame_pending: bool,
@@ -223,6 +226,8 @@ impl Shell {
             fetched: None,
             fetching: false,
             refetch_again: false,
+            fetch_seq: 0,
+            settling: None,
             drag: Drag::None,
             pointers: HashMap::new(),
             frame_pending: false,
@@ -331,7 +336,9 @@ impl Shell {
                 return;
             }
             s.fetching = true;
+            s.fetch_seq += 1;
         }
+        let seq = self.0.borrow().fetch_seq;
         let window_box = fetch_window(&self.viewport());
         let url = format!(
             "/v1/projects/{}/scene?{}",
@@ -355,6 +362,9 @@ impl Shell {
                         }
                     }
                     Err(_) => s.fetched = None,
+                }
+                if s.settling.as_ref().is_some_and(|h| h.done(seq)) {
+                    s.settling = None;
                 }
                 std::mem::take(&mut s.refetch_again)
             };
@@ -395,13 +405,22 @@ impl Shell {
         let me = self.clone();
         spawn_local(async move {
             // The commit's "changed" hint refetches; this covers a dropped socket too.
-            match fetch_json("POST", &url, Some(&ops), Some(&csrf)).await {
-                Ok(_) => me.refetch(),
-                Err(e) => {
-                    me.status(format!("Edit refused: {e}"));
-                    me.refetch();
+            let res = fetch_json("POST", &url, Some(&ops), Some(&csrf)).await;
+            {
+                // A held drop ends with the first fetch after an accepted move, or at once.
+                let mut s = me.0.borrow_mut();
+                let next = s.fetch_seq + 1;
+                match (&res, s.settling.as_mut()) {
+                    // Only the POST of the held move itself (a create may finish first).
+                    (Ok(_), Some(h)) if ops == move_ops(&h.id, &h.bounds) => h.after = Some(next),
+                    (Err(_), Some(h)) if ops == move_ops(&h.id, &h.bounds) => s.settling = None,
+                    _ => {}
                 }
             }
+            if let Err(e) = res {
+                me.status(format!("Edit refused: {e}"));
+            }
+            me.refetch();
         });
     }
 
@@ -431,8 +450,9 @@ impl Shell {
         ctx.clear_rect(0.0, 0.0, f64::from(w), f64::from(h));
         let cam = s.camera;
         let view = cam.viewport(f64::from(w), f64::from(h));
-        let moving = match &s.drag {
-            Drag::Move { id, cur, .. } => Some((id.as_str(), *cur)),
+        let moving = match (&s.drag, &s.settling) {
+            (Drag::Move { id, cur, .. }, _) => Some((id.as_str(), *cur, true)),
+            (_, Some(h)) => Some((h.id.as_str(), h.bounds, false)),
             _ => None,
         };
         let rect = |b: &Aabb, fill: &str, stroke: &str| {
@@ -444,14 +464,17 @@ impl Shell {
             ctx.set_line_width(1.0);
             ctx.stroke_rect(p.x + 0.5, p.y + 0.5, bw, bh);
         };
+        let mut held_kind = None;
         for item in s.index.visible(&view) {
             match moving {
-                Some((id, _)) if id == item.id => {}
+                Some((id, ..)) if id == item.id => held_kind = Some(item.kind),
                 _ => rect(&item.bounds, fill_of(item.kind), "#64748b"),
             }
         }
-        if let Some((_, cur)) = moving {
-            rect(&cur, "#bfdbfe", "#2563eb");
+        match moving {
+            Some((_, cur, true)) => rect(&cur, "#bfdbfe", "#2563eb"),
+            Some((_, cur, false)) => rect(&cur, fill_of(held_kind.flatten()), "#64748b"),
+            None => {}
         }
         if let Drag::Create { from, to } = &s.drag {
             rect(
@@ -610,7 +633,13 @@ impl Shell {
         match drag {
             Drag::Move { id, orig, cur, .. } => {
                 if (cur.min.x - orig.min.x).abs() > slop || (cur.min.y - orig.min.y).abs() > slop {
-                    self.send_ops(move_ops(&id, &cur));
+                    let ops = move_ops(&id, &cur);
+                    self.0.borrow_mut().settling = Some(Settling {
+                        id,
+                        bounds: cur,
+                        after: None,
+                    });
+                    self.send_ops(ops);
                 }
             }
             Drag::Create { from, to } => {

@@ -4,6 +4,8 @@
 //! are Unicode scalars (scene `EditText`/`Mark`); the browser side converts from UTF-16.
 
 use crate::model::{SceneNode, SceneResponse};
+use cboard_canvas::ink::{stroke_box, Sample, MAX_STROKE_POINTS, PEN_WIDTH};
+use cboard_canvas::Point;
 use cboard_core::notes::{merge_block_ops, spans_from_delta, spans_len, split_block_ops, Span};
 use cboard_core::scene::{PageTemplate, RichBlockKind, SceneOp, PAGE_DEFAULT_H, PAGE_DEFAULT_W};
 use serde_json::{json, Value};
@@ -62,6 +64,190 @@ pub struct Page {
     pub w: f64,
     pub h: f64,
     pub blocks: Vec<Block>,
+    /// `InkLayer` ids, by position; a new stroke goes into the first.
+    pub layers: Vec<String>,
+    /// Strokes of every layer, by layer position then stroke position (Decision 4).
+    pub strokes: Vec<Stroke>,
+}
+
+/// A saved pen stroke (Decision 1). `samples` are relative to the stroke origin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stroke {
+    pub id: String,
+    /// The anchor block and the origin's offset from its top-left (`doc` pages).
+    pub anchor: Option<(String, f64, f64)>,
+    /// The page-local box when saved; its corner is the origin of an unanchored stroke.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub stroke_width: f64,
+    pub color: String,
+    pub samples: Vec<Sample>,
+}
+
+impl Stroke {
+    /// The origin: the anchor block's top-left now plus `(ax, ay)`, or the saved `(x, y)` when
+    /// the stroke has no anchor or its block is gone.
+    pub fn origin(&self, anchor_top_left: Option<Point>) -> Point {
+        match (&self.anchor, anchor_top_left) {
+            (Some((_, ax, ay)), Some(tl)) => cboard_canvas::ink::place_anchored(tl, *ax, *ay),
+            _ => Point::new(self.x, self.y),
+        }
+    }
+
+    /// The samples in page coordinates for `origin`.
+    pub fn placed(&self, origin: Point) -> Vec<Sample> {
+        self.samples
+            .iter()
+            .map(|s| Sample::new(s.x + origin.x, s.y + origin.y, s.p))
+            .collect()
+    }
+}
+
+/// Reads stroke meta; `None` for an unknown version or bad points (never panics on peer data).
+pub fn stroke_from_meta(id: &str, meta: &Value) -> Option<Stroke> {
+    if meta.get("v").and_then(Value::as_i64) != Some(1) {
+        return None;
+    }
+    let pts = meta.get("points")?.as_array()?;
+    if pts.len() % 3 != 0 || pts.len() > 3 * MAX_STROKE_POINTS {
+        return None;
+    }
+    let vals: Vec<f64> = pts
+        .iter()
+        .map(|v| v.as_f64().filter(|f| f.is_finite()))
+        .collect::<Option<_>>()?;
+    let anchor = match (
+        meta.get("anchor").and_then(Value::as_str),
+        num(meta, "ax"),
+        num(meta, "ay"),
+    ) {
+        (Some(a), Some(ax), Some(ay)) => Some((a.to_owned(), ax, ay)),
+        _ => None,
+    };
+    Some(Stroke {
+        id: id.to_owned(),
+        anchor,
+        x: num(meta, "x")?,
+        y: num(meta, "y")?,
+        w: num(meta, "w")?,
+        h: num(meta, "h")?,
+        // Peer data: a huge width would mean a huge line and eraser reach.
+        stroke_width: num(meta, "stroke_width")
+            .filter(|w| *w > 0.0)
+            .map_or(PEN_WIDTH, |w| w.clamp(0.1, 64.0)),
+        color: meta
+            .get("color")
+            .and_then(Value::as_str)
+            .filter(|c| c.len() == 7 && c.starts_with('#'))
+            .unwrap_or(cboard_canvas::ink::PEN_COLOR)
+            .to_owned(),
+        samples: vals
+            .chunks(3)
+            .map(|c| Sample::new(c[0], c[1], c[2] as f32))
+            .collect(),
+    })
+}
+
+fn r2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// Stroke meta exactly as Decision 1 (`v: 1`, 0.01 rounding) from page-local `samples`. The
+/// origin is the rounded box corner; `anchor` is the block id and its top-left now.
+pub fn stroke_meta(
+    samples: &[Sample],
+    stroke_width: f64,
+    color: &str,
+    anchor: Option<(&str, Point)>,
+) -> Option<Value> {
+    let b = stroke_box(samples, stroke_width)?;
+    let (x, y) = (r2(b.min.x), r2(b.min.y));
+    let points: Vec<f64> = samples
+        .iter()
+        .flat_map(|s| [r2(s.x - x), r2(s.y - y), r2(f64::from(s.p.clamp(0.0, 1.0)))])
+        .collect();
+    let mut meta = json!({
+        "v": 1, "x": x, "y": y, "w": r2(b.width()), "h": r2(b.height()),
+        "points": points, "stroke_width": stroke_width, "color": color, "tool": "pen",
+    });
+    if let Some((id, tl)) = anchor {
+        meta["anchor"] = json!(id);
+        meta["ax"] = json!(r2(x - tl.x));
+        meta["ay"] = json!(r2(y - tl.y));
+    }
+    Some(meta)
+}
+
+/// The pen-up batch: the stroke into `layer`, or a new `InkLayer` plus the stroke in one atomic
+/// batch (`$layer` references the layer created earlier in the batch).
+pub fn ink_create_ops(page: &str, layer: Option<&str>, meta: Value) -> Value {
+    match layer {
+        Some(l) => json!([{"op": "create", "kind": "InkStroke", "parent": l, "meta": meta}]),
+        None => json!([
+            {"op": "create", "kind": "InkLayer", "parent": page, "client_id": "layer"},
+            {"op": "create", "kind": "InkStroke", "parent": "$layer", "meta": meta},
+        ]),
+    }
+}
+
+pub fn ink_delete_ops(ids: &[String]) -> Value {
+    Value::Array(
+        ids.iter()
+            .map(|id| json!({"op": "delete", "node": id}))
+            .collect(),
+    )
+}
+
+/// The ids among `ids` that some page still has.
+pub fn still_present(ids: &[String], pages: &[Page]) -> Vec<String> {
+    let have: HashSet<&str> = pages
+        .iter()
+        .flat_map(|p| p.strokes.iter().map(|s| s.id.as_str()))
+        .collect();
+    ids.iter()
+        .filter(|id| have.contains(id.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Eraser bookkeeping: hit strokes are hidden at once (`erased`), each id is sent once
+/// (`sent`), and ids leave both sets when a read shows them gone or the delete gives up.
+#[derive(Debug, Default)]
+pub struct Eraser {
+    pub erased: HashSet<String>,
+    sent: HashSet<String>,
+}
+
+impl Eraser {
+    pub fn hit(&mut self, id: &str) -> bool {
+        self.erased.insert(id.to_owned())
+    }
+
+    /// Erased ids not sent yet; they count as sent from now on.
+    pub fn take_unsent(&mut self) -> Vec<String> {
+        let mut out: Vec<String> = self.erased.difference(&self.sent).cloned().collect();
+        out.sort();
+        self.sent.extend(out.iter().cloned());
+        out
+    }
+
+    /// A delete that finally failed: the strokes show again.
+    pub fn forget(&mut self, ids: &[String]) {
+        for id in ids {
+            self.erased.remove(id);
+            self.sent.remove(id);
+        }
+    }
+
+    /// After a full read: ids no page has any more are done.
+    pub fn prune(&mut self, pages: &[Page]) {
+        let all: Vec<String> = self.erased.iter().cloned().collect();
+        let keep: HashSet<String> = still_present(&all, pages).into_iter().collect();
+        self.erased.retain(|id| keep.contains(id));
+        self.sent.retain(|id| keep.contains(id));
+    }
 }
 
 fn num(meta: &Value, k: &str) -> Option<f64> {
@@ -122,6 +308,18 @@ pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
                 .into_iter()
                 .filter(|b| b.kind == "RichBlock")
                 .map(block_of)
+                .collect(),
+            layers: rows(&p.id)
+                .into_iter()
+                .filter(|l| l.kind == "InkLayer")
+                .map(|l| l.id.clone())
+                .collect(),
+            strokes: rows(&p.id)
+                .into_iter()
+                .filter(|l| l.kind == "InkLayer")
+                .flat_map(|l| rows(&l.id))
+                .filter(|s| s.kind == "InkStroke")
+                .filter_map(|s| stroke_from_meta(&s.id, &s.meta))
                 .collect(),
         })
         .collect()
@@ -836,6 +1034,17 @@ impl SplitGate {
     }
 }
 
+/// The tool a notebook opens with, from its first page (#298/#300 UX split): a typed document
+/// (`doc`) opens in Text; a handwritten notebook (`blank`/`ruled`/`grid`) opens in Pen so a tap
+/// inks. `Some(true)` is Pen, `Some(false)` Text; `None` until ink is allowed (retry later).
+pub fn default_pen(first: PageTemplate, ink_allowed: bool) -> Option<bool> {
+    match (first, ink_allowed) {
+        (PageTemplate::Doc, _) => Some(false),
+        (_, true) => Some(true),
+        (_, false) => None,
+    }
+}
+
 /// Clicks this close (page px) to a block focus it instead of making a new box.
 pub const NEAR_BLOCK_PX: f64 = 24.0;
 
@@ -1294,6 +1503,108 @@ mod tests {
         assert_eq!(structural_after_flush(true, split.clone()), Some(split));
     }
 
+    fn page_with_ink() -> SceneResponse {
+        let stroke = |v: i64, pts: Value| json!({"v": v, "x": 10, "y": 20, "w": 5, "h": 5, "points": pts, "stroke_width": 2, "color": "#000000", "tool": "pen"});
+        resp(json!([
+            {"id": "nb", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "N", "meta": {}},
+            {"id": "pg", "kind": "SpatialCanvas", "parent": "nb", "position": 0, "title": "", "meta": {"template": "blank"}},
+            {"id": "L2", "kind": "InkLayer", "parent": "pg", "position": 2, "title": "", "meta": {}},
+            {"id": "L1", "kind": "InkLayer", "parent": "pg", "position": 1, "title": "", "meta": {}},
+            {"id": "s3", "kind": "InkStroke", "parent": "L2", "position": 0, "title": "", "meta": stroke(1, json!([0, 0, 0.5]))},
+            {"id": "s2", "kind": "InkStroke", "parent": "L1", "position": 1, "title": "", "meta": stroke(1, json!([1, 1, 0.5]))},
+            {"id": "s1", "kind": "InkStroke", "parent": "L1", "position": 0, "title": "", "meta": stroke(1, json!([2, 2, 0.5]))},
+            {"id": "bad1", "kind": "InkStroke", "parent": "L1", "position": 3, "title": "", "meta": stroke(2, json!([0, 0, 0.5]))},
+            {"id": "bad2", "kind": "InkStroke", "parent": "L1", "position": 4, "title": "", "meta": stroke(1, json!([0, 0]))},
+            {"id": "bad3", "kind": "InkStroke", "parent": "L1", "position": 5, "title": "", "meta": stroke(1, json!([0, "x", 0.5]))},
+            {"id": "bad4", "kind": "InkStroke", "parent": "L1", "position": 6, "title": "", "meta": {"v": 1, "points": [0, 0, 0.5]}}
+        ]))
+    }
+
+    #[test]
+    fn strokes_of_every_layer_in_order_and_bad_meta_skipped() {
+        let pages = pages_of(&page_with_ink(), "nb");
+        assert_eq!(pages[0].layers, ["L1", "L2"]);
+        let ids: Vec<&str> = pages[0].strokes.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["s1", "s2", "s3"],
+            "layer position, then stroke position"
+        );
+        assert_eq!(still_present(&["s2".into(), "gone".into()], &pages), ["s2"]);
+    }
+
+    #[test]
+    fn stroke_meta_round_trips_and_places_anchored_strokes() {
+        let samples = [
+            Sample::new(100.0, 200.0, 0.5),
+            Sample::new(110.004, 205.0, 1.0),
+        ];
+        let meta = stroke_meta(
+            &samples,
+            2.0,
+            "#112233",
+            Some(("blk", Point::new(72.0, 150.0))),
+        )
+        .unwrap();
+        assert_eq!(
+            (meta["x"].as_f64(), meta["y"].as_f64()),
+            (Some(99.0), Some(199.0))
+        );
+        assert_eq!(meta["points"].as_array().unwrap().len(), 6);
+        assert!(
+            meta.get("width").is_none(),
+            "width is node geometry for MCP readers"
+        );
+        let s = stroke_from_meta("id", &meta).unwrap();
+        assert_eq!(s.anchor, Some(("blk".into(), 27.0, 49.0)));
+        assert_eq!((s.stroke_width, s.color.as_str()), (2.0, "#112233"));
+        let placed = s.placed(s.origin(Some(Point::new(72.0, 150.0))));
+        assert_eq!(placed[0], samples[0]);
+        assert!((placed[1].x - 110.0).abs() < 0.011);
+        // The block moved down 100 px; a missing block falls back to the saved box corner.
+        assert_eq!(
+            s.origin(Some(Point::new(72.0, 250.0))),
+            Point::new(99.0, 299.0)
+        );
+        assert_eq!(s.origin(None), Point::new(99.0, 199.0));
+        assert!(stroke_meta(&[], 2.0, "#000000", None).is_none());
+    }
+
+    #[test]
+    fn ink_ops_reference_the_new_layer_with_a_dollar() {
+        let ops = ink_create_ops("pg", None, json!({"v": 1}));
+        assert_eq!(ops[0]["client_id"], "layer");
+        assert_eq!(ops[1]["parent"], "$layer");
+        let ops: Vec<SceneOp> = serde_json::from_value(ops).unwrap();
+        assert_eq!(ops.len(), 2);
+        let one = ink_create_ops("pg", Some("L1"), json!({}));
+        assert_eq!(
+            (one[0]["parent"].as_str(), one.as_array().unwrap().len()),
+            (Some("L1"), 1)
+        );
+        let del: Vec<SceneOp> = serde_json::from_value(ink_delete_ops(&["a".into()])).unwrap();
+        assert_eq!(del, [SceneOp::Delete { node: "a".into() }]);
+    }
+
+    #[test]
+    fn eraser_sends_each_id_once_and_forgets_on_failure() {
+        let mut e = Eraser::default();
+        assert!(e.hit("a") && e.hit("b") && !e.hit("a"));
+        assert_eq!(e.take_unsent(), ["a", "b"]);
+        e.hit("c");
+        assert_eq!(e.take_unsent(), ["c"], "a and b were sent already");
+        e.forget(&["c".into()]);
+        assert!(!e.erased.contains("c"));
+        let pages = pages_of(&page_with_ink(), "nb");
+        e.hit("s1");
+        e.prune(&pages);
+        assert_eq!(
+            e.erased,
+            HashSet::from(["s1".to_owned()]),
+            "a and b are gone"
+        );
+    }
+
     #[test]
     fn split_and_merge_use_the_core_builders() {
         let b = Block {
@@ -1413,5 +1724,15 @@ mod tests {
             None,
             "25 px right"
         );
+    }
+
+    #[test]
+    fn default_tool_follows_the_first_page() {
+        assert_eq!(default_pen(PageTemplate::Doc, true), Some(false));
+        assert_eq!(default_pen(PageTemplate::Doc, false), Some(false));
+        for t in [PageTemplate::Ruled, PageTemplate::Grid, PageTemplate::Blank] {
+            assert_eq!(default_pen(t, true), Some(true), "{t:?} opens in pen");
+            assert_eq!(default_pen(t, false), None, "{t:?} waits for edit rights");
+        }
     }
 }
