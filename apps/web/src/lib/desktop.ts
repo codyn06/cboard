@@ -14,9 +14,24 @@ export interface UpdateProgress {
   total: number | null;
 }
 
+export type UpdateResult =
+  | { kind: "up_to_date" }
+  | { kind: "available"; value: UpdateInfo }
+  | { kind: "failed"; value: string };
+
+/** Mirrors the Rust-side `UpdateStatus`; `last_checked` is unix milliseconds. */
+export interface UpdateStatus {
+  last_checked: number | null;
+  last_result: UpdateResult | null;
+  /** Message of the latest failed check; `last_result` can still be a known `available`. */
+  last_error?: string | null;
+}
+
 export interface DesktopUpdaterState {
   version: string | null;
   available: UpdateInfo | null;
+  lastChecked: number | null;
+  lastResult: UpdateResult | null;
   checking: boolean;
   checkedOnce: boolean;
   installing: boolean;
@@ -28,8 +43,6 @@ export interface DesktopUpdaterController extends DesktopUpdaterState {
   checkNow: () => Promise<void>;
   installNow: () => Promise<void>;
 }
-
-const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export function isDesktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -62,6 +75,20 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
   if (!isDesktop()) return null;
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<UpdateInfo | null>("check_for_update");
+}
+
+export async function getUpdateStatus(): Promise<UpdateStatus> {
+  if (!isDesktop()) return { last_checked: null, last_result: null };
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<UpdateStatus>("get_update_status");
+}
+
+export async function onUpdateStatus(handler: (status: UpdateStatus) => void): Promise<() => void> {
+  if (!isDesktop()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<UpdateStatus>("update-status", (event) => {
+    handler(event.payload);
+  });
 }
 
 export async function installUpdate(): Promise<void> {
@@ -100,6 +127,8 @@ export interface DesktopUpdaterStore {
   subscribe: (listener: (state: DesktopUpdaterState) => void) => () => void;
   initVersion: () => Promise<void>;
   runCheck: (silent: boolean) => Promise<void>;
+  /** Subscribes to Rust-side status pushes, then reads the current one. Returns the unsubscribe. */
+  watchStatus: () => Promise<() => void>;
   installNow: () => Promise<void>;
 }
 
@@ -107,6 +136,8 @@ export interface DesktopUpdaterDeps {
   isDesktop: () => boolean;
   getAppVersion: () => Promise<string | null>;
   checkForUpdate: () => Promise<UpdateInfo | null>;
+  getUpdateStatus: () => Promise<UpdateStatus>;
+  onUpdateStatus: (handler: (status: UpdateStatus) => void) => Promise<() => void>;
   installUpdate: () => Promise<void>;
   onUpdateProgress: (handler: (progress: UpdateProgress) => void) => Promise<() => void>;
 }
@@ -115,6 +146,8 @@ const DEFAULT_UPDATER_DEPS: DesktopUpdaterDeps = {
   isDesktop,
   getAppVersion,
   checkForUpdate,
+  getUpdateStatus,
+  onUpdateStatus,
   installUpdate,
   onUpdateProgress,
 };
@@ -129,6 +162,8 @@ export function createDesktopUpdaterStore(
   let state: DesktopUpdaterState = {
     version: null,
     available: null,
+    lastChecked: null,
+    lastResult: null,
     checking: false,
     checkedOnce: false,
     installing: false,
@@ -144,8 +179,33 @@ export function createDesktopUpdaterStore(
     for (const listener of listeners) listener(state);
   };
 
+  // The event and the initial read can race; the status with the newer `last_checked` wins.
+  const applyStatus = (status: UpdateStatus) => {
+    if (status.last_checked === null) return;
+    if (state.lastChecked !== null && status.last_checked < state.lastChecked) return;
+    const result = status.last_result;
+    update({
+      lastChecked: status.last_checked,
+      lastResult: result,
+      available: result?.kind === "available" ? result.value : null,
+      // A failed check is not evidence that we are up to date.
+      checkedOnce: state.checkedOnce || result?.kind !== "failed",
+    });
+  };
+
   return {
     getState: () => state,
+    watchStatus: async () => {
+      if (!deps.isDesktop()) return () => {};
+      // Listener first so a status emitted while the read is in flight is not lost.
+      const unlisten = await deps.onUpdateStatus(applyStatus);
+      try {
+        applyStatus(await deps.getUpdateStatus());
+      } catch {
+        // Non-fatal: the next pushed status fills it in.
+      }
+      return unlisten;
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -204,8 +264,39 @@ export function createDesktopUpdaterStore(
 }
 
 /**
+ * Wires a store to a state callback and starts the Rust status watch. The returned cleanup stops
+ * the listener even when it runs before `watchStatus()` has resolved.
+ */
+export function subscribeUpdater(
+  store: DesktopUpdaterStore,
+  onStatus: (state: DesktopUpdaterState) => void,
+  enabled: boolean = isDesktop(),
+): () => void {
+  const unsubscribe = store.subscribe(onStatus);
+  if (!enabled) return unsubscribe;
+  void store.initVersion();
+  let cancelled = false;
+  let unwatch: (() => void) | null = null;
+  store
+    .watchStatus()
+    .then((stop) => {
+      if (cancelled) stop();
+      else unwatch = stop;
+    })
+    .catch((err: unknown) => {
+      console.error("desktop updater: watching status failed", err);
+    });
+  return () => {
+    cancelled = true;
+    unwatch?.();
+    unsubscribe();
+  };
+}
+
+/**
  * Shared desktop updater state for AppShell's top-bar button and SettingsDialog.
- * Runs a silent check on launch and every 6 hours; no-ops in browser sessions.
+ * Checks are scheduled by the Rust side (works with the window closed); this only mirrors the
+ * status. No-ops in browser sessions.
  */
 export function useDesktopUpdater(): DesktopUpdaterController {
   const storeRef = useRef<DesktopUpdaterStore | null>(null);
@@ -214,19 +305,7 @@ export function useDesktopUpdater(): DesktopUpdaterController {
 
   const [state, setState] = useState<DesktopUpdaterState>(() => store.getState());
 
-  useEffect(() => {
-    const unsubscribe = store.subscribe(setState);
-    if (!isDesktop()) return unsubscribe;
-    void store.initVersion();
-    void store.runCheck(true);
-    const id = window.setInterval(() => {
-      void store.runCheck(true);
-    }, UPDATE_CHECK_INTERVAL_MS);
-    return () => {
-      window.clearInterval(id);
-      unsubscribe();
-    };
-  }, [store]);
+  useEffect(() => subscribeUpdater(store, setState), [store]);
 
   const checkNow = useCallback(async () => {
     await store.runCheck(false);

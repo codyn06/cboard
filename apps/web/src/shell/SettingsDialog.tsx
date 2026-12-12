@@ -670,6 +670,14 @@ export function SettingsDialog(props: {
           ) : desktopUpdater.checkedOnce ? (
             <span className="app-muted">You are up to date.</span>
           ) : null}
+          {desktopUpdater.lastChecked !== null ? (
+            <span className="app-muted">
+              Last checked {new Date(desktopUpdater.lastChecked).toLocaleString()}
+              {desktopUpdater.lastResult?.kind === "failed"
+                ? ` (failed: ${desktopUpdater.lastResult.value})`
+                : ""}
+            </span>
+          ) : null}
         </div>
       ) : null}
     </section>

@@ -138,6 +138,11 @@ jobs:
             target: aarch64-apple-darwin
             bundle: app,dmg
             asset: cboard-macos-aarch64.dmg
+          # Cross-compiled on the arm64 runner; the target comes from rustup via the toolchain step.
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bundle: app,dmg
+            asset: cboard-macos-x86_64.dmg
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             bundle: appimage
@@ -219,16 +224,25 @@ jobs:
       - name: Collect macOS DMG and updater bundle
         if: contains(matrix.bundle, 'dmg')
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           mkdir -p dist
           dmg=$(find "target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -print -quit)
           test -n "$dmg"
           cp "$dmg" "dist/${{ matrix.asset }}"
-          tar_gz=$(find "target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz' -print -quit 2>/dev/null || true)
-          sig=$(find "target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz.sig' -print -quit 2>/dev/null || true)
+          arch="${TARGET%%-*}"
+          tar_gz=$(find "target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz' -print -quit 2>/dev/null || true)
+          sig=$(find "target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz.sig' -print -quit 2>/dev/null || true)
           if [ -n "$tar_gz" ] && [ -n "$sig" ]; then
-            cp "$tar_gz" "dist/cboard-macos-aarch64.app.tar.gz"
-            cp "$sig" "dist/cboard-macos-aarch64.app.tar.gz.sig"
+            cp "$tar_gz" "dist/cboard-macos-$arch.app.tar.gz"
+            cp "$sig" "dist/cboard-macos-$arch.app.tar.gz.sig"
+          elif [ "$TARGET" = "x86_64-apple-darwin" ]; then
+            # The Intel updater row must not silently disappear from latest.json.
+            echo "::error::Missing .app.tar.gz or .sig for $TARGET (tar_gz='$tar_gz' sig='$sig')"
+            exit 1
+          else
+            echo "::warning::Missing .app.tar.gz or .sig for $TARGET; skipping its updater artifacts (tar_gz='$tar_gz' sig='$sig')"
           fi
 
       - name: Collect Linux AppImage
@@ -339,6 +353,7 @@ jobs:
           const candidates = [
             ["windows-x86_64", "cboard-windows-x86_64.msi", "cboard-windows-x86_64.msi.sig"],
             ["darwin-aarch64", "cboard-macos-aarch64.app.tar.gz", "cboard-macos-aarch64.app.tar.gz.sig"],
+            ["darwin-x86_64", "cboard-macos-x86_64.app.tar.gz", "cboard-macos-x86_64.app.tar.gz.sig"],
             ["linux-x86_64", "cboard-linux-x86_64.AppImage", "cboard-linux-x86_64.AppImage.sig"],
           ];
           const platforms = {};
@@ -350,6 +365,8 @@ jobs:
                 signature: fs.readFileSync(sigPath, "utf8").trim(),
                 url: `${base}/${file}`,
               };
+            } else {
+              console.log(`Skipping ${key}: missing ${file} or ${sigFile}`);
             }
           }
           if (Object.keys(platforms).length === 0) {
