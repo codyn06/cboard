@@ -104,6 +104,8 @@ pub(crate) struct State {
     split_timer: Option<i32>,
     /// A page click's new block is being created: further page clicks wait for it.
     creating_block: bool,
+    /// Incremented by every `open()`, so replies of an earlier view are told apart.
+    open_gen: u64,
     peer: u64,
     last_caret: f64,
     remotes: HashMap<u64, Remote>,
@@ -252,6 +254,7 @@ impl Notes {
             split: SplitGate::default(),
             split_timer: None,
             creating_block: false,
+            open_gen: 0,
             peer,
             last_caret: 0.0,
             remotes: HashMap::new(),
@@ -391,6 +394,11 @@ impl Notes {
                 window().clear_timeout_with_handle(t);
             }
             s.creating_block = false;
+            s.open_gen += 1;
+            // Dropped keystrokes of the notebook being left; other messages stay visible.
+            if s.status.get_untracked() == "Saving…" {
+                s.status.set(String::new());
+            }
         }
         self.refetch();
     }
@@ -1395,8 +1403,17 @@ impl Notes {
         } else {
             add_block_ops(&page.id, None, Some(at))
         };
-        self.0.borrow_mut().creating_block = true;
-        self.post_result(ops, |me, r| {
+        let gen = {
+            let mut s = self.0.borrow_mut();
+            s.creating_block = true;
+            s.open_gen
+        };
+        self.post_result(ops, move |me, r| {
+            // Another notebook was opened since (even the same one again, A→B→A): `open()`
+            // already cleared `creating_block`, and this reply must not touch the new view.
+            if me.0.borrow().open_gen != gen {
+                return;
+            }
             let id = match r {
                 Ok(v) => v["created"][0]["node_id"].as_str().map(str::to_owned),
                 Err(e) => {
