@@ -1661,9 +1661,10 @@ mod tests {
     fn split_gate_stale_tickets_never_free_a_newer_split() {
         // A notebook switch, then a split there, then the old split's late settle.
         let mut g = SplitGate::default();
-        let (old, _) = g.begin().unwrap();
+        let (old, e0) = g.begin().unwrap();
         g.reset();
         assert!(!g.busy());
+        assert!(!g.live(e0), "a notebook switch silences the old split");
         let (new, e) = g.begin().unwrap();
         assert!(!g.settle(old));
         assert!(g.busy(), "the new split stays guarded");
