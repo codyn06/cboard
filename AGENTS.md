@@ -62,9 +62,9 @@ Single-context: one root `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.
   full debuginfo.
 - **Before finishing a task:** remove temporary git worktrees you created once their commits are
   merged or pushed (never with uncommitted work); stop only the `cboard` servers you started (never
-  the Desktop App or the owner's `cboard serve`); delete temp data dirs (`%TEMP%\cboard-*`) and
-  untracked `egm_lite_*.md` and `*_report.md` files. Never commit them; never delete tracked
-  files that match.
+  the Desktop App or the owner's `cboard serve`); delete temp data dirs you created
+  (`%TEMP%\cboard-*`) and untracked `egm_lite_*.md` and `*_report.md` files. Never commit them;
+  never delete tracked files that match.
 - **Live data:** never read, modify or point a server at `%LOCALAPPDATA%\cboard\` (`cboard.db`),
   `cboard-export.json` or `C:\Program Files\cboard\`. Manual and browser tests always pass
   `--data-dir <fresh temp dir>`; never rely on the default or `CBOARD_DATA_DIR`.
