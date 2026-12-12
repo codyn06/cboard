@@ -196,7 +196,7 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
     Ok(Reply::ok(body))
 }
 
-fn scene_error(e: SceneError) -> ApiError {
+pub(crate) fn scene_error(e: SceneError) -> ApiError {
     match e {
         SceneError::Storage(cause) => ApiError::internal(cause),
         other => ApiError::new(400, other.code(), other.to_string()),

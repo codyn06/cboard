@@ -118,6 +118,9 @@ pub struct AppState {
     pub(crate) mcp_body_timeout: Duration,
     /// Currently open project in the UI (or pinned via CLI), scoped for local MCP tools.
     pub active_project_id: Arc<RwLock<Option<String>>>,
+    /// PDF caches, render permits and counters (#285).
+    #[cfg(feature = "pdf")]
+    pub pdf: crate::pdf::PdfService,
 }
 
 /// Who a browser request is (board-sync identity.ts).
@@ -213,6 +216,8 @@ pub struct Reply {
     pub status: u16,
     pub body: Value,
     pub headers: Vec<(HeaderName, String)>,
+    /// A non-JSON body (content type, bytes) sent instead of `body` (PDF page PNGs).
+    pub raw: Option<(&'static str, Vec<u8>)>,
 }
 
 impl Reply {
@@ -221,19 +226,51 @@ impl Reply {
             status: 200,
             body,
             headers: Vec::new(),
+            raw: None,
         }
     }
 
     pub fn created(body: Value) -> Self {
         Self {
             status: 201,
-            body,
-            headers: Vec::new(),
+            ..Self::ok(body)
         }
     }
 
+    /// A 200 with a binary body of `content_type`.
+    pub fn bytes(content_type: &'static str, data: Vec<u8>) -> Self {
+        Self {
+            raw: Some((content_type, data)),
+            ..Self::ok(Value::Null)
+        }
+    }
+
+    pub fn with_header(mut self, name: HeaderName, value: &str) -> Self {
+        self.headers.push((name, value.to_owned()));
+        self
+    }
+
     fn into_response(self) -> Response<Body> {
-        json_response(self.status, &self.body, &self.headers)
+        let Some((content_type, data)) = self.raw else {
+            return json_response(self.status, &self.body, &self.headers);
+        };
+        let mut res = Response::new(Body::from(data));
+        *res.status_mut() = axum::http::StatusCode::from_u16(self.status)
+            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        let h = res.headers_mut();
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        h.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        // Given headers replace the defaults (a cacheable image sets its own Cache-Control).
+        for (k, v) in self.headers {
+            if let Ok(v) = HeaderValue::from_str(&v) {
+                h.insert(k, v);
+            }
+        }
+        res
     }
 }
 
@@ -362,6 +399,8 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             scene,
             mcp_body_timeout: cfg.mcp_body_timeout,
             active_project_id: Arc::new(RwLock::new(initial_active)),
+            #[cfg(feature = "pdf")]
+            pdf: crate::pdf::PdfService::default(),
         }
     });
     if tokio::runtime::Handle::try_current().is_ok() {

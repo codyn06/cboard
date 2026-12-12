@@ -5,7 +5,7 @@
 
 use crate::model::{SceneNode, SceneResponse};
 use cboard_canvas::ink::{stroke_box, Sample, MAX_STROKE_POINTS, PEN_WIDTH};
-use cboard_canvas::Point;
+use cboard_canvas::{Aabb, Point};
 use cboard_core::notes::{merge_block_ops, spans_from_delta, spans_len, split_block_ops, Span};
 use cboard_core::scene::{PageTemplate, RichBlockKind, SceneOp, PAGE_DEFAULT_H, PAGE_DEFAULT_W};
 use serde_json::{json, Value};
@@ -68,6 +68,15 @@ pub struct Page {
     pub layers: Vec<String>,
     /// Strokes of every layer, by layer position then stroke position (Decision 4).
     pub strokes: Vec<Stroke>,
+    /// A `PdfPage` (#285): its image comes from the server; it holds ink but no text blocks.
+    pub pdf: Option<PdfRef>,
+}
+
+/// Which rendered page a `PdfPage` shows: its document's asset hash and the page index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfRef {
+    pub asset: String,
+    pub index: u32,
 }
 
 /// A saved pen stroke (Decision 1). `samples` are relative to the stroke origin.
@@ -280,7 +289,8 @@ fn block_of(n: &SceneNode) -> Block {
     }
 }
 
-/// The pages of `notebook` (from a `?root=<notebook>` read) with their blocks, in child order.
+/// The pages of `notebook` (from a `?root=<notebook>` read) with their blocks, in child order. A
+/// `PdfDocument` child contributes its `PdfPage`s there, together and in order (S3).
 pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
     let rows = |parent: &str| {
         let mut v: Vec<&SceneNode> = resp
@@ -293,8 +303,28 @@ pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
     };
     rows(notebook)
         .into_iter()
-        .filter(|n| n.kind == "SpatialCanvas")
-        .map(|p| Page {
+        .flat_map(|n| match n.kind.as_str() {
+            "SpatialCanvas" => vec![(n, None)],
+            "PdfDocument" => match n.meta.get("asset").and_then(Value::as_str) {
+                Some(asset) => rows(&n.id)
+                    .into_iter()
+                    .filter(|p| p.kind == "PdfPage")
+                    .filter_map(|p| {
+                        let index = p.meta.get("index").and_then(Value::as_u64)?;
+                        Some((
+                            p,
+                            Some(PdfRef {
+                                asset: asset.to_owned(),
+                                index: u32::try_from(index).ok()?,
+                            }),
+                        ))
+                    })
+                    .collect(),
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        })
+        .map(|(p, pdf)| Page {
             id: p.id.clone(),
             template: p
                 .meta
@@ -321,7 +351,63 @@ pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
                 .filter(|s| s.kind == "InkStroke")
                 .filter_map(|s| stroke_from_meta(&s.id, &s.meta))
                 .collect(),
+            pdf,
         })
+        .collect()
+}
+
+/// Percent-encodes a query value (everything but RFC 3986 unreserved characters).
+pub fn query_escape(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// `POST` target of a PDF import into `notebook` (or a new notebook when `None`). The title (the
+/// file name) is cut to the server's 200 characters; a blank one becomes "PDF".
+pub fn pdf_import_url(project: &str, notebook: Option<&str>, title: &str) -> String {
+    let title: String = title.trim().chars().take(200).collect();
+    let title = if title.trim().is_empty() {
+        "PDF"
+    } else {
+        title.trim()
+    };
+    let mut url = format!("/v1/projects/{project}/pdf?title={}", query_escape(title));
+    if let Some(nb) = notebook {
+        url.push_str(&format!("&notebook={}", query_escape(nb)));
+    }
+    url
+}
+
+/// The page image at the device pixel ratio (the server snaps the scale to its buckets).
+pub fn pdf_page_url(project: &str, pdf: &PdfRef, dpr: f64) -> String {
+    let scale = if dpr.is_finite() {
+        dpr.clamp(1.0, 3.0)
+    } else {
+        1.0
+    };
+    format!(
+        "/v1/projects/{project}/pdf/{}/page/{}?scale={}",
+        pdf.asset,
+        pdf.index,
+        (scale * 20.0).round() / 20.0
+    )
+}
+
+/// Indices of the page boxes that meet the scrolled view (world px, `top` to `top + height`),
+/// widened by one view height each way so the next page is already loading.
+pub fn pages_near_view(boxes: &[Aabb], top: f64, height: f64) -> Vec<usize> {
+    let view = Aabb::from_xywh(f64::MIN / 4.0, top - height, f64::MAX / 2.0, 3.0 * height);
+    boxes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.intersects(&view))
+        .map(|(i, _)| i)
         .collect()
 }
 
@@ -1724,6 +1810,96 @@ mod tests {
             None,
             "25 px right"
         );
+    }
+
+    #[test]
+    fn pdf_pages_join_the_stream_in_order() {
+        let r = resp(json!([
+            {"id": "nb", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "N", "meta": {}},
+            {"id": "a", "kind": "SpatialCanvas", "parent": "nb", "position": 0, "title": "", "meta": {"template": "ruled"}},
+            {"id": "doc", "kind": "PdfDocument", "parent": "nb", "position": 1, "title": "", "meta": {"asset": "ab12", "page_count": 2}},
+            {"id": "p1", "kind": "PdfPage", "parent": "doc", "position": 1, "title": "", "meta": {"index": 1, "w": 400, "h": 533.33}},
+            {"id": "p0", "kind": "PdfPage", "parent": "doc", "position": 0, "title": "", "meta": {"index": 0, "w": 816, "h": 1056}},
+            {"id": "bad", "kind": "PdfPage", "parent": "doc", "position": 2, "title": "", "meta": {"w": 10, "h": 10}},
+            {"id": "L", "kind": "InkLayer", "parent": "p0", "position": 0, "title": "", "meta": {}},
+            {"id": "s", "kind": "InkStroke", "parent": "L", "position": 0, "title": "",
+             "meta": {"v": 1, "x": 1, "y": 2, "w": 3, "h": 4, "points": [0, 0, 0.5]}},
+            {"id": "noasset", "kind": "PdfDocument", "parent": "nb", "position": 2, "title": "", "meta": {}},
+            {"id": "b", "kind": "SpatialCanvas", "parent": "nb", "position": 3, "title": "", "meta": {"template": "blank"}}
+        ]));
+        let pages = pages_of(&r, "nb");
+        let ids: Vec<&str> = pages.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["a", "p0", "p1", "b"],
+            "PDF pages sit where their document is"
+        );
+        let p0 = &pages[1];
+        assert_eq!(
+            p0.pdf,
+            Some(PdfRef {
+                asset: "ab12".into(),
+                index: 0
+            })
+        );
+        assert_eq!(
+            (p0.w, p0.h, p0.template),
+            (816.0, 1056.0, PageTemplate::Blank)
+        );
+        assert_eq!(
+            (p0.layers.len(), p0.strokes.len()),
+            (1, 1),
+            "ink on a PDF page"
+        );
+        assert_eq!(pages[2].h, 533.33);
+        assert!(pages[0].pdf.is_none() && pages[3].pdf.is_none());
+    }
+
+    #[test]
+    fn pdf_urls_and_lazy_page_window() {
+        assert_eq!(query_escape("a b&c/ü.pdf"), "a%20b%26c%2F%C3%BC.pdf");
+        assert_eq!(
+            pdf_import_url("P", Some("3@4"), "x.pdf"),
+            "/v1/projects/P/pdf?title=x.pdf&notebook=3%404"
+        );
+        assert_eq!(pdf_import_url("P", None, "x"), "/v1/projects/P/pdf?title=x");
+        assert_eq!(
+            pdf_import_url("P", None, "  "),
+            "/v1/projects/P/pdf?title=PDF"
+        );
+        let long = pdf_import_url("P", None, &"é".repeat(300));
+        assert_eq!(long.matches("%C3%A9").count(), 200);
+        let r = PdfRef {
+            asset: "ab".into(),
+            index: 2,
+        };
+        assert_eq!(
+            pdf_page_url("P", &r, 2.0),
+            "/v1/projects/P/pdf/ab/page/2?scale=2"
+        );
+        assert_eq!(
+            pdf_page_url("P", &r, 1.333),
+            "/v1/projects/P/pdf/ab/page/2?scale=1.35"
+        );
+        assert_eq!(
+            pdf_page_url("P", &r, f64::NAN),
+            "/v1/projects/P/pdf/ab/page/2?scale=1"
+        );
+        assert_eq!(
+            pdf_page_url("P", &r, 9.0),
+            "/v1/projects/P/pdf/ab/page/2?scale=3"
+        );
+        // Ten letter pages stacked 1056 px apart; a 800 px view at the top loads pages 0 and 1.
+        let boxes = cboard_canvas::layout_pages(&[(816.0, 1056.0); 10]);
+        assert_eq!(pages_near_view(&boxes, 0.0, 800.0), [0, 1]);
+        let mid = boxes[5].min.y;
+        let near = pages_near_view(&boxes, mid, 800.0);
+        assert!(
+            near.contains(&4) && near.contains(&5) && near.contains(&6),
+            "{near:?}"
+        );
+        assert!(!near.contains(&0) && !near.contains(&9));
+        assert!(pages_near_view(&[], 0.0, 800.0).is_empty());
     }
 
     #[test]

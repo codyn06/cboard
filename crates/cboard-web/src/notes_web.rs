@@ -7,11 +7,12 @@ use crate::model::SceneResponse;
 use crate::notes::{
     add_block_ops, add_page_ops, apply_local, blocks_to_rerender, create_notebook_ops, diff_edit,
     give_up_replay, input_action, insert_link_ops, merge_ops, nearest_block, notebooks,
-    on_changed_hint, op_block, pages_of, picker_rows, picker_trigger, picker_url, render_html,
-    replay_fetch_applies, replay_plan, split_ops, structural_after_flush, text_of, toggle_mark_ops,
-    Batch, HintStep, InputAction, Notebook, Page, SplitGate, BATCH_MS, NEAR_BLOCK_PX,
+    on_changed_hint, op_block, pages_near_view, pages_of, pdf_import_url, pdf_page_url,
+    picker_rows, picker_trigger, picker_url, render_html, replay_fetch_applies, replay_plan,
+    split_ops, structural_after_flush, text_of, toggle_mark_ops, Batch, HintStep, InputAction,
+    Notebook, Page, SplitGate, BATCH_MS, NEAR_BLOCK_PX,
 };
-use crate::web::{fetch_json, window};
+use crate::web::{fetch_body, fetch_json, window};
 #[path = "ink_web.rs"]
 mod ink_web;
 use cboard_canvas::{layout_pages, template_lines, Aabb};
@@ -829,6 +830,19 @@ impl Notes {
                         .unchecked_into();
                     bg.set_class_name("bg");
                     let _ = e.append_child(&bg);
+                    if let Some(pdf) = &page.pdf {
+                        // Its src is set once the page nears the view (`load_pdf_images`).
+                        let img = el("img", "pdf");
+                        let url = pdf_page_url(
+                            &self.0.borrow().project,
+                            pdf,
+                            window().device_pixel_ratio(),
+                        );
+                        let _ = img.set_attribute("data-src", &url);
+                        let _ = img.set_attribute("alt", &format!("PDF page {}", pdf.index + 1));
+                        let _ = img.set_attribute("draggable", "false");
+                        let _ = e.append_child(&img);
+                    }
                     let flow = el("div", "flow");
                     let _ = e.append_child(&flow);
                     // After the text, so it is drawn above it.
@@ -1020,6 +1034,64 @@ impl Notes {
         }
         self.0.borrow_mut().boxes = boxes;
         self.draw_ink();
+        self.load_pdf_images();
+    }
+
+    /// Starts loading the images of PDF pages near the scrolled view (#285: lazy, per page).
+    fn load_pdf_images(&self) {
+        let (root, pages, boxes) = {
+            let s = self.0.borrow();
+            (s.root.clone(), s.pages.clone(), s.boxes.clone())
+        };
+        let top = f64::from(root.scroll_top()) - LEFT;
+        let height = f64::from(root.client_height()).max(1.0);
+        for i in pages_near_view(&boxes, top, height) {
+            let Some(p) = pages.get(i).filter(|p| p.pdf.is_some()) else {
+                continue;
+            };
+            let Some(img) = root
+                .query_selector(&format!("[data-page=\"{}\"] img.pdf", p.id))
+                .ok()
+                .flatten()
+            else {
+                continue;
+            };
+            if let Some(src) = img.get_attribute("data-src") {
+                let _ = img.set_attribute("src", &src);
+                let _ = img.remove_attribute("data-src");
+            }
+        }
+    }
+
+    /// "Import PDF": uploads `file` into the open notebook (or a new one) and opens it.
+    pub(crate) fn import_pdf(&self, file: web_sys::File) {
+        let (url, csrf, current) = {
+            let s = self.0.borrow();
+            let current = s.current.clone();
+            (
+                pdf_import_url(&s.project, current.as_deref(), &file.name()),
+                s.csrf.clone(),
+                current,
+            )
+        };
+        self.status(format!("Importing {}…", file.name()));
+        let me = self.clone();
+        spawn_local(async move {
+            let body: &wasm_bindgen::JsValue = file.as_ref();
+            match fetch_body("POST", &url, Some(("application/pdf", body)), Some(&csrf)).await {
+                Ok(r) => {
+                    me.status(format!("Imported {} PDF pages", r["page_count"]));
+                    match r["notebook"].as_str() {
+                        Some(nb) if current.as_deref() != Some(nb) => {
+                            me.load_list();
+                            me.open(nb.to_owned());
+                        }
+                        _ => me.refetch(),
+                    }
+                }
+                Err(e) => me.status(format!("Could not import the PDF: {e}")),
+            }
+        });
     }
 
     /// The page (index, page) holding `block`, and the block's index on it.
@@ -1412,6 +1484,10 @@ impl Notes {
         let Some(page) = self.0.borrow().pages.iter().find(|p| p.id == pid).cloned() else {
             return;
         };
+        // shortcut: no typed notes on PDF pages in v1 (core allows no RichBlock under a PdfPage).
+        if page.pdf.is_some() {
+            return;
+        }
         let pr = pel.get_bounding_client_rect();
         let at = (
             f64::from(ev.client_x()) - pr.left(),
@@ -1648,6 +1724,10 @@ impl Notes {
         let root = self.0.borrow().root.clone();
         let target: &web_sys::EventTarget = root.as_ref();
         let me = self.clone();
+        let scroll = Closure::<dyn FnMut()>::new(move || me.load_pdf_images());
+        let _ = target.add_event_listener_with_callback("scroll", scroll.as_ref().unchecked_ref());
+        scroll.forget();
+        let me = self.clone();
         let before =
             Closure::<dyn FnMut(InputEvent)>::new(move |ev: InputEvent| me.on_beforeinput(&ev));
         let _ =
@@ -1732,9 +1812,13 @@ impl Notes {
 /// Builds the sidebar and toolbar (plain DOM: Leptos view generics cost far more wasm than these
 /// few static buttons) and returns the scroll area and the notebook list element.
 fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement, HtmlElement) {
+    let shell2 = Rc::clone(&shell);
     host.set_inner_html(
         "<aside class=\"nblist\"><button data-act=\"new-doc\">New document</button>\
-         <button data-act=\"new-notebook\">New notebook</button><div class=\"nbs\"></div></aside>\
+         <button data-act=\"new-notebook\">New notebook</button>\
+         <button data-act=\"import-pdf\">Import PDF</button>\
+         <input type=\"file\" accept=\"application/pdf\" class=\"pdf-file\" hidden>\
+         <div class=\"nbs\"></div></aside>\
          <div class=\"notes-main\"><div class=\"bar\">\
          <button data-mark=\"bold\"><b>B</b></button><button data-mark=\"italic\"><i>I</i></button>\
          <button data-mark=\"code\">Code</button><button data-mark=\"link\">Link</button>\
@@ -1782,6 +1866,14 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
             .and_then(|p| PageTemplate::parse(&p))
         {
             s.add_page(p);
+        } else if b.get_attribute("data-act").as_deref() == Some("import-pdf") {
+            if let Some(input) = b
+                .parent_element()
+                .and_then(|a| a.query_selector("input.pdf-file").ok().flatten())
+            {
+                let input: HtmlElement = input.unchecked_into();
+                input.click();
+            }
         } else if let Some(t) = match b.get_attribute("data-act").as_deref() {
             Some("new-doc") => Some(PageTemplate::Doc),
             Some("new-notebook") => Some(PageTemplate::Ruled),
@@ -1798,6 +1890,18 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
     }
     down.forget();
     click.forget();
+    let file_input: HtmlInputElement = q("input.pdf-file").unchecked_into();
+    let input = file_input.clone();
+    let change = Closure::<dyn FnMut()>::new(move || {
+        let file = input.files().and_then(|f| f.get(0));
+        // Cleared so picking the same file again fires `change` again.
+        input.set_value("");
+        if let (Some(file), Some(s)) = (file, shell2.borrow().clone()) {
+            s.import_pdf(file);
+        }
+    });
+    file_input.set_onchange(Some(change.as_ref().unchecked_ref()));
+    change.forget();
     (q(".pages"), q(".nbs"))
 }
 
