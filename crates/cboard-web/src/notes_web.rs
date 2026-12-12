@@ -56,7 +56,7 @@ struct Remote {
 type Then = Box<dyn FnOnce(&Notes, bool)>;
 /// Refetch attempts after a refused batch before the typing is given up (1 s, 2 s, 4 s apart).
 const REPLAY_RETRIES: u32 = 3;
-/// A line break that has not settled after this long frees the editor again (#298 P1).
+/// A line break or join that has not settled after this long frees the editor again (#298 P1).
 const SPLIT_WATCHDOG_MS: i32 = 8000;
 
 pub(crate) struct State {
@@ -995,7 +995,7 @@ impl Notes {
         }
         // A line break is saving: input built now would use the pre-split text (#298 P1).
         if self.0.borrow().split.busy() {
-            self.status("Saving line break…");
+            self.status("Saving…");
             return;
         }
         let Some((_, page, bi)) = self.locate(&id) else {
@@ -1036,79 +1036,81 @@ impl Notes {
             }
             // While a replay runs, no structural op is built from pre-replay text.
             InputAction::Split(_) | InputAction::MergeBack if self.0.borrow().replaying => {}
-            InputAction::Split(at) => {
-                let Some((ticket, epoch)) = self.0.borrow_mut().split.begin() else {
-                    return;
-                };
-                self.arm_split_watchdog(ticket);
-                let nb = self.0.borrow().current.clone();
-                let ops = split_ops(&page.id, &b, at);
-                self.flush(Some(Box::new(move |me: &Notes, ok| {
-                    let Some(ops) = structural_after_flush(ok, ops) else {
-                        // Nothing was sent: the split is over.
-                        if me.split_settled(ticket) && me.0.borrow().split.live(epoch) {
-                            me.status("Line break not applied — press Enter again");
-                        }
-                        return;
-                    };
-                    me.post_result(
-                        serde_json::to_value(&ops).unwrap_or(Value::Null),
-                        move |me, r| {
-                            let new = match &r {
-                                Ok(v) => v["created"][0]["node_id"].as_str().map(str::to_owned),
-                                Err(_) => None,
-                            };
-                            if let Some(new) = &new {
-                                // Set before the refetch whatever the epoch: a focused block keeps
-                                // its DOM on reconcile, so the old block must stop being the
-                                // focused one to show its truncated server text. Skipped only
-                                // when another notebook is open now.
-                                let mut s = me.0.borrow_mut();
-                                if s.current == nb {
-                                    s.focused = Some(new.clone());
-                                }
-                            }
-                            me.refetch_then_ok(move |me, fetched| {
-                                me.split_settled(ticket);
-                                if !me.0.borrow().split.live(epoch) {
-                                    return;
-                                }
-                                match (r, new) {
-                                    (Err(e), _) => me.status(format!("Edit refused: {e}")),
-                                    (Ok(_), None) => me.status("Line break not applied"),
-                                    (Ok(_), Some(new)) if fetched => me.focus_block(&new, 0),
-                                    (Ok(_), Some(_)) => {}
-                                }
-                            });
-                        },
-                    );
-                })));
-            }
+            InputAction::Split(at) => self.structural(
+                split_ops(&page.id, &b, at),
+                "Line break not applied — press Enter again",
+                |r| {
+                    r["created"][0]["node_id"]
+                        .as_str()
+                        .map(|id| (id.to_owned(), 0))
+                },
+            ),
             InputAction::MergeBack if bi > 0 => {
                 let prev = page.blocks[bi - 1].clone();
-                let prev_len = text_of(&prev.spans).chars().count();
                 let prev_text = text_of(&prev.spans);
+                let at = scalar_to_utf16(&prev_text, prev_text.chars().count());
                 let ops = merge_ops(&prev, &b);
-                let pid = prev.id.clone();
-                self.flush(Some(Box::new(move |me: &Notes, ok| {
-                    let Some(ops) = structural_after_flush(ok, ops) else {
-                        me.status("Lines not joined — press Backspace again");
-                        return;
-                    };
-                    me.0.borrow_mut().focused = Some(pid.clone());
-                    me.post(
-                        serde_json::to_value(&ops).unwrap_or(Value::Null),
-                        move |me, _| {
-                            let p2 = pid.clone();
-                            me.refetch_then(move |me| {
-                                me.focus_block(&p2, scalar_to_utf16(&prev_text, prev_len))
-                            });
-                        },
-                    );
-                })));
+                self.structural(
+                    ops,
+                    "Lines not joined — press Backspace again",
+                    move |_| Some((prev.id, at)),
+                );
             }
             InputAction::MergeBack | InputAction::Ignore => {}
         }
+    }
+
+    /// Sends a line break or a join through the gate: one in flight, editor input dropped until
+    /// its POST and the refetch after it settle (#298 P1: held Enter or Backspace built each op
+    /// from the pre-split block, so a second join deleted an already deleted block). `focus`
+    /// names the block and UTF-16 caret to focus from the reply.
+    fn structural(
+        &self,
+        ops: Vec<SceneOp>,
+        failed: &'static str,
+        focus: impl FnOnce(&Value) -> Option<(String, usize)> + 'static,
+    ) {
+        let Some((ticket, epoch)) = self.0.borrow_mut().split.begin() else {
+            return;
+        };
+        self.arm_split_watchdog(ticket);
+        let nb = self.0.borrow().current.clone();
+        self.flush(Some(Box::new(move |me: &Notes, ok| {
+            let Some(ops) = structural_after_flush(ok, ops) else {
+                // Nothing was sent: the op is over.
+                if me.split_settled(ticket) && me.0.borrow().split.live(epoch) {
+                    me.status(failed);
+                }
+                return;
+            };
+            me.post_result(
+                serde_json::to_value(&ops).unwrap_or(Value::Null),
+                move |me, r| {
+                    let target = r.as_ref().ok().and_then(focus);
+                    if let Some((id, _)) = &target {
+                        // Set before the refetch whatever the epoch: a focused block keeps its
+                        // DOM on reconcile, so the old block must stop being the focused one to
+                        // show its server text. Skipped only when another notebook is open now.
+                        let mut s = me.0.borrow_mut();
+                        if s.current == nb {
+                            s.focused = Some(id.clone());
+                        }
+                    }
+                    me.refetch_then_ok(move |me, fetched| {
+                        me.split_settled(ticket);
+                        if !me.0.borrow().split.live(epoch) {
+                            return;
+                        }
+                        match (r, target) {
+                            (Err(e), _) => me.status(format!("Edit refused: {e}")),
+                            (Ok(_), None) => me.status(failed),
+                            (Ok(_), Some((id, at))) if fetched => me.focus_block(&id, at),
+                            (Ok(_), Some(_)) => {}
+                        }
+                    });
+                },
+            );
+        })));
     }
 
     /// Ends split `ticket` if it is the current one (its watchdog is cleared with it).
@@ -1119,7 +1121,7 @@ impl Notes {
             if let Some(t) = s.split_timer.take() {
                 window().clear_timeout_with_handle(t);
             }
-            if s.status.get_untracked() == "Saving line break…" {
+            if s.status.get_untracked() == "Saving…" {
                 s.status.set(String::new());
             }
         }
@@ -1137,7 +1139,7 @@ impl Notes {
                 s.split.expire(ticket)
             };
             if expired {
-                me.status("Line break may not have saved — reload if lines look wrong");
+                me.status("Last edit may not have saved — reload if lines look wrong");
             }
         });
         let id = window()

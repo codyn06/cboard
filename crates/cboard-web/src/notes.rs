@@ -771,11 +771,12 @@ pub fn merge_ops(prev: &Block, cur: &Block) -> Vec<SceneOp> {
     merge_block_ops(&prev.id, &prev.spans, &cur.id, &cur.spans)
 }
 
-/// One line break in flight at a time (#298 P1). Holding Enter fires `Split` faster than a split
-/// round trip; each one built from the pre-split block made concurrent splits of the same block,
-/// refused with `INVALID_RANGE`/`NODE_NOT_FOUND`. While `busy`, every editor input is dropped.
-/// A split stays busy until its POST and the refetch after it have both finished, so the next one
-/// is built from the server's text. Each split has a `ticket`: only the current split's settle,
+/// One line break or join in flight at a time (#298 P1). Holding Enter or Backspace fires
+/// `Split`/`MergeBack` faster than a round trip; each one built from the pre-op block made
+/// concurrent ops on the same block, refused with `INVALID_RANGE` (splits) or `NODE_NOT_FOUND`
+/// (a second join deleting the deleted block). While `busy`, every editor input is dropped. An
+/// op stays busy until its POST and the refetch after it have both finished, so the next one is
+/// built from the server's text. Each split has a `ticket`: only the current split's settle,
 /// or its watchdog, ends `busy`. The `epoch` only silences focus and status of earlier splits.
 #[derive(Debug, Default)]
 pub struct SplitGate {
