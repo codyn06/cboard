@@ -8,6 +8,24 @@ use serde_json::{json, Value};
 
 /// Grid cell of the client index, in world pixels.
 pub const CELL: f64 = 256.0;
+/// A dropped shape drawn at its new place until a fetch shows it there. Without it the shape
+/// snapped back to where it started for one round trip after pointer-up (the index still held
+/// the old bounds). `after` is the first fetch started after the move was accepted; when it (or a
+/// later one) completes, the index is the truth again. A refused move clears it at once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settling {
+    pub id: String,
+    pub bounds: Aabb,
+    pub after: Option<u64>,
+}
+
+impl Settling {
+    /// Whether a completed fetch numbered `seq` ends the hold.
+    pub fn done(&self, seq: u64) -> bool {
+        self.after.is_some_and(|a| seq >= a)
+    }
+}
+
 /// Size of a rectangle created by a click (no drag), in world pixels.
 pub const DEFAULT_RECT: (f64, f64) = (160.0, 100.0);
 /// Drags smaller than this (screen pixels) count as clicks.
@@ -187,5 +205,21 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_dropped_shape_holds_until_a_fetch_started_after_the_move() {
+        let mut s = Settling {
+            id: "1@1".into(),
+            bounds: Aabb::from_xywh(400.0, 0.0, 10.0, 10.0),
+            after: None,
+        };
+        assert!(!s.done(7), "the move is not accepted yet");
+        s.after = Some(8);
+        assert!(
+            !s.done(7),
+            "a fetch started before the move may carry the old place"
+        );
+        assert!(s.done(8) && s.done(9));
     }
 }
