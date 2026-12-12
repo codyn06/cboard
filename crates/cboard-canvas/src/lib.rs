@@ -4,6 +4,7 @@
 
 use cboard_core::scene::SceneNodeKind;
 
+pub mod design;
 pub mod ink;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

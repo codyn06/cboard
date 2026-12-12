@@ -229,3 +229,132 @@ async fn scene_ops_on_an_archived_project_are_refused() {
         .await;
     assert_eq!(r.status, 409);
 }
+
+/// #286: the design workspace over HTTP. The bootstrap batch, every style key round-tripping,
+/// the `designs` list, reorder by Move (index = final position), text replace and cascading delete.
+#[tokio::test]
+async fn design_canvas_ops_round_trip() {
+    let (mut app, p) = owner_app().await;
+    let path = format!("/v1/projects/{p}/scene/ops");
+    // A plain canvas and a notebook page are not design canvases.
+    let r = app.post(&path, canvas_and_frame(0, 0)).await;
+    assert_eq!(r.status, 200);
+    let plain = created(&r, "c");
+    let r = app
+        .post(
+            &path,
+            json!([
+                {"op": "create", "kind": "NotebookDoc", "client_id": "nb"},
+                {"op": "create", "kind": "SpatialCanvas", "parent": "$nb", "meta": {"surface": "design"}}
+            ]),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    // The web's bootstrap: canvas, then a frame with shapes, in one batch with $ references.
+    let r = app
+        .post(
+            &path,
+            json!([
+                {"op": "create", "kind": "SpatialCanvas", "client_id": "d", "meta": {"title": "Design", "surface": "design"}},
+                {"op": "create", "kind": "Frame", "parent": "$d", "client_id": "f", "meta": {"x": 10, "y": 10, "w": 300, "h": 200, "title": "Frame"}},
+                {"op": "create", "kind": "VectorPath", "parent": "$f", "client_id": "r", "meta": {"shape": "rect", "x": 1, "y": 2, "w": 30, "h": 40}},
+                {"op": "create", "kind": "VectorPath", "parent": "$f", "client_id": "e", "meta": {"shape": "ellipse", "x": 50, "y": 2, "w": 30, "h": 40}},
+                {"op": "create", "kind": "TextNode", "parent": "$f", "client_id": "t", "text": "Hello", "meta": {"x": 0, "y": 100, "w": 80, "h": 20}}
+            ]),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let (design, frame, rect, ellipse, text) = (
+        created(&r, "d"),
+        created(&r, "f"),
+        created(&r, "r"),
+        created(&r, "e"),
+        created(&r, "t"),
+    );
+    let all = app.get(&format!("/v1/projects/{p}/scene")).await.json();
+    assert_eq!(all["designs"], json!([design]));
+    assert!(all["canvases"].as_array().unwrap().contains(&json!(plain)));
+
+    // Every style key the inspector writes, then null removes one.
+    let style = json!({"x": 5, "y": 6, "w": 70, "h": 80, "fill": "#ff0000", "stroke": "#000000",
+        "radius": 8, "opacity": 0.5, "shape": "rect"});
+    let ops: Vec<Value> = style
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| json!({"op": "set_meta", "node": rect, "key": k, "value": v}))
+        .collect();
+    assert_eq!(app.post(&path, Value::Array(ops)).await.status, 200);
+    let url = format!("/v1/projects/{p}/scene?root={design}");
+    let got = app.get(&url).await.json();
+    let node = |v: &Value, id: &str| {
+        v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let meta = node(&got, &rect)["meta"].clone();
+    for (k, v) in style.as_object().unwrap() {
+        assert_eq!(&meta[k], v, "{k}");
+    }
+    let r = app
+        .post(
+            &path,
+            json!([{"op": "set_meta", "node": rect, "key": "stroke", "value": null}]),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    assert!(node(&app.get(&url).await.json(), &rect)["meta"]
+        .get("stroke")
+        .is_none());
+
+    // Reorder: children of the frame are [rect, ellipse, text]; index is the final position.
+    let order = |v: &Value| -> Vec<String> {
+        let mut kids: Vec<&Value> = v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["parent"] == frame.as_str())
+            .collect();
+        kids.sort_by_key(|n| n["position"].as_i64());
+        kids.iter()
+            .map(|n| n["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        order(&app.get(&url).await.json()),
+        [rect.clone(), ellipse.clone(), text.clone()]
+    );
+    let up = json!([{"op": "move", "node": rect, "parent": frame, "index": 1}]);
+    assert_eq!(app.post(&path, up).await.status, 200);
+    assert_eq!(
+        order(&app.get(&url).await.json()),
+        [ellipse.clone(), rect.clone(), text.clone()]
+    );
+    let down = json!([{"op": "move", "node": text, "parent": frame, "index": 1}]);
+    assert_eq!(app.post(&path, down).await.status, 200);
+    assert_eq!(
+        order(&app.get(&url).await.json()),
+        [ellipse.clone(), text.clone(), rect.clone()]
+    );
+
+    // Text replace with the minimal diff (scalar positions).
+    let r = app
+        .post(
+            &path,
+            json!([{"op": "edit_text", "node": text, "pos": 3, "delete": 2, "insert": "p 😀"}]),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(node(&app.get(&url).await.json(), &text)["text"], "Help 😀");
+
+    // Deleting the frame removes its descendants from the read.
+    let r = app
+        .post(&path, json!([{"op": "delete", "node": frame}]))
+        .await;
+    assert_eq!(r.status, 200);
+    assert!(ids(&app.get(&url).await.json()).is_empty());
+}

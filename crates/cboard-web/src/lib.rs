@@ -3,9 +3,12 @@
 //! `POST /v1/projects/:id/scene/ops`, and `/ws/scene/:id` says when to refetch.
 //! [`model`] is plain Rust and tested natively; the browser code is wasm32-only.
 
+pub mod design;
 pub mod model;
 pub mod notes;
 
+#[cfg(target_arch = "wasm32")]
+mod design_web;
 #[cfg(target_arch = "wasm32")]
 mod notes_web;
 #[cfg(target_arch = "wasm32")]

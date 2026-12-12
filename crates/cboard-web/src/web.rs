@@ -1,14 +1,17 @@
 //! Browser side of the shell: the Leptos page, pointer and wheel input, drawing, HTTP and the
-//! scene socket. All drawing and hit testing go through the culled index (`cboard-canvas`).
+//! scene socket. The Design tab (#286) draws the project's `surface: "design"` canvas; all
+//! geometry, tree and op logic lives in [`crate::design`] and `cboard-canvas`.
 
-use crate::model::{
-    bbox_param, create_rect_ops, fetch_window, fill_of, index_of, move_ops, SceneResponse,
-    Settling, CLICK_SLOP, DEFAULT_RECT,
+use crate::design::{
+    boot, create_design_canvas_ops, create_ops, is_resize, Boot, DesignScene, Shape, Tool,
+    DEFAULT_SIZE, MIN_SIZE,
 };
-use cboard_canvas::{Aabb, Camera, Point, SceneIndex};
+use crate::model::{settle_after_write, SceneResponse, Settling, WriteQueue, CLICK_SLOP};
+use cboard_canvas::design::{handle_at, handle_point, resize, to_local, Handle, HANDLES};
+use cboard_canvas::{Aabb, Camera, Point};
 use leptos::prelude::*;
 use serde_json::Value;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
@@ -19,14 +22,21 @@ use web_sys::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    Canvas,
+    Design,
     Notes,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tool {
-    Select,
-    Rect,
+/// Half the side of a resize handle, in screen px.
+const HANDLE_PX: f64 = 5.0;
+
+/// Signals shared by the canvas shell and the side panel.
+#[derive(Clone, Copy)]
+pub(crate) struct Ui {
+    pub status: RwSignal<String>,
+    pub tool: RwSignal<Tool>,
+    pub scene: RwSignal<Option<Arc<DesignScene>>>,
+    pub selected: RwSignal<Option<String>>,
+    pub editable: RwSignal<bool>,
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
@@ -36,9 +46,14 @@ pub fn start() {
 
 #[component]
 fn App() -> impl IntoView {
-    let status = RwSignal::new(String::from("Loading…"));
+    let ui = Ui {
+        status: RwSignal::new(String::from("Loading…")),
+        tool: RwSignal::new(Tool::Select),
+        scene: RwSignal::new(None),
+        selected: RwSignal::new(None),
+        editable: RwSignal::new(false),
+    };
     let notes_status = RwSignal::new(String::new());
-    let tool = RwSignal::new(Tool::Select);
     // `?notes` in the URL opens the notes view first.
     let start_notes = window()
         .location()
@@ -47,7 +62,7 @@ fn App() -> impl IntoView {
     let mode = RwSignal::new(if start_notes {
         Mode::Notes
     } else {
-        Mode::Canvas
+        Mode::Design
     });
     let notes_started = RwSignal::new(start_notes);
     let canvas = NodeRef::<leptos::html::Canvas>::new();
@@ -55,34 +70,43 @@ fn App() -> impl IntoView {
     Effect::new(move |_| {
         if let Some(el) = canvas.get() {
             if !started.replace(true) {
-                Shell::start(el, status, tool);
+                Shell::start(el, ui);
             }
         }
     });
+    let tool_button = move |t: Tool, label: &'static str| {
+        view! {
+            <button class:active=move || ui.tool.get() == t class:hidden=move || mode.get() != Mode::Design
+                prop:disabled=move || t != Tool::Select && !ui.editable.get()
+                on:click=move |_| ui.tool.set(t)>
+                {label}
+            </button>
+        }
+    };
     view! {
         <div class="bar">
-            <button class:active=move || mode.get() == Mode::Canvas on:click=move |_| mode.set(Mode::Canvas)>
-                "Canvas"
+            <button class:active=move || mode.get() == Mode::Design on:click=move |_| mode.set(Mode::Design)>
+                "Design"
             </button>
             <button class:active=move || mode.get() == Mode::Notes
                 on:click=move |_| { notes_started.set(true); mode.set(Mode::Notes) }>
                 "Notes"
             </button>
             <span class="sep"></span>
-            <button class:active=move || tool.get() == Tool::Select class:hidden=move || mode.get() != Mode::Canvas
-                on:click=move |_| tool.set(Tool::Select)>
-                "Select"
-            </button>
-            <button class:active=move || tool.get() == Tool::Rect class:hidden=move || mode.get() != Mode::Canvas
-                on:click=move |_| tool.set(Tool::Rect)>
-                "Rectangle"
-            </button>
+            {tool_button(Tool::Select, "Select")}
+            {tool_button(Tool::Frame, "Frame")}
+            {tool_button(Tool::Rect, "Rectangle")}
+            {tool_button(Tool::Ellipse, "Ellipse")}
+            {tool_button(Tool::Text, "Text")}
             <span class="status">
-                {move || if mode.get() == Mode::Notes { notes_status.get() } else { status.get() }}
+                {move || if mode.get() == Mode::Notes { notes_status.get() } else { ui.status.get() }}
             </span>
         </div>
         // Both views stay mounted once started (their shells hold DOM references); CSS hides one.
-        <canvas node_ref=canvas class:hidden=move || mode.get() != Mode::Canvas></canvas>
+        <div class="design-wrap" class:hidden=move || mode.get() != Mode::Design>
+            <canvas node_ref=canvas></canvas>
+            <crate::design_web::DesignPanel ui=ui />
+        </div>
         <div class="notes-wrap" class:hidden=move || mode.get() != Mode::Notes>
             <crate::notes_web::NotesView status=notes_status active=notes_started />
         </div>
@@ -94,8 +118,10 @@ enum Drag {
     Pan {
         last: Point,
     },
-    Move {
+    /// Move (`Handle::Body`) or resize of a node, previewed in world coordinates.
+    Edit {
         id: String,
+        handle: Handle,
         from: Point,
         orig: Aabb,
         cur: Aabb,
@@ -113,15 +139,19 @@ enum Drag {
 struct State {
     el: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
-    status: RwSignal<String>,
-    tool: RwSignal<Tool>,
+    ui: Ui,
     project: String,
     csrf: String,
-    editable: bool,
-    canvas_root: Option<String>,
+    /// `None` until the scene socket says (`ready`/`perm`).
+    editable: Option<bool>,
+    /// The design canvas drawn here, once known or created.
+    design: Option<String>,
+    creating: bool,
+    /// The last design-canvas create was refused; cleared when the socket reports rights again.
+    create_refused: bool,
+    writes: WriteQueue,
     camera: Camera,
-    index: SceneIndex,
-    fetched: Option<Aabb>,
+    scene: Arc<DesignScene>,
     fetching: bool,
     refetch_again: bool,
     /// Numbers fetches as they start.
@@ -134,6 +164,51 @@ struct State {
 
 #[derive(Clone)]
 struct Shell(Rc<RefCell<State>>);
+
+thread_local! {
+    /// The one design shell, so the side panel can send ops through it.
+    static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
+}
+
+/// Sends a batch from the side panel through the shell's single write path.
+pub(crate) fn send_design_ops(ops: Value) {
+    if let Some(s) = SHELL.with(|c| c.borrow().clone()) {
+        s.send_ops(ops);
+    }
+}
+
+/// After a refused text edit, text fields diff against the server's text again, not the text
+/// they tried to send (#286 G1).
+fn reset_text_bases() {
+    let Some(list) = window()
+        .document()
+        .and_then(|d| d.query_selector_all("input[data-key=\"text\"]").ok())
+    else {
+        return;
+    };
+    for i in 0..list.length() {
+        if let Some(e) = list
+            .item(i)
+            .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+        {
+            if let Some(server) = e.get_attribute("data-server") {
+                let _ = e.set_attribute("data-base", &server);
+            }
+        }
+    }
+}
+
+fn empty_scene(root: &str) -> Arc<DesignScene> {
+    Arc::new(DesignScene::new(
+        &SceneResponse {
+            nodes: Vec::new(),
+            truncated: false,
+            canvases: Vec::new(),
+            designs: Vec::new(),
+        },
+        root,
+    ))
+}
 
 pub(crate) fn window() -> web_sys::Window {
     web_sys::window().expect("a browser window")
@@ -202,28 +277,29 @@ fn offset(ev: &web_sys::MouseEvent) -> Point {
 }
 
 impl Shell {
-    fn start(el: HtmlCanvasElement, status: RwSignal<String>, tool: RwSignal<Tool>) {
+    fn start(el: HtmlCanvasElement, ui: Ui) {
         let Some(ctx) = el
             .get_context("2d")
             .ok()
             .flatten()
             .and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok())
         else {
-            status.set("This browser has no 2D canvas.".into());
+            ui.status.set("This browser has no 2D canvas.".into());
             return;
         };
         let shell = Shell(Rc::new(RefCell::new(State {
             el,
             ctx,
-            status,
-            tool,
+            ui,
             project: String::new(),
             csrf: String::new(),
-            editable: false,
-            canvas_root: None,
+            editable: None,
+            design: None,
+            creating: false,
+            create_refused: false,
+            writes: WriteQueue::default(),
             camera: Camera::default(),
-            index: SceneIndex::new(crate::model::CELL, Vec::new()),
-            fetched: None,
+            scene: empty_scene(""),
             fetching: false,
             refetch_again: false,
             fetch_seq: 0,
@@ -232,6 +308,7 @@ impl Shell {
             pointers: HashMap::new(),
             frame_pending: false,
         })));
+        SHELL.with(|c| *c.borrow_mut() = Some(shell.clone()));
         shell.listen();
         spawn_local(async move {
             if let Err(e) = shell.init().await {
@@ -241,7 +318,14 @@ impl Shell {
     }
 
     fn status(&self, s: impl Into<String>) {
-        self.0.borrow().status.set(s.into());
+        self.0.borrow().ui.status.set(s.into());
+    }
+
+    fn set_editable(&self, e: Option<bool>) {
+        let mut s = self.0.borrow_mut();
+        s.editable = e;
+        s.create_refused = false;
+        s.ui.editable.set(e == Some(true));
     }
 
     async fn init(&self) -> Result<(), String> {
@@ -291,8 +375,11 @@ impl Shell {
             match msg["type"].as_str() {
                 Some("ready" | "perm") => {
                     let edit = msg["mode"] == "edit";
-                    me.0.borrow_mut().editable = edit;
+                    me.set_editable(Some(edit));
                     me.status(if edit { "Ready" } else { "Read only" });
+                    // After a (re)connect: catch up on changes missed while the socket was
+                    // down, or create the design canvas now that edit rights are known.
+                    me.refetch();
                 }
                 Some("changed") => me.refetch(),
                 _ => {}
@@ -303,7 +390,7 @@ impl Shell {
         let me = self.clone();
         let on_close =
             Closure::<dyn FnMut(web_sys::CloseEvent)>::new(move |ev: web_sys::CloseEvent| {
-                me.0.borrow_mut().editable = false;
+                me.set_editable(Some(false));
                 me.status(format!("Disconnected ({}). Reconnecting…", ev.code()));
                 let again = me.clone();
                 let retry = Closure::once_into_js(move || again.connect());
@@ -316,17 +403,10 @@ impl Shell {
         on_close.forget();
     }
 
-    fn viewport(&self) -> Aabb {
-        let s = self.0.borrow();
-        s.camera.viewport(
-            f64::from(s.el.client_width()),
-            f64::from(s.el.client_height()),
-        )
-    }
-
-    /// Fetches the window around the viewport; a request while one is in flight runs after it.
+    /// Reads the design canvas (`?root=`); before one is known, reads the project once to find it
+    /// (or creates it when this session may edit). A request while one is in flight runs after it.
     fn refetch(&self) {
-        {
+        let (url, seq, root) = {
             let mut s = self.0.borrow_mut();
             if s.project.is_empty() {
                 return;
@@ -337,14 +417,13 @@ impl Shell {
             }
             s.fetching = true;
             s.fetch_seq += 1;
-        }
-        let seq = self.0.borrow().fetch_seq;
-        let window_box = fetch_window(&self.viewport());
-        let url = format!(
-            "/v1/projects/{}/scene?{}",
-            self.0.borrow().project,
-            bbox_param(&window_box)
-        );
+            let url = match &s.design {
+                Some(d) => format!("/v1/projects/{}/scene?root={d}", s.project),
+                // shortcut: one capped read per load to learn `designs`; later reads carry it.
+                None => format!("/v1/projects/{}/scene", s.project),
+            };
+            (url, s.fetch_seq, s.design.clone())
+        };
         let me = self.clone();
         spawn_local(async move {
             let got = fetch_json("GET", &url, None, None).await.and_then(|v| {
@@ -353,27 +432,16 @@ impl Shell {
             let again = {
                 let mut s = me.0.borrow_mut();
                 s.fetching = false;
-                match &got {
-                    Ok(resp) => {
-                        s.index = index_of(resp);
-                        s.fetched = Some(window_box);
-                        if let Some(c) = resp.canvases.first() {
-                            s.canvas_root = Some(c.clone());
-                        }
-                    }
-                    Err(_) => s.fetched = None,
-                }
-                if s.settling.as_ref().is_some_and(|h| h.done(seq)) {
+                // A failed fetch keeps the hold: the shape stays where it was dropped.
+                if got.is_ok() && s.settling.as_ref().is_some_and(|h| h.done(seq)) {
                     s.settling = None;
                 }
                 std::mem::take(&mut s.refetch_again)
             };
-            match got {
-                Ok(resp) if resp.truncated => {
-                    me.status("Showing the first 2,000 nodes here; zoom in for the rest.")
-                }
-                Ok(_) => {}
-                Err(e) => me.status(format!("Could not load the scene: {e}")),
+            match (got, root) {
+                (Err(e), _) => me.status(format!("Could not load the scene: {e}")),
+                (Ok(resp), None) => me.boot(&resp.designs),
+                (Ok(resp), Some(root)) => me.apply(&resp, &root),
             }
             me.request_frame();
             if again {
@@ -382,19 +450,84 @@ impl Shell {
         });
     }
 
-    /// Refetches when the viewport left the fetched window (after a pan or zoom).
-    fn ensure_fetched(&self) {
-        let covered = self
-            .0
-            .borrow()
-            .fetched
-            .is_some_and(|f| f.covers(&self.viewport()));
-        if !covered {
-            self.refetch();
+    /// Picks, creates or waits for the design canvas (#286 R2-1: never writes before edit rights).
+    fn boot(&self, designs: &[String]) {
+        let (editable, refused) = {
+            let s = self.0.borrow();
+            (s.editable, s.create_refused)
+        };
+        match boot(designs, editable, refused) {
+            Boot::Use(d) => {
+                self.0.borrow_mut().design = Some(d);
+                self.refetch();
+            }
+            Boot::Create => {
+                if std::mem::replace(&mut self.0.borrow_mut().creating, true) {
+                    return;
+                }
+                // Another tab may create one at the same time: the next read uses designs[0].
+                self.send_ops(create_design_canvas_ops());
+            }
+            Boot::Wait => self.status("Connecting…"),
+            Boot::ReadOnly => self.status("No design canvas yet (read-only)."),
+            // The refusal message stays up; no retry until edit rights are reported again.
+            Boot::Blocked => {}
         }
     }
 
+    fn apply(&self, resp: &SceneResponse, root: &str) {
+        // The canvas was deleted elsewhere (e.g. over MCP): find or create one again.
+        if !resp.designs.iter().any(|d| d == root) {
+            {
+                let mut s = self.0.borrow_mut();
+                s.design = None;
+                s.creating = false;
+                s.ui.selected.set(None);
+                s.scene = empty_scene("");
+                s.ui.scene.set(None);
+            }
+            self.refetch();
+            return;
+        }
+        let scene = Arc::new(DesignScene::new(resp, root));
+        let mut s = self.0.borrow_mut();
+        let was_truncated = s.scene.truncated;
+        // Another tab may have deleted the selected or dragged node.
+        let sel = scene.keep(s.ui.selected.get_untracked());
+        if sel != s.ui.selected.get_untracked() {
+            s.ui.selected.set(sel);
+        }
+        if let Drag::Edit { id, .. } = &s.drag {
+            if scene.get(id).is_none() {
+                s.drag = Drag::None;
+            }
+        }
+        if s.settling
+            .as_ref()
+            .is_some_and(|h| scene.get(&h.id).is_none())
+        {
+            s.settling = None;
+        }
+        s.scene = scene.clone();
+        s.ui.scene.set(Some(scene.clone()));
+        drop(s);
+        // Only on a change, so it does not hide a later "Edit refused" message.
+        if scene.truncated && !was_truncated {
+            self.status("This design is too large to load at once: adding and reordering are off.");
+        }
+    }
+
+    /// The single write path for the canvas and the side panel: a refusal drops the held preview,
+    /// says so, and refetches; any reply refetches (the socket's `changed` hint may be lost).
     fn send_ops(&self, ops: Value) {
+        let now = self.0.borrow_mut().writes.push(ops);
+        if let Some(ops) = now {
+            self.post(ops);
+        }
+    }
+
+    /// Sends one queued batch, then the next one after its reply (see [`WriteQueue`]).
+    fn post(&self, ops: Value) {
         let (url, csrf) = {
             let s = self.0.borrow();
             (
@@ -404,21 +537,30 @@ impl Shell {
         };
         let me = self.clone();
         spawn_local(async move {
-            // The commit's "changed" hint refetches; this covers a dropped socket too.
             let res = fetch_json("POST", &url, Some(&ops), Some(&csrf)).await;
+            let create = ops == create_design_canvas_ops();
             {
-                // A held drop ends with the first fetch after an accepted move, or at once.
                 let mut s = me.0.borrow_mut();
-                let next = s.fetch_seq + 1;
-                match (&res, s.settling.as_mut()) {
-                    // Only the POST of the held move itself (a create may finish first).
-                    (Ok(_), Some(h)) if ops == move_ops(&h.id, &h.bounds) => h.after = Some(next),
-                    (Err(_), Some(h)) if ops == move_ops(&h.id, &h.bounds) => s.settling = None,
-                    _ => {}
+                // After a successful create the latch stays set: a read started before the
+                // commit can still come back empty and must not create a second canvas.
+                if create && res.is_err() {
+                    s.creating = false;
+                    s.create_refused = true;
                 }
+                let next = s.fetch_seq + 1;
+                settle_after_write(&mut s.settling, &ops, res.is_ok(), next);
             }
-            if let Err(e) = res {
-                me.status(format!("Edit refused: {e}"));
+            if res.is_err() && ops.to_string().contains("\"edit_text\"") {
+                reset_text_bases();
+            }
+            match res {
+                Err(e) if create => me.status(format!("Could not create the design canvas: {e}")),
+                Err(e) => me.status(format!("Edit refused: {e}")),
+                Ok(_) => {}
+            }
+            let next = me.0.borrow_mut().writes.done();
+            if let Some(n) = next {
+                me.post(n);
             }
             me.refetch();
         });
@@ -448,40 +590,79 @@ impl Shell {
         let ctx = &s.ctx;
         let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
         ctx.clear_rect(0.0, 0.0, f64::from(w), f64::from(h));
+        ctx.set_fill_style_str("#f1f5f9");
+        ctx.fill_rect(0.0, 0.0, f64::from(w), f64::from(h));
         let cam = s.camera;
         let view = cam.viewport(f64::from(w), f64::from(h));
-        let moving = match (&s.drag, &s.settling) {
-            (Drag::Move { id, cur, .. }, _) => Some((id.as_str(), *cur, true)),
-            (_, Some(h)) => Some((h.id.as_str(), h.bounds, false)),
+        // The node being dragged or held after a drop, drawn at its preview box.
+        let preview = match (&s.drag, &s.settling) {
+            (Drag::Edit { id, cur, .. }, _) => Some((id.as_str(), *cur)),
+            (_, Some(h)) => Some((h.id.as_str(), h.bounds)),
             _ => None,
         };
-        let rect = |b: &Aabb, fill: &str, stroke: &str| {
-            let p = cam.world_to_screen(b.min);
-            let (bw, bh) = (b.width() * cam.zoom(), b.height() * cam.zoom());
-            ctx.set_fill_style_str(fill);
-            ctx.fill_rect(p.x, p.y, bw, bh);
-            ctx.set_stroke_style_str(stroke);
-            ctx.set_line_width(1.0);
-            ctx.stroke_rect(p.x + 0.5, p.y + 0.5, bw, bh);
+        // A moved (not resized) node carries its descendants along in the preview.
+        let carry = preview.and_then(|(id, b)| {
+            let o = s.scene.get(id)?.world?;
+            (!is_resize(&o, &b)).then_some((id, b.min.x - o.min.x, b.min.y - o.min.y))
+        });
+        for item in s.scene.index.visible(&view) {
+            let Some(layer) = s.scene.get(&item.id) else {
+                continue;
+            };
+            let b = match (preview, carry) {
+                (Some((id, b)), _) if id == item.id => b,
+                (_, Some((id, dx, dy))) if s.scene.is_within(&item.id, id) => {
+                    let o = item.bounds;
+                    Aabb::from_xywh(o.min.x + dx, o.min.y + dy, o.width(), o.height())
+                }
+                _ => item.bounds,
+            };
+            draw_node(
+                ctx,
+                &cam,
+                layer.shape,
+                &layer.node.meta,
+                &layer.node.text,
+                &b,
+            );
+        }
+        let selected = s.ui.selected.get_untracked();
+        let sel_box = match (&selected, preview) {
+            (Some(id), Some((p, b))) if p == id => Some(b),
+            (Some(id), _) => s.scene.get(id).and_then(|l| l.world),
+            _ => None,
         };
-        let mut held_kind = None;
-        for item in s.index.visible(&view) {
-            match moving {
-                Some((id, ..)) if id == item.id => held_kind = Some(item.kind),
-                _ => rect(&item.bounds, fill_of(item.kind), "#64748b"),
+        if let Some(b) = sel_box {
+            let p = cam.world_to_screen(b.min);
+            ctx.set_stroke_style_str("#2563eb");
+            ctx.set_line_width(1.5);
+            ctx.stroke_rect(p.x, p.y, b.width() * cam.zoom(), b.height() * cam.zoom());
+            if s.editable == Some(true) {
+                for hd in HANDLES {
+                    let c = cam.world_to_screen(handle_point(&b, hd));
+                    ctx.set_fill_style_str("#ffffff");
+                    ctx.fill_rect(
+                        c.x - HANDLE_PX,
+                        c.y - HANDLE_PX,
+                        HANDLE_PX * 2.0,
+                        HANDLE_PX * 2.0,
+                    );
+                    ctx.stroke_rect(
+                        c.x - HANDLE_PX,
+                        c.y - HANDLE_PX,
+                        HANDLE_PX * 2.0,
+                        HANDLE_PX * 2.0,
+                    );
+                }
             }
         }
-        match moving {
-            Some((_, cur, true)) => rect(&cur, "#bfdbfe", "#2563eb"),
-            Some((_, cur, false)) => rect(&cur, fill_of(held_kind.flatten()), "#64748b"),
-            None => {}
-        }
         if let Drag::Create { from, to } = &s.drag {
-            rect(
-                &Aabb::from_corners(*from, *to),
-                "rgba(37,99,235,0.15)",
-                "#2563eb",
-            );
+            let b = Aabb::from_corners(*from, *to);
+            let p = cam.world_to_screen(b.min);
+            ctx.set_fill_style_str("rgba(37,99,235,0.15)");
+            ctx.fill_rect(p.x, p.y, b.width() * cam.zoom(), b.height() * cam.zoom());
+            ctx.set_stroke_style_str("#2563eb");
+            ctx.stroke_rect(p.x, p.y, b.width() * cam.zoom(), b.height() * cam.zoom());
         }
     }
 
@@ -498,18 +679,18 @@ impl Shell {
         let up =
             Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| me.pointer_up(&ev));
         let me = self.clone();
+        let cancel =
+            Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| me.pointer_cancel(&ev));
+        let me = self.clone();
         let wheel = Closure::<dyn FnMut(WheelEvent)>::new(move |ev: WheelEvent| me.wheel(&ev));
         let me = self.clone();
-        let resize = Closure::<dyn FnMut()>::new(move || {
-            me.request_frame();
-            me.ensure_fetched();
-        });
+        let resize = Closure::<dyn FnMut()>::new(move || me.request_frame());
         let _ =
             target.add_event_listener_with_callback("pointerdown", down.as_ref().unchecked_ref());
         let _ = target.add_event_listener_with_callback("pointermove", mv.as_ref().unchecked_ref());
-        for name in ["pointerup", "pointercancel"] {
-            let _ = target.add_event_listener_with_callback(name, up.as_ref().unchecked_ref());
-        }
+        let _ = target.add_event_listener_with_callback("pointerup", up.as_ref().unchecked_ref());
+        let _ = target
+            .add_event_listener_with_callback("pointercancel", cancel.as_ref().unchecked_ref());
         // Not passive: the wheel zooms the canvas instead of scrolling the page.
         let opts = AddEventListenerOptions::new();
         opts.set_passive(false);
@@ -520,7 +701,7 @@ impl Shell {
         );
         let _ =
             window().add_event_listener_with_callback("resize", resize.as_ref().unchecked_ref());
-        for c in [down, mv, up] {
+        for c in [down, mv, up, cancel] {
             c.forget();
         }
         wheel.forget();
@@ -545,25 +726,63 @@ impl Shell {
             return;
         }
         let world = s.camera.screen_to_world(p);
-        s.drag = if s.editable && s.tool.get_untracked() == Tool::Rect {
-            Drag::Create {
-                from: world,
-                to: world,
+        let zoom = s.camera.zoom();
+        let editable = s.editable == Some(true);
+        let tool = s.ui.tool.get_untracked();
+        if editable && tool != Tool::Select && s.design.is_some() {
+            if s.scene.can_restructure() {
+                s.drag = Drag::Create {
+                    from: world,
+                    to: world,
+                };
+            } else {
+                s.ui.status
+                    .set("This design is too large to load at once: adding is off.".into());
             }
-        } else if let Some(hit) = s
-            .editable
-            .then(|| s.index.hit_test(world, CLICK_SLOP / s.camera.zoom()))
-            .flatten()
-        {
-            Drag::Move {
-                id: hit.id.clone(),
-                from: world,
-                orig: hit.bounds,
-                cur: hit.bounds,
+            return;
+        }
+        // A handle (or the body) of the selected node first, then the topmost node under the pointer.
+        let selected = s.ui.selected.get_untracked();
+        // Its body only when nothing else is on top there, so a child inside a selected frame
+        // can be picked on the canvas.
+        let hit = s
+            .scene
+            .index
+            .hit_test(world, CLICK_SLOP / zoom)
+            .map(|h| (h.id.clone(), h.bounds));
+        let on_selected = selected.as_ref().and_then(|id| {
+            let b = s.scene.get(id)?.world?;
+            let h = handle_at(&b, world, HANDLE_PX / zoom)?;
+            let topmost = hit.as_ref().is_none_or(|(top, _)| top == id);
+            (h != Handle::Body || topmost).then(|| (id.clone(), h, b))
+        });
+        let target = on_selected.or_else(|| hit.map(|(id, b)| (id, Handle::Body, b)));
+        s.drag = match target {
+            Some((id, handle, orig)) => {
+                if selected.as_deref() != Some(id.as_str()) {
+                    s.ui.selected.set(Some(id.clone()));
+                }
+                if editable {
+                    Drag::Edit {
+                        id,
+                        handle,
+                        from: world,
+                        orig,
+                        cur: orig,
+                    }
+                } else {
+                    Drag::None
+                }
             }
-        } else {
-            Drag::Pan { last: p }
+            None => {
+                if selected.is_some() {
+                    s.ui.selected.set(None);
+                }
+                Drag::Pan { last: p }
+            }
         };
+        drop(s);
+        self.request_frame();
     }
 
     fn pointer_move(&self, ev: &PointerEvent) {
@@ -576,25 +795,28 @@ impl Shell {
         }
         s.pointers.insert(ev.pointer_id(), p);
         let cam = s.camera;
-        let mut moved_view = false;
         match &mut s.drag {
             Drag::None => return,
             Drag::Pan { last } => {
                 let (dx, dy) = (p.x - last.x, p.y - last.y);
                 *last = p;
                 s.camera.pan_by(dx, dy);
-                moved_view = true;
             }
-            Drag::Move {
-                from, orig, cur, ..
+            Drag::Edit {
+                handle,
+                from,
+                orig,
+                cur,
+                ..
             } => {
                 let w = cam.screen_to_world(p);
-                let (dx, dy) = (w.x - from.x, w.y - from.y);
-                *cur = Aabb::from_xywh(
-                    orig.min.x + dx,
-                    orig.min.y + dy,
-                    orig.width(),
-                    orig.height(),
+                *cur = resize(
+                    *orig,
+                    *handle,
+                    w.x - from.x,
+                    w.y - from.y,
+                    MIN_SIZE,
+                    ev.shift_key(),
                 );
             }
             Drag::Create { to, .. } => *to = cam.screen_to_world(p),
@@ -611,14 +833,19 @@ impl Shell {
                 (*d0, *m0) = (d, m);
                 s.camera.pan_by(dx, dy);
                 s.camera.zoom_at(m, factor);
-                moved_view = true;
             }
         }
         drop(guard);
         self.request_frame();
-        if moved_view {
-            self.ensure_fetched();
-        }
+    }
+
+    /// An interrupted gesture (system gesture, lost capture) is dropped without writing.
+    fn pointer_cancel(&self, ev: &PointerEvent) {
+        let mut s = self.0.borrow_mut();
+        s.pointers.remove(&ev.pointer_id());
+        s.drag = Drag::None;
+        drop(s);
+        self.request_frame();
     }
 
     fn pointer_up(&self, ev: &PointerEvent) {
@@ -628,27 +855,43 @@ impl Shell {
         }
         let drag = std::mem::replace(&mut s.drag, Drag::None);
         let slop = CLICK_SLOP / s.camera.zoom();
-        let canvas = s.canvas_root.clone();
+        let scene = s.scene.clone();
         drop(s);
         match drag {
-            Drag::Move { id, orig, cur, .. } => {
-                if (cur.min.x - orig.min.x).abs() > slop || (cur.min.y - orig.min.y).abs() > slop {
-                    let ops = move_ops(&id, &cur);
+            Drag::Edit { id, orig, cur, .. } => {
+                let changed = [
+                    cur.min.x - orig.min.x,
+                    cur.min.y - orig.min.y,
+                    cur.max.x - orig.max.x,
+                    cur.max.y - orig.max.y,
+                ]
+                .iter()
+                .any(|d| d.abs() > slop);
+                let ops = scene
+                    .parent_origin(&id)
+                    .and_then(|o| scene.geometry_ops_keeping_children(&id, &to_local(cur, o)));
+                if let (true, Some(ops)) = (changed, ops) {
                     self.0.borrow_mut().settling = Some(Settling {
                         id,
                         bounds: cur,
+                        ops: ops.clone(),
                         after: None,
                     });
                     self.send_ops(ops);
                 }
             }
             Drag::Create { from, to } => {
-                let r = if (to.x - from.x).abs() < slop && (to.y - from.y).abs() < slop {
-                    Aabb::from_xywh(from.x, from.y, DEFAULT_RECT.0, DEFAULT_RECT.1)
+                let b = if (to.x - from.x).abs() < slop && (to.y - from.y).abs() < slop {
+                    Aabb::from_xywh(from.x, from.y, DEFAULT_SIZE.0, DEFAULT_SIZE.1)
                 } else {
                     Aabb::from_corners(from, to)
                 };
-                self.send_ops(create_rect_ops(canvas.as_deref(), &r));
+                let (parent, origin) = scene.parent_at(from);
+                let tool = self.0.borrow().ui.tool.get_untracked();
+                if let Some(ops) = create_ops(tool, &parent, &to_local(b, origin)) {
+                    self.send_ops(ops);
+                }
+                self.0.borrow().ui.tool.set(Tool::Select);
             }
             _ => {}
         }
@@ -666,7 +909,6 @@ impl Shell {
         let p = offset(ev);
         self.0.borrow_mut().camera.zoom_at(p, (-dy * 0.0015).exp());
         self.request_frame();
-        self.ensure_fetched();
     }
 }
 
@@ -676,4 +918,72 @@ fn dist(a: Point, b: Point) -> f64 {
 
 fn mid(a: Point, b: Point) -> Point {
     Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+}
+
+/// Draws one node at world box `b`. Style values come from untrusted meta: the canvas ignores an
+/// invalid colour, and numbers are checked before use.
+fn draw_node(
+    ctx: &CanvasRenderingContext2d,
+    cam: &Camera,
+    shape: Shape,
+    meta: &Value,
+    text: &str,
+    b: &Aabb,
+) {
+    let z = cam.zoom();
+    let p = cam.world_to_screen(b.min);
+    let (w, h) = (b.width() * z, b.height() * z);
+    let num = |k: &str| meta[k].as_f64().filter(|v| v.is_finite());
+    let fill = meta["fill"].as_str();
+    let stroke = meta["stroke"].as_str();
+    ctx.save();
+    ctx.set_global_alpha(num("opacity").unwrap_or(1.0).clamp(0.0, 1.0));
+    ctx.begin_path();
+    match shape {
+        Shape::Ellipse => {
+            let _ = ctx.ellipse(
+                p.x + w / 2.0,
+                p.y + h / 2.0,
+                w / 2.0,
+                h / 2.0,
+                0.0,
+                0.0,
+                std::f64::consts::TAU,
+            );
+        }
+        Shape::Text => ctx.rect(p.x, p.y, w, h),
+        _ => {
+            let r = num("radius").unwrap_or(0.0).max(0.0) * z;
+            let _ = ctx.round_rect_with_f64(p.x, p.y, w, h, r.min(w / 2.0).min(h / 2.0));
+        }
+    }
+    let (default_fill, default_stroke) = match shape {
+        Shape::Frame => ("#ffffff", Some("#94a3b8")),
+        Shape::Rect => ("#bfdbfe", None),
+        Shape::Ellipse => ("#bbf7d0", None),
+        Shape::Text | Shape::Other => ("transparent", None),
+    };
+    if shape != Shape::Text {
+        ctx.set_fill_style_str(fill.unwrap_or(default_fill));
+        ctx.fill();
+    }
+    if let Some(st) = stroke.or(default_stroke) {
+        ctx.set_stroke_style_str(st);
+        ctx.set_line_width(1.0);
+        ctx.stroke();
+    }
+    if shape == Shape::Frame {
+        if let Some(title) = meta["title"].as_str().filter(|t| !t.is_empty()) {
+            ctx.set_global_alpha(1.0);
+            ctx.set_fill_style_str("#475569");
+            ctx.set_font("12px system-ui, sans-serif");
+            let _ = ctx.fill_text(title, p.x, p.y - 4.0);
+        }
+    }
+    if shape == Shape::Text {
+        ctx.set_fill_style_str(fill.unwrap_or("#0f172a"));
+        ctx.set_font(&format!("{}px system-ui, sans-serif", (16.0 * z).max(1.0)));
+        let _ = ctx.fill_text_with_max_width(text, p.x, p.y + 16.0 * z, w.max(1.0));
+    }
+    ctx.restore();
 }
