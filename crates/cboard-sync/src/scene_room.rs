@@ -24,6 +24,9 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+/// Called with the project id after a remote update changed the local scene.
+pub type SceneChangedFn = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// A project's scene room; `relay_url` is the one of its legacy room.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SceneRoomRecord {
@@ -154,6 +157,7 @@ pub async fn run_scene_room_loop(
     room: SceneRoomRecord,
     mut cmd_rx: mpsc::UnboundedReceiver<RoomCmd>,
     mut shutdown_rx: watch::Receiver<bool>,
+    on_scene_changed: Option<SceneChangedFn>,
 ) {
     let project = room.project_id.as_str();
     let hub_id = hub.participant_id();
@@ -251,7 +255,13 @@ pub async fn run_scene_room_loop(
                                 }
                                 TAG_UPDATE if !payload.is_empty() => {
                                     match scene.import_remote(project, payload).await {
-                                        Ok(_) => {
+                                        Ok(out) => {
+                                            // An empty update is a replay: nothing changed, so no hint.
+                                            if !out.update.is_empty() {
+                                                if let Some(cb) = &on_scene_changed {
+                                                    cb(project);
+                                                }
+                                            }
                                             // The relay has what it sent us: never echo it back.
                                             if let (Some(vv), Ok(meta)) = (relay_vv.as_mut(), LoroDoc::decode_import_blob_meta(payload, false)) {
                                                 vv.merge(&meta.partial_end_vv);

@@ -11,7 +11,7 @@ use crate::{
     list_sync_rooms,
     scene_room::{
         create_scene_room, get_scene_room, list_scene_rooms, run_scene_room_loop, store_scene_room,
-        SceneRoomRecord,
+        SceneChangedFn, SceneRoomRecord,
     },
     scene_store::SceneStore,
     RoomRecord, SyncError,
@@ -41,6 +41,7 @@ pub struct SyncManager {
     scene: Option<Arc<SceneStore>>,
     scene_rooms: Mutex<HashMap<String, RoomHandle>>,
     hubs: SceneHubs,
+    on_scene_changed: Option<SceneChangedFn>,
 }
 
 /// Registers a new loop for `project_id` in `rooms`, stopping any previous one.
@@ -94,12 +95,20 @@ impl SyncManager {
             scene: None,
             scene_rooms: Mutex::new(HashMap::new()),
             hubs: SceneHubs::default(),
+            on_scene_changed: None,
         }
     }
 
     /// Enables scene room sync through `scene` (the same store the app writes to).
     pub fn with_scene(mut self, scene: Arc<SceneStore>) -> Self {
         self.scene = Some(scene);
+        self
+    }
+
+    /// Calls `cb` with the project id whenever a scene room imports a remote update that changed
+    /// the scene. Set before rooms start so restored rooms have it too.
+    pub fn with_scene_changed(mut self, cb: SceneChangedFn) -> Self {
+        self.on_scene_changed = Some(cb);
         self
     }
 
@@ -115,7 +124,15 @@ impl SyncManager {
         };
         let (cmd_rx, shutdown_rx) = replace_handle(&self.scene_rooms, &room.project_id);
         let hub = self.hubs.get(&room.project_id);
-        tokio::spawn(run_scene_room_loop(scene, hub, room, cmd_rx, shutdown_rx));
+        let on_changed = self.on_scene_changed.clone();
+        tokio::spawn(run_scene_room_loop(
+            scene,
+            hub,
+            room,
+            cmd_rx,
+            shutdown_rx,
+            on_changed,
+        ));
     }
 
     /// Signals the scene room loop for `project_id` to push local scene changes.
