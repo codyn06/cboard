@@ -192,3 +192,47 @@ async fn mcp_scene_rejections_are_atomic() {
     let r = tool(&mut w, "query_scene", json!({})).await;
     assert_eq!(code(&r), "NO_ACTIVE_PROJECT");
 }
+
+/// #286: a frame drawn in /next stores `w`/`h` (S1) and frame-local child x/y; `inspect_ui_frame`
+/// reports that geometry.
+#[tokio::test]
+async fn inspect_ui_frame_reads_frames_made_over_http() {
+    let mut w = world().await;
+    let p = w.p.clone();
+    let r = w
+        .app
+        .post(
+            &format!("/v1/projects/{p}/scene/ops"),
+            json!([
+                {"op": "create", "kind": "SpatialCanvas", "client_id": "d", "meta": {"surface": "design"}},
+                {"op": "create", "kind": "Frame", "parent": "$d", "client_id": "f", "meta": {"x": 40, "y": 50, "w": 320, "h": 200}},
+                {"op": "create", "kind": "VectorPath", "parent": "$f", "meta": {"shape": "ellipse", "x": 8, "y": 9, "w": 30, "h": 20, "fill": "#ff0000"}}
+            ]),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let frame = r.json()["created"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client_id"] == "f")
+        .unwrap()["node_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = tool(&mut w, "inspect_ui_frame", json!({"node_id": frame})).await;
+    let f = data(&r);
+    let nodes = f["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(
+        nodes[0]["geometry"],
+        json!({"x": 40, "y": 50, "width": 320, "height": 200})
+    );
+    assert_eq!(
+        nodes[1]["geometry"],
+        json!({"x": 8, "y": 9, "width": 30, "height": 20}),
+        "child geometry is frame-local"
+    );
+    assert_eq!(nodes[1]["meta"]["shape"], "ellipse");
+    assert_eq!(nodes[1]["meta"]["fill"], "#ff0000");
+}

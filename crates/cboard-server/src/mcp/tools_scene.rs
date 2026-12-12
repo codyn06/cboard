@@ -214,9 +214,11 @@ pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, a: Args) -> Out 
                 }
                 let j = node_json(d, &n)?;
                 let meta = resolve_tokens(&j["meta"], &tokens, &mode);
+                // The /next shell writes `w`/`h` (S1); older writers used `width`/`height`.
                 let geometry = json!({
                     "x": meta.get("x"), "y": meta.get("y"),
-                    "width": meta.get("width"), "height": meta.get("height"),
+                    "width": meta.get("width").or_else(|| meta.get("w")),
+                    "height": meta.get("height").or_else(|| meta.get("h")),
                 });
                 if let Some(children) = j["children"].as_array() {
                     for c in children.iter().rev() {

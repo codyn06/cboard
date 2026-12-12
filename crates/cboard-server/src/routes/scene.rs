@@ -81,7 +81,8 @@ fn parse_query(raw: Option<&str>) -> ApiResult<Query> {
 /// given; only nodes whose `x`/`y`/`w`/`h` box meets `bbox` when given), in depth then sibling
 /// order, at most [`MAX_ROWS`]. Text rows also carry `richtext` (the Loro delta with marks), which
 /// the projection does not keep, so the editor can split and merge blocks without losing marks.
-/// `canvases` lists root canvases that were not imported from legacy whiteboards (S7).
+/// `canvases` lists root canvases that were not imported from legacy whiteboards (S7); `designs`
+/// lists those with meta `surface: "design"` (#286).
 pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
     let q = parse_query(call.query.as_deref())?;
@@ -152,7 +153,18 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
             let canvases: Vec<String> = canvases
                 .query_map([&id], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
-            Ok(json!({"nodes": nodes, "truncated": truncated, "canvases": canvases}))
+            // #286: root canvases of the design workspace, first by position.
+            let mut designs = conn.prepare(&format!(
+                "SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND valid = 1
+                   AND kind = 'SpatialCanvas' AND parent_id IS NULL
+                   AND json_extract(meta, '$.legacy_id') IS NULL
+                   AND json_extract(meta, '$.surface') = 'design'
+                 ORDER BY position LIMIT {MAX_CANVASES}"
+            ))?;
+            let designs: Vec<String> = designs
+                .query_map([&id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            Ok(json!({"nodes": nodes, "truncated": truncated, "canvases": canvases, "designs": designs}))
         })
     })
     .await?;

@@ -54,6 +54,81 @@
         align-self: stretch;
         background: #e5e7eb;
       }
+      /* #286 design workspace: placeholder chrome until the shell refactor. */
+      .design-wrap {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+      }
+      .design-wrap canvas {
+        flex: 1;
+        width: auto;
+        min-width: 0;
+        height: 100%;
+      }
+      .design-panel {
+        width: 240px;
+        border-left: 1px solid #e5e7eb;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+      }
+      .design-panel .heading,
+      .inspector .title {
+        font-weight: 600;
+        padding: 6px 8px;
+      }
+      .layer {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        min-height: 28px;
+        cursor: default;
+      }
+      .layer .name {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .layer.sel {
+        background: #dbeafe;
+      }
+      .layer.nobox .name {
+        color: #94a3b8;
+      }
+      .layer button {
+        border: none;
+        background: none;
+        min-width: 24px;
+      }
+      .inspector {
+        border-top: 1px solid #e5e7eb;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-bottom: 8px;
+      }
+      .inspector label {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        padding: 0 8px;
+      }
+      .inspector label span {
+        width: 56px;
+        color: #475569;
+      }
+      .inspector input {
+        flex: 1;
+        min-width: 0;
+        min-height: 26px;
+      }
+      .inspector .danger {
+        margin: 4px 8px 0;
+        min-height: 30px;
+        color: #b91c1c;
+      }
       .notes-wrap {
         flex: 1;
         min-height: 0;
