@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Opt-in PDF import/rendering for `cboard serve` (#285). Off by default: the CLI never pulls in hayro
+# unless asked; the desktop app enables cboard-server's `pdf` itself.
+pdf = ["cboard-server/pdf"]
+
 [[bin]]
 name = "cboard"
 path = "src/main.rs"

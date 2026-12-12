@@ -1,0 +1,431 @@
+//! PDF import and page rendering (#285). hayro parses and rasterizes on the server only (D3: no PDF
+//! code in the `/next` wasm bundle), behind the `pdf` feature. The limits, unit conversion, scale
+//! buckets and the byte-budget LRU are plain Rust and always compiled; [`PdfService`] (the caches,
+//! the render semaphore and the hayro calls) exists only with the feature.
+
+use std::{collections::HashMap, hash::Hash};
+
+/// Largest accepted upload (the `project_assets.byte_size` cap).
+pub const MAX_UPLOAD: usize = 50 * 1024 * 1024;
+/// Documents with more pages are refused before any page is rendered.
+pub const MAX_PAGES: usize = 2000;
+/// One import is one `write_ops` batch (at most `MAX_OPS_PER_CALL` ops): the notebook, the
+/// document and its pages must fit.
+pub const MAX_IMPORT_PAGES: usize = cboard_core::scene::MAX_OPS_PER_CALL - 2;
+/// Largest page side in PDF points (200 in).
+pub const MAX_SIDE_PT: f64 = 14_400.0;
+/// Largest rendered side in pixels.
+pub const MAX_PX: f64 = 4096.0;
+/// Byte budget of the rendered-page cache.
+pub const PAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Parsed documents kept in memory.
+pub const DOC_CACHE_ENTRIES: usize = 8;
+/// One parse or render may take this long before the request answers 503.
+pub const RENDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Parses and renders running at once (hostile PDFs can be slow).
+pub const MAX_CONCURRENT: usize = 2;
+/// Render scales are multiples of this (in hundredths: 5 = 0.05), so caches hit across zooms.
+pub const SCALE_STEP: u32 = 5;
+/// Largest requested scale (pixels per world px).
+pub const MAX_SCALE: f64 = 4.0;
+
+/// PDF points to world px (S1: 1 world unit = 1 CSS px at 96 dpi; 72 pt per inch).
+pub fn pt_to_px(pt: f64) -> f64 {
+    pt * 96.0 / 72.0
+}
+
+/// The scale bucket (hundredths of pixels per world px) for a page of `w_px` x `h_px` world px:
+/// `requested` (non-finite means 1) clamped to [0.05, 4], lowered so neither side exceeds
+/// [`MAX_PX`], then floored to a multiple of [`SCALE_STEP`].
+pub fn scale_bucket(requested: f64, w_px: f64, h_px: f64) -> u32 {
+    let requested = if requested.is_finite() {
+        requested
+    } else {
+        1.0
+    };
+    let side = w_px.max(h_px).max(1.0);
+    let s = requested
+        .clamp(f64::from(SCALE_STEP) / 100.0, MAX_SCALE)
+        .min(MAX_PX / side);
+    let steps = (s * 100.0 / f64::from(SCALE_STEP)).floor() as u32;
+    steps.max(1) * SCALE_STEP
+}
+
+/// Output pixel size of a page of `w_pt` x `h_pt` points rendered at bucket `b`.
+pub fn pixel_size(w_pt: f64, h_pt: f64, b: u32) -> (u32, u32) {
+    let k = render_factor(b);
+    // hayro truncates `pt * factor` (as f32) the same way.
+    (((w_pt as f32) * k) as u32, ((h_pt as f32) * k) as u32)
+}
+
+/// hayro's scale (pixels per PDF point) for bucket `b`.
+pub fn render_factor(b: u32) -> f32 {
+    b as f32 / 100.0 * (96.0 / 72.0)
+}
+
+/// `true` for a page size the renderer accepts.
+pub fn page_size_ok(w_pt: f64, h_pt: f64) -> bool {
+    [w_pt, h_pt]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.0 && *v <= MAX_SIDE_PT)
+}
+
+/// A least-recently-used map with a cost budget (bytes for pages, 1 per entry for documents).
+/// An entry costing more than the whole budget is not kept.
+pub struct Lru<K, V> {
+    budget: usize,
+    used: usize,
+    tick: u64,
+    map: HashMap<K, (V, usize, u64)>,
+}
+
+impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
+    pub fn new(budget: usize) -> Self {
+        Self {
+            budget,
+            used: 0,
+            tick: 0,
+            map: HashMap::new(),
+        }
+    }
+
+    pub fn get(&mut self, k: &K) -> Option<V> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(k).map(|e| {
+            e.2 = tick;
+            e.0.clone()
+        })
+    }
+
+    pub fn insert(&mut self, k: K, v: V, cost: usize) {
+        if let Some((_, c, _)) = self.map.remove(&k) {
+            self.used -= c;
+        }
+        if cost > self.budget {
+            return;
+        }
+        while self.used + cost > self.budget {
+            let Some(oldest) = self
+                .map
+                .iter()
+                .min_by_key(|(_, e)| e.2)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((_, c, _)) = self.map.remove(&oldest) {
+                self.used -= c;
+            }
+        }
+        self.tick += 1;
+        self.used += cost;
+        self.map.insert(k, (v, cost, self.tick));
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn used(&self) -> usize {
+        self.used
+    }
+}
+
+/// Why a PDF could not be parsed or rendered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PdfError {
+    /// Not a PDF, or hayro could not read it (or panicked): 422.
+    Invalid(String),
+    /// Too many pages or a page too large: 422, refused before rendering.
+    TooLarge(String),
+    /// No render slot or the render ran past its timeout: 503.
+    Busy,
+}
+
+#[cfg(feature = "pdf")]
+pub use service::*;
+
+#[cfg(feature = "pdf")]
+mod service {
+    use super::*;
+    use hayro::hayro_syntax::Pdf;
+    use std::{
+        panic::{catch_unwind, AssertUnwindSafe},
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc, Mutex, MutexGuard,
+        },
+        time::Duration,
+    };
+    use tokio::sync::Semaphore;
+
+    /// A parsed document and its page sizes in points (checked against the limits).
+    pub struct Doc {
+        pub pdf: Pdf,
+        pub sizes: Vec<(f64, f64)>,
+    }
+
+    /// Test hooks run inside the guarded closure, before the real work.
+    #[doc(hidden)]
+    #[derive(Debug, Clone, Copy)]
+    pub enum Hook {
+        Panic,
+        Sleep(Duration),
+    }
+
+    /// Rendered pages by (asset, page, scale bucket).
+    type PageKey = (String, u32, u32);
+
+    pub struct PdfService {
+        permits: Arc<Semaphore>,
+        pages: Mutex<Lru<PageKey, Arc<Vec<u8>>>>,
+        docs: Mutex<Lru<String, Arc<Doc>>>,
+        renders: AtomicU64,
+        page_hits: AtomicU64,
+        timeout: Mutex<Duration>,
+        hook: Mutex<Option<Hook>>,
+    }
+
+    fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    impl Default for PdfService {
+        fn default() -> Self {
+            Self::new(PAGE_CACHE_BYTES)
+        }
+    }
+
+    impl PdfService {
+        pub fn new(page_cache_bytes: usize) -> Self {
+            Self {
+                permits: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+                pages: Mutex::new(Lru::new(page_cache_bytes)),
+                docs: Mutex::new(Lru::new(DOC_CACHE_ENTRIES)),
+                renders: AtomicU64::new(0),
+                page_hits: AtomicU64::new(0),
+                timeout: Mutex::new(RENDER_TIMEOUT),
+                hook: Mutex::new(None),
+            }
+        }
+
+        /// Pages rasterized so far (cache misses).
+        pub fn renders(&self) -> u64 {
+            self.renders.load(Ordering::Relaxed)
+        }
+
+        /// Page requests answered from the cache.
+        pub fn page_hits(&self) -> u64 {
+            self.page_hits.load(Ordering::Relaxed)
+        }
+
+        /// Render slots free now.
+        pub fn available_permits(&self) -> usize {
+            self.permits.available_permits()
+        }
+
+        #[doc(hidden)]
+        pub fn set_hook(&self, hook: Option<Hook>) {
+            *lock(&self.hook) = hook;
+        }
+
+        #[doc(hidden)]
+        pub fn set_timeout(&self, t: Duration) {
+            *lock(&self.timeout) = t;
+        }
+
+        pub fn doc(&self, asset: &str) -> Option<Arc<Doc>> {
+            lock(&self.docs).get(&asset.to_owned())
+        }
+
+        pub fn keep_doc(&self, asset: &str, doc: Arc<Doc>) {
+            lock(&self.docs).insert(asset.to_owned(), doc, 1);
+        }
+
+        /// Runs `f` on the blocking pool under a render permit, with a timeout and `catch_unwind`.
+        /// The permit moves into the closure, so a thread stuck past the timeout stays counted.
+        pub async fn run<T: Send + 'static>(
+            &self,
+            f: impl FnOnce() -> Result<T, PdfError> + Send + 'static,
+        ) -> Result<T, PdfError> {
+            let timeout = *lock(&self.timeout);
+            let hook = *lock(&self.hook);
+            let permit = tokio::time::timeout(timeout, Arc::clone(&self.permits).acquire_owned())
+                .await
+                .map_err(|_| PdfError::Busy)?
+                .map_err(|_| PdfError::Busy)?;
+            let task = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                catch_unwind(AssertUnwindSafe(|| {
+                    match hook {
+                        Some(Hook::Panic) => panic!("injected PDF renderer panic"),
+                        Some(Hook::Sleep(d)) => std::thread::sleep(d),
+                        None => {}
+                    }
+                    f()
+                }))
+            });
+            match tokio::time::timeout(timeout, task).await {
+                Err(_) => Err(PdfError::Busy),
+                Ok(Err(_)) | Ok(Ok(Err(_))) => Err(PdfError::Invalid(
+                    "the PDF renderer failed on this file".into(),
+                )),
+                Ok(Ok(Ok(r))) => r,
+            }
+        }
+
+        /// A cached page, counting the hit.
+        pub fn cached_page(&self, asset: &str, page: u32, bucket: u32) -> Option<Arc<Vec<u8>>> {
+            let hit = lock(&self.pages).get(&(asset.to_owned(), page, bucket));
+            if hit.is_some() {
+                self.page_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            hit
+        }
+
+        /// Renders page `index` of `doc` at `bucket` (guarded) and caches the PNG.
+        pub async fn render(
+            &self,
+            asset: &str,
+            doc: Arc<Doc>,
+            index: u32,
+            bucket: u32,
+        ) -> Result<Arc<Vec<u8>>, PdfError> {
+            let png = Arc::new(self.run(move || render_png(&doc, index, bucket)).await?);
+            self.renders.fetch_add(1, Ordering::Relaxed);
+            lock(&self.pages).insert(
+                (asset.to_owned(), index, bucket),
+                Arc::clone(&png),
+                png.len(),
+            );
+            Ok(png)
+        }
+    }
+
+    /// Parses `bytes` and checks the page count and every page size before anything renders.
+    pub fn parse(bytes: Arc<Vec<u8>>) -> Result<Doc, PdfError> {
+        if !bytes.starts_with(b"%PDF-") {
+            return Err(PdfError::Invalid("not a PDF (no %PDF- header)".into()));
+        }
+        let pdf = Pdf::new(bytes).map_err(|e| PdfError::Invalid(format!("unreadable PDF: {e}")))?;
+        let pages = pdf.pages();
+        if pages.is_empty() {
+            return Err(PdfError::Invalid("the PDF has no pages".into()));
+        }
+        if pages.len() > MAX_PAGES {
+            return Err(PdfError::TooLarge(format!(
+                "the PDF has {} pages (limit {MAX_PAGES})",
+                pages.len()
+            )));
+        }
+        let mut sizes = Vec::with_capacity(pages.len());
+        for (i, p) in pages.iter().enumerate() {
+            let (w, h) = p.render_dimensions();
+            let (w, h) = (f64::from(w), f64::from(h));
+            if !page_size_ok(w, h) {
+                return Err(PdfError::TooLarge(format!(
+                    "page {} is {w:.0}x{h:.0} pt (limit {MAX_SIDE_PT} pt per side)",
+                    i + 1
+                )));
+            }
+            sizes.push((w, h));
+        }
+        Ok(Doc { pdf, sizes })
+    }
+
+    fn render_png(doc: &Doc, index: u32, bucket: u32) -> Result<Vec<u8>, PdfError> {
+        let page = doc
+            .pdf
+            .pages()
+            .get(index as usize)
+            .ok_or_else(|| PdfError::Invalid("no such page".into()))?;
+        let k = render_factor(bucket);
+        let pixmap = hayro::render(
+            page,
+            &hayro::RenderCache::new(),
+            &hayro::hayro_interpret::InterpreterSettings::default(),
+            &hayro::RenderSettings::default(),
+            &hayro::PixmapSettings {
+                x_scale: k,
+                y_scale: k,
+                bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+            },
+        );
+        pixmap
+            .into_png()
+            .map_err(|e| PdfError::Invalid(format!("PNG encoding failed: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn points_convert_to_world_px() {
+        assert_eq!(pt_to_px(612.0), 816.0);
+        assert_eq!(pt_to_px(792.0), 1056.0);
+    }
+
+    #[test]
+    fn scale_buckets_clamp_and_floor() {
+        // Letter page at 816x1056 world px.
+        assert_eq!(scale_bucket(1.0, 816.0, 1056.0), 100);
+        assert_eq!(scale_bucket(2.0, 816.0, 1056.0), 200);
+        assert_eq!(scale_bucket(1.37, 816.0, 1056.0), 135);
+        assert_eq!(scale_bucket(f64::NAN, 816.0, 1056.0), 100);
+        assert_eq!(scale_bucket(0.0, 816.0, 1056.0), 5);
+        // 4096 / 1056 = 3.87: capped below the 4x maximum.
+        assert_eq!(scale_bucket(100.0, 816.0, 1056.0), 385);
+        // The largest allowed page still gets a non-zero scale.
+        let side = pt_to_px(MAX_SIDE_PT);
+        let b = scale_bucket(1.0, side, side);
+        assert_eq!(b, 20);
+        let (w, h) = pixel_size(MAX_SIDE_PT, MAX_SIDE_PT, b);
+        assert!(w <= 4096 && h <= 4096 && w > 0);
+        for req in [0.3, 1.0, 2.0, 3.9, 4.0, 50.0] {
+            let b = scale_bucket(req, 816.0, 1056.0);
+            let (w, h) = pixel_size(612.0, 792.0, b);
+            assert!(w <= 4096 && h <= 4096, "{req}");
+            assert_eq!(b % SCALE_STEP, 0);
+        }
+        assert_eq!(pixel_size(612.0, 792.0, 100), (816, 1056));
+    }
+
+    #[test]
+    fn page_limits() {
+        assert!(page_size_ok(612.0, 792.0));
+        assert!(page_size_ok(MAX_SIDE_PT, 1.0));
+        assert!(!page_size_ok(MAX_SIDE_PT + 1.0, 1.0));
+        assert!(!page_size_ok(0.0, 10.0));
+        assert!(!page_size_ok(f64::INFINITY, 10.0));
+    }
+
+    #[test]
+    fn lru_evicts_least_recent_within_the_budget() {
+        let mut l: Lru<&str, u8> = Lru::new(10);
+        l.insert("a", 1, 4);
+        l.insert("b", 2, 4);
+        assert_eq!(l.get(&"a"), Some(1)); // b is now the oldest
+        l.insert("c", 3, 4);
+        assert_eq!(l.get(&"b"), None);
+        assert_eq!((l.get(&"a"), l.get(&"c")), (Some(1), Some(3)));
+        assert_eq!(l.used(), 8);
+        // Too big for the whole budget: not kept, nothing evicted.
+        l.insert("huge", 9, 11);
+        assert_eq!((l.len(), l.get(&"huge")), (2, None));
+        // Re-inserting a key replaces its cost.
+        l.insert("a", 7, 2);
+        assert_eq!((l.used(), l.get(&"a")), (6, Some(7)));
+        let mut one: Lru<u32, ()> = Lru::new(1);
+        one.insert(1, (), 1);
+        one.insert(2, (), 1);
+        assert_eq!((one.len(), one.get(&1), one.get(&2)), (1, None, Some(())));
+        assert!(!one.is_empty());
+    }
+}

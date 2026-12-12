@@ -5,6 +5,7 @@ mod account;
 pub(crate) mod boards;
 pub(crate) mod graph;
 mod journal;
+mod pdf;
 mod projects;
 mod scene;
 mod sync;
@@ -41,6 +42,8 @@ pub enum Route<'a> {
     JournalDone(&'a str, &'a str),
     SceneGet(&'a str),
     SceneOps(&'a str),
+    PdfImport(&'a str),
+    PdfPage(&'a str, &'a str, &'a str),
     SyncStatus(&'a str),
     SyncShare(&'a str),
     SyncJoin,
@@ -71,6 +74,8 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("POST", ["v1", "projects", p, "journal", e, "done"]) => JournalDone(p, e),
         ("GET", ["v1", "projects", p, "scene"]) => SceneGet(p),
         ("POST", ["v1", "projects", p, "scene", "ops"]) => SceneOps(p),
+        ("POST", ["v1", "projects", p, "pdf"]) => PdfImport(p),
+        ("GET", ["v1", "projects", p, "pdf", a, "page", n]) => PdfPage(p, a, n),
         ("GET", ["v1", "projects", p, "sync"]) => SyncStatus(p),
         ("POST", ["v1", "projects", p, "sync", "share"]) => SyncShare(p),
         ("POST", ["v1", "sync", "join"]) => SyncJoin,
@@ -101,6 +106,8 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         JournalDone(p, e) => journal::done(call, p, e).await,
         SceneGet(p) => scene::get(call, p).await,
         SceneOps(p) => scene::ops(call, p).await,
+        PdfImport(p) => pdf::import(call, p).await,
+        PdfPage(p, a, n) => pdf::page(call, p, a, n).await,
         SyncStatus(p) => sync::status(call, p).await,
         SyncShare(p) => sync::share(call, p).await,
         SyncJoin => sync::join(call).await,

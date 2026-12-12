@@ -8,8 +8,8 @@ publish.workspace = true
 default = []
 # Embeds the /next wasm bundle (crates/cboard-web/dist, built by scripts/build-next.sh).
 next-ui = []
-# PDF rendering (hayro arrives with the PDF task).
-pdf = []
+# PDF import and page rendering (#285): hayro stays on the server, never in cboard-web.
+pdf = ["dep:hayro"]
 
 [dependencies]
 cboard-core.workspace = true
@@ -27,6 +27,7 @@ getrandom.workspace = true
 rusqlite.workspace = true
 futures-util.workspace = true
 rust-embed.workspace = true
+hayro = { version = "0.10", optional = true }
 
 [dev-dependencies]
 cboard-relay = { path = "../cboard-relay" }

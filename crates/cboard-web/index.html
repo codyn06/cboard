@@ -190,6 +190,15 @@
         position: relative;
         box-sizing: border-box;
       }
+      /* #285: a PDF page image under the ink. */
+      .page img.pdf {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        user-select: none;
+      }
       /* #284: ink overlay above the text; it takes pointer input only in pen/eraser mode. */
       .page .ink {
         position: absolute;

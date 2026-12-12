@@ -227,15 +227,25 @@ pub(crate) async fn fetch_json(
     body: Option<&Value>,
     csrf: Option<&str>,
 ) -> Result<Value, String> {
+    let body = body.map(|b| ("application/json", JsValue::from_str(&b.to_string())));
+    fetch_body(method, url, body.as_ref().map(|(t, b)| (*t, b)), csrf).await
+}
+
+/// Like [`fetch_json`] with any body (a `File` for a PDF upload) of the given content type; the
+/// reply is still JSON.
+pub(crate) async fn fetch_body(
+    method: &str,
+    url: &str,
+    body: Option<(&str, &JsValue)>,
+    csrf: Option<&str>,
+) -> Result<Value, String> {
     let init = RequestInit::new();
     init.set_method(method);
     init.set_credentials(RequestCredentials::SameOrigin);
     let headers = Headers::new().map_err(js_err)?;
-    if let Some(b) = body {
-        headers
-            .set("content-type", "application/json")
-            .map_err(js_err)?;
-        init.set_body(&JsValue::from_str(&b.to_string()));
+    if let Some((content_type, b)) = body {
+        headers.set("content-type", content_type).map_err(js_err)?;
+        init.set_body(b);
     }
     if let Some(c) = csrf {
         headers.set("x-cboard-csrf", c).map_err(js_err)?;

@@ -27,6 +27,7 @@ use std::{
 use tower::ServiceExt;
 
 pub mod mcp;
+pub mod pdf;
 pub mod world;
 
 pub const ORIGIN: &str = "http://127.0.0.1:5393";
