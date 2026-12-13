@@ -28,10 +28,13 @@ pub enum SceneNodeKind {
     ComponentMaster,
     ComponentInstance,
     VariantSet,
+    /// A repo-backed Markdown file (#312): meta `path` is its canonical repo-relative path
+    /// ([`crate::repo_path`]). It holds ink only and is created by the server, never by ops.
+    RepoDoc,
 }
 
 impl SceneNodeKind {
-    pub const ALL: [SceneNodeKind; 18] = [
+    pub const ALL: [SceneNodeKind; 19] = [
         Self::NotebookDoc,
         Self::JournalDay,
         Self::JournalEntry,
@@ -50,6 +53,7 @@ impl SceneNodeKind {
         Self::ComponentMaster,
         Self::ComponentInstance,
         Self::VariantSet,
+        Self::RepoDoc,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -72,6 +76,7 @@ impl SceneNodeKind {
             Self::ComponentMaster => "ComponentMaster",
             Self::ComponentInstance => "ComponentInstance",
             Self::VariantSet => "VariantSet",
+            Self::RepoDoc => "RepoDoc",
         }
     }
 
@@ -94,8 +99,8 @@ impl SceneNodeKind {
             )
         };
         match (self, parent) {
-            (K::NotebookDoc | K::JournalDay, None) => true,
-            (K::NotebookDoc | K::JournalDay, Some(_)) => false,
+            (K::NotebookDoc | K::JournalDay | K::RepoDoc, None) => true,
+            (K::NotebookDoc | K::JournalDay | K::RepoDoc, Some(_)) => false,
             (K::JournalEntry, Some(K::JournalDay)) => true,
             (K::RichBlock, Some(p)) => matches!(
                 p,
@@ -106,7 +111,12 @@ impl SceneNodeKind {
             (K::PdfPage, Some(K::PdfDocument)) => true,
             (K::InkLayer, Some(p)) => matches!(
                 p,
-                K::SpatialCanvas | K::PdfPage | K::NotebookDoc | K::JournalEntry | K::Frame
+                K::SpatialCanvas
+                    | K::PdfPage
+                    | K::NotebookDoc
+                    | K::JournalEntry
+                    | K::Frame
+                    | K::RepoDoc
             ),
             (K::InkStroke, Some(K::InkLayer)) => true,
             (K::Frame | K::Group | K::TextNode | K::ImageNode | K::ComponentInstance, Some(p)) => {
@@ -286,6 +296,9 @@ pub enum SceneError {
     DuplicateClientId(String),
     #[error("protected meta key {0}")]
     ProtectedKey(String),
+    /// A `RepoDoc` node, or its `path`, changed through operations: only the server manages them.
+    #[error("{0}: RepoDoc nodes and their path are managed by the server")]
+    ServerManaged(String),
     #[error("scene storage error: {0}")]
     Storage(String),
 }
@@ -304,6 +317,7 @@ impl SceneError {
             Self::UnknownMark(_) => "UNKNOWN_MARK",
             Self::DuplicateClientId(_) => "DUPLICATE_CLIENT_ID",
             Self::ProtectedKey(_) => "PROTECTED_KEY",
+            Self::ServerManaged(_) => "SERVER_MANAGED",
             Self::Storage(_) => "INTERNAL",
         }
     }
@@ -454,8 +468,8 @@ mod tests {
     use SceneNodeKind as K;
 
     #[test]
-    fn there_are_eighteen_kinds_and_names_round_trip() {
-        assert_eq!(SceneNodeKind::ALL.len(), 18);
+    fn there_are_nineteen_kinds_and_names_round_trip() {
+        assert_eq!(SceneNodeKind::ALL.len(), 19);
         for k in SceneNodeKind::ALL {
             assert_eq!(SceneNodeKind::parse(k.as_str()), Some(k));
             let json = serde_json::to_string(&k).unwrap();
@@ -480,6 +494,12 @@ mod tests {
         assert!(K::VectorPath.allowed_under(Some(K::BooleanOp)));
         assert!(K::Frame.allowed_under(Some(K::Frame)));
         assert!(!K::Frame.allowed_under(None));
+        assert!(K::RepoDoc.allowed_under(None));
+        assert!(!K::RepoDoc.allowed_under(Some(K::NotebookDoc)));
+        assert!(!K::RepoDoc.allowed_under(Some(K::RepoDoc)));
+        assert!(K::InkLayer.allowed_under(Some(K::RepoDoc)));
+        assert!(!K::RichBlock.allowed_under(Some(K::RepoDoc)));
+        assert!(!K::InkStroke.allowed_under(Some(K::RepoDoc)));
         // every kind has at least one legal placement
         for k in SceneNodeKind::ALL {
             let some = std::iter::once(None)
@@ -567,6 +587,10 @@ mod tests {
         assert_eq!(
             SceneError::NodeNotFound("x".into()).code(),
             "NODE_NOT_FOUND"
+        );
+        assert_eq!(
+            SceneError::ServerManaged("1@1".into()).code(),
+            "SERVER_MANAGED"
         );
     }
 }

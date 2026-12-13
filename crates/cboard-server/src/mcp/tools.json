@@ -1655,7 +1655,7 @@
         },
         "kinds": {
           "type": "array",
-          "maxItems": 18,
+          "maxItems": 19,
           "items": {
             "type": "string",
             "enum": [
@@ -1676,7 +1676,8 @@
               "ImageNode",
               "ComponentMaster",
               "ComponentInstance",
-              "VariantSet"
+              "VariantSet",
+              "RepoDoc"
             ]
           }
         },
@@ -1726,7 +1727,7 @@
   },
   {
     "name": "write_scene_ops",
-    "description": "Apply up to 500 scene operations atomically (all or nothing). ops: create {kind, parent?, index?, client_id?, meta?, text?}, move {node, parent?, index?}, delete {node}, set_meta {node, key, value (null removes)}, edit_text {node, pos, delete?, insert?} (Unicode positions), mark {node, start, end, key: bold|italic|underline|strike|code|link|cite, value}. A node reference is an id or \"$<client_id>\" of a node created earlier in the same call. Placement rules: JournalDay (meta.date YYYY-MM-DD) and NotebookDoc are roots, JournalEntry lives under a JournalDay, InkStroke under an InkLayer, PdfPage under a PdfDocument, Frame/Group/TextNode/ImageNode/VectorPath under a SpatialCanvas, Frame, Group, ComponentMaster or PdfPage. Link text [[wikilink:<graph or scene id>]] and [[cite:<id>]] create backlinks. Never writes the agent graph. Requires graph:contribute and editor membership. Returns the created node ids.",
+    "description": "Apply up to 500 scene operations atomically (all or nothing). ops: create {kind, parent?, index?, client_id?, meta?, text?}, move {node, parent?, index?}, delete {node}, set_meta {node, key, value (null removes)}, edit_text {node, pos, delete?, insert?} (Unicode positions), mark {node, start, end, key: bold|italic|underline|strike|code|link|cite, value}. A node reference is an id or \"$<client_id>\" of a node created earlier in the same call. Placement rules: JournalDay (meta.date YYYY-MM-DD) and NotebookDoc are roots, JournalEntry lives under a JournalDay, InkStroke under an InkLayer, PdfPage under a PdfDocument, Frame/Group/TextNode/ImageNode/VectorPath under a SpatialCanvas, Frame, Group, ComponentMaster or PdfPage. RepoDoc nodes (ink on repo Markdown, meta.path) are server-managed: ops cannot create, move or delete them or change their path (SERVER_MANAGED), but an InkLayer may sit under one. Link text [[wikilink:<graph or scene id>]] and [[cite:<id>]] create backlinks. Never writes the agent graph. Requires graph:contribute and editor membership. Returns the created node ids.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",

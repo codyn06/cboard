@@ -177,6 +177,13 @@ async fn mcp_scene_rejections_are_atomic() {
     assert_eq!(code(&r), "INVALID_OPS");
     let r = tool(&mut w, "write_scene_ops", json!({"ops": [{"op": "create", "kind": "NotebookDoc", "client_id": "a", "meta": {"kind": "Frame"}}]})).await;
     assert_eq!(code(&r), "PROTECTED_KEY");
+    let r = tool(
+        &mut w,
+        "write_scene_ops",
+        json!({"ops": [{"op": "create", "kind": "RepoDoc", "meta": {"path": "docs/a.md"}}]}),
+    )
+    .await;
+    assert_eq!(code(&r), "SERVER_MANAGED");
     let ops: Vec<Value> = (0..501)
         .map(|_| json!({"op": "create", "kind": "NotebookDoc"}))
         .collect();

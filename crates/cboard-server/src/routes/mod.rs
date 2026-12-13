@@ -53,6 +53,7 @@ pub enum Route<'a> {
     WorkspaceDocs(&'a str),
     WorkspaceFileGet(&'a str),
     WorkspaceFilePut(&'a str),
+    WorkspaceFileInk(&'a str),
 }
 
 /// The mounted routes. Everything else (`/v1/auth/config`, `/v1/device/*`, `/v1/oauth/*`,
@@ -90,6 +91,7 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("GET", ["v1", "projects", p, "workspace", "docs"]) => WorkspaceDocs(p),
         ("GET", ["v1", "projects", p, "workspace", "file"]) => WorkspaceFileGet(p),
         ("PUT", ["v1", "projects", p, "workspace", "file"]) => WorkspaceFilePut(p),
+        ("POST", ["v1", "projects", p, "workspace", "file", "ink"]) => WorkspaceFileInk(p),
         _ => return None,
     })
 }
@@ -127,6 +129,7 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         WorkspaceDocs(p) => workspace::list(call, p).await,
         WorkspaceFileGet(p) => workspace::read_file(call, p).await,
         WorkspaceFilePut(p) => workspace::write_file(call, p).await,
+        WorkspaceFileInk(p) => workspace::ink(call, p).await,
     }
 }
 

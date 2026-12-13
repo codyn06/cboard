@@ -7,7 +7,7 @@
 //! drops the fork, so memory and SQLite never diverge.
 
 use crate::scene::{
-    add_legacy, apply_ops, only_scene_roots, prepare_doc, project as project_rows,
+    add_legacy, apply_ops, ensure_repo_doc, only_scene_roots, prepare_doc, project as project_rows,
     update_backlinks, Created, LegacyBoard, LegacyElement, LegacyJournalEntry,
 };
 use cboard_core::scene::{SceneError, SceneOp};
@@ -262,6 +262,23 @@ impl SceneStore {
     ) -> Result<WriteOutcome, SceneError> {
         self.mutate(project, origin, |doc| apply_ops(doc, ops))
             .await
+    }
+
+    /// The valid `RepoDoc` for a canonical repo doc `path`, created under the project lock when
+    /// missing, so concurrent callers get one node. Returns its id and whether it was created; a
+    /// hit changes nothing and writes nothing.
+    pub async fn ensure_repo_doc(
+        &self,
+        project: &str,
+        path: &str,
+    ) -> Result<(String, bool), SceneError> {
+        let mut found = None;
+        self.mutate(project, Origin::Local, |doc| {
+            found = Some(ensure_repo_doc(doc, path)?);
+            Ok(Vec::new())
+        })
+        .await?;
+        Ok(found.expect("set by the successful change"))
     }
 
     /// Imports a Loro update from a remote peer.
