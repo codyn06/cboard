@@ -13,7 +13,16 @@ pub struct SeedRow {
     pub title: String,
     pub aliases: Vec<String>,
     pub lifecycle: String,
+    /// Body text ('' by default).
+    pub body: String,
+    /// Properties as a JSON object string; `None` is `'{}'`.
+    pub properties: Option<String>,
+    /// Namespace; `None` is `'seed'`.
+    pub namespace: Option<String>,
 }
+
+/// One edge head to insert as revision 1: `(id, from, to, relation type)`.
+pub type SeedEdge = (String, String, String, String);
 
 /// What `seed` wrote: node ids in insertion order, and the graph revision the project is now at.
 pub struct SeedInfo {
@@ -96,6 +105,9 @@ pub fn seed(
             title: code_title(&mut rng),
             aliases: vec![],
             lifecycle: "active".into(),
+            body: String::new(),
+            properties: None,
+            namespace: None,
         })
         .collect();
     seed_rows(conn, pid, actor, &rows)
@@ -117,12 +129,12 @@ pub fn seed_rows(
     )?;
     let mut node = conn.prepare(
         "INSERT INTO graph_nodes(project_id,id,revision,type,title,body,aliases,namespace,client_key,properties,derivation,lifecycle,reason,created_by,contribution_id,graph_revision)
-         VALUES(?1,?2,1,?3,?4,'',?5,'seed',?6,'{}','extracted',?7,?8,?9,'seed',?10)",
+         VALUES(?1,?2,1,?3,?4,?11,?5,?12,?6,?13,'extracted',?7,?8,?9,'seed',?10)",
     )?;
     let mut head =
         conn.prepare("INSERT INTO graph_node_heads(project_id,id,revision) VALUES(?1,?2,1)")?;
     let mut identity = conn.prepare(
-        "INSERT INTO graph_identities(project_id,id,namespace,client_key) VALUES(?1,?2,'seed',?3)",
+        "INSERT INTO graph_identities(project_id,id,namespace,client_key) VALUES(?1,?2,?4,?3)",
     )?;
     for (i, r) in rows.iter().enumerate() {
         let key = format!("seed:{i}");
@@ -135,6 +147,8 @@ pub fn seed_rows(
                 .join(",")
         );
         let reason = (r.lifecycle == "withdrawn").then_some("seeded");
+        let namespace = r.namespace.as_deref().unwrap_or("seed");
+        let properties = r.properties.as_deref().unwrap_or("{}");
         node.execute(params![
             pid,
             r.id,
@@ -145,10 +159,13 @@ pub fn seed_rows(
             r.lifecycle,
             reason,
             actor,
-            REVISION
+            REVISION,
+            r.body,
+            namespace,
+            properties
         ])?;
         head.execute(params![pid, r.id])?;
-        identity.execute(params![pid, r.id, key])?;
+        identity.execute(params![pid, r.id, key, namespace])?;
     }
     conn.execute(
         "INSERT INTO graph_sequences(project_id,revision) VALUES(?1,?2)",
@@ -159,4 +176,25 @@ pub fn seed_rows(
         titles: rows.iter().map(|r| r.title.clone()).collect(),
         revision: REVISION,
     })
+}
+
+/// Inserts `edges` as active revision-1 heads of the seed contribution. Call after `seed_rows`, in
+/// the same write transaction; both endpoints must be seeded nodes.
+pub fn seed_edges(
+    conn: &Connection,
+    pid: &str,
+    actor: &str,
+    edges: &[SeedEdge],
+) -> rusqlite::Result<()> {
+    let mut edge = conn.prepare(
+        "INSERT INTO graph_edges(project_id,id,revision,type,from_id,to_id,properties,derivation,lifecycle,created_by,contribution_id,graph_revision)
+         VALUES(?1,?2,1,?3,?4,?5,'{}','extracted','active',?6,'seed',1)",
+    )?;
+    let mut head =
+        conn.prepare("INSERT INTO graph_edge_heads(project_id,id,revision) VALUES(?1,?2,1)")?;
+    for (id, from, to, ty) in edges {
+        edge.execute(params![pid, id, ty, from, to, actor])?;
+        head.execute(params![pid, id])?;
+    }
+    Ok(())
 }

@@ -271,3 +271,29 @@ fn graph_non_context_readers_see_only_published_hand_written_nodes() {
         .get_node(private_id, None, false)
         .is_ok());
 }
+
+/// #312: docs-sync pointer nodes store a 512-byte excerpt, so graph search finds words inside the
+/// excerpt and no longer finds text past it (accepted search-coverage loss; the full text is read
+/// from the repo). The body here is what docs sync's excerpt() keeps of a long section.
+#[test]
+fn pointer_nodes_are_searchable_by_their_excerpt_only() {
+    let fx = Fixture::new();
+    let section = format!(
+        "Alphaword opens it. {} Omegaword closes it.",
+        "filler ".repeat(120)
+    );
+    let kept: String = section
+        .char_indices()
+        .take_while(|(i, _)| *i < 512)
+        .map(|(_, c)| c)
+        .collect();
+    assert!(kept.contains("Alphaword") && !kept.contains("Omegaword"));
+    let mut n = node("excerpt", "docs/long.md: Long", &kept);
+    n["properties"] = json!({"path": "docs/long.md", "pointer": "repo", "excerptTruncated": true});
+    fx.apply(&json!({"contributionId": "pointer-search", "nodes": [n]}));
+    assert_eq!(
+        titles(&search(&fx, true, text("alphaword"))),
+        vec!["docs/long.md: Long"]
+    );
+    assert!(titles(&search(&fx, true, text("omegaword"))).is_empty());
+}

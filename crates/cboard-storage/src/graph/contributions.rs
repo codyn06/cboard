@@ -1867,6 +1867,9 @@ mod probe_tests {
             title: title.into(),
             aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
             lifecycle: lifecycle.into(),
+            body: String::new(),
+            properties: None,
+            namespace: None,
         }
     }
 

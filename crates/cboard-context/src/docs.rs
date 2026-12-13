@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::api::{reconcile, ContextApi, ContextApiOptions};
 use crate::cache::{FileHeadStore, HeadStore};
@@ -35,8 +36,12 @@ const DEFAULT_INCLUDE: [&str; 5] = [
     "docs/decisions/**",
 ];
 const ADR: [&str; 3] = ["docs/adr/**", "adr/**", "docs/decisions/**"];
-/// The server stores 8192 bytes; leave room like the code layer does.
+/// The server stores 8192 bytes; leave room like the code layer does. Only ADR file nodes keep
+/// their text up to this cap (#312); every other docs node holds an excerpt.
 const BODY_BYTES: usize = 7800;
+/// Docs nodes are lightweight pointers into the repo (#312): a short excerpt keeps graph search
+/// and older readers working, and the full text is read from `path` at the provenance commit.
+pub const EXCERPT_BYTES: usize = 512;
 
 /// The optional `docs` block of `.cboard.json`; malformed values are ignored.
 pub fn docs_config(root: &Path) -> DocsConfig {
@@ -78,6 +83,65 @@ fn cap_body(text: &str) -> (String, bool) {
         body.push(c);
     }
     (body, true)
+}
+
+/// The excerpt a docs pointer node stores: a leading YAML front-matter block is skipped, then whole
+/// paragraphs (blank-line separated) are kept while the excerpt fits [`EXCERPT_BYTES`]. When the
+/// first paragraph is over the cap, or is only a heading line, the next text is cut cleanly (at a
+/// word boundary, else a char boundary) to fill the budget. `true` when any text was left out.
+pub fn excerpt(text: &str) -> (String, bool) {
+    let text = match re!(r"\A---\r?\n(?:(?s:.*?)\r?\n)?---[ \t]*(?:\r?\n|\z)").find(text) {
+        Some(m) => &text[m.end()..],
+        None => text,
+    };
+    let mut out = String::new();
+    let paragraphs = re!(r"\r?\n(?:[ \t]*\r?\n)+")
+        .split(text)
+        .map(|p| p.trim_matches(['\r', '\n']))
+        .filter(|p| !p.trim().is_empty());
+    for p in paragraphs {
+        // Paragraphs are rejoined with the line ending their text used.
+        let sep = if out.is_empty() {
+            ""
+        } else if text.contains("\r\n") {
+            "\r\n\r\n"
+        } else {
+            "\n\n"
+        };
+        if out.len() + sep.len() + p.len() <= EXCERPT_BYTES {
+            out.push_str(sep);
+            out.push_str(p);
+            continue;
+        }
+        // Nothing yet, or only a heading line (a section's text starts with its heading): fill
+        // the rest of the budget with this paragraph, cut cleanly, so search gets real text.
+        let heading_only = !out.contains('\n') && out.trim_start().starts_with('#');
+        if out.is_empty() || heading_only {
+            let cut = cut_clean(p, EXCERPT_BYTES.saturating_sub(out.len() + sep.len()));
+            if !cut.is_empty() {
+                out.push_str(sep);
+                out.push_str(cut);
+            }
+        }
+        return (out, true);
+    }
+    (out, false)
+}
+
+/// The longest prefix of \`p\` within \`room\` bytes, ending at a word boundary when there is one
+/// (else at a char boundary).
+fn cut_clean(p: &str, room: usize) -> &str {
+    if p.len() <= room {
+        return p;
+    }
+    let mut end = room;
+    while !p.is_char_boundary(end) {
+        end -= 1;
+    }
+    match p[..end].rfind(char::is_whitespace) {
+        Some(space) if space > 0 => p[..space].trim_end(),
+        _ => &p[..end],
+    }
 }
 
 fn plain(s: &str) -> String {
@@ -605,7 +669,13 @@ pub fn extract_docs_at(
             } else {
                 format!("{namespace}:{path}#{symbol}")
             };
-            let (body, truncated) = cap_body(body);
+            // ADR file nodes keep their whole text (agents read decisions over MCP); every other
+            // node is a pointer with an excerpt. contentSha256 is an opaque change token over the
+            // uncapped text, so an edit past the excerpt still writes a revision (and the
+            // provenance commit stays current) while unchanged content writes none.
+            let full = is_adr && symbol.is_empty();
+            let content = format!("{:x}", Sha256::digest(body.as_bytes()));
+            let (body, truncated) = if full { cap_body(body) } else { excerpt(body) };
             let title = if ulen(&title) > 300 {
                 let units: Vec<u16> = title.encode_utf16().take(299).collect();
                 format!("{}…", String::from_utf16_lossy(&units))
@@ -618,8 +688,15 @@ pub fn extract_docs_at(
                 )));
             }
             let mut properties = properties;
+            properties.insert("pointer".into(), Value::String("repo".into()));
+            properties.insert("contentSha256".into(), Value::String(content));
             if truncated {
-                properties.insert("bodyTruncated".into(), Value::Bool(true));
+                let flag = if full {
+                    "bodyTruncated"
+                } else {
+                    "excerptTruncated"
+                };
+                properties.insert(flag.into(), Value::Bool(true));
                 summary.truncated += 1;
             }
             nodes.push(NodeInput {

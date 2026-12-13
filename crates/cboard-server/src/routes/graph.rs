@@ -20,7 +20,7 @@ use cboard_storage::{
     access::{self, AccessError, Principal},
     graph::{
         contributions::{submit_contribution, Contributor},
-        read::{GraphQuery, Reader},
+        read::{GraphQuery, Reader, SKELETON_LIMIT},
         GraphError,
     },
 };
@@ -275,7 +275,9 @@ async fn handle(st: &Arc<AppState>, parts: &Parts, body: Body) -> ApiResult<Out>
             .await
         }
         ["edges"] => {
+            let skeleton = skeleton_fields(param("fields").as_deref())?;
             let limit = match param("limit") {
+                None if skeleton => 1000,
                 None => 200,
                 Some(v) => js_int(&v).ok_or_else(invalid_bound)?,
             };
@@ -297,6 +299,7 @@ async fn handle(st: &Arc<AppState>, parts: &Parts, body: Body) -> ApiResult<Out>
                     inactive,
                     since,
                     layers.as_deref(),
+                    skeleton,
                 )
                 .map_err(rest_graph_error)
             })
@@ -422,7 +425,8 @@ fn parse_query(params: &[(String, String)]) -> Result<GraphQuery, ()> {
             "node_id" => q.node_id = Some(uuid(v)?),
             "cursor" => q.cursor = Some(uuid(v)?),
             "depth" => q.depth = Some(int(v, 0, 2)?),
-            "limit" => q.limit = Some(int(v, 1, 300)?),
+            "limit" => q.limit = Some(int(v, 1, SKELETON_LIMIT)?),
+            "fields" => q.skeleton = skeleton_fields(Some(v)).map_err(|_| ())?,
             "since" => q.since = Some(int(v, 0, i64::MAX)?),
             "direction" if ["in", "out", "both"].contains(&v) => q.direction = Some(v.to_owned()),
             "include_inactive" => q.include_inactive = v == "true",
@@ -432,7 +436,21 @@ fn parse_query(params: &[(String, String)]) -> Result<GraphQuery, ()> {
             _ => return Err(()),
         }
     }
+    // Checked after the loop: the names arrive in any order. Only skeleton reads go past 300, and
+    // skeleton node pages carry no edges, so incident_edges cannot apply to them.
+    if (!q.skeleton && q.limit.is_some_and(|l| l > 300)) || (q.skeleton && q.incident_edges) {
+        return Err(());
+    }
     Ok(q)
+}
+
+/// `fields=skeleton|full` (#312); any other value refuses the query.
+fn skeleton_fields(value: Option<&str>) -> Result<bool, ApiError> {
+    match value {
+        None | Some("full") => Ok(false),
+        Some("skeleton") => Ok(true),
+        Some(_) => Err(graph_err(400, "INVALID_QUERY", "Invalid graph query.")),
+    }
 }
 
 /// `POST .../contributions`: bearer only, `application/json` (415), at most 200000 bytes (413),
