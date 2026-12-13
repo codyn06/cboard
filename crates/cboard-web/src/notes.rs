@@ -26,6 +26,8 @@ pub fn hidden_in_next(n: &SceneNode) -> bool {
 pub struct Notebook {
     pub id: String,
     pub title: String,
+    /// Listed under Documents (#311): its first child by position is a `doc` page.
+    pub document: bool,
 }
 
 /// Root `NotebookDoc`s, in server order.
@@ -40,8 +42,68 @@ pub fn notebooks(resp: &SceneResponse) -> Vec<Notebook> {
             } else {
                 n.title.clone()
             },
+            document: is_document(resp, &n.id),
         })
         .collect()
+}
+
+/// A notebook is a Document when its first child by position is a `SpatialCanvas` with the `doc`
+/// template. A `PdfDocument` first, or no child at all (for example a truncated read), is a
+/// Notebook.
+fn is_document(resp: &SceneResponse, notebook: &str) -> bool {
+    resp.nodes
+        .iter()
+        .filter(|n| n.parent.as_deref() == Some(notebook) && !hidden_in_next(n))
+        .min_by_key(|n| n.position)
+        .is_some_and(|n| {
+            n.kind == "SpatialCanvas"
+                && n.meta.get("template").and_then(Value::as_str) == Some("doc")
+        })
+}
+
+/// Which notes tab is showing (#311): until Phase 3 both list the same notebooks, filtered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotesFilter {
+    Notebooks,
+    Documents,
+}
+
+impl NotesFilter {
+    pub fn shows(self, nb: &Notebook) -> bool {
+        nb.document == (self == NotesFilter::Documents)
+    }
+}
+
+/// Whether the open notebook stays open under `filter`. One missing from `list` stays: it was
+/// just created or imported from this tab and its list entry has not arrived yet.
+pub fn keeps_open(list: &[Notebook], current: Option<&str>, filter: NotesFilter) -> bool {
+    let Some(id) = current else {
+        return true;
+    };
+    list.iter()
+        .find(|nb| nb.id == id)
+        .is_none_or(|nb| filter.shows(nb))
+}
+
+/// After a list load while a notebook opened before its list entry existed (`pending`): whether
+/// to close it, and whether it is still pending. A stale list without it keeps waiting; other
+/// reloads never close the page area (a remote edit must not close the notebook being typed in).
+pub fn classify_after_load(
+    list: &[Notebook],
+    current: Option<&str>,
+    filter: NotesFilter,
+    pending: bool,
+) -> (bool, bool) {
+    match current {
+        Some(id) if pending => {
+            if list.iter().any(|nb| nb.id == id) {
+                (!keeps_open(list, current, filter), false)
+            } else {
+                (false, true)
+            }
+        }
+        _ => (false, false),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1189,7 +1251,8 @@ mod tests {
             notebooks(&r),
             [Notebook {
                 id: "1@1".into(),
-                title: "N".into()
+                title: "N".into(),
+                document: true,
             }]
         );
         let pages = pages_of(&r, "1@1");
@@ -1910,5 +1973,87 @@ mod tests {
             assert_eq!(default_pen(t, true), Some(true), "{t:?} opens in pen");
             assert_eq!(default_pen(t, false), None, "{t:?} waits for edit rights");
         }
+    }
+
+    fn nb(id: &str, document: bool) -> Notebook {
+        Notebook {
+            id: id.into(),
+            title: id.into(),
+            document,
+        }
+    }
+
+    #[test]
+    fn documents_follow_the_first_child_by_position() {
+        let r = resp(json!([
+            {"id": "d", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "D", "meta": {}},
+            {"id": "d2", "kind": "SpatialCanvas", "parent": "d", "position": 1, "title": "", "meta": {"template": "ruled"}},
+            {"id": "d1", "kind": "SpatialCanvas", "parent": "d", "position": 0, "title": "", "meta": {"template": "doc"}},
+            {"id": "r", "kind": "NotebookDoc", "parent": null, "position": 1, "title": "R", "meta": {}},
+            {"id": "r1", "kind": "SpatialCanvas", "parent": "r", "position": 0, "title": "", "meta": {"template": "ruled"}},
+            {"id": "r2", "kind": "SpatialCanvas", "parent": "r", "position": 1, "title": "", "meta": {"template": "doc"}},
+            {"id": "p", "kind": "NotebookDoc", "parent": null, "position": 2, "title": "P", "meta": {}},
+            {"id": "p0", "kind": "PdfDocument", "parent": "p", "position": 0, "title": "", "meta": {"asset": "ab"}},
+            {"id": "p1", "kind": "SpatialCanvas", "parent": "p", "position": 1, "title": "", "meta": {"template": "doc"}},
+            {"id": "e", "kind": "NotebookDoc", "parent": null, "position": 3, "title": "E", "meta": {}},
+            {"id": "l", "kind": "NotebookDoc", "parent": null, "position": 4, "title": "L", "meta": {"legacy_id": "j:1"}},
+            {"id": "l1", "kind": "SpatialCanvas", "parent": "l", "position": 0, "title": "", "meta": {"template": "doc"}}
+        ]));
+        let got: Vec<_> = notebooks(&r)
+            .into_iter()
+            .map(|n| (n.id, n.document))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("d".to_string(), true),
+                ("r".to_string(), false),
+                ("p".to_string(), false),
+                ("e".to_string(), false)
+            ],
+            "doc first, ruled first, PDF first, no pages; legacy hidden"
+        );
+    }
+
+    #[test]
+    fn keeps_open_matches_missing_or_nothing_open() {
+        let list = [nb("doc", true), nb("ruled", false)];
+        use NotesFilter::*;
+        assert!(keeps_open(&list, None, Documents), "nothing open");
+        assert!(keeps_open(&list, Some("doc"), Documents), "matches");
+        assert!(!keeps_open(&list, Some("doc"), Notebooks), "mismatch");
+        assert!(!keeps_open(&list, Some("ruled"), Documents), "mismatch");
+        assert!(keeps_open(&list, Some("new"), Documents), "not listed yet");
+        assert!(NotesFilter::Notebooks.shows(&list[1]) && !Documents.shows(&list[1]));
+    }
+
+    #[test]
+    fn a_pending_notebook_is_classified_once_its_list_arrives() {
+        use NotesFilter::*;
+        let stale = [nb("doc", true)];
+        assert_eq!(
+            classify_after_load(&stale, Some("new"), Documents, true),
+            (false, true),
+            "a stale list keeps it open and pending"
+        );
+        let fresh = [nb("doc", true), nb("new", false)];
+        assert_eq!(
+            classify_after_load(&fresh, Some("new"), Documents, true),
+            (true, false),
+            "listed under the other tab: closed"
+        );
+        assert_eq!(
+            classify_after_load(&fresh, Some("new"), Notebooks, true),
+            (false, false)
+        );
+        assert_eq!(
+            classify_after_load(&fresh, Some("new"), Documents, false),
+            (false, false),
+            "an ordinary reload never closes it"
+        );
+        assert_eq!(
+            classify_after_load(&fresh, None, Documents, true),
+            (false, false)
+        );
     }
 }

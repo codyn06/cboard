@@ -6,7 +6,10 @@ use crate::design::{
     boot, create_design_canvas_ops, create_ops, is_resize, Boot, DesignScene, Shape, Tool,
     DEFAULT_SIZE, MIN_SIZE,
 };
-use crate::model::{settle_after_write, SceneResponse, Settling, WriteQueue, CLICK_SLOP};
+use crate::model::{
+    settle_after_write, Conn, ConnEvent, SceneResponse, Settling, WriteQueue, CLICK_SLOP,
+};
+use crate::notes::NotesFilter;
 use cboard_canvas::design::{handle_at, handle_point, resize, to_local, Handle, HANDLES};
 use cboard_canvas::{Aabb, Camera, Point};
 use leptos::prelude::*;
@@ -20,10 +23,12 @@ use web_sys::{
     WheelEvent,
 };
 
+/// The mode the top bar's switcher shows (#311). Graph is a link out until Phase 5, never a mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Design,
-    Notes,
+enum Surface {
+    Canvas,
+    Notebooks,
+    Documents,
 }
 
 /// Half the side of a resize handle, in screen px.
@@ -37,6 +42,11 @@ pub(crate) struct Ui {
     pub scene: RwSignal<Option<Arc<DesignScene>>>,
     pub selected: RwSignal<Option<String>>,
     pub editable: RwSignal<bool>,
+    /// The Canvas scene socket, for the top bar's pill.
+    pub conn: RwSignal<Conn>,
+    pub title: RwSignal<String>,
+    /// The open project's id, empty until `init` resolves it.
+    pub project: RwSignal<String>,
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
@@ -52,6 +62,9 @@ fn App() -> impl IntoView {
         scene: RwSignal::new(None),
         selected: RwSignal::new(None),
         editable: RwSignal::new(false),
+        conn: RwSignal::new(Conn::Connecting),
+        title: RwSignal::new(String::new()),
+        project: RwSignal::new(String::new()),
     };
     let notes_status = RwSignal::new(String::new());
     // `?notes` in the URL opens the notes view first.
@@ -59,11 +72,13 @@ fn App() -> impl IntoView {
         .location()
         .search()
         .is_ok_and(|s| web_sys::UrlSearchParams::new_with_str(&s).is_ok_and(|q| q.has("notes")));
-    let mode = RwSignal::new(if start_notes {
-        Mode::Notes
+    let surface = RwSignal::new(if start_notes {
+        Surface::Notebooks
     } else {
-        Mode::Design
+        Surface::Canvas
     });
+    // Set only by the two notes tabs, so visiting Canvas never re-filters the open notebook.
+    let notes_filter = RwSignal::new(NotesFilter::Notebooks);
     let notes_started = RwSignal::new(start_notes);
     let canvas = NodeRef::<leptos::html::Canvas>::new();
     let started = std::cell::Cell::new(false);
@@ -76,40 +91,153 @@ fn App() -> impl IntoView {
     });
     let tool_button = move |t: Tool, label: &'static str| {
         view! {
-            <button class:active=move || ui.tool.get() == t class:hidden=move || mode.get() != Mode::Design
+            <button class:active=move || ui.tool.get() == t
                 prop:disabled=move || t != Tool::Select && !ui.editable.get()
                 on:click=move |_| ui.tool.set(t)>
                 {label}
             </button>
         }
     };
+    let top = NodeRef::<leptos::html::Header>::new();
+    let bar = TopBar {
+        top,
+        surface,
+        notes_filter,
+        notes_started,
+    };
+    // One Effect per signal on plain DOM (as `chrome()` in notes_web): Leptos views cost more wasm.
+    Effect::new(move |_| {
+        if let Some(t) = bar.part(".title") {
+            t.set_text_content(Some(&ui.title.get()));
+        }
+    });
+    Effect::new(move |_| {
+        let now = surface.get();
+        for (sel, s) in [
+            ("[data-s=canvas]", Surface::Canvas),
+            ("[data-s=notebooks]", Surface::Notebooks),
+            ("[data-s=documents]", Surface::Documents),
+        ] {
+            if let Some(b) = bar.part(sel) {
+                b.set_class_name(if now == s { "active" } else { "" });
+            }
+        }
+    });
+    Effect::new(move |_| {
+        let p = ui.project.get();
+        if let Some(a) = bar.part("a.graph") {
+            if p.is_empty() {
+                let _ = a.remove_attribute("href");
+                a.set_class_name("graph disabled");
+            } else {
+                let _ = a.set_attribute("href", &format!("/projects/{p}/graph"));
+                a.set_class_name("graph");
+            }
+        }
+    });
+    Effect::new(move |_| {
+        let text = if bar.on_notes() {
+            notes_status.get()
+        } else {
+            ui.status.get()
+        };
+        if let Some(st) = bar.part(".status") {
+            st.set_text_content(Some(&text));
+        }
+    });
+    Effect::new(move |_| {
+        let c = ui.conn.get();
+        if let Some(p) = bar.part(".pill") {
+            p.set_class_name(&format!("pill {}", c.class()));
+            p.set_text_content(Some(c.label()));
+        }
+    });
+    let on_notes = move || bar.on_notes();
     view! {
-        <div class="bar">
-            <button class:active=move || mode.get() == Mode::Design on:click=move |_| mode.set(Mode::Design)>
-                "Design"
-            </button>
-            <button class:active=move || mode.get() == Mode::Notes
-                on:click=move |_| { notes_started.set(true); mode.set(Mode::Notes) }>
-                "Notes"
-            </button>
-            <span class="sep"></span>
+        <header class="topbar" node_ref=top></header>
+        <div class="banner" class:hidden=move || ui.conn.get() != Conn::ReadOnly>
+            "View only: you can look around but not edit this project."
+        </div>
+        <div class="bar canvas-bar" class:hidden=move || surface.get() != Surface::Canvas>
             {tool_button(Tool::Select, "Select")}
             {tool_button(Tool::Frame, "Frame")}
             {tool_button(Tool::Rect, "Rectangle")}
             {tool_button(Tool::Ellipse, "Ellipse")}
             {tool_button(Tool::Text, "Text")}
-            <span class="status">
-                {move || if mode.get() == Mode::Notes { notes_status.get() } else { ui.status.get() }}
-            </span>
         </div>
         // Both views stay mounted once started (their shells hold DOM references); CSS hides one.
-        <div class="design-wrap" class:hidden=move || mode.get() != Mode::Design>
+        <div class="design-wrap" class:hidden=move || surface.get() != Surface::Canvas>
             <canvas node_ref=canvas></canvas>
             <crate::design_web::DesignPanel ui=ui />
         </div>
-        <div class="notes-wrap" class:hidden=move || mode.get() != Mode::Notes>
-            <crate::notes_web::NotesView status=notes_status active=notes_started />
+        <div class="notes-wrap" class:hidden=move || !on_notes()>
+            <crate::notes_web::NotesView status=notes_status active=notes_started filter=notes_filter />
         </div>
+    }
+}
+
+/// The top bar (#311): logo, project title, mode switcher with the Graph link, status and the
+/// connection pill. Built once on first use; `App`'s Effects keep each part current.
+#[derive(Clone, Copy)]
+struct TopBar {
+    top: NodeRef<leptos::html::Header>,
+    surface: RwSignal<Surface>,
+    notes_filter: RwSignal<NotesFilter>,
+    notes_started: RwSignal<bool>,
+}
+
+impl TopBar {
+    fn on_notes(self) -> bool {
+        matches!(self.surface.get(), Surface::Notebooks | Surface::Documents)
+    }
+
+    /// The part matching `sel`, building the bar first if needed (tracks the header's NodeRef).
+    fn part(self, sel: &str) -> Option<web_sys::HtmlElement> {
+        let h: web_sys::HtmlElement = self.top.get()?.unchecked_into();
+        if h.child_element_count() == 0 {
+            self.build(&h);
+        }
+        h.query_selector(sel)
+            .ok()
+            .flatten()
+            .map(JsCast::unchecked_into)
+    }
+
+    fn build(self, h: &web_sys::HtmlElement) {
+        h.set_inner_html(
+            "<span class=\"logo\">cboard</span><span class=\"title\"></span>\
+             <nav class=\"switcher\" aria-label=\"Mode\">\
+             <button data-s=\"canvas\">Canvas</button>\
+             <button data-s=\"notebooks\">Notebooks</button>\
+             <button data-s=\"documents\">Documents</button>\
+             <a class=\"graph disabled\">Graph <span class=\"ro\">Read-only</span></a></nav>\
+             <span class=\"status\"></span><span class=\"pill connecting\">Connecting</span>",
+        );
+        // Until Phase 5 the graph lives in the main app (the link); people never write it.
+        let click =
+            Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |ev: web_sys::MouseEvent| {
+                let Some(b) = ev
+                    .target()
+                    .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                    .and_then(|e| e.closest("[data-s]").ok().flatten())
+                else {
+                    return;
+                };
+                let (to, filter) = match b.get_attribute("data-s").as_deref() {
+                    Some("notebooks") => (Surface::Notebooks, Some(NotesFilter::Notebooks)),
+                    Some("documents") => (Surface::Documents, Some(NotesFilter::Documents)),
+                    _ => (Surface::Canvas, None),
+                };
+                // Only the two notes tabs set the filter, so visiting Canvas never re-filters the
+                // open notebook.
+                if let Some(f) = filter {
+                    self.notes_started.set(true);
+                    self.notes_filter.set(f);
+                }
+                self.surface.set(to);
+            });
+        let _ = h.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
+        click.forget();
     }
 }
 
@@ -268,6 +396,28 @@ pub(crate) async fn fetch_body(
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
+/// The project's title for the top bar, from the graph's project list. Decoration only: a failed
+/// read leaves it empty.
+fn load_title(ui: Ui, project: String) {
+    spawn_local(async move {
+        let Ok(v) = fetch_json("GET", "/v1/graph/projects", None, None).await else {
+            return;
+        };
+        let title = v["projects"].as_array().and_then(|list| {
+            list.iter()
+                .find(|p| {
+                    p["id"]
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&project))
+                })
+                .and_then(|p| p["title"].as_str())
+        });
+        if let Some(t) = title {
+            ui.title.set(t.to_owned());
+        }
+    });
+}
+
 /// `?project=<id>` in the URL, else the project open in the main app.
 pub(crate) async fn resolve_project() -> Result<Option<String>, String> {
     let search = window().location().search().map_err(js_err)?;
@@ -323,12 +473,18 @@ impl Shell {
         spawn_local(async move {
             if let Err(e) = shell.init().await {
                 shell.status(format!("Could not load: {e}"));
+                shell.conn(ConnEvent::InitFailed);
             }
         });
     }
 
     fn status(&self, s: impl Into<String>) {
         self.0.borrow().ui.status.set(s.into());
+    }
+
+    fn conn(&self, ev: ConnEvent) {
+        let ui = self.0.borrow().ui;
+        ui.conn.update(|c| *c = c.next(ev));
     }
 
     fn set_editable(&self, e: Option<bool>) {
@@ -346,8 +502,12 @@ impl Shell {
             .to_owned();
         let Some(project) = resolve_project().await? else {
             self.status("No project is open. Open one in the main app or add ?project=<id>.");
+            self.conn(ConnEvent::NoProject);
             return Ok(());
         };
+        let ui = self.0.borrow().ui;
+        ui.project.set(project.clone());
+        load_title(ui, project.clone());
         {
             let mut s = self.0.borrow_mut();
             s.csrf = csrf;
@@ -371,6 +531,7 @@ impl Shell {
         let host = loc.host().unwrap_or_default();
         let Ok(ws) = WebSocket::new(&format!("{scheme}://{host}/ws/scene/{project}")) else {
             self.status("Live updates are unavailable.");
+            self.conn(ConnEvent::SocketFailed);
             return;
         };
         ws.set_binary_type(BinaryType::Arraybuffer);
@@ -386,6 +547,7 @@ impl Shell {
                 Some("ready" | "perm") => {
                     let edit = msg["mode"] == "edit";
                     me.set_editable(Some(edit));
+                    me.conn(ConnEvent::Ready { edit });
                     me.status(if edit { "Ready" } else { "Read only" });
                     // After a (re)connect: catch up on changes missed while the socket was
                     // down, or create the design canvas now that edit rights are known.
@@ -401,6 +563,7 @@ impl Shell {
         let on_close =
             Closure::<dyn FnMut(web_sys::CloseEvent)>::new(move |ev: web_sys::CloseEvent| {
                 me.set_editable(Some(false));
+                me.conn(ConnEvent::Closed);
                 me.status(format!("Disconnected ({}). Reconnecting…", ev.code()));
                 let again = me.clone();
                 let retry = Closure::once_into_js(move || again.connect());

@@ -5,12 +5,12 @@
 
 use crate::model::SceneResponse;
 use crate::notes::{
-    add_block_ops, add_page_ops, apply_local, blocks_to_rerender, create_notebook_ops, diff_edit,
-    give_up_replay, input_action, insert_link_ops, merge_ops, nearest_block, notebooks,
-    on_changed_hint, op_block, pages_near_view, pages_of, pdf_import_url, pdf_page_url,
-    picker_rows, picker_trigger, picker_url, render_html, replay_fetch_applies, replay_plan,
-    split_ops, structural_after_flush, text_of, toggle_mark_ops, Batch, HintStep, InputAction,
-    Notebook, Page, SplitGate, BATCH_MS, NEAR_BLOCK_PX,
+    add_block_ops, add_page_ops, apply_local, blocks_to_rerender, classify_after_load,
+    create_notebook_ops, diff_edit, give_up_replay, input_action, insert_link_ops, keeps_open,
+    merge_ops, nearest_block, notebooks, on_changed_hint, op_block, pages_near_view, pages_of,
+    pdf_import_url, pdf_page_url, picker_rows, picker_trigger, picker_url, render_html,
+    replay_fetch_applies, replay_plan, split_ops, structural_after_flush, text_of, toggle_mark_ops,
+    Batch, HintStep, InputAction, Notebook, NotesFilter, Page, SplitGate, BATCH_MS, NEAR_BLOCK_PX,
 };
 use crate::web::{fetch_body, fetch_json, window};
 #[path = "ink_web.rs"]
@@ -69,6 +69,11 @@ pub(crate) struct State {
     status: RwSignal<String>,
     list: Vec<Notebook>,
     current: Option<String>,
+    /// The notes tab showing (#311): the list shows its notebooks plus the open one.
+    filter: RwSignal<NotesFilter>,
+    /// `current` was opened before it was in `list` (a create or import reply): the first list
+    /// that holds it decides whether it matches the tab.
+    pending_classify: bool,
     project: String,
     csrf: String,
     editable: bool,
@@ -228,6 +233,7 @@ impl Notes {
         root: HtmlElement,
         list_el: HtmlElement,
         status: RwSignal<String>,
+        filter: RwSignal<NotesFilter>,
         project: String,
         csrf: String,
     ) -> Self {
@@ -238,6 +244,8 @@ impl Notes {
             status,
             list: Vec::new(),
             current: None,
+            filter,
+            pending_classify: false,
             project,
             csrf,
             editable: false,
@@ -316,7 +324,21 @@ impl Notes {
                 Ok(resp) => {
                     let nbs = notebooks(&resp);
                     me.render_list(&nbs);
-                    me.0.borrow_mut().list = nbs;
+                    let close = {
+                        let mut s = me.0.borrow_mut();
+                        s.list = nbs;
+                        let (close, pending) = classify_after_load(
+                            &s.list,
+                            s.current.as_deref(),
+                            s.filter.get_untracked(),
+                            s.pending_classify,
+                        );
+                        s.pending_classify = pending;
+                        close
+                    };
+                    if close {
+                        me.close();
+                    }
                 }
                 Err(e) => me.status(format!("Could not list notebooks: {e}")),
             }
@@ -325,12 +347,21 @@ impl Notes {
 
     /// The notebook buttons (plain DOM: a Leptos `<For>` costs more wasm than this list is worth).
     fn render_list(&self, nbs: &[Notebook]) {
-        let (lel, current) = {
+        let (lel, current, filter) = {
             let s = self.0.borrow();
-            (s.list_el.clone(), s.current.clone())
+            (
+                s.list_el.clone(),
+                s.current.clone(),
+                s.filter.get_untracked(),
+            )
         };
         lel.set_inner_html("");
-        for nb in nbs {
+        // The open notebook stays listed even when it no longer matches (a remote edit changed its
+        // first page), so it never loses its entry.
+        for nb in nbs
+            .iter()
+            .filter(|nb| filter.shows(nb) || current.as_deref() == Some(nb.id.as_str()))
+        {
             let b = el(
                 "button",
                 if current.as_deref() == Some(nb.id.as_str()) {
@@ -359,12 +390,18 @@ impl Notes {
         };
         let ops = create_notebook_ops(&format!("{name} {n}"), template);
         let me = self.clone();
+        let filter = self.0.borrow().filter;
+        let tab = filter.get_untracked();
         spawn_local(async move {
             let (url, csrf) = me.ops_url();
             match fetch_json("POST", &url, Some(&ops), Some(&csrf)).await {
                 Ok(r) => {
                     let id = r["created"][0]["node_id"].as_str().map(str::to_owned);
                     me.load_list();
+                    // The tab changed while the create was in flight: list it, do not open it there.
+                    if filter.get_untracked() != tab {
+                        return;
+                    }
                     if let Some(id) = id {
                         me.open(id);
                     }
@@ -382,10 +419,66 @@ impl Notes {
     }
 
     pub(crate) fn open(&self, id: String) {
+        self.blur_editor();
         {
             let mut s = self.0.borrow_mut();
+            s.pending_classify = !s.list.iter().any(|nb| nb.id == id);
             s.current = Some(id);
-            s.root.set_inner_html("");
+        }
+        self.leave();
+        self.refetch();
+    }
+
+    /// Clears the page area (no notebook open): a tab switch away from a notebook it does not list.
+    fn close(&self) {
+        if self.0.borrow().current.is_none() {
+            return;
+        }
+        self.blur_editor();
+        {
+            let mut s = self.0.borrow_mut();
+            s.current = None;
+            s.pending_classify = false;
+        }
+        self.leave();
+    }
+
+    /// Re-renders the list for the tab now showing and clears the page area when the open notebook
+    /// is not one of its notebooks. Only tab changes call this; list reloads never close a notebook.
+    pub(crate) fn apply_filter(&self) {
+        let nbs = self.0.borrow().list.clone();
+        self.render_list(&nbs);
+        let close = {
+            let s = self.0.borrow();
+            !keeps_open(&s.list, s.current.as_deref(), s.filter.get_untracked())
+        };
+        if close {
+            self.close();
+        }
+    }
+
+    /// Blurs a focused block first, as a click elsewhere would, so its `focusout` handler sees the
+    /// notebook being left (a tab switch from the keyboard or script does not move focus).
+    fn blur_editor(&self) {
+        let root = self.0.borrow().root.clone();
+        let focused = doc()
+            .active_element()
+            .filter(|a| root.contains(Some(a)))
+            .and_then(|a| a.dyn_into::<HtmlElement>().ok());
+        if let Some(a) = focused {
+            let _ = a.blur();
+        }
+    }
+
+    /// Drops the page area and every piece of state of the notebook being left (shared by `open`
+    /// and `close`). Pending typing in `batch` stays for the flush timer, as before.
+    fn leave(&self) {
+        let root = self.0.borrow().root.clone();
+        // Outside any borrow: removing a focused block fires `focusout` at once, and its handler
+        // borrows this state.
+        root.set_inner_html("");
+        {
+            let mut s = self.0.borrow_mut();
             // The carets lived in the cleared container; new frames recreate them.
             s.remotes.clear();
         }
@@ -419,7 +512,6 @@ impl Notes {
             }
         }
         self.sync_tool_ui();
-        self.refetch();
     }
 
     /// Sends ops now (structural edits); `then` gets the reply and this shell.
@@ -1076,11 +1168,18 @@ impl Notes {
         };
         self.status(format!("Importing {}…", file.name()));
         let me = self.clone();
+        let filter = self.0.borrow().filter;
+        let tab = filter.get_untracked();
         spawn_local(async move {
             let body: &wasm_bindgen::JsValue = file.as_ref();
             match fetch_body("POST", &url, Some(("application/pdf", body)), Some(&csrf)).await {
                 Ok(r) => {
                     me.status(format!("Imported {} PDF pages", r["page_count"]));
+                    // The tab changed during the upload: list it, neither open nor reload it there.
+                    if filter.get_untracked() != tab {
+                        me.load_list();
+                        return;
+                    }
                     match r["notebook"].as_str() {
                         Some(nb) if current.as_deref() != Some(nb) => {
                             me.load_list();
@@ -1907,9 +2006,22 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
 
 /// The notes view: one host element; the editor builds its own DOM inside it on first use.
 #[component]
-pub(crate) fn NotesView(status: RwSignal<String>, active: RwSignal<bool>) -> impl IntoView {
+pub(crate) fn NotesView(
+    status: RwSignal<String>,
+    active: RwSignal<bool>,
+    filter: RwSignal<NotesFilter>,
+) -> impl IntoView {
     let host = NodeRef::<leptos::html::Div>::new();
     let started = std::cell::Cell::new(false);
+    let shell: Rc<RefCell<Option<Notes>>> = Rc::new(RefCell::new(None));
+    let on_tab = Rc::clone(&shell);
+    Effect::new(move |_| {
+        filter.track();
+        let s = on_tab.borrow().clone();
+        if let Some(s) = s {
+            s.apply_filter();
+        }
+    });
     // Started on first use, so the canvas view alone opens no second socket.
     Effect::new(move |_| {
         let (true, Some(div)) = (active.get(), host.get()) else {
@@ -1919,7 +2031,7 @@ pub(crate) fn NotesView(status: RwSignal<String>, active: RwSignal<bool>) -> imp
             return;
         }
         let host: HtmlElement = div.unchecked_into();
-        let shell: Rc<RefCell<Option<Notes>>> = Rc::new(RefCell::new(None));
+        let shell = Rc::clone(&shell);
         let (area, list_el) = chrome(&host, Rc::clone(&shell));
         spawn_local(async move {
             let session = match fetch_json("GET", "/v1/session", None, None).await {
@@ -1932,7 +2044,7 @@ pub(crate) fn NotesView(status: RwSignal<String>, active: RwSignal<bool>) -> imp
                 .to_owned();
             match crate::web::resolve_project().await {
                 Ok(Some(p)) => {
-                    *shell.borrow_mut() = Some(Notes::start(area, list_el, status, p, csrf))
+                    *shell.borrow_mut() = Some(Notes::start(area, list_el, status, filter, p, csrf))
                 }
                 Ok(None) => status.set(
                     "No project is open. Open one in the main app or add ?project=<id>.".into(),
@@ -1941,5 +2053,7 @@ pub(crate) fn NotesView(status: RwSignal<String>, active: RwSignal<bool>) -> imp
             }
         });
     });
-    view! { <div class="notes" node_ref=host></div> }
+    view! {
+        <div class="notes" class:documents=move || filter.get() == NotesFilter::Documents node_ref=host></div>
+    }
 }

@@ -105,6 +105,68 @@ pub struct SceneResponse {
     pub designs: Vec<String>,
 }
 
+/// The Canvas scene socket's state as the top bar's pill shows it (#311).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Conn {
+    Connecting,
+    Live,
+    ReadOnly,
+    /// Closed; the shell retries every 2 s and stays here while retries fail.
+    Reconnecting,
+    /// Nothing will retry: no project, no socket, or the session could not load.
+    Offline,
+}
+
+/// What happened to the Canvas socket or its setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnEvent {
+    /// A `ready` or `perm` frame; `edit` is `mode == "edit"`.
+    Ready {
+        edit: bool,
+    },
+    Closed,
+    /// `WebSocket::new` failed; no retry is scheduled.
+    SocketFailed,
+    NoProject,
+    InitFailed,
+}
+
+impl Conn {
+    /// The state after `ev`. Offline is final: nothing reconnects from it.
+    pub fn next(self, ev: ConnEvent) -> Conn {
+        match (self, ev) {
+            (Conn::Offline, _) => Conn::Offline,
+            (_, ConnEvent::Ready { edit: true }) => Conn::Live,
+            (_, ConnEvent::Ready { edit: false }) => Conn::ReadOnly,
+            (_, ConnEvent::Closed) => Conn::Reconnecting,
+            (_, ConnEvent::SocketFailed | ConnEvent::NoProject | ConnEvent::InitFailed) => {
+                Conn::Offline
+            }
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Conn::Connecting => "Connecting",
+            Conn::Live => "Live",
+            Conn::ReadOnly => "Read only",
+            Conn::Reconnecting => "Reconnecting",
+            Conn::Offline => "Offline",
+        }
+    }
+
+    /// The pill's CSS state class.
+    pub fn class(self) -> &'static str {
+        match self {
+            Conn::Connecting => "connecting",
+            Conn::Live => "live",
+            Conn::ReadOnly => "read-only",
+            Conn::Reconnecting => "reconnecting",
+            Conn::Offline => "offline",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +244,56 @@ mod tests {
     fn designs_default_to_empty() {
         let r: SceneResponse = serde_json::from_value(serde_json::json!({"nodes": []})).unwrap();
         assert!(r.designs.is_empty() && !r.truncated);
+    }
+
+    #[test]
+    fn conn_walks_start_close_retry_ready() {
+        use ConnEvent::*;
+        let mut c = Conn::Connecting;
+        let mut seen = vec![c];
+        for ev in [Closed, Closed, Closed, Ready { edit: true }] {
+            c = c.next(ev);
+            seen.push(c);
+        }
+        assert_eq!(
+            seen,
+            [
+                Conn::Connecting,
+                Conn::Reconnecting,
+                Conn::Reconnecting,
+                Conn::Reconnecting,
+                Conn::Live
+            ]
+        );
+        assert_eq!(c.next(Ready { edit: false }), Conn::ReadOnly);
+        assert_eq!(
+            Conn::ReadOnly.next(Closed).next(Ready { edit: true }),
+            Conn::Live
+        );
+    }
+
+    #[test]
+    fn conn_offline_paths_are_final() {
+        use ConnEvent::*;
+        for ev in [SocketFailed, NoProject, InitFailed] {
+            assert_eq!(Conn::Connecting.next(ev), Conn::Offline);
+        }
+        assert_eq!(Conn::Reconnecting.next(SocketFailed), Conn::Offline);
+        for ev in [Ready { edit: true }, Closed] {
+            assert_eq!(Conn::Offline.next(ev), Conn::Offline);
+        }
+        let classes: Vec<_> = [
+            Conn::Connecting,
+            Conn::Live,
+            Conn::ReadOnly,
+            Conn::Reconnecting,
+            Conn::Offline,
+        ]
+        .map(Conn::class)
+        .to_vec();
+        assert_eq!(
+            classes,
+            ["connecting", "live", "read-only", "reconnecting", "offline"]
+        );
     }
 }
