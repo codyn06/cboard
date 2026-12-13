@@ -22,7 +22,9 @@ use super::config::{
     DEFAULT_SYNC_COMMAND,
 };
 use super::drift::{drift_line, latest_version};
-use super::mcp::{describe_whoami, fetch_whoami, mcp_call, McpError, Whoami, DEFAULT_TIMEOUT_MS};
+use super::mcp::{
+    describe_whoami, fetch_whoami, mcp_call, mcp_call_local, McpError, Whoami, DEFAULT_TIMEOUT_MS,
+};
 use super::references::{check_reference, ReferenceCheck};
 use super::util::{js_str, trimmed};
 use super::wait::{retry_wake, WakeOptions};
@@ -48,6 +50,8 @@ const HOSTED_WAKE_MS: u64 = 35_000;
 pub const CACHE_FILE: &str = ".cboard/brief-cache.json";
 // The health line is optional: by then the service is awake, so never wait long for it.
 const HEALTH_TIMEOUT_MS: u64 = 5000;
+/// Longest total wait for a local server to answer /healthz before the brief gives up.
+const LOCAL_WAIT: Duration = Duration::from_secs(15);
 
 /// Where `cboard sync` is pointed: the local graph needs its address, a hosted one does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,12 +556,22 @@ pub fn build_brief(input: &BriefInput) -> String {
     format!("{head}\n\n{rest}")
 }
 
+/// Prefixes of the briefs that are not fresh; they are also shown to the user (`systemMessage`).
+const DEGRADED: [&str; 2] = [
+    "cboard graph brief is stale",
+    "cboard graph brief unavailable",
+];
+
 /// The Claude Code SessionStart hook JSON for a brief.
 pub fn hook_output(context: &str) -> String {
-    format!(
-        "{{\"hookSpecificOutput\":{{\"hookEventName\":\"SessionStart\",\"additionalContext\":{}}}}}",
-        Value::String(context.to_string())
-    )
+    let mut out = json!({
+        "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}
+    });
+    if DEGRADED.iter().any(|p| context.starts_with(p)) {
+        let first = context.lines().next().unwrap_or_default();
+        out["systemMessage"] = Value::String(format!("Warning: {first}"));
+    }
+    out.to_string()
 }
 
 type CountFn = Arc<dyn Fn(&str) -> Option<i64> + Send + Sync>;
@@ -632,8 +646,9 @@ fn format_age(ms: f64) -> String {
     }
 }
 
-/// The last good brief, marked stale with its age; None when there is none.
-fn read_cached_brief(file: Option<&Path>) -> Option<String> {
+/// The last good brief, marked stale with its age (`source` says what did not answer); None when
+/// there is none.
+fn read_cached_brief(file: Option<&Path>, source: &str) -> Option<String> {
     let parsed: Value = serde_json::from_str(&std::fs::read_to_string(file?).ok()?).ok()?;
     let brief = parsed.get("brief")?.as_str()?;
     let saved = time::OffsetDateTime::parse(
@@ -643,7 +658,7 @@ fn read_cached_brief(file: Option<&Path>) -> Option<String> {
     .ok()?;
     let age_ms = (time::OffsetDateTime::now_utc() - saved).whole_milliseconds() as f64;
     Some(format!(
-        "cboard graph brief is stale (saved {} ago; the hosted graph did not answer, so this may be out of date):\n{brief}",
+        "cboard graph brief is stale (saved {} ago; {source} did not answer, so this may be out of date):\n{brief}",
         format_age(age_ms)
     ))
 }
@@ -667,6 +682,12 @@ pub struct RunBrief {
     pub latest: Option<String>,
     pub references: Vec<Reference>,
     pub research_only: bool,
+    /// A local server (desktop app or `cboard serve`): tokenless, bound to `project_id` by header,
+    /// and without `list_projects`.
+    pub local: bool,
+    /// The local server never answered /healthz within the wait: skip the graph calls, so the
+    /// brief stays inside the wait limit (a closed port costs about 2 s per call on Windows).
+    pub down: bool,
 }
 
 impl RunBrief {
@@ -689,7 +710,87 @@ impl RunBrief {
             latest: None,
             references: Vec::new(),
             research_only: false,
+            local: false,
+            down: false,
         }
+    }
+
+    /// What did not answer, for the stale and unavailable lines.
+    fn source(&self) -> String {
+        if self.local {
+            format!("the local graph at {}", self.api)
+        } else {
+            "the hosted graph".to_string()
+        }
+    }
+}
+
+/// One tool call: tokenless and bound to the configured project on a local server (its tool
+/// schemas have no `project_id`), with the token on a hosted one.
+async fn tool(
+    o: &RunBrief,
+    name: &str,
+    mut args: Value,
+    limit: Option<u64>,
+) -> Result<Value, McpError> {
+    let timeout = limit.or(o.timeout_ms).unwrap_or(DEFAULT_TIMEOUT_MS);
+    if !o.local {
+        return mcp_call(&o.api, &o.token, name, args, timeout).await;
+    }
+    if let Some(args) = args.as_object_mut() {
+        args.remove("project_id");
+    }
+    mcp_call_local(&o.api, o.project_id.as_deref(), name, args, timeout).await
+}
+
+/// The project a local server serves this brief: `whoami` bound to the configured project.
+/// Ok(Err(line)) is a definite "unavailable" line (no cache fallback); Err(()) means no answer.
+async fn local_project(
+    o: &RunBrief,
+    wake: &WakeOptions,
+    waiting: bool,
+) -> Result<Result<Value, String>, ()> {
+    let me = match retry_wake(
+        |attempt_ms| tool(o, "whoami", json!({}), waiting.then_some(attempt_ms)),
+        wake,
+    )
+    .await
+    {
+        Ok(me) => me,
+        Err(e) => {
+            let configured = o.project_id.as_deref().unwrap_or_default();
+            let api = &o.api;
+            return match e.code.as_deref() {
+                Some("PROJECT_NOT_FOUND") => Ok(Err(format!(
+                    "cboard graph brief unavailable: project {configured} is not on the local server at {api}; open or create it in cboard, or rerun `cboard connect --project <id>`."
+                ))),
+                Some("BAD_PROJECT") => Ok(Err(format!(
+                    "cboard graph brief unavailable: the local server at {api} refused project {configured}; check projectId in .cboard.json."
+                ))),
+                Some("NO_ACTIVE_PROJECT") => Ok(Err(format!(
+                    "cboard graph brief unavailable: the local server at {api} has no open project; open {configured} in cboard."
+                ))),
+                _ => Err(()),
+            };
+        }
+    };
+    let data = me.get("data").filter(|d| !d.is_null()).unwrap_or(&me);
+    let project = data
+        .get("project")
+        .filter(|p| p.is_object())
+        .cloned()
+        .ok_or(())?;
+    let open = project
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match o.project_id.as_deref() {
+        // An older server ignores the binding and answers with whatever the window has open.
+        Some(want) if !open.eq_ignore_ascii_case(want) => Ok(Err(format!(
+            "cboard graph brief unavailable: the local server at {} did not bind to project {want}; it has {open} open. Update the cboard app, or open {want} in cboard.",
+            o.api
+        ))),
+        _ => Ok(Ok(project)),
     }
 }
 
@@ -702,41 +803,47 @@ fn data_array(value: &Value) -> Result<Vec<Value>, ()> {
 }
 
 async fn build_from_graph(o: &RunBrief) -> Result<String, ()> {
-    let call = |name: &'static str, args: Value, limit: Option<u64>| {
-        mcp_call(
-            &o.api,
-            &o.token,
-            name,
-            args,
-            limit.or(o.timeout_ms).unwrap_or(DEFAULT_TIMEOUT_MS),
-        )
-    };
+    if o.down {
+        return Err(());
+    }
+    let call = |name: &'static str, args: Value, limit: Option<u64>| tool(o, name, args, limit);
     let mut wake = o.wake.clone();
     wake.budget_ms.get_or_insert(0);
     let waiting = wake.budget_ms.unwrap_or(0) > 0;
-    let listed = retry_wake(
-        |attempt_ms| call("list_projects", json!({}), waiting.then_some(attempt_ms)),
-        &wake,
-    )
-    .await
-    .map_err(|_: McpError| ())?;
-    let projects = data_array(&listed)?;
-    // A configured project is never replaced by another one the token can see.
-    let project = match &o.project_id {
-        Some(id) => projects
-            .iter()
-            .find(|p| p.get("id").and_then(Value::as_str) == Some(id)),
-        None => projects.first(),
+    let project = if o.local {
+        match local_project(o, &wake, waiting).await? {
+            Ok(project) => project,
+            Err(line) => return Ok(line),
+        }
+    } else {
+        let listed = retry_wake(
+            |attempt_ms| call("list_projects", json!({}), waiting.then_some(attempt_ms)),
+            &wake,
+        )
+        .await
+        .map_err(|_: McpError| ())?;
+        let projects = data_array(&listed)?;
+        // A configured project is never replaced by another one the token can see.
+        let found = match &o.project_id {
+            Some(id) => projects.iter().find(|p| {
+                p.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(id))
+            }),
+            None => projects.first(),
+        };
+        let Some(found) = found else {
+            return Ok(match &o.project_id {
+                Some(id) => format!(
+                    "cboard graph brief unavailable: project {id} is not visible to this token ({} visible); check .cboard.json and the token.",
+                    projects.len()
+                ),
+                None => "cboard graph brief unavailable: no projects visible to this token.".to_string(),
+            });
+        };
+        found.clone()
     };
-    let Some(project) = project else {
-        return Ok(match &o.project_id {
-            Some(id) => format!(
-                "cboard graph brief unavailable: project {id} is not visible to this token ({} visible); check .cboard.json and the token.",
-                projects.len()
-            ),
-            None => "cboard graph brief unavailable: no projects visible to this token.".to_string(),
-        });
-    };
+    let project = &project;
     let project_id = project.get("id").cloned().unwrap_or(Value::Null);
     let status: Option<Value> = if let Some(node_id) = &o.status_node_id {
         let found = call(
@@ -873,12 +980,18 @@ async fn build_from_graph(o: &RunBrief) -> Result<String, ()> {
 pub async fn run_brief_with(options: &RunBrief) -> String {
     match build_from_graph(options).await {
         Ok(brief) => brief,
-        Err(()) => read_cached_brief(options.cache_file.as_deref()).unwrap_or_else(|| {
-            format!(
-                "cboard graph brief unavailable; {}, then query the graph (`query_graph`) before planning.",
-                options.fix_hint
-            )
-        }),
+        Err(()) => read_cached_brief(options.cache_file.as_deref(), &options.source())
+            .unwrap_or_else(|| {
+                let source = if options.local {
+                    format!(" ({} did not answer)", options.source())
+                } else {
+                    String::new()
+                };
+                format!(
+                    "cboard graph brief unavailable{source}; {}, then query the graph (`query_graph`) before planning.",
+                    options.fix_hint
+                )
+            }),
     }
 }
 
@@ -894,6 +1007,11 @@ pub struct BriefForRoot<'a> {
     pub release_url: Option<String>,
     /// Wait (bounded) for a local API to come up: SessionStart hooks run in parallel.
     pub wait_local: bool,
+    /// The longest that wait may take, in total (well inside the 60 s hook budget).
+    pub local_wait: Duration,
+    /// Use the hosted path (token, `list_projects`) even on a loopback URL. Tests drive it through
+    /// a local mock; the CLI never sets it.
+    pub hosted_probe: bool,
 }
 
 impl<'a> BriefForRoot<'a> {
@@ -906,6 +1024,8 @@ impl<'a> BriefForRoot<'a> {
             wake: None,
             release_url: None,
             wait_local: true,
+            local_wait: LOCAL_WAIT,
+            hosted_probe: false,
         }
     }
 
@@ -927,20 +1047,30 @@ pub async fn brief_for_root(options: BriefForRoot<'_>) -> String {
         Err(e) => return format!("cboard graph brief unavailable: {e}"),
     };
     let token = read_token(&config, options.env);
-    // SessionStart hooks run in parallel: wait (bounded) for a local API to come up.
-    if options.wait_local && !token.expose().is_empty() && !config.hosted {
+    let local = !config.hosted && !options.hosted_probe;
+    // SessionStart hooks run in parallel: wait (bounded in total) for a local API to come up.
+    let mut down = false;
+    if options.wait_local && local {
+        down = true;
         let client = super::mcp::http_client();
-        for _ in 0..100 {
+        let deadline = Instant::now() + options.local_wait;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
             let up = client
                 .get(format!("{}/healthz", config.api))
-                .timeout(Duration::from_millis(1000))
+                .timeout(left.min(Duration::from_millis(1000)))
                 .send()
                 .await
                 .is_ok_and(|r| r.status().is_success());
             if up {
+                down = false;
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            let left = deadline.saturating_duration_since(Instant::now());
+            tokio::time::sleep(left.min(Duration::from_millis(250))).await;
         }
     }
     let kit = options.version.clone();
@@ -986,6 +1116,8 @@ pub async fn brief_for_root(options: BriefForRoot<'_>) -> String {
         .unwrap_or_else(|| "run `cboard check`".to_string());
     run.wake = wake;
     run.cache_file = Some(root.join(CACHE_FILE));
+    run.local = local;
+    run.down = down;
     run_brief_with(&run).await
 }
 

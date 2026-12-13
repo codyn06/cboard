@@ -146,7 +146,7 @@ views per project: whiteboards (`/projects/{id}/boards`), the read-only knowledg
 (`/projects/{id}/graph`, the home page) and generated documents (`/projects/{id}/docs`). See
 `apps/web/README.md`.
 
-To start the Rust server directly, run `cboard serve`. It listens on `127.0.0.1:5393` by default (`--port N`)
+To start the Rust server directly, run `cboard serve`. It listens on `127.0.0.1:3847` by default (`--port N`)
 and serves MCP at `/mcp`. This is separate from the `npm start` dev stack above.
 
 ### Testing on a tablet or phone

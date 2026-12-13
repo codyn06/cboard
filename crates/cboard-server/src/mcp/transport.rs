@@ -1,6 +1,7 @@
 //! `POST /mcp`: stateless Streamable HTTP transport (JSON responses, no SSE, no session id)
-//! for the local active-project MCP endpoint. No bearer tokens are required; localhost `Host` and
-//! `Origin` checks guard against cross-origin DNS-rebinding from external browser tabs.
+//! for the local MCP endpoint. No bearer tokens are required; localhost `Host` and `Origin` checks
+//! guard against cross-origin DNS-rebinding from external browser tabs. A request runs against the
+//! project named by `X-Cboard-Project`, else the project open in the window (`tools_graph::Binding`).
 
 use super::{prompts, tools_graph, INSTRUCTIONS_TEXT};
 use crate::{app::AppState, errors::json_response, routes::graph::guard};
@@ -197,10 +198,12 @@ async fn post(
             );
         }
     }
+    // Read once per HTTP request; each message resolves it on its own (only if it needs a project).
+    let binding = tools_graph::Binding::from_headers(headers);
     let mut responses = Vec::new();
     for m in messages {
         if let Message::Request { id, method, params } = m {
-            let reply = match dispatch(st, &principal, &method, &params).await {
+            let reply = match dispatch(st, &principal, &binding, &method, &params).await {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                 Err((code, message)) => {
                     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
@@ -229,6 +232,7 @@ type RpcResult = Result<Value, (i64, String)>;
 async fn dispatch(
     st: &Arc<AppState>,
     principal: &Principal,
+    binding: &tools_graph::Binding,
     method: &str,
     params: &Value,
 ) -> RpcResult {
@@ -258,7 +262,7 @@ async fn dispatch(
             ))?;
             let def = tools_graph::find(name)
                 .ok_or_else(|| (INVALID_PARAMS, format!("Tool {name} not found")))?;
-            Ok(tools_graph::call(st, principal.clone(), def, &params["arguments"]).await)
+            Ok(tools_graph::call(st, principal.clone(), binding, def, &params["arguments"]).await)
         }
         "prompts/list" => Ok(json!({"prompts": prompts::list()})),
         "resources/list" => Ok(super::tools_scene::resource_list()),
@@ -267,9 +271,13 @@ async fn dispatch(
                 INVALID_PARAMS,
                 "Invalid params: uri must be a string".to_owned(),
             ))?;
-            super::tools_scene::read_resource(st, principal.clone(), uri)
-                .await
-                .map_err(|f| (INVALID_PARAMS, format!("{}: {}", f.code, f.message)))
+            let resolved = match tools_graph::resolve_project(st, binding).await {
+                Ok(project) => {
+                    super::tools_scene::read_resource(st, principal.clone(), project, uri).await
+                }
+                Err(f) => Err(f),
+            };
+            resolved.map_err(|f| (INVALID_PARAMS, format!("{}: {}", f.code, f.message)))
         }
         "prompts/get" => prompts::get(params).map_err(|m| (INVALID_PARAMS, m)),
         _ => Err((METHOD_NOT_FOUND, "Method not found".to_owned())),

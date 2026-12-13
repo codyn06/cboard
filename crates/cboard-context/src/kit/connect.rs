@@ -35,6 +35,7 @@ use super::config::{
 };
 use super::device::{open_browser, NowFn, OpenFn, PrintFn};
 use super::drift::CACHE_FILE;
+use super::mcp::PROJECT_HEADER;
 use super::util::{js_str, resolve};
 use super::wait::SleepFn;
 
@@ -664,6 +665,8 @@ impl Ctx<'_> {
 struct McpEntry<'a> {
     name: &'a str,
     helper: &'a str,
+    /// The project a local server binds this entry's calls to (`X-Cboard-Project`); None when hosted.
+    project: Option<&'a str>,
     url: &'a str,
     server_given: bool,
     repo: &'a Path,
@@ -727,6 +730,30 @@ fn merge_entry(mcp: &mut Map<String, Value>, spec: &McpEntry<'_>, warnings: &mut
                     .is_some_and(|s| s.starts_with("node scripts/graph-up.js"))
         },
     );
+    // A binding written by an earlier connect (our header alone) is ours to replace or remove.
+    let ours = |c: &Value| {
+        c.as_object()
+            .is_some_and(|o| o.len() == 1 && o.contains_key(PROJECT_HEADER))
+    };
+    if spec.project.is_none() && entry.get("headers").is_some_and(ours) {
+        entry.remove("headers");
+    }
+    if let Some(project) = spec.project {
+        let want = json!({ PROJECT_HEADER: project.to_ascii_lowercase() });
+        match entry.get("headers") {
+            None => {
+                entry.insert("headers".into(), want);
+            }
+            Some(current) if *current == want => {}
+            Some(current) if ours(current) => {
+                entry.insert("headers".into(), want);
+            }
+            Some(current) => warnings.push(format!(
+                "kept your edited mcpServers.{}.headers in .mcp.json ({current}); add \"{PROJECT_HEADER}\": \"{project}\" to bind it to this project",
+                spec.name
+            )),
+        }
+    }
     servers.insert(spec.name.to_string(), Value::Object(entry));
 }
 
@@ -1116,6 +1143,7 @@ pub fn connect(options: &ConnectOptions, deps: &ConnectDeps) -> Fail<ConnectResu
         &McpEntry {
             name: "cboard",
             helper: HEADERS_COMMAND,
+            project: local.then_some(project_id.as_str()),
             url: &url,
             server_given: options.server.is_some(),
             repo: &repo,
@@ -1131,6 +1159,7 @@ pub fn connect(options: &ConnectOptions, deps: &ConnectDeps) -> Fail<ConnectResu
             &McpEntry {
                 name: &reference_server(&name),
                 helper: &helper,
+                project: None,
                 url: &url,
                 server_given: options.server.is_some(),
                 repo: &repo,

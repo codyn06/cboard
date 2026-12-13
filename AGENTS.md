@@ -11,13 +11,19 @@
 - Connect to the cboard graph at the start of every session. Local MCP and agent configs are
   gitignored—copy `.mcp.json.example` to `.mcp.json`, `.cboard.json.example` to `.cboard.json`,
   and (for Claude Code) `.claude/settings.json.example` to `.claude/settings.json`.
-- **Local-first server (default):** Launch the **cboard** Desktop App (`http://127.0.0.1:3847/mcp`)
-  or run `cboard serve` (`http://127.0.0.1:5393/mcp`). Localhost MCP requires no auth tokens and
-  scopes automatically to the open (or `--project`-pinned) project.
+- **Local-first server (default):** Launch the **cboard** Desktop App or run `cboard serve`; both
+  default to `http://127.0.0.1:3847/mcp`. Localhost MCP requires no auth tokens. A request with an
+  `X-Cboard-Project: <projectId>` header runs against that project whatever the window has open
+  (`cboard connect` writes it into a local `.mcp.json`); without it, the open (or
+  `--project`-pinned) project is used.
+- **Upgrading an existing setup:** rerun `cboard connect` so a local `.mcp.json` gets the
+  `X-Cboard-Project` header, and change any `127.0.0.1:5393` server URL in `.cboard.json` or
+  `.mcp.json` to `3847`.
 - **Remote / connected graph (optional):** Configure `server`, `projectId`, and `tokenFile` in
   your local `.cboard.json` (or `CBOARD_PAT`). Optional `.claude/settings.json` `SessionStart`
-  hooks run `cboard graph up` and `cboard brief`; confirm with `list_projects` or
-  `npm run graph:status`.
+  hooks run `cboard graph up` and `cboard brief` and warn visibly when the graph is down or the
+  brief is stale; confirm with `cboard check` (local: `whoami` names the bound project; hosted:
+  `list_projects`) or `npm run graph:status`.
 - Follow the `cboard-graph` skill for orientation (`query_graph`, `get_project`), contributions
   (`submit_contribution`), relation types, superseding status nodes, and `graph_health`.
 - Explore, Plan, and reviewer briefs start with `query_graph` (or the Graphify fallback when

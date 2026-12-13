@@ -101,6 +101,7 @@ fn connects_a_fresh_repository_with_no_copied_kit() {
             "type": "http",
             "url": "${CBOARD_GRAPH_URL:-http://127.0.0.1:3847}/mcp",
             "headersHelper": "cboard headers",
+            "headers": {"X-Cboard-Project": PROJECT},
         }}})
     );
     let settings = read_json(dir.path(), ".claude/settings.json");
@@ -211,7 +212,7 @@ fn keeps_user_added_keys_and_edited_url_and_helper_and_reports_them() {
     let result = run(dir.path());
     assert_eq!(
         read_json(dir.path(), ".mcp.json")["mcpServers"]["cboard"],
-        json!({"type": "http", "url": "https://my-proxy.example/mcp", "headersHelper": "node my-helper.js", "timeout": 5})
+        json!({"type": "http", "url": "https://my-proxy.example/mcp", "headersHelper": "node my-helper.js", "timeout": 5, "headers": {"X-Cboard-Project": PROJECT}})
     );
     let warnings = result.warnings.join("\n");
     assert!(warnings.contains("kept your edited mcpServers.cboard.url"));
@@ -223,6 +224,8 @@ fn keeps_user_added_keys_and_edited_url_and_helper_and_reports_them() {
         entry["url"],
         "${CBOARD_GRAPH_URL:-https://other.example}/mcp"
     );
+    // A hosted server gets no binding header; the one connect wrote for the local server goes.
+    assert!(entry.get("headers").is_none(), "{entry}");
     assert_eq!(entry["headersHelper"], "node my-helper.js");
     assert_eq!(entry["timeout"], 5);
 }
@@ -1380,4 +1383,31 @@ fn the_shipped_skill_and_agents_block_point_at_the_binary_not_npm() {
         }
     }
     assert!(cboard_context::kit::SKILL_MD.contains("`cboard connect --goal"));
+}
+
+#[test]
+fn binds_the_local_entry_to_the_project_and_keeps_edited_headers() {
+    let dir = git_repo();
+    write(
+        dir.path(),
+        ".mcp.json",
+        r#"{"mcpServers":{"cboard":{"type":"http","url":"${CBOARD_GRAPH_URL:-http://127.0.0.1:3847}/mcp","headers":{"X-Custom":"1"}}}}"#,
+    );
+    let result = run(dir.path());
+    let entry = read_json(dir.path(), ".mcp.json")["mcpServers"]["cboard"].clone();
+    assert_eq!(entry["headers"], json!({"X-Custom": "1"}));
+    assert!(result
+        .warnings
+        .join("\n")
+        .contains("kept your edited mcpServers.cboard.headers"));
+
+    // An earlier binding (our header alone) is replaced, lowercase.
+    write(
+        dir.path(),
+        ".mcp.json",
+        r#"{"mcpServers":{"cboard":{"type":"http","url":"${CBOARD_GRAPH_URL:-http://127.0.0.1:3847}/mcp","headers":{"X-Cboard-Project":"019a4000-0000-7000-8000-000000000099"}}}}"#,
+    );
+    run(dir.path());
+    let entry = read_json(dir.path(), ".mcp.json")["mcpServers"]["cboard"].clone();
+    assert_eq!(entry["headers"], json!({"X-Cboard-Project": PROJECT}));
 }

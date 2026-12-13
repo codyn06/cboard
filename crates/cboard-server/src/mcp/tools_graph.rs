@@ -10,11 +10,13 @@ use crate::{
     app::AppState,
     routes::graph::{submit, SubmitFail},
 };
+use axum::http::HeaderMap;
 use base64::{
     alphabet,
     engine::{general_purpose::GeneralPurposeConfig, DecodePaddingMode, GeneralPurpose},
     Engine,
 };
+use cboard_core::ids::Id;
 use cboard_core::{
     graph::registry::{registry, KNOWLEDGE_LAYERS},
     policy::{Action, Surface},
@@ -86,12 +88,71 @@ fn flag(a: &Args, k: &str) -> bool {
 pub const NO_ACTIVE_PROJECT_MSG: &str =
     "No project is currently open in cboard. Open a project in the cboard window first.";
 
-pub(super) fn active_project(st: &AppState) -> Result<String, ToolFail> {
-    st.active_project_id
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .ok_or_else(|| ToolFail::new("NO_ACTIVE_PROJECT", NO_ACTIVE_PROJECT_MSG))
+/// Request header that binds a local MCP request to one project, whatever the window has open.
+pub const PROJECT_HEADER: &str = "x-cboard-project";
+
+const BAD_PROJECT_MSG: &str = "X-Cboard-Project must be exactly one project UUID.";
+
+/// The project binding of one HTTP request, read once from its headers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Binding {
+    /// No header: the project open in the cboard window.
+    Open,
+    /// A well-formed project id (lowercase).
+    Project(String),
+    /// Empty, repeated, non-text or not a UUID.
+    Bad,
+}
+
+impl Binding {
+    pub fn from_headers(headers: &HeaderMap) -> Self {
+        let mut values = headers.get_all(PROJECT_HEADER).iter();
+        match (values.next(), values.next()) {
+            (None, _) => Self::Open,
+            (Some(v), None) => v
+                .to_str()
+                .ok()
+                .and_then(|s| Id::parse_rfc4122(s.trim()).ok())
+                .map_or(Self::Bad, |id| {
+                    Self::Project(id.to_string().to_ascii_lowercase())
+                }),
+            _ => Self::Bad,
+        }
+    }
+}
+
+/// The project one MCP message runs against: the bound project when it exists, else the open
+/// project, read exactly once so a window switch mid-call cannot redirect it.
+pub(super) async fn resolve_project(
+    st: &Arc<AppState>,
+    binding: &Binding,
+) -> Result<String, ToolFail> {
+    match binding {
+        Binding::Open => st
+            .active_project_id
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| ToolFail::new("NO_ACTIVE_PROJECT", NO_ACTIVE_PROJECT_MSG)),
+        Binding::Bad => Err(ToolFail::new("BAD_PROJECT", BAD_PROJECT_MSG)),
+        Binding::Project(id) => {
+            let id = id.clone();
+            blocking(st, move |st| {
+                let conn = st.db.reader()?;
+                let found = conn
+                    .query_row("SELECT 1 FROM projects WHERE id = ?1", [&id], |_| Ok(()))
+                    .optional()?;
+                match found {
+                    Some(()) => Ok(id),
+                    None => Err(ToolFail::new(
+                        "PROJECT_NOT_FOUND",
+                        format!("project {id} is not on this local server; open or create it in cboard, or rerun `cboard connect --project <id>`"),
+                    )),
+                }
+            })
+            .await
+        }
+    }
 }
 
 /// Runs blocking storage work off the async runtime.
@@ -129,7 +190,13 @@ async fn read<T: Send + 'static>(
 }
 
 /// Runs a tool: validates `args` against its schema, then the handler. Always a `CallToolResult`.
-pub async fn call(st: &Arc<AppState>, principal: Principal, def: &Value, args: &Value) -> Value {
+pub async fn call(
+    st: &Arc<AppState>,
+    principal: Principal,
+    binding: &Binding,
+    def: &Value,
+    args: &Value,
+) -> Value {
     let name = def["name"].as_str().unwrap_or_default();
     let a = match super::schema::validate(&def["inputSchema"], args) {
         Ok(a) => a,
@@ -139,35 +206,42 @@ pub async fn call(st: &Arc<AppState>, principal: Principal, def: &Value, args: &
             return json!({"isError": true, "content": [{"type": "text", "text": msg}]});
         }
     };
+    // The guide is the one tool without a project.
+    if name == "graph_guide" {
+        return ok_result(&GUIDE, result_limit(name));
+    }
+    let id = match resolve_project(st, binding).await {
+        Ok(id) => id,
+        Err(f) => return fail_result(&f),
+    };
     let p = principal;
     let out = match name {
-        "whoami" => whoami(st, p).await,
-        "get_project" => get_project(st, p, a).await,
-        "query_graph" => query_graph(st, p, a).await,
-        "get_graph_node" => get_graph_node(st, p, a).await,
-        "query_graph_edges" => query_graph_edges(st, p, a).await,
-        "graph_paths" => graph_paths(st, p, a).await,
-        "graph_changed_since" => graph_changed_since(st, p, a).await,
-        "graph_activity" => graph_activity(st, p, a).await,
-        "submit_contribution" => submit_contribution(st, p, a).await,
-        "get_contribution_status" => contribution_status(st, p, a).await,
-        "graph_guide" => Ok(GUIDE.clone()),
-        "graph_health" => graph_health(st, p, a).await,
-        "render_view" => render_view(st, p, a).await,
-        "list_boards" => tools_board::list_boards(st, p, a).await,
-        "read_human_board" => tools_board::read_board(st, p, a, Surface::Human).await,
-        "read_ai_board" => tools_board::read_board(st, p, a, Surface::Ai).await,
-        "render_board_snapshot" => tools_board::render_board_snapshot(st, p, a).await,
-        "create_ai_board" => tools_board::create_ai_board(st, p, a).await,
-        "apply_ai_board_ops" => tools_board::apply_ai_board_ops(st, p, a).await,
-        "list_journal_entries" => tools_journal::list_journal_entries(st, p, a).await,
-        "add_journal_entry" => tools_journal::add_journal_entry(st, p, a).await,
-        "update_journal_entry" => tools_journal::update_journal_entry(st, p, a).await,
-        "query_scene" => super::tools_scene::query_scene(st, p, a).await,
-        "read_scene_node" => super::tools_scene::read_scene_node(st, p, a).await,
-        "write_scene_ops" => super::tools_scene::write_scene_ops(st, p, a).await,
-        "get_design_tokens" => super::tools_scene::get_design_tokens(st, p, a).await,
-        "inspect_ui_frame" => super::tools_scene::inspect_ui_frame(st, p, a).await,
+        "whoami" => whoami(st, id).await,
+        "get_project" => get_project(st, p, id, a).await,
+        "query_graph" => query_graph(st, p, id, a).await,
+        "get_graph_node" => get_graph_node(st, p, id, a).await,
+        "query_graph_edges" => query_graph_edges(st, p, id, a).await,
+        "graph_paths" => graph_paths(st, p, id, a).await,
+        "graph_changed_since" => graph_changed_since(st, p, id, a).await,
+        "graph_activity" => graph_activity(st, p, id, a).await,
+        "submit_contribution" => submit_contribution(st, p, id, a).await,
+        "get_contribution_status" => contribution_status(st, p, id, a).await,
+        "graph_health" => graph_health(st, p, id, a).await,
+        "render_view" => render_view(st, p, id, a).await,
+        "list_boards" => tools_board::list_boards(st, p, id, a).await,
+        "read_human_board" => tools_board::read_board(st, p, id, a, Surface::Human).await,
+        "read_ai_board" => tools_board::read_board(st, p, id, a, Surface::Ai).await,
+        "render_board_snapshot" => tools_board::render_board_snapshot(st, p, id, a).await,
+        "create_ai_board" => tools_board::create_ai_board(st, p, id, a).await,
+        "apply_ai_board_ops" => tools_board::apply_ai_board_ops(st, p, id, a).await,
+        "list_journal_entries" => tools_journal::list_journal_entries(st, p, id, a).await,
+        "add_journal_entry" => tools_journal::add_journal_entry(st, p, id, a).await,
+        "update_journal_entry" => tools_journal::update_journal_entry(st, p, id, a).await,
+        "query_scene" => super::tools_scene::query_scene(st, p, id, a).await,
+        "read_scene_node" => super::tools_scene::read_scene_node(st, p, id, a).await,
+        "write_scene_ops" => super::tools_scene::write_scene_ops(st, p, id, a).await,
+        "get_design_tokens" => super::tools_scene::get_design_tokens(st, p, id, a).await,
+        "inspect_ui_frame" => super::tools_scene::inspect_ui_frame(st, p, id, a).await,
         other => Err(ToolFail::internal(format!("tool {other} has no handler"))),
     };
     match out {
@@ -195,8 +269,7 @@ fn result_limit(name: &str) -> usize {
     }
 }
 
-async fn whoami(st: &Arc<AppState>, _p: Principal) -> Out {
-    let id = active_project(st)?;
+async fn whoami(st: &Arc<AppState>, id: String) -> Out {
     blocking(st, move |st| {
         let conn = st.db.reader()?;
         let Some(title) = conn
@@ -222,8 +295,7 @@ async fn whoami(st: &Arc<AppState>, _p: Principal) -> Out {
     .await
 }
 
-async fn get_project(st: &Arc<AppState>, p: Principal, _a: Args) -> Out {
-    let id = active_project(st)?;
+async fn get_project(st: &Arc<AppState>, p: Principal, id: String, _a: Args) -> Out {
     blocking(st, move |st| {
         let conn = st.db.reader()?;
         let access = access::authorize(&conn, st.now(), &p, &id, Action::GraphRead, None)?;
@@ -257,7 +329,7 @@ fn graph_query(a: &Args) -> GraphQuery {
 
 /// `searchGraph`: a plain text search (no traversal) covers the knowledge layers unless the caller
 /// scopes it; text-search bodies are trimmed; the result is fitted to the budget.
-async fn query_graph(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
+async fn query_graph(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     let mut q = graph_query(&a);
     q.limit.get_or_insert(DEFAULT_QUERY_LIMIT);
     let incident = q.incident_edges;
@@ -271,7 +343,6 @@ async fn query_graph(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     {
         q.layers = Some(KNOWLEDGE_LAYERS.iter().map(|l| (*l).to_owned()).collect());
     }
-    let id = active_project(st)?;
     let mut result = read(st, p, id, move |r| r.query_graph(&q)).await?;
     if searching {
         for n in result["nodes"].as_array_mut().into_iter().flatten() {
@@ -294,8 +365,7 @@ fn ids_of(result: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-async fn get_graph_node(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?;
+async fn get_graph_node(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     let node = uuid(&a, "node_id").unwrap_or_default();
     let (cursor, inactive) = (uuid(&a, "edge_cursor"), flag(&a, "include_inactive"));
     let r = read(st, p, id, move |r| {
@@ -317,8 +387,7 @@ async fn get_graph_node(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     ))
 }
 
-async fn query_graph_edges(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?;
+async fn query_graph_edges(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     let (namespace, cursor, layers) = (
         text(&a, "namespace"),
         uuid(&a, "cursor"),
@@ -356,8 +425,7 @@ async fn query_graph_edges(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     ))
 }
 
-async fn graph_paths(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?;
+async fn graph_paths(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     let (from, to) = (
         uuid(&a, "from").unwrap_or_default(),
         uuid(&a, "to").unwrap_or_default(),
@@ -373,8 +441,7 @@ async fn graph_paths(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     })
 }
 
-async fn graph_changed_since(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?;
+async fn graph_changed_since(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     let revision = int(&a, "revision").unwrap_or(0);
     let limit = int(&a, "limit").unwrap_or(100);
     let (cursor, layers) = (text(&a, "cursor"), strings(&a, "layers"));
@@ -410,8 +477,7 @@ async fn graph_changed_since(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     ))
 }
 
-async fn graph_activity(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?;
+async fn graph_activity(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     let actor = match &p {
         Principal::Agent(agent) => Some(agent.id.clone()),
         Principal::LocalAgent { id, .. } => Some(id.clone()),
@@ -478,8 +544,7 @@ fn submitted(a: &Args) -> Result<Value, ToolFail> {
     }
 }
 
-async fn submit_contribution(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?;
+async fn submit_contribution(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     let raw = submitted(&a)?;
     blocking(st, move |st| {
         submit(st, &p, &id, &raw).map_err(|e| match e {
@@ -490,11 +555,8 @@ async fn submit_contribution(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     .await
 }
 
-async fn contribution_status(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let (id, contribution) = (
-        active_project(st)?,
-        text(&a, "contribution_id").unwrap_or_default(),
-    );
+async fn contribution_status(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let contribution = text(&a, "contribution_id").unwrap_or_default();
     blocking(st, move |st| {
         let conn = st.db.reader()?;
         let access = access::authorize(&conn, st.now(), &p, &id, Action::GraphContribute, None)?;
@@ -514,14 +576,12 @@ async fn contribution_status(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     .await
 }
 
-async fn graph_health(st: &Arc<AppState>, p: Principal, _a: Args) -> Out {
-    let id = active_project(st)?;
+async fn graph_health(st: &Arc<AppState>, p: Principal, id: String, _a: Args) -> Out {
     let now = st.now();
     read(st, p, id, move |r| r.health(now)).await
 }
 
-async fn render_view(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?;
+async fn render_view(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     let (view, cursor) = (text(&a, "view").unwrap_or_default(), uuid(&a, "cursor"));
     read(st, p, id, move |r| {
         r.render_document(&view, cursor.as_deref())

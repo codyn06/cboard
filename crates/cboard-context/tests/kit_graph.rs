@@ -7,7 +7,7 @@ mod kit_support;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cboard_context::kit::brief::{brief_for_root, BriefForRoot};
+use cboard_context::kit::brief::{brief_for_root, hook_output, BriefForRoot};
 use cboard_context::kit::check::{connect_check, CheckOptions};
 use cboard_context::kit::drift::{is_older, latest_version};
 use cboard_context::kit::wait::{WakeOptions, WAKE_MESSAGE};
@@ -59,6 +59,7 @@ async fn brief_of(dir: &std::path::Path, pairs: &[(&str, &str)]) -> String {
     let e = env(pairs);
     let mut options = BriefForRoot::new(dir, &e);
     options.wait_local = false;
+    options.hosted_probe = true; // the mock speaks the hosted protocol (token, list_projects)
     brief_for_root(options).await
 }
 
@@ -259,6 +260,7 @@ async fn an_unreachable_graph_gives_a_one_line_fix_pointing_at_the_kit_check() {
     let e = env(&[("CBOARD_PAT", "t")]);
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
+    options.hosted_probe = true; // the mock speaks the hosted protocol (token, list_projects)
     options.wake = Some(WakeOptions {
         budget_ms: Some(0),
         ..WakeOptions::default()
@@ -561,6 +563,7 @@ async fn the_brief_succeeds_after_a_delay_caches_itself_then_falls_back_to_the_s
     let e = pat();
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
+    options.hosted_probe = true; // the mock speaks the hosted protocol (token, list_projects)
     options.wake = Some(instant_wake(60_000));
     let fresh = brief_for_root(options).await;
     assert!(fresh.contains("project \"Wake project\""), "{fresh}");
@@ -579,6 +582,7 @@ async fn the_brief_succeeds_after_a_delay_caches_itself_then_falls_back_to_the_s
     );
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
+    options.hosted_probe = true; // the mock speaks the hosted protocol (token, list_projects)
     options.wake = Some(WakeOptions {
         budget_ms: Some(0),
         ..WakeOptions::default()
@@ -598,6 +602,7 @@ async fn a_brief_without_a_cache_says_the_graph_is_unavailable() {
     let e = pat();
     let mut options = BriefForRoot::new(dir.path(), &e);
     options.wait_local = false;
+    options.hosted_probe = true; // the mock speaks the hosted protocol (token, list_projects)
     options.wake = Some(WakeOptions {
         budget_ms: Some(0),
         ..WakeOptions::default()
@@ -656,6 +661,7 @@ async fn drift_brief(dir: &std::path::Path, m: &Mock) -> String {
     let e = pat();
     let mut options = BriefForRoot::cli(dir, &e);
     options.wait_local = false;
+    options.hosted_probe = true; // the mock speaks the hosted protocol (token, list_projects)
     options.release_url = Some(format!("{}/release", m.url));
     brief_for_root(options).await
 }
@@ -773,6 +779,7 @@ async fn an_unreachable_release_url_gives_none_within_the_timeout_and_the_brief_
     let e = pat();
     let mut options = BriefForRoot::cli(repo_dir.path(), &e);
     options.wait_local = false;
+    options.hosted_probe = true; // the mock speaks the hosted protocol (token, list_projects)
     options.release_url = Some(dead.into());
     let brief = brief_for_root(options).await;
     assert!(brief.contains("project \"Connected project\""), "{brief}");
@@ -960,4 +967,181 @@ async fn hosted_check_separates_a_rejected_token_from_a_server_error() {
     let r = connect_check(&pat(), dir.path(), &hosted()).await;
     assert_eq!(r.code, 1);
     assert!(r.message.starts_with("graph server error"), "{}", r.message);
+}
+
+#[tokio::test]
+async fn local_check_binds_the_project_and_explains_a_missing_or_refused_one() {
+    let (code, _message, m) = local_check(local_server(mcp_ok(
+        &json!({"data": {"project": {"id": PROJECT}}}),
+    )))
+    .await;
+    assert_eq!(code, 0);
+    let mcp: Vec<_> = m
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/mcp")
+        .collect();
+    assert_eq!(mcp[0].project, PROJECT);
+    let (code, message, _m) =
+        local_check(local_server(whoami_rpc_error("PROJECT_NOT_FOUND"))).await;
+    assert_eq!(code, 1);
+    assert!(
+        message.contains("is not on the local server") && message.contains(PROJECT),
+        "{message}"
+    );
+    let (code, message, _m) = local_check(local_server(whoami_rpc_error("BAD_PROJECT"))).await;
+    assert_eq!(code, 1);
+    assert!(message.contains("refused project"), "{message}");
+}
+
+// ---- local brief (tokenless, bound by X-Cboard-Project), against local mocks
+
+async fn local_brief(url: &str, wait: std::time::Duration) -> (String, std::time::Duration) {
+    let dir = folder(Some(json!({"server": url, "projectId": PROJECT})));
+    let e = env(&[]);
+    let mut options = BriefForRoot::new(dir.path(), &e);
+    options.local_wait = wait;
+    let started = std::time::Instant::now();
+    let brief = brief_for_root(options).await;
+    (brief, started.elapsed())
+}
+
+#[tokio::test]
+async fn a_local_brief_explains_a_refused_project_or_no_open_project() {
+    for (code, says) in [
+        ("BAD_PROJECT", "refused project"),
+        ("NO_ACTIVE_PROJECT", "has no open project"),
+    ] {
+        let m = Mock::start(local_server(whoami_rpc_error(code))).await;
+        let (brief, _) = local_brief(&m.url, std::time::Duration::from_secs(1)).await;
+        assert!(
+            brief.starts_with("cboard graph brief unavailable"),
+            "{code}: {brief}"
+        );
+        assert!(
+            brief.contains(says) && brief.contains(PROJECT),
+            "{code}: {brief}"
+        );
+        let hook: Value = serde_json::from_str(&hook_output(&brief)).unwrap();
+        assert!(
+            hook["systemMessage"].as_str().unwrap().contains(says),
+            "{code}: {hook}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_local_server_that_ignores_the_binding_gives_no_fresh_brief() {
+    let other = "99999999-2222-7333-8444-555555555555";
+    let m = Mock::mcp(
+        json!({"whoami": {"data": {"project": {"id": other, "title": "Other"}}}}),
+        200,
+    )
+    .await;
+    let (brief, _) = local_brief(&m.url, std::time::Duration::from_secs(1)).await;
+    assert!(
+        brief.starts_with("cboard graph brief unavailable"),
+        "{brief}"
+    );
+    assert!(brief.contains(other) && brief.contains(PROJECT), "{brief}");
+    let hook: Value = serde_json::from_str(&hook_output(&brief)).unwrap();
+    assert!(hook["systemMessage"]
+        .as_str()
+        .unwrap()
+        .contains("unavailable"));
+    let mcp: Vec<_> = m
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/mcp")
+        .collect();
+    assert!(
+        !mcp.is_empty()
+            && mcp
+                .iter()
+                .all(|r| r.project == PROJECT && r.auth.is_empty())
+    );
+    assert_eq!(m.calls(), ["whoami"]);
+}
+
+#[tokio::test]
+async fn a_down_local_server_is_unavailable_within_the_wait_limit() {
+    // Nothing listens on this port.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (brief, took) = local_brief(
+        &format!("http://127.0.0.1:{port}"),
+        std::time::Duration::from_secs(1),
+    )
+    .await;
+    assert!(
+        brief.starts_with("cboard graph brief unavailable"),
+        "{brief}"
+    );
+    assert!(brief.contains("the local graph at"), "{brief}");
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    let hook: Value = serde_json::from_str(&hook_output(&brief)).unwrap();
+    assert!(hook["systemMessage"].is_string());
+}
+
+#[tokio::test]
+async fn a_stalled_healthz_cannot_outlast_the_wait_limit() {
+    // Accepts connections and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stall = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    let (brief, took) = local_brief(
+        &format!("http://127.0.0.1:{port}"),
+        std::time::Duration::from_secs(1),
+    )
+    .await;
+    stall.abort();
+    assert!(brief.contains("unavailable"), "{brief}");
+    assert!(
+        took < std::time::Duration::from_secs(2) + std::time::Duration::from_millis(900),
+        "{took:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_down_local_server_falls_back_to_a_stale_cache_named_local() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("http://127.0.0.1:{port}");
+    let dir = folder(Some(json!({"server": url, "projectId": PROJECT})));
+    write(
+        dir.path(),
+        ".cboard/brief-cache.json",
+        &json!({"savedAt": "2026-12-01T00:00:00.000Z", "brief": "cached brief"}).to_string(),
+    );
+    let e = env(&[]);
+    let mut options = BriefForRoot::new(dir.path(), &e);
+    options.local_wait = std::time::Duration::from_millis(300);
+    let brief = brief_for_root(options).await;
+    assert!(brief.starts_with("cboard graph brief is stale"), "{brief}");
+    assert!(
+        brief.contains(&format!("the local graph at {url} did not answer")),
+        "{brief}"
+    );
+    assert!(!brief.contains("hosted"), "{brief}");
+    let hook: Value = serde_json::from_str(&hook_output(&brief)).unwrap();
+    assert!(hook["systemMessage"].as_str().unwrap().contains("stale"));
+}
+
+#[test]
+fn a_fresh_brief_has_no_system_message() {
+    let hook: Value =
+        serde_json::from_str(&hook_output("cboard graph brief: project \"x\"")).unwrap();
+    assert!(hook.get("systemMessage").is_none());
+    assert_eq!(hook["hookSpecificOutput"]["hookEventName"], "SessionStart");
 }

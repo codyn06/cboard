@@ -551,3 +551,136 @@ async fn a_near_limit_batch_lands_through_real_mcp() {
     assert!(sync(&local_api(&s), &big).await >= 1);
     assert_eq!(graph(&s).await, expected(&big));
 }
+
+// ---- project binding (X-Cboard-Project) and the tokenless local brief, against the real server
+
+impl LocalServer {
+    /// A second project in the same database.
+    fn other_project(&self, title: &str) -> String {
+        cboard_storage::projects::create(
+            &self.db,
+            &SystemIdGen,
+            SystemClock.now(),
+            &self.user,
+            title,
+            "private",
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// What the cboard window has open.
+    fn open(&self, project: &str) {
+        *self.state.active_project_id.write().unwrap() = Some(project.to_owned());
+    }
+
+    fn nodes_in(&self, project: &str) -> i64 {
+        self.db
+            .writer()
+            .query_row(
+                "SELECT count(*) FROM graph_nodes WHERE project_id = ?1",
+                [project],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_bound_local_sync_lands_in_its_project_while_the_window_shows_another() {
+    let s = LocalServer::start().await;
+    let other = s.other_project("other");
+    s.open(&other);
+    let api = local_api(&s);
+    assert!(sync(&api, &snapshot(3, "v1")).await > 0);
+    assert!(s.nodes_in(&s.project) > 0);
+    assert_eq!(s.nodes_in(&other), 0);
+}
+
+#[tokio::test]
+async fn a_bound_write_to_a_missing_project_stops_before_writing() {
+    let s = LocalServer::start().await;
+    let missing = "019a4000-0000-7000-8000-0000000000ff";
+    let api = ContextApi::new(
+        &s.url,
+        missing,
+        Token::new(""),
+        ContextApiOptions {
+            local: true,
+            ..ContextApiOptions::default()
+        },
+    )
+    .unwrap();
+    let error = api
+        .submit(&Contribution {
+            contribution_id: "missing".into(),
+            summary: "s".into(),
+            nodes: vec![node("k1")],
+            ..Contribution::default()
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("is not on the local server") && error.contains(missing),
+        "{error}"
+    );
+    assert_eq!(s.nodes_in(&s.project), 0);
+}
+
+async fn local_brief(s: &LocalServer, project: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(".cboard.json"),
+        json!({"server": s.url, "projectId": project}).to_string(),
+    )
+    .unwrap();
+    let env = |_: &str| None;
+    cboard_context::kit::brief::brief_for_root(cboard_context::kit::brief::BriefForRoot::new(
+        dir.path(),
+        &env,
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn a_tokenless_local_brief_is_fresh_for_the_bound_project() {
+    let s = LocalServer::start().await;
+    let brief = local_brief(&s, &s.project).await;
+    assert!(brief.contains("project \"fixture\""), "{brief}");
+    assert!(
+        !brief.contains("stale") && !brief.contains("unavailable"),
+        "{brief}"
+    );
+    let hook = cboard_context::kit::brief::hook_output(&brief);
+    assert!(!hook.contains("systemMessage"), "{hook}");
+
+    // An uppercase projectId and another project open in the window change nothing.
+    let other = s.other_project("other");
+    s.open(&other);
+    let brief = local_brief(&s, &s.project.to_ascii_uppercase()).await;
+    assert!(brief.contains("project \"fixture\""), "{brief}");
+    assert!(
+        !brief.contains("stale") && !brief.contains("unavailable"),
+        "{brief}"
+    );
+}
+
+#[tokio::test]
+async fn a_local_brief_for_a_missing_project_says_so() {
+    let s = LocalServer::start().await;
+    let missing = "019a4000-0000-7000-8000-0000000000ff";
+    let brief = local_brief(&s, missing).await;
+    assert!(
+        brief.starts_with("cboard graph brief unavailable"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("is not on the local server") && brief.contains(missing),
+        "{brief}"
+    );
+    let hook = cboard_context::kit::brief::hook_output(&brief);
+    assert!(hook.contains("systemMessage"), "{hook}");
+}

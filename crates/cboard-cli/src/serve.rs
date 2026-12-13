@@ -174,7 +174,7 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
 
     let listener = tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port))
         .await
-        .map_err(|e| format!("cannot listen on {}:{}: {e}", cfg.host, cfg.port))?;
+        .map_err(|e| bind_error(&cfg.host, cfg.port, &e))?;
     let actual_port = listener
         .local_addr()
         .map_err(|e| format!("cannot read bound address: {e}"))?
@@ -203,9 +203,44 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Why the listener could not start; a busy port is most often the desktop app.
+fn bind_error(host: &str, port: u16, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::AddrInUse {
+        return format!(
+            "port {port} on {host} is in use (the cboard desktop app may already be running on it); stop it or pass --port N, and set server in .cboard.json to match"
+        );
+    }
+    format!("cannot listen on {host}:{port}: {e}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_port_names_the_desktop_app_and_the_override() {
+        let busy = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let message = bind_error("127.0.0.1", 3847, &busy);
+        assert!(
+            message.contains("port 3847") && message.contains("desktop app"),
+            "{message}"
+        );
+        assert!(message.contains("--port"), "{message}");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(bind_error("127.0.0.1", 80, &denied).starts_with("cannot listen on 127.0.0.1:80"));
+    }
+
+    #[tokio::test]
+    async fn binding_a_taken_port_reports_it_in_use() {
+        let taken = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let e = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap_err();
+        assert!(bind_error("127.0.0.1", port, &e).contains("is in use"));
+    }
 
     #[test]
     fn session_key_is_created_and_persisted() {
