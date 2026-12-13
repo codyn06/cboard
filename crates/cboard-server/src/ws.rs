@@ -36,12 +36,16 @@ use serde_json::{json, Map, Value};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify};
+use tokio::{
+    sync::{mpsc, Mutex as AsyncMutex, Notify},
+    task::JoinHandle,
+    time::MissedTickBehavior,
+};
 
 /// A token bucket: `per_second` refill, at most `burst` tokens.
 #[derive(Debug, Clone, Copy)]
@@ -210,6 +214,9 @@ struct Conn {
     ready: AtomicBool,
     closing: AtomicBool,
     closed: Notify,
+    /// Bumped by every permission decision made while handling a frame; a background check that
+    /// started at an older value is stale and its result is dropped.
+    perm_gen: AtomicU64,
     out: mpsc::UnboundedSender<Out>,
     buffered: Arc<AtomicUsize>,
     max_buffered: usize,
@@ -300,6 +307,7 @@ async fn run(st: Arc<AppState>, socket: WebSocket, headers: HeaderMap, board_id:
         ready: AtomicBool::new(false),
         closing: AtomicBool::new(false),
         closed: Notify::new(),
+        perm_gen: AtomicU64::new(0),
         out: out_tx,
         buffered: Arc::clone(&buffered),
         max_buffered: opts.max_buffered_bytes,
@@ -461,24 +469,41 @@ async fn work_loop(
         tokio::time::Instant::now() + opts.permission_poll,
         opts.permission_poll,
     );
+    // A check slower than the interval must not be followed straight away by another (#307).
+    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // The permission check in flight, with the `perm_gen` it started at. It runs on the blocking
+    // pool and is polled as its own branch, so frames (the hello among them) never wait on it.
+    let mut check: Option<(u64, JoinHandle<ApiResult<Option<Mode>>>)> = None;
     let hello = tokio::time::sleep(opts.hello_timeout);
     tokio::pin!(hello);
     let mut hello_due = true;
     loop {
         tokio::select! {
+            // Checks and revocation come first, so a frame flood cannot starve them; frames come
+            // before the hello timer, so a hello already queued is handled, not timed out (#307).
+            biased;
+            // The guard runs before the future is built, so the unwrap never sees None.
+            r = async { (&mut check.as_mut().unwrap().1).await }, if check.is_some() => {
+                let started = check.take().map_or(0, |(g, _)| g);
+                finish_check(&c, started, r.map_err(ApiError::internal).and_then(|r| r));
+            }
+            _ = poll.tick() => {
+                // Expiry first: it needs no database read, so it closes even while a check runs.
+                if c.is_closing() || session_expired(&st, &c) || c.mode().is_none() || check.is_some() {
+                    continue;
+                }
+                let (st, key, user) = (Arc::clone(&st), c.key.clone(), c.user_id.clone());
+                let started = c.perm_gen.load(Ordering::SeqCst);
+                check = Some((
+                    started,
+                    tokio::task::spawn_blocking(move || board_mode_sync(&st, &key, user.as_deref())),
+                ));
+            }
             f = rx.recv() => {
                 let Some(f) = f else { break };
                 let r = handle_frame(&st, &c, &room, &mut ops, f).await;
                 pending.fetch_sub(1, Ordering::SeqCst);
                 if let Err(e) = r {
-                    internal(&c, e);
-                }
-            }
-            _ = poll.tick() => {
-                if c.is_closing() || session_expired(&st, &c) || c.mode().is_none() {
-                    continue;
-                }
-                if let Err(e) = recheck(&st, &c).await {
                     internal(&c, e);
                 }
             }
@@ -492,6 +517,11 @@ async fn work_loop(
         if c.is_closing() {
             break;
         }
+    }
+    // Cancels a check still queued on the blocking pool; one already running cannot be stopped, so
+    // it finishes on its own (it owns its Arc<AppState>) and its result is dropped.
+    if let Some((_, h)) = check {
+        h.abort();
     }
 }
 
@@ -573,20 +603,49 @@ fn apply_mode(c: &Conn, mode: Option<Mode>) -> bool {
     true
 }
 
+/// Applies a background check's result, unless the socket is closing or a newer decision made
+/// while handling a frame replaced it (then it is dropped, Ok or Err).
+fn finish_check(c: &Conn, started: u64, r: ApiResult<Option<Mode>>) {
+    if c.is_closing() || c.perm_gen.load(Ordering::SeqCst) != started {
+        return;
+    }
+    match r {
+        Ok(mode) => {
+            apply_mode(c, mode);
+        }
+        Err(e) => internal(c, e),
+    }
+}
+
+/// `apply_mode` for a decision made while handling a frame: it makes any background check
+/// started earlier stale, so that check's older result cannot overwrite this one.
+fn apply_mode_inline(c: &Conn, mode: Option<Mode>) -> bool {
+    c.perm_gen.fetch_add(1, Ordering::SeqCst);
+    apply_mode(c, mode)
+}
+
+/// The socket's mode from membership (None: no access). A blocking read in one transaction, like
+/// `read`: call it on the blocking pool.
+fn board_mode_sync(st: &AppState, key: &str, user: Option<&str>) -> ApiResult<Option<Mode>> {
+    st.read(|conn| {
+        conn.execute_batch("BEGIN")?;
+        let r = boards::board_access(conn, key, user);
+        let _ = conn.execute_batch("COMMIT");
+        Ok(r?.and_then(|a| a.mode))
+    })
+}
+
 /// Re-reads membership; false when the socket was closed (revoked or expired).
 async fn recheck(st: &Arc<AppState>, c: &Conn) -> ApiResult<bool> {
     if session_expired(st, c) {
         return Ok(false);
     }
     let (key, user) = (c.key.clone(), c.user_id.clone());
-    let access = read(st, move |conn| {
-        boards::board_access(conn, &key, user.as_deref())
-    })
-    .await?;
+    let mode = blocking(st, move |s| board_mode_sync(s, &key, user.as_deref())).await?;
     if c.is_closing() {
         return Ok(false);
     }
-    Ok(apply_mode(c, access.and_then(|a| a.mode)))
+    Ok(apply_mode_inline(c, mode))
 }
 
 /// Board chain only: the broadcast cursor, read before the room's first use.
@@ -866,7 +925,7 @@ async fn handle_ops(
                 return Ok(());
             }
             Err(mode) => {
-                if !apply_mode(c, mode) {
+                if !apply_mode_inline(c, mode) {
                     return Ok(());
                 }
             }
@@ -912,6 +971,7 @@ mod tests {
             ready: AtomicBool::new(true),
             closing: AtomicBool::new(false),
             closed: Notify::new(),
+            perm_gen: AtomicU64::new(0),
             out: tx,
             buffered: Arc::new(AtomicUsize::new(0)),
             max_buffered,
@@ -948,6 +1008,48 @@ mod tests {
         assert!(matches!(
             rx.try_recv(),
             Ok(Out::Close(4403, "permission_revoked"))
+        ));
+    }
+
+    /// A decision made while handling a frame makes an older background check stale (#307).
+    #[test]
+    fn ws_inline_decision_bumps_perm_gen() {
+        let (c, _rx) = conn(1 << 20);
+        assert!(apply_mode_inline(&c, Some(Mode::Read)));
+        assert_eq!(c.perm_gen.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn ws_stale_background_check_is_dropped() {
+        let (c, mut rx) = conn(1 << 20);
+        c.perm_gen.fetch_add(1, Ordering::SeqCst);
+        finish_check(&c, 0, Ok(None));
+        assert!(!c.is_closing(), "a stale revocation does not close");
+        assert_eq!(c.mode(), Some(Mode::Read));
+        finish_check(&c, 0, Err(ApiError::internal("stale")));
+        assert!(!c.is_closing(), "a stale error does not close");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn ws_current_background_check_applies() {
+        let (c, mut rx) = conn(1 << 20);
+        finish_check(&c, 0, Ok(Some(Mode::Edit)));
+        assert!(matches!(rx.try_recv(), Ok(Out::Text(_))), "perm pushed");
+        finish_check(&c, 0, Ok(None));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Out::Close(4403, "permission_revoked"))
+        ));
+    }
+
+    #[test]
+    fn ws_background_check_error_closes_internal() {
+        let (c, mut rx) = conn(1 << 20);
+        finish_check(&c, 0, Err(ApiError::internal("join")));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Out::Close(code, "internal_error")) if code == close::INTERNAL
         ));
     }
 
