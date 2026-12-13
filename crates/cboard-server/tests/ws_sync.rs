@@ -603,3 +603,33 @@ async fn ws_human_beats_agent_and_agent_rows_reach_sockets() {
     let d = b.recv_main().await;
     assert_eq!(d["elements"].as_array().unwrap().len(), 2, "{d}");
 }
+
+/// Regression guard for #307: permission checks cycling every 1 ms while the hello is pending must
+/// not hold the hello past `hello_timeout` (300 ms). A guard, not a reproduction: it also passes
+/// on the pre-fix code on an idle machine, where the flake needs a starved blocking pool.
+#[tokio::test]
+async fn ws_hello_is_handled_while_permission_checks_cycle() {
+    let (mut app, addr) = app_with(SyncOptions {
+        permission_poll: Duration::from_millis(1),
+        ..fast()
+    })
+    .await;
+    let project = app.project("Poll").await;
+    let (board, _) = app.boards_of(&project);
+    let h = session_headers(&app);
+    // Several sockets keep the per-call read connections busy, so checks pile up as under load.
+    let mut clients = Vec::new();
+    for _ in 0..8 {
+        clients.push(connect(addr, &board, &h).await);
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    for c in &mut clients {
+        c.send(&json!({"type": "hello", "protocol": 1, "lastSeq": null}))
+            .await;
+    }
+    for c in &mut clients {
+        let s = c.recv_main().await;
+        assert_eq!(s["type"], "snapshot", "{s}");
+        assert_eq!(s["mode"], "edit", "{s}");
+    }
+}
