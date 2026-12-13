@@ -6,6 +6,61 @@
     <title>cboard</title>
     <link rel="icon" href="data:," />
     <style>
+      :root {
+        /* Shell tokens (#311, design Frame 1). Light values; dark goes in [data-theme="dark"]. */
+        --bg-app: #f1f5f9;
+        --surface: #fff;
+        --surface-2: #f1f5f9;
+        --surface-3: #e2e8f0;
+        --border: #e5e7eb;
+        --border-strong: #cbd5e1;
+        --text: #0f172a;
+        --text-2: #475569;
+        --text-3: #94a3b8;
+        --accent: #2563eb;
+        --accent-hover: #1d4ed8;
+        --accent-soft: #dbeafe;
+        --focus-ring: #93c5fd;
+        --info: #3730a3;
+        --info-soft: #e0e7ff;
+        --live: #16a34a;
+        --warn: #92400e;
+        --warn-soft: #fef3c7;
+        --danger: #b91c1c;
+        --offline: #64748b;
+        --canvas: #7c3aed;
+        --notebooks: #0891b2;
+        --documents: #2563eb;
+        --graph: #ea580c;
+        --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.15);
+        --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.15);
+        --text-xs: 12px;
+        --text-sm: 13px;
+        --text-md: 14px;
+        --text-lg: 16px;
+        --text-xl: 20px;
+        --text-2xl: 24px;
+        --text-3xl: 32px;
+        --space-1: 4px;
+        --space-2: 8px;
+        --space-3: 12px;
+        --space-4: 16px;
+        --space-6: 24px;
+        --space-8: 32px;
+        --space-12: 48px;
+        --radius-sm: 4px;
+        --radius-md: 6px;
+        --radius-lg: 10px;
+        --radius-xl: 12px;
+        --topbar-h: 48px;
+        --toolbar-h: 44px;
+        --control: 32px;
+        --control-touch: 44px;
+        --panel-left: 240px;
+        --panel-right: 240px;
+      }
+      [data-theme="dark"] {
+      }
       html,
       body {
         margin: 0;
@@ -17,27 +72,29 @@
       body {
         display: flex;
         flex-direction: column;
+        color: var(--text);
+        background: var(--surface);
       }
       .bar {
         display: flex;
         gap: 8px;
         align-items: center;
         padding: 6px 8px;
-        border-bottom: 1px solid #e5e7eb;
+        border-bottom: 1px solid var(--border);
       }
       .bar button {
         min-height: 32px;
         padding: 0 12px;
-        border: 1px solid #cbd5e1;
+        border: 1px solid var(--border-strong);
         border-radius: 6px;
-        background: #fff;
+        background: var(--surface);
       }
       .bar button.active {
-        background: #dbeafe;
-        border-color: #2563eb;
+        background: var(--accent-soft);
+        border-color: var(--accent);
       }
       .status {
-        color: #475569;
+        color: var(--text-2);
       }
       canvas {
         flex: 1;
@@ -52,7 +109,7 @@
       .sep {
         width: 1px;
         align-self: stretch;
-        background: #e5e7eb;
+        background: var(--border);
       }
       /* #286 design workspace: placeholder chrome until the shell refactor. */
       .design-wrap {
@@ -68,7 +125,7 @@
       }
       .design-panel {
         width: 240px;
-        border-left: 1px solid #e5e7eb;
+        border-left: 1px solid var(--border);
         overflow: auto;
         display: flex;
         flex-direction: column;
@@ -92,10 +149,10 @@
         white-space: nowrap;
       }
       .layer.sel {
-        background: #dbeafe;
+        background: var(--accent-soft);
       }
       .layer.nobox .name {
-        color: #94a3b8;
+        color: var(--text-3);
       }
       .layer button {
         border: none;
@@ -103,7 +160,7 @@
         min-width: 24px;
       }
       .inspector {
-        border-top: 1px solid #e5e7eb;
+        border-top: 1px solid var(--border);
         display: flex;
         flex-direction: column;
         gap: 4px;
@@ -117,7 +174,7 @@
       }
       .inspector label span {
         width: 56px;
-        color: #475569;
+        color: var(--text-2);
       }
       .inspector input {
         flex: 1;
@@ -127,7 +184,7 @@
       .inspector .danger {
         margin: 4px 8px 0;
         min-height: 30px;
-        color: #b91c1c;
+        color: var(--danger);
       }
       .notes-wrap {
         flex: 1;
@@ -145,7 +202,7 @@
         flex-direction: column;
         gap: 4px;
         padding: 8px;
-        border-right: 1px solid #e5e7eb;
+        border-right: 1px solid var(--border);
         overflow: auto;
       }
       .nblist button {
@@ -157,8 +214,8 @@
         background: none;
       }
       .nblist button.active {
-        background: #dbeafe;
-        border-color: #2563eb;
+        background: var(--accent-soft);
+        border-color: var(--accent);
       }
       .notes-main {
         flex: 1;
@@ -170,12 +227,12 @@
         position: relative;
         flex: 1;
         overflow: auto;
-        background: #f1f5f9;
+        background: var(--surface-2);
       }
       .page {
         position: absolute;
-        background: #fff;
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.15);
+        background: var(--surface);
+        box-shadow: var(--shadow-sm);
       }
       .page .bg {
         position: absolute;
@@ -243,17 +300,17 @@
         border: 1px dashed transparent;
       }
       .block:focus {
-        border-color: #93c5fd;
+        border-color: var(--focus-ring);
       }
       .chip {
-        background: #e0e7ff;
-        color: #3730a3;
+        background: var(--info-soft);
+        color: var(--info);
         border-radius: 4px;
         padding: 0 2px;
       }
       .chip.cite {
-        background: #fef3c7;
-        color: #92400e;
+        background: var(--warn-soft);
+        color: var(--warn);
       }
       .spacer {
         position: absolute;
@@ -275,10 +332,10 @@
         z-index: 10;
         width: 320px;
         padding: 8px;
-        background: #fff;
-        border: 1px solid #cbd5e1;
+        background: var(--surface);
+        border: 1px solid var(--border-strong);
         border-radius: 8px;
-        box-shadow: 0 4px 12px rgba(15, 23, 42, 0.15);
+        box-shadow: var(--shadow-md);
         display: flex;
         flex-direction: column;
         gap: 6px;
@@ -291,7 +348,122 @@
         border-radius: 4px;
       }
       .picker .row:hover {
-        background: #f1f5f9;
+        background: var(--surface-2);
+      }
+      /* #311 shell: top bar, mode switcher, connection pill, read-only banner. */
+      .topbar {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: var(--space-3);
+        height: var(--topbar-h);
+        box-sizing: border-box;
+        padding: 0 var(--space-3);
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+      }
+      .topbar .logo {
+        font-weight: 600;
+      }
+      .topbar .title {
+        max-width: 240px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--text-2);
+      }
+      .topbar .status {
+        flex: 0 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: var(--text-sm);
+      }
+      .switcher {
+        display: flex;
+        gap: var(--space-1);
+        margin: 0 auto;
+        padding: 2px;
+        border-radius: var(--radius-md);
+        background: var(--surface-2);
+      }
+      .switcher button,
+      .switcher a {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        min-height: var(--control);
+        padding: 0 var(--space-3);
+        border: none;
+        border-radius: var(--radius-sm);
+        background: none;
+        color: var(--text-2);
+        font: inherit;
+        text-decoration: none;
+        cursor: pointer;
+      }
+      .switcher .active {
+        background: var(--surface);
+        color: var(--text);
+        box-shadow: var(--shadow-sm);
+      }
+      .switcher a.disabled {
+        pointer-events: none;
+        opacity: 0.5;
+      }
+      .switcher .ro {
+        font-size: var(--text-xs);
+        color: var(--text-3);
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 10px;
+        border-radius: 999px;
+        background: var(--surface-2);
+        font-size: var(--text-xs);
+        white-space: nowrap;
+      }
+      .pill::before {
+        content: "";
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      .pill.connecting {
+        color: var(--text-3);
+      }
+      .pill.live {
+        color: var(--live);
+      }
+      .pill.read-only,
+      .pill.reconnecting {
+        color: var(--warn);
+      }
+      .pill.offline {
+        color: var(--offline);
+      }
+      .banner {
+        flex: none;
+        padding: var(--space-2) var(--space-3);
+        border-bottom: 1px solid var(--border);
+        background: var(--warn-soft);
+        color: var(--warn);
+      }
+      .canvas-bar {
+        flex: none;
+        height: var(--toolbar-h);
+        box-sizing: border-box;
+        padding: 0 var(--space-2);
+      }
+      /* Each notes tab shows only its own create buttons (Documents vs Notebooks). */
+      .notes.documents [data-act="new-notebook"],
+      .notes.documents [data-act="import-pdf"],
+      .notes:not(.documents) [data-act="new-doc"] {
+        display: none;
       }
     </style>
   </head>
