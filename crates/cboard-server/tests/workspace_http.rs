@@ -128,6 +128,31 @@ impl Ws {
         self.read_raw(&format!("path={}", enc(rel))).await
     }
 
+    async fn ink(&mut self, rel: &str) -> Resp {
+        let p = format!("/v1/projects/{}/workspace/file/ink", self.project);
+        self.app
+            .call("POST", &p, Some(json!({ "path": rel })))
+            .await
+    }
+
+    async fn scene_ops(&mut self, ops: Value) -> Resp {
+        let p = format!("/v1/projects/{}/scene/ops", self.project);
+        self.app.post(&p, ops).await
+    }
+
+    /// Kinds of the valid scene nodes below `root`.
+    async fn ink_kinds(&mut self, root: &str) -> Vec<String> {
+        let p = format!("/v1/projects/{}/scene?root={}", self.project, enc(root));
+        let r = self.app.get(&p).await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        r.json()["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["kind"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     async fn write(&mut self, rel: &str, text: &str, base: &str) -> Resp {
         let p = format!("/v1/projects/{}/workspace/file", self.project);
         self.app
@@ -532,6 +557,243 @@ async fn links_never_lead_out_of_a_section() {
     assert!(link_dir(docs_elsewhere.path(), &root.join("docs")));
     assert_eq!(paths(&ws.list().await).len(), 0);
     assert_eq!(ws.read("docs/d.md").await.status, 400);
+}
+
+// --- #312 PR 3: ink anchored to repo docs ----------------------------------------------------
+
+fn ink_ok(r: &Resp) -> (String, String, bool) {
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let j = r.json();
+    (
+        j["path"].as_str().unwrap().to_owned(),
+        j["nodeId"].as_str().unwrap().to_owned(),
+        j["created"].as_bool().unwrap(),
+    )
+}
+
+fn repo_doc_rows(app: &TestApp) -> i64 {
+    app.db
+        .writer()
+        .query_row(
+            "SELECT count(*) FROM scene_nodes WHERE kind = 'RepoDoc'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ink_lives_in_one_scene_node_per_doc_and_never_touches_the_file() {
+    let ws_repo = repo();
+    let original = b"# Plan\n\nBody\n";
+    put_file(ws_repo.path(), "docs/plan.md", original);
+    put_file(ws_repo.path(), ".cboard/runs/egm.md", b"- [ ] step\n");
+    let mut ws = Ws::with_repo(ws_repo).await;
+
+    let (path, doc, created) = ink_ok(&ws.ink("docs/plan.md").await);
+    assert_eq!((path.as_str(), created), ("docs/plan.md", true));
+    let (_, again, created) = ink_ok(&ws.ink("docs/plan.md").await);
+    assert_eq!((again.as_str(), created), (doc.as_str(), false));
+    let (path, runs, created) = ink_ok(&ws.ink(".cboard/runs/egm.md").await);
+    assert_eq!((path.as_str(), created), (".cboard/runs/egm.md", true));
+    assert_ne!(runs, doc);
+
+    // A stroke anchored to the body block, through the ordinary scene routes.
+    let text = std::str::from_utf8(original).unwrap();
+    let key = cboard_core::repo_doc::md_block_keys(text)[1].key.clone();
+    let r = ws
+        .scene_ops(json!([
+            {"op": "create", "kind": "InkLayer", "parent": doc, "client_id": "l"},
+            {"op": "create", "kind": "InkStroke", "parent": "$l", "meta": {
+                "v": 1, "x": 5, "y": 40, "w": 2, "h": 2, "points": [0, 0, 0.5, 2, 2, 0.5],
+                "stroke_width": 2, "color": "#000000", "tool": "pen",
+                "anchor": key, "ax": 5, "ay": -1
+            }}
+        ]))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(ws.ink_kinds(&doc).await, ["InkLayer", "InkStroke"]);
+    let p = format!("/v1/projects/{}/scene?root={}", ws.project, enc(&doc));
+    let nodes = ws.app.get(&p).await.json()["nodes"].clone();
+    assert_eq!(nodes[1]["meta"]["anchor"], key.as_str());
+    assert_eq!(fs::read(ws.root().join("docs/plan.md")).unwrap(), original);
+
+    // Editing the file keeps the node and its ink.
+    let r = ws
+        .write("docs/plan.md", "# Plan\n\nBody, edited\n", &sha(original))
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(ink_ok(&ws.ink("docs/plan.md").await).1, doc);
+    assert_eq!(ws.ink_kinds(&doc).await, ["InkLayer", "InkStroke"]);
+
+    // Generic ops cannot delete or move the server-managed node.
+    for op in [
+        json!([{"op": "delete", "node": doc}]),
+        json!([{"op": "move", "node": doc, "index": 0}]),
+        json!([{"op": "set_meta", "node": doc, "key": "path", "value": "docs/other.md"}]),
+        json!([{"op": "create", "kind": "RepoDoc", "meta": {"path": "docs/plan.md"}}]),
+    ] {
+        let r = ws.scene_ops(op.clone()).await;
+        assert_eq!(
+            (r.status, r.error().0.as_str()),
+            (400, "SERVER_MANAGED"),
+            "{op}"
+        );
+    }
+
+    // The scene lists the node with its path as title.
+    let all = ws
+        .app
+        .get(&format!("/v1/projects/{}/scene", ws.project))
+        .await
+        .json();
+    let row = all["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == doc.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (row["kind"].clone(), row["title"].clone()),
+        (json!("RepoDoc"), json!("docs/plan.md"))
+    );
+
+    // Deleting the file: no new ink root, but the stored ink stays.
+    fs::remove_file(ws.root().join("docs/plan.md")).unwrap();
+    assert_eq!(ws.ink("docs/plan.md").await.status, 404);
+    assert_eq!(ws.ink_kinds(&doc).await, ["InkLayer", "InkStroke"]);
+    // Restoring it (a checkout) finds the same node again.
+    put_file(ws.root(), "docs/plan.md", original);
+    assert_eq!(
+        ink_ok(&ws.ink("docs/plan.md").await),
+        ("docs/plan.md".to_owned(), doc, false)
+    );
+}
+
+/// `canonicalize` reports the on-disk casing on Windows, so casing variants share one ink node.
+#[cfg(windows)]
+#[tokio::test]
+async fn ink_casing_variants_share_one_node_on_windows() {
+    let ws_repo = repo();
+    put_file(ws_repo.path(), "docs/plan.md", b"p");
+    put_file(ws_repo.path(), "docs/Guides/Intro.md", b"i");
+    let mut ws = Ws::with_repo(ws_repo).await;
+    let (path, plan, _) = ink_ok(&ws.ink("docs/plan.md").await);
+    assert_eq!(path, "docs/plan.md");
+    for variant in ["docs/PLAN.md", "docs/Plan.MD"] {
+        assert_eq!(
+            ink_ok(&ws.ink(variant).await),
+            ("docs/plan.md".to_owned(), plan.clone(), false),
+            "{variant}"
+        );
+    }
+    let (path, intro, created) = ink_ok(&ws.ink("docs/guides/INTRO.md").await);
+    assert_eq!((path.as_str(), created), ("docs/Guides/Intro.md", true));
+    assert_eq!(ink_ok(&ws.ink("docs/Guides/Intro.md").await).1, intro);
+    // The section prefix itself must be lowercase.
+    let r = ws.ink("DOCS/plan.md").await;
+    assert_eq!((r.status, r.error().0.as_str()), (400, "BAD_PATH"));
+    assert_eq!(repo_doc_rows(&ws.app), 2);
+}
+
+/// The macOS check for the accepted APFS/HFS+ risk: casing and Unicode normalization variants of
+/// one file should share one ink node. A failure here is that risk being real, not a regression.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn ink_casing_and_normalization_variants_share_one_node_on_macos() {
+    let ws_repo = repo();
+    put_file(ws_repo.path(), "docs/plan.md", b"p");
+    // Precomposed (NFC) "é" on disk.
+    put_file(ws_repo.path(), "docs/caf\u{e9}.md", b"c");
+    let mut ws = Ws::with_repo(ws_repo).await;
+    let (_, plan, _) = ink_ok(&ws.ink("docs/plan.md").await);
+    assert_eq!(ink_ok(&ws.ink("docs/PLAN.md").await).1, plan);
+    let (_, cafe, _) = ink_ok(&ws.ink("docs/caf\u{e9}.md").await);
+    // Decomposed (NFD) "e" + combining acute.
+    assert_eq!(ink_ok(&ws.ink("docs/cafe\u{301}.md").await).1, cafe);
+    assert_eq!(repo_doc_rows(&ws.app), 2);
+}
+
+#[tokio::test]
+async fn ink_refuses_bad_paths_missing_files_unbound_projects_and_readers() {
+    let ws_repo = repo();
+    let root = ws_repo.path().to_path_buf();
+    put_file(&root, "docs/a.md", b"a");
+    put_file(&root, "docs/notes.txt", b"t");
+    put_file(&root, "src/x.md", b"secret");
+    let outside = tempfile::tempdir().unwrap();
+    put_file(outside.path(), "o.md", b"outside");
+    let mut ws = Ws::with_repo(ws_repo).await;
+    assert!(link_dir(outside.path(), &root.join("docs/out")));
+    let long = format!("docs/{}.md", "a".repeat(1100));
+    for bad in [
+        "",
+        "docs/../src/x.md",
+        "docs\\a.md",
+        "/docs/a.md",
+        "docs/CON.md",
+        "DOCS/a.md",
+        "src/x.md",
+        "docs/notes.txt",
+        ".cboard/x.md",
+        "docs/out/o.md",
+        long.as_str(),
+    ] {
+        let r = ws.ink(bad).await;
+        assert_eq!(
+            (r.status, r.error().0.as_str()),
+            (400, "BAD_PATH"),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(ws.ink("docs/missing.md").await.status, 404);
+    assert_eq!(repo_doc_rows(&ws.app), 0);
+
+    // A project with no bound root.
+    let unbound = ws.app.project("Unbound").await;
+    let r = ws
+        .app
+        .call(
+            "POST",
+            &format!("/v1/projects/{unbound}/workspace/file/ink"),
+            Some(json!({"path": "docs/a.md"})),
+        )
+        .await;
+    assert_eq!((r.status, r.error().0.as_str()), (409, "WORKSPACE_UNBOUND"));
+
+    // Someone else's project bound to the same root: a viewer is refused, an editor gets ink.
+    let other = ws.app.other_user("Other");
+    let (theirs, _, _) = ws.app.project_of(&other, "Theirs", "private");
+    let canon = fs::canonicalize(&root).unwrap();
+    workspaces::set_root(
+        &ws.app.db.writer(),
+        &theirs,
+        canon.to_str().unwrap(),
+        ws.app.clock.now(),
+    )
+    .unwrap();
+    let me = ws.app.user.clone();
+    let url = format!("/v1/projects/{theirs}/workspace/file/ink");
+    ws.app.set_role(&theirs, &me, Some("viewer"));
+    let r = ws
+        .app
+        .call("POST", &url, Some(json!({"path": "docs/a.md"})))
+        .await;
+    assert_eq!((r.status, r.error().0.as_str()), (403, "FORBIDDEN"));
+    ws.app.set_role(&theirs, &me, None);
+    let r = ws
+        .app
+        .call("POST", &url, Some(json!({"path": "docs/a.md"})))
+        .await;
+    assert_eq!(r.status, 404);
+    assert_eq!(repo_doc_rows(&ws.app), 0);
+    ws.app.set_role(&theirs, &me, Some("editor"));
+    let r = ws
+        .app
+        .call("POST", &url, Some(json!({"path": "docs/a.md"})))
+        .await;
+    assert!(ink_ok(&r).2);
 }
 
 fn startup(

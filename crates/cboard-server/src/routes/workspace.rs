@@ -6,12 +6,15 @@
 //! and the canonical file lies under the canonical section folder). Rebinding the root is allowed
 //! from a loopback peer only, so a LAN client can edit the bound docs but never repoint the server.
 
-use super::{str_field, uuid_segment};
+use super::{scene::scene_error, str_field, uuid_segment};
 use crate::{
     app::{blocking, AppState, Call, Reply},
     errors::{map_access, ApiError, ApiResult},
 };
-use cboard_core::policy::{Action, Role, Surface};
+use cboard_core::{
+    policy::{Action, Role, Surface},
+    repo_path::{self, Section},
+};
 use cboard_storage::{
     access::{self, member_role, Principal},
     workspaces, DbError,
@@ -42,36 +45,6 @@ const SCAN_MAX: usize = 50_000;
 
 /// Serializes the server's own file writes (writes are rare; one lock is enough).
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Section {
-    Docs,
-    Runs,
-}
-
-impl Section {
-    fn name(self) -> &'static str {
-        match self {
-            Section::Docs => "docs",
-            Section::Runs => "runs",
-        }
-    }
-
-    /// The folder segments of the section under the root.
-    fn segments(self) -> &'static [&'static str] {
-        match self {
-            Section::Docs => &["docs"],
-            Section::Runs => &[".cboard", "runs"],
-        }
-    }
-
-    fn prefix(self) -> &'static str {
-        match self {
-            Section::Docs => "docs/",
-            Section::Runs => ".cboard/runs/",
-        }
-    }
-}
 
 fn bad_path(message: impl Into<String>) -> ApiError {
     ApiError::new(400, "BAD_PATH", message)
@@ -159,66 +132,10 @@ pub fn validate_root(raw: &Path) -> Result<String, String> {
         .map_err(|_| "workspace root is not valid UTF-8".into())
 }
 
-/// A file-name segment Windows would treat as a device: the part before the first `.`, any case.
-fn is_device_name(seg: &str) -> bool {
-    // Win32 drops trailing spaces before the extension: `con .md` is the device too.
-    let stem = seg
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    if matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) {
-        return true;
-    }
-    match (stem.get(..3), stem.get(3..)) {
-        (Some("COM" | "LPT"), Some(n)) => {
-            let mut chars = n.chars();
-            matches!(
-                (chars.next(), chars.next()),
-                (Some('0'..='9' | '¹' | '²' | '³'), None)
-            )
-        }
-        _ => false,
-    }
-}
-
-/// Checks one request path and splits it into its section and the segments under the section.
+/// Checks one request path ([`repo_path::parse`]) and splits it into its section and the segments
+/// under the section.
 fn parse_rel(path: &str) -> ApiResult<(Section, Vec<&str>)> {
-    if path.is_empty() {
-        return Err(bad_path("path is required"));
-    }
-    let segs: Vec<&str> = path.split('/').collect();
-    for seg in &segs {
-        if seg.is_empty() || *seg == "." || *seg == ".." {
-            return Err(bad_path("path segments must be non-empty names"));
-        }
-        if seg.contains(['\\', ':', '\0']) || seg.chars().any(char::is_control) {
-            return Err(bad_path("path contains a forbidden character"));
-        }
-        if seg.ends_with(['.', ' ']) {
-            return Err(bad_path("path segments may not end with a dot or space"));
-        }
-        if is_device_name(seg) {
-            return Err(bad_path("path names a reserved device"));
-        }
-    }
-    let (section, rest) = match segs.as_slice() {
-        ["docs", rest @ ..] => (Section::Docs, rest),
-        [".cboard", "runs", rest @ ..] => (Section::Runs, rest),
-        _ => return Err(bad_path("path must be under docs/ or .cboard/runs/")),
-    };
-    let Some(last) = rest.last() else {
-        return Err(bad_path("path must name a file"));
-    };
-    let lower = last.to_ascii_lowercase();
-    if !lower.ends_with(".md") || lower.len() <= 3 {
-        return Err(bad_path("only .md files are served"));
-    }
-    Ok((section, rest.to_vec()))
+    repo_path::parse(path).map_err(bad_path)
 }
 
 fn is_link(md: &fs::Metadata) -> bool {
@@ -284,6 +201,27 @@ fn resolve(root: &Path, path: &str) -> ApiResult<PathBuf> {
         return Err(bad_path("path escapes its section"));
     }
     Ok(canon)
+}
+
+/// The ink key of a resolved file: the section prefix, then the canonical file's segments below
+/// the canonical section folder. `canonicalize` reports the on-disk name of every component, so
+/// casing variants of one file on a case-insensitive filesystem map to one key.
+fn canonical_key(root: &Path, section: Section, file: &Path) -> ApiResult<String> {
+    let mut base = root.to_path_buf();
+    base.extend(section.segments());
+    let base = fs::canonicalize(&base).map_err(|_| file_not_found())?;
+    let rel = file
+        .strip_prefix(&base)
+        .map_err(|_| bad_path("path escapes its section"))?;
+    let segs = rel
+        .components()
+        .map(|c| c.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| bad_path("path is not valid UTF-8 on disk"))?;
+    let key = format!("{}{}", section.prefix(), segs.join("/"));
+    // The on-disk name must itself be a servable path (it differs from the request only in case).
+    parse_rel(&key)?;
+    Ok(key)
 }
 
 fn query_path(call: &Call) -> ApiResult<String> {
@@ -604,58 +542,40 @@ pub async fn write_file(call: &mut Call, project: &str) -> ApiResult<Reply> {
     }
 }
 
+/// `POST /v1/projects/:p/workspace/file/ink` `{path}`: the scene node that holds the ink of an
+/// existing repo doc, created on first use. Ink is then read with `GET .../scene?root=<nodeId>` and
+/// written with `POST .../scene/ops`; the `.md` file is never touched. Needs the scene write role.
+pub async fn ink(call: &mut Call, project: &str) -> ApiResult<Reply> {
+    let project = uuid_segment(project, "project id")?;
+    let body = call.json_body(super::SMALL_BODY).await?;
+    let path = str_field(&body, "path").to_owned();
+    let actor = call.actor();
+    let (project, key) = blocking(&call.st, move |st| {
+        authorize(st, &actor, &project, true)?;
+        let root = bound_root(st, &project)?;
+        let (section, _) = parse_rel(&path)?;
+        let file = resolve(&root, &path)?;
+        let key = canonical_key(&root, section, &file)?;
+        Ok((project, key))
+    })
+    .await?;
+    let (node_id, created) = call
+        .st
+        .scene
+        .ensure_repo_doc(&project, &key)
+        .await
+        .map_err(scene_error)?;
+    if created {
+        call.st.scene_committed(&project);
+    }
+    Ok(Reply::ok(
+        json!({ "path": key, "nodeId": node_id, "created": created }),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn device_names_match_the_stem_in_any_case() {
-        for n in [
-            "CON.md",
-            "con.v2.md",
-            "Nul.md",
-            "aux",
-            "COM1.md",
-            "lpt9.md",
-            "COM¹.md",
-            "conin$.md",
-        ] {
-            assert!(is_device_name(n), "{n}");
-        }
-        for n in ["console.md", "COM10.md", "comx.md", "readme.md", "LPT.md"] {
-            assert!(!is_device_name(n), "{n}");
-        }
-    }
-
-    #[test]
-    fn request_paths_are_confined_to_the_two_sections() {
-        assert_eq!(parse_rel("docs/a.md").unwrap().0, Section::Docs);
-        assert_eq!(parse_rel(".cboard/runs/x/y.MD").unwrap().0, Section::Runs);
-        for bad in [
-            "",
-            "/docs/a.md",
-            "docs//a.md",
-            "docs/../src/a.md",
-            "docs/./a.md",
-            "docs\\a.md",
-            "C:/a.md",
-            "docs/a.md:s",
-            "docs/CON.md",
-            "docs/con.v2.md",
-            "docs/a.md.",
-            "docs/a.md ",
-            "DOCS/a.md",
-            ".cboard/RUNS/a.md",
-            ".cboard/a.md",
-            "src/a.md",
-            "docs/a.txt",
-            "docs/.md",
-            "docs",
-            "docs/sub/",
-        ] {
-            assert!(parse_rel(bad).is_err(), "{bad:?}");
-        }
-    }
 
     #[test]
     fn walk_stops_at_the_depth_and_scan_limits() {

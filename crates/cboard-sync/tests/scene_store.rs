@@ -448,3 +448,280 @@ async fn empty_legacy_tables_create_no_scene_state() {
     );
     assert!(scene_rows(&store).await.is_empty());
 }
+
+// --- #312 PR 3: RepoDoc ink containers -------------------------------------------------------
+
+fn snapshot(db: &Db) -> Vec<u8> {
+    db.writer()
+        .query_row(
+            "SELECT snapshot FROM project_crdt_state WHERE project_id = ?1",
+            [P],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A remote peer's document (peer `peer`) whose scene `build` fills with raw tree nodes.
+fn remote_update(peer: u64, build: impl FnOnce(&loro::LoroTree)) -> Vec<u8> {
+    let d = LoroDoc::new();
+    d.set_peer_id(peer).unwrap();
+    prepare_doc(&d);
+    build(&d.get_tree("scene"));
+    d.commit();
+    d.export(ExportMode::all_updates()).unwrap()
+}
+
+fn raw_node(
+    tree: &loro::LoroTree,
+    parent: loro::TreeParentId,
+    meta: &[(&str, &str)],
+) -> loro::TreeID {
+    let id = tree.create(parent).unwrap();
+    let m = tree.get_meta(id).unwrap();
+    for (k, v) in meta {
+        m.insert(k, *v).unwrap();
+    }
+    id
+}
+
+fn valid_repo_docs(rows: &[cboard_sync::scene::SceneRow]) -> Vec<(String, String)> {
+    rows.iter()
+        .filter(|r| r.kind == "RepoDoc" && r.valid)
+        .map(|r| (r.node_id.clone(), r.title.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn ensure_repo_doc_is_idempotent_and_a_hit_writes_nothing() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let (id, created) = store.ensure_repo_doc(P, "docs/plan.md").await.unwrap();
+    assert!(created);
+    let snap = snapshot(&db);
+    let oplog = count(&db, "SELECT count(*) FROM project_crdt_oplog");
+    assert_eq!(
+        store.ensure_repo_doc(P, "docs/plan.md").await.unwrap(),
+        (id.clone(), false)
+    );
+    assert_eq!(snapshot(&db), snap);
+    assert_eq!(count(&db, "SELECT count(*) FROM project_crdt_oplog"), oplog);
+    let (runs, created) = store
+        .ensure_repo_doc(P, ".cboard/runs/egm.md")
+        .await
+        .unwrap();
+    assert!(created);
+    assert_ne!(runs, id);
+    let rows = scene_rows(&store).await;
+    let mut docs = valid_repo_docs(&rows);
+    docs.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(
+        docs,
+        [
+            (runs, ".cboard/runs/egm.md".to_owned()),
+            (id, "docs/plan.md".to_owned())
+        ]
+    );
+    // A non-canonical path is refused before anything is written.
+    let e = store.ensure_repo_doc(P, "docs/../x.md").await.unwrap_err();
+    assert_eq!(e.code(), "INVALID_META");
+}
+
+#[tokio::test]
+async fn generic_ops_never_create_move_delete_or_rekey_a_repo_doc() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let (doc, _) = store.ensure_repo_doc(P, "docs/a.md").await.unwrap();
+    let nb = store
+        .write_ops(
+            P,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","client_id":"n"}]"#),
+            Origin::Local,
+        )
+        .await
+        .unwrap()
+        .created[0]
+        .node_id
+        .clone();
+    let before = scene_rows(&store).await;
+    let oplog = count(&db, "SELECT count(*) FROM project_crdt_oplog");
+    for bad in [
+        r#"[{"op":"create","kind":"RepoDoc","meta":{"path":"docs/b.md"}}]"#.to_owned(),
+        // Atomic: the valid first op is dropped with the batch.
+        format!(r#"[{{"op":"create","kind":"NotebookDoc"}},{{"op":"delete","node":"{doc}"}}]"#),
+        format!(r#"[{{"op":"move","node":"{doc}","parent":"{nb}"}}]"#),
+        format!(r#"[{{"op":"move","node":"{doc}","index":0}}]"#),
+        format!(r#"[{{"op":"set_meta","node":"{doc}","key":"path","value":"docs/b.md"}}]"#),
+        format!(r#"[{{"op":"set_meta","node":"{doc}","key":"path","value":null}}]"#),
+    ] {
+        let e = store
+            .write_ops(P, &ops(&bad), Origin::Agent)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), "SERVER_MANAGED", "{bad}");
+    }
+    assert_eq!(scene_rows(&store).await, before);
+    assert_eq!(count(&db, "SELECT count(*) FROM project_crdt_oplog"), oplog);
+
+    // Ink under the RepoDoc is ordinary scene content: create, then erase.
+    let out = store
+        .write_ops(
+            P,
+            &ops(&format!(
+                r#"[{{"op":"create","kind":"InkLayer","parent":"{doc}","client_id":"l"}},
+                    {{"op":"create","kind":"InkStroke","parent":"$l","client_id":"s","meta":{{"v":1}}}}]"#
+            )),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    let stroke = out.created[1].node_id.clone();
+    store
+        .write_ops(
+            P,
+            &ops(&format!(r#"[{{"op":"delete","node":"{stroke}"}}]"#)),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    // A RichBlock cannot live in a RepoDoc: it holds ink only.
+    let e = store
+        .write_ops(
+            P,
+            &ops(&format!(
+                r#"[{{"op":"create","kind":"RichBlock","parent":"{doc}"}}]"#
+            )),
+            Origin::Local,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), "INVALID_PARENT");
+}
+
+#[tokio::test]
+async fn anchored_ink_under_a_repo_doc_survives_a_reload() {
+    let db = base_db();
+    let (doc, stroke_meta) = {
+        let store = SceneStore::new(db.clone()).with_compact_after(2);
+        let (doc, _) = store.ensure_repo_doc(P, "docs/plan.md").await.unwrap();
+        let meta = serde_json::json!({
+            "v": 1, "x": 10.5, "y": 20, "w": 3, "h": 4, "points": [0, 0, 0.5, 3, 4, 0.5],
+            "stroke_width": 2, "color": "#112233", "tool": "pen",
+            "anchor": "0123456789abcdef~2", "ax": 1.25, "ay": -3
+        });
+        let batch = serde_json::json!([
+            {"op": "create", "kind": "InkLayer", "parent": doc, "client_id": "l"},
+            {"op": "create", "kind": "InkStroke", "parent": "$l", "meta": meta}
+        ]);
+        store
+            .write_ops(P, &ops(&batch.to_string()), Origin::Local)
+            .await
+            .unwrap();
+        // The projection's meta also carries the node's kind.
+        let mut projected = meta;
+        projected["kind"] = serde_json::json!("InkStroke");
+        (doc, projected)
+    };
+    // A new store loads the snapshot and oplog from SQLite.
+    let store = SceneStore::new(db.clone());
+    assert_eq!(
+        store.ensure_repo_doc(P, "docs/plan.md").await.unwrap(),
+        (doc.clone(), false)
+    );
+    let rows = scene_rows(&store).await;
+    let layer = rows
+        .iter()
+        .find(|r| r.kind == "InkLayer" && r.parent_id.as_deref() == Some(doc.as_str()))
+        .unwrap();
+    assert!(layer.valid);
+    let stroke = rows
+        .iter()
+        .find(|r| r.kind == "InkStroke" && r.parent_id.as_deref() == Some(layer.node_id.as_str()))
+        .unwrap();
+    assert!(stroke.valid);
+    assert_eq!(stroke.meta, stroke_meta);
+    // The projection table agrees.
+    let projected: String = db
+        .writer()
+        .query_row(
+            "SELECT meta FROM scene_nodes WHERE project_id = ?1 AND node_id = ?2 AND valid = 1",
+            params![P, stroke.node_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&projected).unwrap(),
+        stroke_meta
+    );
+}
+
+#[tokio::test]
+async fn merged_repo_docs_keep_one_valid_root_per_path() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let (local, _) = store.ensure_repo_doc(P, "docs/a.md").await.unwrap();
+    // A peer with a lower peer id made its own RepoDoc for the same path, with ink.
+    let update = remote_update(1, |t| {
+        let d = raw_node(
+            t,
+            loro::TreeParentId::Root,
+            &[("kind", "RepoDoc"), ("path", "docs/a.md")],
+        );
+        raw_node(t, loro::TreeParentId::Node(d), &[("kind", "InkLayer")]);
+    });
+    store.import_remote(P, &update).await.unwrap();
+    let rows = scene_rows(&store).await;
+    let docs = valid_repo_docs(&rows);
+    assert_eq!(docs.len(), 1);
+    let winner = docs[0].0.clone();
+    assert_ne!(winner, local, "the lowest (peer, counter) wins");
+    assert!(winner.ends_with("@1"));
+    assert!(rows
+        .iter()
+        .any(|r| r.kind == "InkLayer" && r.valid && r.parent_id.as_deref() == Some(&winner)));
+    assert_eq!(
+        store.ensure_repo_doc(P, "docs/a.md").await.unwrap(),
+        (winner, false)
+    );
+}
+
+#[tokio::test]
+async fn malformed_peer_repo_docs_never_win_or_project() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let (root, _) = store.ensure_repo_doc(P, "docs/a.md").await.unwrap();
+    // A lower id (peer 1) but nested under a notebook, plus root nodes with bad paths, each with ink.
+    let update = remote_update(1, |t| {
+        let nb = raw_node(t, loro::TreeParentId::Root, &[("kind", "NotebookDoc")]);
+        let nested = raw_node(
+            t,
+            loro::TreeParentId::Node(nb),
+            &[("kind", "RepoDoc"), ("path", "docs/a.md")],
+        );
+        raw_node(t, loro::TreeParentId::Node(nested), &[("kind", "InkLayer")]);
+        for bad in ["../x.md", "docs/con.md", "docs/a.txt", "DOCS/a.md"] {
+            let d = raw_node(
+                t,
+                loro::TreeParentId::Root,
+                &[("kind", "RepoDoc"), ("path", bad)],
+            );
+            raw_node(t, loro::TreeParentId::Node(d), &[("kind", "InkLayer")]);
+        }
+        raw_node(t, loro::TreeParentId::Root, &[("kind", "RepoDoc")]);
+    });
+    store.import_remote(P, &update).await.unwrap();
+    let rows = scene_rows(&store).await;
+    assert_eq!(
+        valid_repo_docs(&rows),
+        [(root.clone(), "docs/a.md".to_owned())]
+    );
+    assert_eq!(rows.iter().filter(|r| r.kind == "RepoDoc").count(), 7);
+    // Every InkLayer from the peer hangs under an invalid RepoDoc, so none is valid.
+    assert!(rows
+        .iter()
+        .filter(|r| r.kind == "InkLayer")
+        .all(|r| !r.valid));
+    assert_eq!(
+        store.ensure_repo_doc(P, "docs/a.md").await.unwrap(),
+        (root, false)
+    );
+}

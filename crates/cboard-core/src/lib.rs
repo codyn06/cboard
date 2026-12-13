@@ -11,6 +11,8 @@ pub mod ink;
 pub mod notes;
 pub mod policy;
 pub mod presence;
+pub mod repo_doc;
+pub mod repo_path;
 pub mod scene;
 pub mod seams;
 pub mod text;

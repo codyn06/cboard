@@ -5,6 +5,7 @@
 //! applying validated operations, deriving backlinks, building the SQLite projection rows,
 //! and importing legacy whiteboards and journal entries. Persistence lives in `scene_store`.
 
+use cboard_core::repo_path;
 use cboard_core::scene::{
     check_page_meta, parse_links, valid_journal_day, valid_node_id, LinkKind, RichBlockKind,
     SceneError, SceneNodeKind, SceneOp, MAX_OPS_PER_CALL, PROTECTED_META, TEXT_MARKS,
@@ -284,6 +285,11 @@ pub fn apply_ops(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneEr
                 if let Some(key) = meta.keys().find(|k| PROTECTED_META.contains(&k.as_str())) {
                     return Err(SceneError::ProtectedKey(key.clone()));
                 }
+                if *kind == SceneNodeKind::RepoDoc {
+                    return Err(SceneError::ServerManaged(
+                        client_id.clone().unwrap_or_else(|| kind.as_str().into()),
+                    ));
+                }
                 let parent = parent.as_deref().map(|p| cx.resolve(p)).transpose()?;
                 check_placement(*kind, cx.parent_kind(parent)?)?;
                 check_meta(*kind, meta)?;
@@ -312,6 +318,9 @@ pub fn apply_ops(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneEr
                 let id = cx.resolve(node)?;
                 let kind =
                     kind_of(&cx.tree, id).ok_or_else(|| SceneError::NodeNotFound(node.clone()))?;
+                if kind == SceneNodeKind::RepoDoc {
+                    return Err(SceneError::ServerManaged(node.clone()));
+                }
                 let parent = parent.as_deref().map(|p| cx.resolve(p)).transpose()?;
                 check_placement(kind, cx.parent_kind(parent)?)?;
                 let invalid = || SceneError::InvalidParent {
@@ -333,6 +342,9 @@ pub fn apply_ops(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneEr
             }
             SceneOp::Delete { node } => {
                 let id = cx.resolve(node)?;
+                if kind_of(&cx.tree, id) == Some(SceneNodeKind::RepoDoc) {
+                    return Err(SceneError::ServerManaged(node.clone()));
+                }
                 cx.tree.delete(id).map_err(storage)?;
             }
             SceneOp::SetMeta { node, key, value } => {
@@ -348,6 +360,9 @@ pub fn apply_ops(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneEr
                 let id = cx.resolve(node)?;
                 let kind =
                     kind_of(&cx.tree, id).ok_or_else(|| SceneError::NodeNotFound(node.clone()))?;
+                if kind == SceneNodeKind::RepoDoc && key == "path" {
+                    return Err(SceneError::ServerManaged(node.clone()));
+                }
                 let mut probe = Map::new();
                 probe.insert(key.clone(), value.clone());
                 if (kind == SceneNodeKind::JournalDay && key == "date")
@@ -437,9 +452,56 @@ fn title_for(kind: SceneNodeKind, meta: &Map<String, Value>, text: &str) -> Stri
                 .then(|| meta.get("date"))
                 .flatten()
         })
+        .or_else(|| {
+            (kind == SceneNodeKind::RepoDoc)
+                .then(|| meta.get("path"))
+                .flatten()
+        })
         .and_then(Value::as_str);
     let raw = from_meta.unwrap_or_else(|| text.lines().next().unwrap_or(""));
     raw.chars().take(200).collect()
+}
+
+/// The one valid `RepoDoc` per path: among live root `RepoDoc` nodes whose `path` passes
+/// [`repo_path::parse`], the lowest `(peer, counter)`: deterministic across peers, though not creation
+/// order (peer ids are random). Nested or bad-path nodes never win, so a malformed peer node
+/// cannot hide the valid one.
+pub fn repo_doc_winners(tree: &LoroTree) -> HashMap<String, TreeID> {
+    let mut winners: HashMap<String, TreeID> = HashMap::new();
+    for id in tree.roots() {
+        if !alive(tree, id) || kind_of(tree, id) != Some(SceneNodeKind::RepoDoc) {
+            continue;
+        }
+        let Some(path) = tree.get_meta(id).ok().and_then(|m| meta_str(&m, "path")) else {
+            continue;
+        };
+        if repo_path::parse(&path).is_err() {
+            continue;
+        }
+        let e = winners.entry(path).or_insert(id);
+        if (id.peer, id.counter) < (e.peer, e.counter) {
+            *e = id;
+        }
+    }
+    winners
+}
+
+/// The valid `RepoDoc` for the canonical `path`, created as a new root when there is none.
+/// Returns its node id and whether it was created. Uncommitted when found (nothing changed).
+pub fn ensure_repo_doc(doc: &LoroDoc, path: &str) -> Result<(String, bool), SceneError> {
+    repo_path::parse(path).map_err(|reason| SceneError::InvalidMeta {
+        key: "path".into(),
+        reason: reason.into(),
+    })?;
+    let tree = doc.get_tree(SCENE_TREE);
+    if let Some(id) = repo_doc_winners(&tree).get(path) {
+        return Ok((id.to_string(), false));
+    }
+    let mut meta = Map::new();
+    meta.insert("path".into(), json!(path));
+    let id = create_node(&tree, SceneNodeKind::RepoDoc, None, None, &meta, None)?;
+    doc.commit();
+    Ok((id.to_string(), true))
 }
 
 /// Pending DFS visit: (node, parent, parent kind, parent valid, depth, position).
@@ -474,6 +536,7 @@ pub fn project(doc: &LoroDoc) -> (Vec<SceneRow>, Vec<LinkRow>) {
             }
         }
     }
+    let repo_docs = repo_doc_winners(&tree);
     let mut rows = Vec::new();
     let mut links = Vec::new();
     let mut stack: Vec<Visit> = Vec::new();
@@ -500,6 +563,12 @@ pub fn project(doc: &LoroDoc) -> (Vec<SceneRow>, Vec<LinkRow>) {
                             .get("date")
                             .and_then(Value::as_str)
                             .is_some_and(valid_journal_day))
+                    && (k != SceneNodeKind::RepoDoc
+                        || meta
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .and_then(|p| repo_docs.get(p))
+                            == Some(&id))
             });
         if valid && !text.is_empty() {
             for l in parse_links(&text) {
