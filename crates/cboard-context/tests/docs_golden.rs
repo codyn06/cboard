@@ -7,8 +7,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cboard_context::docs::{extract_docs_at, DocsConfig};
+use cboard_context::docs::{excerpt, extract_docs_at, DocsConfig};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 const COMMIT: &str = "83fe83d198c1cefa41577d72f11468fe319075e0";
 
@@ -40,6 +41,39 @@ fn golden() -> Value {
         .read_to_string(&mut text)
         .unwrap();
     serde_json::from_str(&text).unwrap()
+}
+
+/// The JS golden predates #312 and cannot be regenerated (packages/code-context is gone), so the
+/// #312 pointer change is applied to it here: every node gains pointer: "repo" and contentSha256,
+/// and every node but an ADR file node (type decision) holds the excerpt of its old body.
+/// contentSha256 hashes the uncapped text, so it is only recomputable when the golden body was not
+/// capped; for capped bodies the actual hash is checked for shape and then taken.
+fn with_pointers(want: &Value, got: &Value) -> Value {
+    let mut want = want.clone();
+    let old_cut = want["properties"].get("bodyTruncated") == Some(&Value::Bool(true));
+    let body = want["body"].as_str().unwrap_or_default().to_owned();
+    let is_adr_file = want["type"] == "decision";
+    let hash = if old_cut {
+        let h = got["properties"]["contentSha256"]
+            .as_str()
+            .unwrap_or_default();
+        assert_eq!(h.len(), 64, "contentSha256 of {}", want["clientKey"]);
+        h.to_owned()
+    } else {
+        format!("{:x}", Sha256::digest(body.as_bytes()))
+    };
+    let props = want["properties"].as_object_mut().unwrap();
+    props.insert("pointer".into(), "repo".into());
+    props.insert("contentSha256".into(), hash.into());
+    if !is_adr_file {
+        let (text, cut) = excerpt(&body);
+        props.remove("bodyTruncated");
+        if cut || old_cut {
+            props.insert("excerptTruncated".into(), true.into());
+        }
+        want["body"] = text.into();
+    }
+    want
 }
 
 fn multiset(items: impl Iterator<Item = String>) -> BTreeMap<String, i64> {
@@ -74,14 +108,21 @@ fn rust_extract_docs_matches_the_js_golden_snapshot() {
     );
     assert_eq!(actual.repo_key, golden["repoKey"], "repoKey");
 
-    let expected_nodes: Vec<&Value> = golden["nodes"].as_array().unwrap().iter().collect();
     let actual_nodes: Vec<Value> = actual
         .snapshot
         .nodes
         .iter()
         .map(|n| serde_json::to_value(n).unwrap())
         .collect();
-    assert_eq!(expected_nodes.len(), actual_nodes.len(), "node count");
+    let golden_nodes = golden["nodes"].as_array().unwrap();
+    // Before the zip below, which stops at the shorter list.
+    assert_eq!(golden_nodes.len(), actual_nodes.len(), "node count");
+    let expected_owned: Vec<Value> = golden_nodes
+        .iter()
+        .zip(&actual_nodes)
+        .map(|(want, got)| with_pointers(want, got))
+        .collect();
+    let expected_nodes: Vec<&Value> = expected_owned.iter().collect();
     // Same order too: both sort files by path and sections by position.
     let mut problems: Vec<String> = Vec::new();
     for (want, got) in expected_nodes.iter().zip(&actual_nodes) {
@@ -141,9 +182,12 @@ fn rust_extract_docs_matches_the_js_golden_snapshot() {
         "sections": actual.summary.sections,
         "truncated": actual.summary.truncated,
     });
-    assert_eq!(
-        canonical(&summary),
-        canonical(&golden["summary"]),
-        "summary"
-    );
+    // #312: truncated counts excerpt cuts and capped ADR bodies.
+    let cut = |n: &&&Value| {
+        n["properties"].get("excerptTruncated").is_some()
+            || n["properties"].get("bodyTruncated").is_some()
+    };
+    let mut want_summary = golden["summary"].clone();
+    want_summary["truncated"] = expected_nodes.iter().filter(cut).count().into();
+    assert_eq!(canonical(&summary), canonical(&want_summary), "summary");
 }

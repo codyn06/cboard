@@ -250,6 +250,8 @@ fn graph_query(a: &Args) -> GraphQuery {
         client_key: text(a, "client_key"),
         namespace: text(a, "namespace"),
         incident_edges: flag(a, "incident_edges"),
+        // Skeleton reads are HTTP-only (#312); MCP keeps full reads within its tool budget.
+        skeleton: false,
     }
 }
 
@@ -335,6 +337,7 @@ async fn query_graph_edges(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
             inactive,
             since,
             layers.as_deref(),
+            false,
         )
     })
     .await?;

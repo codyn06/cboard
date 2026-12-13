@@ -781,3 +781,164 @@ async fn graph_http_query_string_is_validated_like_the_zod_schema() {
         "the owner's session"
     );
 }
+
+#[path = "../../cboard-storage/src/graph/test_seed.rs"]
+mod test_seed;
+
+/// A project seeded by direct inserts with \`nodes\` claims and \`edges\` edges (#312 skeleton reads).
+async fn seeded_world(nodes: usize, edges: usize) -> World {
+    let w = World::new().await;
+    let actor = w.app.user.clone();
+    let rows: Vec<test_seed::SeedRow> = (0..nodes)
+        .map(|i| test_seed::SeedRow {
+            id: test_seed::seed_id(0x312, i),
+            ty: "claim".into(),
+            title: format!("claim {i}"),
+            aliases: vec![],
+            lifecycle: "active".into(),
+            body: "b".repeat(2048),
+            properties: None,
+            namespace: None,
+        })
+        .collect();
+    let links: Vec<test_seed::SeedEdge> = (0..edges)
+        .map(|i| {
+            (
+                test_seed::seed_id(0xe, i),
+                rows[i % nodes].id.clone(),
+                rows[(i + 1) % nodes].id.clone(),
+                "supports".to_owned(),
+            )
+        })
+        .collect();
+    w.app
+        .db
+        .write(|conn| {
+            test_seed::seed_rows(conn, &w.p, &actor, &rows)?;
+            test_seed::seed_edges(conn, &w.p, &actor, &links)
+        })
+        .unwrap();
+    w
+}
+
+#[tokio::test]
+async fn graph_http_skeleton_reads_page_lean_nodes_and_edges() {
+    let mut w = seeded_world(1100, 1100).await;
+    let p = w.p.clone();
+    let r = w
+        .app
+        .get(&format!(
+            "/v1/graph/projects/{p}/query?fields=skeleton&limit=1000"
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    let page = r.json();
+    assert_eq!(page["nodes"].as_array().unwrap().len(), 1000);
+    assert_eq!(page["edges"].as_array().unwrap().len(), 0);
+    let node = page["nodes"][0].as_object().unwrap();
+    assert!(node.get("body").is_none() && node.get("properties").is_none());
+    assert!(node.get("title").is_some() && node.get("namespace").is_some());
+    // The order of the names does not matter.
+    let swapped = w
+        .app
+        .get(&format!(
+            "/v1/graph/projects/{p}/query?limit=1000&fields=skeleton"
+        ))
+        .await
+        .json();
+    assert_eq!(swapped["nodes"], page["nodes"]);
+    // Defaults: 500 skeleton nodes, 1000 skeleton edges.
+    let nodes = w
+        .app
+        .get(&format!("/v1/graph/projects/{p}/query?fields=skeleton"))
+        .await
+        .json();
+    assert_eq!(nodes["nodes"].as_array().unwrap().len(), 500);
+    let edges = w
+        .app
+        .get(&format!("/v1/graph/projects/{p}/edges?fields=skeleton"))
+        .await
+        .json();
+    assert_eq!(edges["edges"].as_array().unwrap().len(), 1000);
+    assert_eq!(edges["truncated"], true);
+    let keys: Vec<&String> = edges["edges"][0].as_object().unwrap().keys().collect();
+    assert_eq!(keys.len(), 5, "skeleton edge keys: {keys:?}");
+    let all = w
+        .app
+        .get(&format!(
+            "/v1/graph/projects/{p}/edges?fields=skeleton&limit=5000"
+        ))
+        .await;
+    assert_eq!(all.status, 200);
+    assert_eq!(all.json()["edges"].as_array().unwrap().len(), 1100);
+    // Refusals.
+    for bad in [
+        "query?fields=bogus",
+        "edges?fields=bogus",
+        "query?limit=1000",
+        "query?fields=skeleton&limit=2001",
+        "edges?fields=skeleton&limit=5001",
+        "query?fields=skeleton&incident_edges=true",
+    ] {
+        let r = w.app.get(&format!("/v1/graph/projects/{p}/{bad}")).await;
+        assert_eq!(r.status, 400, "{bad}");
+    }
+    let r = w
+        .app
+        .get(&format!("/v1/graph/projects/{p}/query?fields=bogus"))
+        .await;
+    assert_eq!(r.json()["error"]["code"], "INVALID_QUERY");
+}
+
+#[tokio::test]
+async fn graph_http_reads_legacy_inline_and_pointer_docs_nodes_alike() {
+    let mut w = World::new().await;
+    let p = w.p.clone();
+    let token = w.rw.clone();
+    let prov = json!([{"kind": "url", "ref": "https://example.com/docs"}]);
+    let body = json!({
+        "contributionId": "pointer-fallback",
+        "nodes": [
+            {"type": "source", "title": "Legacy guide", "body": "Full legacy body. ".repeat(40),
+             "properties": {"path": "docs/legacy.md"}, "provenance": prov},
+            {"type": "source", "title": "Pointer guide", "body": "Short excerpt.",
+             "properties": {"path": "docs/pointer.md", "pointer": "repo", "contentSha256": "a".repeat(64)},
+             "provenance": prov}
+        ]
+    });
+    let r = graph_post(
+        &mut w.app,
+        &format!("/v1/graph/projects/{p}/contributions"),
+        &token,
+        &body,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.json());
+    let page = w
+        .app
+        .get(&format!("/v1/graph/projects/{p}/query?types=source"))
+        .await
+        .json();
+    let nodes = page["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    for n in nodes {
+        assert!(!n["body"].as_str().unwrap().is_empty());
+        let one = w
+            .app
+            .get(&format!(
+                "/v1/graph/projects/{p}/nodes/{}",
+                n["id"].as_str().unwrap()
+            ))
+            .await
+            .json();
+        assert_eq!(one["node"]["body"], n["body"]);
+        assert_eq!(one["node"]["properties"], n["properties"]);
+    }
+    let pointer = nodes
+        .iter()
+        .find(|n| n["title"] == "Pointer guide")
+        .unwrap();
+    assert_eq!(pointer["properties"]["pointer"], "repo");
+    let legacy = nodes.iter().find(|n| n["title"] == "Legacy guide").unwrap();
+    assert!(legacy["properties"].get("pointer").is_none());
+}

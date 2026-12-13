@@ -6,10 +6,12 @@ mod common;
 use std::path::Path;
 
 use cboard_context::docs::{
-    adr_status, docs_config, extract_docs, parse_markdown, references, DocsConfig, DocsExtraction,
+    adr_status, docs_config, excerpt, extract_docs, parse_markdown, references, DocsConfig,
+    DocsExtraction, EXCERPT_BYTES,
 };
 use cboard_context::issues::GithubRepo;
 use cboard_context::model::NodeInput;
+use sha2::{Digest, Sha256};
 
 const ORIGIN: &str = "https://github.com/acme/widgets.git";
 
@@ -95,18 +97,139 @@ fn builds_typed_nodes_part_of_edges_adr_status_and_merged_fragments() {
     assert_eq!(snap.namespace[5..], snap.code_namespace[5..]);
 }
 
+fn sha256(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
 #[test]
-fn caps_bodies_and_flags_body_truncated() {
+fn excerpts_bodies_and_keeps_adr_file_bodies_capped_at_7800_bytes() {
+    let mut files = fixture_files();
+    files.push((
+        "docs/adr/0002-big.md",
+        format!("# 2. Big\n\nStatus: Accepted\n\n{}", big()),
+    ));
+    let root = repo_of(None, &files);
+    let snap = extract_docs(root.path(), &DocsConfig::default()).unwrap();
+    // A non-ADR section: a 512-byte excerpt, flagged as cut, never bodyTruncated.
+    let huge = by(&snap, "big.md#huge");
+    assert!(!huge.body.is_empty() && huge.body.len() <= EXCERPT_BYTES);
+    assert_eq!(huge.properties["excerptTruncated"], true);
+    assert!(huge.properties.get("bodyTruncated").is_none());
+    // The ADR file node keeps its full text up to the 7,800-byte cap, with the pointer properties.
+    let adr = by(&snap, "docs/adr/0002-big.md");
+    assert_eq!(adr.node_type, "decision");
+    assert_eq!(adr.body.len(), 7800);
+    assert_eq!(adr.properties["bodyTruncated"], true);
+    assert_eq!(adr.properties["pointer"], "repo");
+    assert_eq!(adr.properties["path"], "docs/adr/0002-big.md");
+    // Its sections are excerpts like any other section.
+    let adr_section = by(&snap, "docs/adr/0002-big.md#huge");
+    assert!(adr_section.body.len() <= EXCERPT_BYTES);
+    assert_eq!(adr_section.properties["excerptTruncated"], true);
+    // A short ADR keeps its whole text.
+    let small = by(&snap, "docs/adr/0001-pick.md");
+    assert!(small.body.contains("Status: Accepted") && small.body.contains("Why."));
+    assert!(small.properties.get("bodyTruncated").is_none());
+    // Short sections are whole and not flagged.
+    let usage = by(&snap, "README.md#usage");
+    assert!(usage.properties.get("excerptTruncated").is_none());
+    assert!(usage.body.contains("Call it."));
+    // Every cut counts once: big.md#huge, the ADR body, and the ADR's #huge section.
+    assert_eq!(snap.summary.truncated, 3);
+}
+
+#[test]
+fn excerpt_skips_front_matter_packs_whole_paragraphs_and_cuts_on_char_boundaries() {
+    assert_eq!(excerpt(""), (String::new(), false));
+    let (text, cut) = excerpt("---\ntitle: x\n---\n\nFirst para.\n\nSecond.\n");
+    assert_eq!((text.as_str(), cut), ("First para.\n\nSecond.", false));
+    // A heading-only first paragraph is followed by the next paragraph, cut at a word boundary.
+    let section = format!("## Writing\n\n{}", "word ".repeat(200));
+    let (text, cut) = excerpt(&section);
+    assert!(cut);
+    assert!(text.starts_with("## Writing\n\nword word"), "{text:?}");
+    assert!(
+        text.len() <= EXCERPT_BYTES && text.len() > EXCERPT_BYTES - 8,
+        "{}",
+        text.len()
+    );
+    assert!(text.ends_with("word"), "ends on a whole word: {text:?}");
+    // A word boundary is used for a long first paragraph too; one unbroken word is cut on a char.
+    let (text, cut) = excerpt(&"alpha ".repeat(100));
+    assert!(cut && text.len() <= EXCERPT_BYTES && text.ends_with("alpha"));
+    // An empty front-matter block is skipped too.
+    let (text, cut) = excerpt("---\n---\n\nBody.\n");
+    assert_eq!((text.as_str(), cut), ("Body.", false));
+    // 40-byte paragraph, then 200-byte paragraphs: 40 + 2 + 200 + 2 + 200 = 444; a third passes 512.
+    let first = "a".repeat(40);
+    let para = "b".repeat(200);
+    let (text, cut) = excerpt(&format!("{first}\n\n{para}\n\n{para}\n\n{para}\n"));
+    assert_eq!(text, format!("{first}\n\n{para}\n\n{para}"));
+    assert!(cut);
+    // CRLF blank lines separate paragraphs too.
+    let (text, cut) = excerpt("One.\r\n\r\nTwo.\r\n");
+    assert_eq!((text.as_str(), cut), ("One.\r\n\r\nTwo.", false));
+    // A first paragraph over the cap is cut on a char boundary.
+    let (text, cut) = excerpt(&"é".repeat(400));
+    assert!(cut && text.len() <= EXCERPT_BYTES && text.len() >= EXCERPT_BYTES - 1);
+    assert!(text.chars().all(|c| c == 'é'));
+}
+
+#[test]
+fn file_and_section_nodes_carry_repo_pointers_without_a_commit_property() {
+    let root = repo_of(None, &fixture_files());
+    let head = common::git(root.path(), &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    let snap = extract_docs(root.path(), &DocsConfig::default()).unwrap();
+    let readme = fixture_files()[0].1.clone();
+    let parsed = parse_markdown(&readme);
+    let usage = parsed
+        .sections
+        .iter()
+        .find(|s| s.heading == "Usage")
+        .unwrap();
+    for (suffix, source) in [
+        ("README.md", parsed.intro.clone()),
+        ("README.md#usage", usage.text.clone()),
+    ] {
+        let n = by(&snap, suffix);
+        assert_eq!(n.properties["pointer"], "repo", "{suffix}");
+        assert_eq!(n.properties["path"], "README.md", "{suffix}");
+        assert_eq!(n.properties["contentSha256"], sha256(&source), "{suffix}");
+        assert!(n.properties.get("commit").is_none(), "{suffix}");
+        assert_eq!(n.provenance[0].commit, head, "{suffix}");
+    }
+    for n in &snap.snapshot.nodes {
+        assert_eq!(n.properties["pointer"], "repo", "{}", n.client_key);
+        assert!(n.properties["contentSha256"]
+            .as_str()
+            .is_some_and(|h| h.len() == 64));
+    }
+}
+
+#[test]
+fn the_provenance_line_range_holds_the_excerpt() {
     let root = repo_of(None, &fixture_files());
     let snap = extract_docs(root.path(), &DocsConfig::default()).unwrap();
-    let huge = by(&snap, "big.md#huge");
-    assert!(huge.body.len() <= 8192 && huge.body.len() == 7800);
-    assert_eq!(huge.properties["bodyTruncated"], true);
-    assert_eq!(snap.summary.truncated, 1);
-    assert!(by(&snap, "README.md#usage")
-        .properties
-        .get("bodyTruncated")
-        .is_none());
+    let text = std::fs::read_to_string(root.path().join("README.md")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    for suffix in ["README.md", "README.md#usage", "README.md#install"] {
+        let n = by(&snap, suffix);
+        let loc = &n.provenance[0];
+        // A file node's range counts the empty line after the final newline.
+        let end = (loc.end_line as usize).min(lines.len());
+        let range = lines[loc.start_line as usize - 1..end].join("\n");
+        assert!(!n.body.is_empty(), "{suffix}");
+        for para in n.body.split("\n\n") {
+            assert!(
+                range.contains(para.trim()),
+                "{suffix}: {para:?} not in lines {}..{}",
+                loc.start_line,
+                loc.end_line
+            );
+        }
+    }
 }
 
 #[test]

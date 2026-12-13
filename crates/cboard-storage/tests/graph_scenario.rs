@@ -278,6 +278,7 @@ fn graph_golden_scenario_replays_with_equal_results() {
                     p["include_inactive"] == "true",
                     p["since"].as_str().map(|s| s.parse().unwrap()),
                     csv(p, "layers").as_deref(),
+                    false,
                 )
             }
             "doc_tree" => reader.document_tree(),

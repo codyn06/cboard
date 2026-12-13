@@ -39,6 +39,7 @@ Single-context: one root `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.
 
 ## Operational guardrails
 
+- EGM artifact directory: .cboard/runs
 - **Build and disk:** Run Cargo as `env -u CARGO_TARGET_DIR cargo ...` so builds use the in-repo
   `./target` (PowerShell: `Remove-Item Env:CARGO_TARGET_DIR` first). Keep `./target` under 25 GB
   (`du -sh target`; `cargo clean` if over). Keep the lean debug setting

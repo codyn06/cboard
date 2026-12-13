@@ -310,3 +310,160 @@ async fn run_docs_sync_returns_one_on_invalid_arguments() {
     assert_eq!(run_docs_sync(&["--nope".to_string()]).await, 1);
     assert_eq!(run_docs_sync(&["--repo".to_string()]).await, 1);
 }
+
+fn revisions(g: &docs_support::Graph) -> HashMap<String, i64> {
+    g.nodes()
+        .into_iter()
+        .map(|n| {
+            (
+                n["clientKey"].as_str().unwrap().to_owned(),
+                n["revision"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+async fn sync_once(root: &std::path::Path, g: &docs_support::Graph) -> usize {
+    let snap = extract_docs(root, &DocsConfig::default()).unwrap();
+    let anchors = HashMap::from([(snap.repo_key.clone(), "repo-node".to_string())]);
+    reconcile(
+        &g.api(),
+        &snap.snapshot,
+        &snap.namespace,
+        true,
+        &anchors,
+        &HashMap::new(),
+    )
+    .await
+    .unwrap()
+    .contributions
+}
+
+#[tokio::test]
+async fn a_commit_that_changes_no_markdown_rewrites_no_docs_node() {
+    let root = repo(None, &[("README.md", README), ("docs/guide.md", GUIDE)]);
+    let g = graph().await;
+    assert!(sync_once(root.path(), &g).await > 0);
+    let before = revisions(&g);
+    common::write_files(root.path(), [("src/lib.rs", "pub fn f() {}\n".as_bytes())]);
+    common::commit_all(root.path(), "code only");
+    assert_eq!(sync_once(root.path(), &g).await, 0);
+    assert_eq!(revisions(&g), before);
+}
+
+#[tokio::test]
+async fn an_edit_past_the_excerpt_writes_one_revision_for_that_section_only() {
+    let long = format!(
+        "# Demo\n\nIntro text.\n\n## Install\n\n{}\n\n## Usage\n\nCall it.\n",
+        "word ".repeat(150)
+    );
+    let root = repo(None, &[("README.md", &long)]);
+    let g = graph().await;
+    sync_once(root.path(), &g).await;
+    let before = revisions(&g);
+    let install = before
+        .keys()
+        .find(|k| k.ends_with("README.md#install"))
+        .unwrap()
+        .clone();
+    let file = before
+        .keys()
+        .find(|k| k.ends_with(":README.md"))
+        .unwrap()
+        .clone();
+    let old_hash = g
+        .nodes()
+        .into_iter()
+        .find(|n| n["clientKey"] == install.as_str())
+        .unwrap()["properties"]["contentSha256"]
+        .clone();
+    let old_file_hash = g
+        .nodes()
+        .into_iter()
+        .find(|n| n["clientKey"] == file.as_str())
+        .unwrap()["properties"]["contentSha256"]
+        .clone();
+
+    // Past byte 512 of the section, on the same line: inserting lines would also shift the
+    // provenance line ranges of the sections below, which (before and after #312) rewrites them.
+    let edited = long.replace(
+        "\n\n## Usage",
+        " and a tail edit far past the excerpt\n\n## Usage",
+    );
+    common::write_files(root.path(), [("README.md", edited.as_bytes())]);
+    common::commit_all(root.path(), "edit install");
+    let head = common::git(root.path(), &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    sync_once(root.path(), &g).await;
+    let after = revisions(&g);
+    let changed: Vec<&String> = after
+        .keys()
+        .filter(|k| after[*k] != before.get(*k).copied().unwrap_or(0))
+        .collect();
+    assert_eq!(
+        changed,
+        vec![&install],
+        "only the edited section gets a revision"
+    );
+    assert_eq!(after[&install], before[&install] + 1);
+    let node = g
+        .nodes()
+        .into_iter()
+        .find(|n| n["clientKey"] == install.as_str())
+        .unwrap();
+    assert_ne!(node["properties"]["contentSha256"], old_hash);
+    assert_eq!(node["provenance"][0]["commit"], head.as_str());
+    let file_node = g
+        .nodes()
+        .into_iter()
+        .find(|n| n["clientKey"] == file.as_str())
+        .unwrap();
+    assert_eq!(file_node["properties"]["contentSha256"], old_file_hash);
+    assert_eq!(after[&file], before[&file]);
+}
+
+#[tokio::test]
+async fn legacy_full_body_nodes_get_one_pointer_revision_each_then_none() {
+    let root = repo(None, &[("README.md", README), ("docs/guide.md", GUIDE)]);
+    let g = graph().await;
+    // The pre-#312 shape: the same nodes without pointer properties.
+    let mut legacy = extract_docs(root.path(), &DocsConfig::default()).unwrap();
+    for n in &mut legacy.snapshot.nodes {
+        for k in ["pointer", "contentSha256", "excerptTruncated"] {
+            n.properties.remove(k);
+        }
+    }
+    let anchors = HashMap::from([(legacy.repo_key.clone(), "repo-node".to_string())]);
+    reconcile(
+        &g.api(),
+        &legacy.snapshot,
+        &legacy.namespace,
+        true,
+        &anchors,
+        &HashMap::new(),
+    )
+    .await
+    .unwrap();
+    let before = revisions(&g);
+    assert!(g
+        .nodes()
+        .iter()
+        .all(|n| n["properties"].get("pointer").is_none()));
+
+    sync_once(root.path(), &g).await;
+    let after = revisions(&g);
+    assert_eq!(after.len(), before.len());
+    for (k, rev) in &after {
+        assert_eq!(*rev, before[k] + 1, "{k}: exactly one migration revision");
+    }
+    assert!(g
+        .nodes()
+        .iter()
+        .all(|n| n["properties"]["pointer"] == "repo"));
+    assert_eq!(
+        sync_once(root.path(), &g).await,
+        0,
+        "a second sync writes nothing"
+    );
+}

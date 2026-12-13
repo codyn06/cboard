@@ -27,6 +27,9 @@ pub struct GraphQuery {
     pub namespace: Option<String>,
     /// Also return edges with only one endpoint on this page.
     pub incident_edges: bool,
+    /// Lean page for large graph views (#312): skeleton node fields only, no edges (page them with
+    /// `query_edges`), up to [`SKELETON_LIMIT`] nodes. Not combinable with `incident_edges`.
+    pub skeleton: bool,
 }
 
 const EDGE_PAGE_SIZE: usize = 300;
@@ -34,6 +37,37 @@ const EDGE_PAGE_ROUNDS: usize = 10;
 const ACTIVITY_ID_CAP: usize = 25;
 const ACTIVITY_BATCH_SIZE: usize = 20;
 const READ_BUDGET: usize = 74000;
+/// Skeleton reads (#312): node and edge pages without bodies, properties or provenance, so a graph
+/// view can load thousands of nodes per request. The full read keeps READ_BUDGET and 300 nodes.
+pub const SKELETON_LIMIT: i64 = 2000;
+const SKELETON_EDGE_LIMIT: i64 = 5000;
+const SKELETON_BUDGET: usize = 1_000_000;
+const SKELETON_NODE_KEYS: [&str; 10] = [
+    "id",
+    "type",
+    "layer",
+    "title",
+    "status",
+    "lifecycle",
+    "derivation",
+    "revision",
+    "graphRevision",
+    "namespace",
+];
+const SKELETON_EDGE_KEYS: [&str; 5] = ["id", "from", "to", "type", "lifecycle"];
+
+/// Keeps only `keys` of a node or edge object.
+// shortcut: strips after node_json/edge_json rather than selecting fewer columns; bodies are capped
+// at 8 KB/32 KB, so this is cheap. Move the projection into SQL if body reads show up in profiles.
+fn project(v: Value, keys: &[&str]) -> Value {
+    match v {
+        Value::Object(mut m) => {
+            m.retain(|k, _| keys.contains(&k.as_str()));
+            Value::Object(m)
+        }
+        other => other,
+    }
+}
 
 /// A reader of one project. `read_context` is the access decision (project member): it unlocks
 /// repository-derived nodes, unpublished nodes and inactive revisions.
@@ -491,6 +525,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Edge heads in id order, paged first and filtered by visibility after (cost follows the page).
+    // Mirrors the route's query-string parameters one to one, as the other readers do.
+    #[allow(clippy::too_many_arguments)]
     pub fn query_edges(
         &self,
         namespace: Option<&str>,
@@ -499,8 +535,17 @@ impl<'a> Reader<'a> {
         include_inactive: bool,
         since: Option<i64>,
         layers: Option<&[String]>,
+        skeleton: bool,
     ) -> GResult<Value> {
-        bound(limit, 1, 300)?;
+        bound(limit, 1, if skeleton { SKELETON_EDGE_LIMIT } else { 300 })?;
+        let (budget, rounds) = if skeleton {
+            (
+                SKELETON_BUDGET,
+                EDGE_PAGE_ROUNDS.max((limit as usize).div_ceil(EDGE_PAGE_SIZE) + 1),
+            )
+        } else {
+            (READ_BUDGET, EDGE_PAGE_ROUNDS)
+        };
         if let Some(s) = since {
             bound(s, 0, i64::MAX)?;
         }
@@ -510,7 +555,7 @@ impl<'a> Reader<'a> {
             let mut scanned = cursor.clone();
             let mut more = true;
             let mut round = 0;
-            while more && rows.len() <= limit as usize && round < EDGE_PAGE_ROUNDS {
+            while more && rows.len() <= limit as usize && round < rounds {
                 round += 1;
                 let page = s.rows(
                     &format!(
@@ -528,13 +573,15 @@ impl<'a> Reader<'a> {
                 let filter = |a: &str| format!("{a}.id IN (SELECT value FROM json_each(:ids))");
                 let sql = graph_visibility(has_docs(layers), &filter("g"), &edge_candidates(filter, "0", false), "", false)
                     + "SELECT * FROM e ORDER BY id";
-                rows.extend(s.rows(&sql, vec![(":ids", list(Some(&page)))], edge_json)?);
+                let found = s.rows(&sql, vec![(":ids", list(Some(&page)))], edge_json)?;
+                // Project before sizing, so the budget measures what is sent.
+                rows.extend(found.into_iter().map(|e| if skeleton { project(e, &SKELETON_EDGE_KEYS) } else { e }));
             }
             let mut edges: Vec<Value> = Vec::new();
             let mut size = 200;
             for row in rows.iter().take(limit as usize) {
                 let b = bytes(row);
-                if size + b > READ_BUDGET {
+                if size + b > budget {
                     break;
                 }
                 size += b;
@@ -600,7 +647,19 @@ impl<'a> Reader<'a> {
 }
 
 fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
-    let limit = bound(q.limit.unwrap_or(100), 1, 300)?;
+    let (default_limit, max_limit, budget) = if q.skeleton {
+        (500, SKELETON_LIMIT, SKELETON_BUDGET)
+    } else {
+        (100, 300, READ_BUDGET)
+    };
+    let limit = bound(q.limit.unwrap_or(default_limit), 1, max_limit)?;
+    if q.skeleton && q.incident_edges {
+        return Err(GraphError::api(
+            400,
+            "invalid_query",
+            "skeleton pages carry no edges; page them with the edges read",
+        ));
+    }
     let depth = bound(q.depth.unwrap_or(0), 0, 2)?;
     let cursor = q.cursor.as_deref().map(check_id).transpose()?;
     let node_id = q.node_id.as_deref().map(check_id).transpose()?;
@@ -729,20 +788,30 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
     let truncated = rows.len() as i64 > limit;
     let row_count = rows.len();
     rows.truncate(limit as usize);
+    if q.skeleton {
+        rows = rows
+            .into_iter()
+            .map(|n| project(n, &SKELETON_NODE_KEYS))
+            .collect();
+    }
     let mut nodes = rows;
     let ids: Vec<String> = nodes.iter().map(|n| id_of(n).to_owned()).collect();
     let frontier = node_id
         .as_ref()
         .filter(|_| depth == 0)
         .map(|n| vec![n.clone()]);
-    let all = s.edges(
-        &ids,
-        q.relations.as_deref(),
-        direction,
-        frontier.as_deref(),
-        q.incident_edges,
-        docs,
-    )?;
+    let all = if q.skeleton {
+        Vec::new()
+    } else {
+        s.edges(
+            &ids,
+            q.relations.as_deref(),
+            direction,
+            frontier.as_deref(),
+            q.incident_edges,
+            docs,
+        )?
+    };
     let mut edges: Vec<Value> = all.iter().take(600).cloned().collect();
     let mut truncated_now = truncated || all.len() > 600 || seeds_truncated;
     let notice = seeds_truncated.then_some("Search seed limit reached; narrow the query.");
@@ -757,7 +826,7 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
         }
         m
     };
-    while total_size(&rest(truncated_now), &[&nsz, &esz]) > READ_BUDGET
+    while total_size(&rest(truncated_now), &[&nsz, &esz]) > budget
         && (!edges.is_empty() || !nodes.is_empty())
     {
         truncated_now = true;
