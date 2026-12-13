@@ -9,7 +9,7 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 3847;
 
 pub const USAGE: &str = "usage:
-  cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--project ID_OR_NAME] [--open]
+  cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--project ID_OR_NAME] [--workspace PATH] [--open]
   cboard db migrate [--data-dir PATH]
   cboard db import <FILE> [--data-dir PATH]
   cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH] [--timeout SECONDS]
@@ -30,6 +30,7 @@ options:
   --host HOST           bind host (default 127.0.0.1)
   --web-dir PATH        override embedded web bundle with a directory (env CBOARD_WEB_DIST)
   --project ID_OR_NAME  pin the active open project for MCP clients at startup
+  --workspace PATH      bind that project's Workspace Docs to this git checkout (needs --project)
   --open                open the server URL in the default browser after startup
   -V, --version         print version and exit
   -h, --help            print help and exit";
@@ -75,6 +76,8 @@ pub struct ServeConfig {
     pub port: u16,
     pub web_dir: Option<PathBuf>,
     pub project: Option<String>,
+    /// `--workspace`: repository root bound to `project` at startup.
+    pub workspace: Option<PathBuf>,
     pub open_browser: bool,
 }
 
@@ -164,6 +167,7 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
     let mut port = DEFAULT_PORT;
     let mut web_dir = env("CBOARD_WEB_DIST").map(PathBuf::from);
     let mut project: Option<String> = None;
+    let mut workspace: Option<PathBuf> = None;
     let mut open_browser = false;
 
     let mut i = 0;
@@ -212,9 +216,19 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
                 }
                 project = Some(v);
             }
+            "--workspace" => {
+                let v = next_val(&mut i)?;
+                if v.trim().is_empty() {
+                    return Err("--workspace needs a value".into());
+                }
+                workspace = Some(PathBuf::from(v));
+            }
             _ => return Err(format!("unknown option {arg}")),
         }
         i += 1;
+    }
+    if workspace.is_some() && project.is_none() {
+        return Err("--workspace requires --project".into());
     }
 
     Ok(Command::Serve(ServeConfig {
@@ -223,6 +237,7 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
         port,
         web_dir,
         project,
+        workspace,
         open_browser,
     }))
 }
@@ -579,6 +594,7 @@ mod tests {
                 port: 8080,
                 web_dir: Some(PathBuf::from("/flag/web")),
                 project: None,
+                workspace: None,
                 open_browser: true,
             })
         );
@@ -609,6 +625,29 @@ mod tests {
         assert!(parse_args_with_env(&vec_s(&["serve", "--project"]), none).is_err());
         assert!(parse_args_with_env(&vec_s(&["serve", "--project="]), none).is_err());
         assert!(parse_args_with_env(&vec_s(&["serve", "--project", "   "]), none).is_err());
+    }
+
+    #[test]
+    fn serve_parses_workspace_flag_and_requires_project() {
+        let none = |_: &str| None;
+        let Command::Serve(cfg) = parse_args_with_env(
+            &vec_s(&["serve", "--project", "P", "--workspace", "/repo"]),
+            none,
+        )
+        .unwrap() else {
+            panic!("expected serve");
+        };
+        assert_eq!(cfg.workspace, Some(PathBuf::from("/repo")));
+        let err =
+            parse_args_with_env(&vec_s(&["serve", "--workspace", "/repo"]), none).unwrap_err();
+        assert!(err.contains("--workspace requires --project"), "{err}");
+        assert!(
+            parse_args_with_env(&vec_s(&["serve", "--project", "P", "--workspace"]), none).is_err()
+        );
+        assert!(
+            parse_args_with_env(&vec_s(&["serve", "--project", "P", "--workspace="]), none)
+                .is_err()
+        );
     }
 
     #[test]

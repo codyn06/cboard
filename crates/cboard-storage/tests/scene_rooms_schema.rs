@@ -38,7 +38,7 @@ fn scene_rooms_table_is_added_next_to_existing_legacy_rooms() {
                VALUES ('{PROJECT}', 'room-legacy', 'http://relay', 'tok', 1, X'0102', X'03');"
         ))
         .unwrap();
-    assert_eq!(migrate(&db).unwrap(), vec![4]);
+    assert_eq!(migrate(&db).unwrap(), vec![4, 5]);
 
     let conn = db.writer();
     let legacy: (String, Vec<u8>, Vec<u8>) = conn

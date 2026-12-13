@@ -185,6 +185,11 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
     server_cfg.web_dist = cfg.web_dir;
     server_cfg.embed_web = true;
     server_cfg.initial_active_project = initial_active_project;
+    // A relative --workspace is taken from the current directory.
+    server_cfg.initial_workspace = match cfg.workspace {
+        Some(p) => Some(std::path::absolute(&p).map_err(|e| format!("--workspace: {e}"))?),
+        None => None,
+    };
     let app = build_app(server_cfg).map_err(|e| e.to_string())?;
 
     let url = format_url(&cfg.host, actual_port);

@@ -54,6 +54,9 @@ pub struct ServerConfig {
     pub mcp_body_timeout: Duration,
     /// Optional project pinned at startup (`cboard serve --project`).
     pub initial_active_project: Option<String>,
+    /// Optional repository root bound to `initial_active_project` at startup
+    /// (`cboard serve --workspace`); replaces any stored binding.
+    pub initial_workspace: Option<PathBuf>,
 }
 
 impl ServerConfig {
@@ -73,6 +76,7 @@ impl ServerConfig {
             board_sync: ws::SyncOptions::default(),
             mcp_body_timeout: crate::mcp::transport::BODY_TIMEOUT,
             initial_active_project: None,
+            initial_workspace: None,
         }
     }
 
@@ -280,6 +284,8 @@ pub struct Call {
     pub headers: HeaderMap,
     pub query: Option<String>,
     pub claims: Claims,
+    /// The TCP peer, when the server was started with connect info (`serve`); `None` otherwise.
+    pub peer: Option<std::net::SocketAddr>,
     body: Option<Body>,
 }
 
@@ -353,6 +359,9 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
     };
     let next = NextUi::open(cfg.next_dist).map_err(StartupError)?;
     let initial_active = cfg.initial_active_project.map(|s| s.to_ascii_lowercase());
+    if let Some(ws) = &cfg.initial_workspace {
+        bind_initial_workspace(&cfg.db, initial_active.as_deref(), ws, cfg.clock.now())?;
+    }
     let state = Arc::new_cyclic(|weak: &std::sync::Weak<AppState>| {
         let weak_cb = weak.clone();
         let on_board_changed: cboard_sync::BoardChangedFn = Arc::new(move |board_id: String| {
@@ -433,15 +442,47 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
     ))
 }
 
+/// `--workspace`: validates the root like `PUT .../workspace` (minus the owner and loopback checks,
+/// which do not apply at startup) and binds it to the pinned project, replacing any stored root.
+fn bind_initial_workspace(
+    db: &Db,
+    project: Option<&str>,
+    root: &std::path::Path,
+    now: Timestamp,
+) -> Result<(), StartupError> {
+    let project =
+        project.ok_or_else(|| StartupError("--workspace requires a pinned --project".into()))?;
+    let canon = routes::workspace::validate_root(root).map_err(StartupError)?;
+    db.write(|conn| {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM projects WHERE id=?1)",
+            [project],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Ok(false);
+        }
+        cboard_storage::workspaces::set_root(conn, project, &canon, now)?;
+        Ok(true)
+    })
+    .map_err(|e: DbError| StartupError(e.to_string()))?
+    .then_some(())
+    .ok_or_else(|| StartupError(format!("--workspace: project not found: {project}")))
+}
+
 /// Serves `app` on `listener` until `shutdown` completes.
 pub async fn serve(
     listener: tokio::net::TcpListener,
     app: Router,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
+    // Connect info: the workspace root may only be rebound from a loopback peer.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
 }
 
 /// The single local user (spec section 2): the first user row, created with the display name
@@ -553,10 +594,12 @@ fn method_allowed(method: &Method, segs: &[&str]) -> bool {
     match *method {
         Method::GET | Method::POST => true,
         Method::PUT => {
-            projects
-                && segs.get(3) == Some(&"nodes")
+            let visibility = segs.get(3) == Some(&"nodes")
                 && segs.get(5) == Some(&"visibility")
-                && segs.len() == 6
+                && segs.len() == 6;
+            let workspace = segs.get(3) == Some(&"workspace")
+                && (segs.len() == 4 || (segs.len() == 5 && segs.get(4) == Some(&"file")));
+            projects && (visibility || workspace)
         }
         Method::DELETE => (projects && segs.len() == 3) || (journal && segs.len() == 5),
         Method::PATCH => journal && segs.len() == 5,
@@ -638,6 +681,10 @@ async fn api_inner(
         headers: parts.headers.clone(),
         query: parts.uri.query().map(str::to_owned),
         claims,
+        peer: parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|c| c.0),
         body: Some(body),
     };
     routes::dispatch(route, &mut call).await

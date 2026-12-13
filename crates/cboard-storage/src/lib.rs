@@ -11,5 +11,6 @@ pub mod migrate;
 pub mod projects;
 pub mod tokens;
 pub mod users;
+pub mod workspaces;
 
 pub use db::{Db, DbError};
