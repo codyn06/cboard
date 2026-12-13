@@ -5,7 +5,7 @@
 
 use super::{
     budget::cut_text,
-    tools_graph::{active_project, blocking, int, text, uuid, Args, Out},
+    tools_graph::{blocking, int, text, uuid, Args, Out},
     ToolFail,
 };
 use crate::{app::AppState, ws::notify_board_changed};
@@ -27,8 +27,8 @@ fn not_found() -> AccessError {
     AccessError::new(404, "not_found")
 }
 
-pub async fn list_boards(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let (id, cursor) = (active_project(st)?, uuid(&a, "cursor"));
+pub async fn list_boards(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let cursor = uuid(&a, "cursor");
     blocking(st, move |st| {
         let conn = st.db.reader()?;
         let access = access::authorize(&conn, st.now(), &p, &id, Action::BoardRead, None)?;
@@ -100,11 +100,14 @@ fn digest(elements: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-pub async fn read_board(st: &Arc<AppState>, p: Principal, a: Args, surface: Surface) -> Out {
-    let (id, board_id) = (
-        active_project(st)?,
-        text(&a, "board_id").unwrap_or_default(),
-    );
+pub async fn read_board(
+    st: &Arc<AppState>,
+    p: Principal,
+    id: String,
+    a: Args,
+    surface: Surface,
+) -> Out {
+    let board_id = text(&a, "board_id").unwrap_or_default();
     let (cursor, element_id) = (text(&a, "cursor"), text(&a, "element_id"));
     let limit = int(&a, "limit").unwrap_or(100);
     blocking(st, move |st| {
@@ -144,11 +147,8 @@ pub async fn read_board(st: &Arc<AppState>, p: Principal, a: Args, surface: Surf
 
 /// Authorises and reads the scene, then answers that no renderer is built in (the browser draws
 /// boards; read_*_board has the scene and its digest).
-pub async fn render_board_snapshot(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let (id, board_id) = (
-        active_project(st)?,
-        text(&a, "board_id").unwrap_or_default(),
-    );
+pub async fn render_board_snapshot(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let board_id = text(&a, "board_id").unwrap_or_default();
     blocking(st, move |st| {
         let conn = st.db.reader()?;
         let access = access::authorize(&conn, st.now(), &p, &id, Action::BoardRead, None)?;
@@ -162,8 +162,7 @@ pub async fn render_board_snapshot(st: &Arc<AppState>, p: Principal, a: Args) ->
     .await
 }
 
-pub async fn create_ai_board(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?;
+pub async fn create_ai_board(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     // zod trims the name before it checks its length.
     let name = js_trim(&text(&a, "name").unwrap_or_default()).to_owned();
     if name.is_empty() {
@@ -202,8 +201,8 @@ pub async fn create_ai_board(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     Ok(out)
 }
 
-pub async fn apply_ai_board_ops(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?.to_ascii_lowercase();
+pub async fn apply_ai_board_ops(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let id = id.to_ascii_lowercase();
     let notify_pid = id.clone();
     let board_id = text(&a, "board_id").unwrap_or_default();
     let ops = agent_boards::parse_ops(a.get("ops").unwrap_or(&Value::Null))?;

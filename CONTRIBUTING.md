@@ -11,7 +11,7 @@ Thank you for helping improve **cboard**!
 
 Active agent, MCP, and local toolchain files are gitignored. Copy any template you want to use locally:
 
-- `.mcp.json.example` → `.mcp.json` (localhost MCP endpoint; default `3847` for Desktop App, `5393` for `cboard serve`)
+- `.mcp.json.example` → `.mcp.json` (localhost MCP endpoint; default `3847` for both the Desktop App and `cboard serve`)
 - `.cboard.json.example` → `.cboard.json` (optional `cboard connect` / code-layer sync configuration)
 - `.claude/settings.json.example` → `.claude/settings.json` (opt-in Claude Code MCP server & `SessionStart` hooks)
 

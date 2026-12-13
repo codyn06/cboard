@@ -213,7 +213,7 @@ async fn check_local(config: &KitConfig, options: &CheckOptions) -> CheckResult 
         }
         Ok(_) => {}
     }
-    let me = match mcp_call_local(&config.api, "whoami", json!({}), timeout).await {
+    let me = match mcp_call_local(&config.api, Some(configured), "whoami", json!({}), timeout).await {
         Ok(me) => me,
         Err(e) => {
             return fail(match e.kind {
@@ -224,6 +224,13 @@ async fn check_local(config: &KitConfig, options: &CheckOptions) -> CheckResult 
                 McpErrorKind::Unauthorized => LOCAL_AUTH_REQUIRED.to_string(),
                 McpErrorKind::Error if e.code.as_deref() == Some("NO_ACTIVE_PROJECT") => {
                     format!("the local server has no open project; open {configured} in cboard")
+                }
+                McpErrorKind::Error if e.code.as_deref() == Some("PROJECT_NOT_FOUND") => format!(
+                    "project {configured} is not on the local server at {}; open or create it in cboard, or rerun `cboard connect --project <id>`",
+                    config.api
+                ),
+                McpErrorKind::Error if e.code.as_deref() == Some("BAD_PROJECT") => {
+                    format!("the local server refused project {configured} (X-Cboard-Project); check projectId in {CONFIG_FILE}")
                 }
                 McpErrorKind::Error => format!("graph server error: {}", e.message),
             })

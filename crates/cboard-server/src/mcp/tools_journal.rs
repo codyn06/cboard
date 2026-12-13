@@ -2,7 +2,7 @@
 //! storage module checks the rules (an agent writes the AI journal only, only an entry's author
 //! changes it); the arguments arrive schema-checked.
 
-use super::tools_graph::{active_project, blocking, text, uuid, Args, Out};
+use super::tools_graph::{blocking, text, uuid, Args, Out};
 use crate::app::AppState;
 use cboard_storage::{
     access::Principal,
@@ -14,8 +14,7 @@ use std::sync::Arc;
 /// Entries per page when the caller names none (10 of 20,000 characters stay under 1 MiB).
 const DEFAULT_LIMIT: f64 = 10.0;
 
-pub async fn list_journal_entries(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?;
+pub async fn list_journal_entries(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     let query = Query {
         journal: text(&a, "journal"),
         kind: text(&a, "kind"),
@@ -44,8 +43,8 @@ fn fields(a: &Args, skip: &[&str]) -> Value {
     Value::Object(rest)
 }
 
-pub async fn add_journal_entry(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let (id, entry) = (active_project(st)?, fields(&a, &[]));
+pub async fn add_journal_entry(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let entry = fields(&a, &[]);
     let notify_pid = id.clone();
     let out = blocking(st, move |st| {
         Ok(journal::create(
@@ -62,8 +61,7 @@ pub async fn add_journal_entry(st: &Arc<AppState>, p: Principal, a: Args) -> Out
     Ok(out)
 }
 
-pub async fn update_journal_entry(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = active_project(st)?;
+pub async fn update_journal_entry(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
     let notify_pid = id.clone();
     let entry = text(&a, "entry_id").unwrap_or_default();
     let patch = fields(&a, &["entry_id"]);

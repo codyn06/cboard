@@ -5,7 +5,8 @@
 use std::path::PathBuf;
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
-pub const DEFAULT_PORT: u16 = 5393;
+/// The same port the desktop app prefers, so `.cboard.json` and `.mcp.json` match either server.
+pub const DEFAULT_PORT: u16 = 3847;
 
 pub const USAGE: &str = "usage:
   cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--project ID_OR_NAME] [--open]
@@ -25,7 +26,7 @@ pub const USAGE: &str = "usage:
 
 options:
   --data-dir PATH       database and session key directory (env CBOARD_DATA_DIR, else OS default)
-  --port N              listen port (default 5393)
+  --port N              listen port (default 3847, as the desktop app)
   --host HOST           bind host (default 127.0.0.1)
   --web-dir PATH        override embedded web bundle with a directory (env CBOARD_WEB_DIST)
   --project ID_OR_NAME  pin the active open project for MCP clients at startup

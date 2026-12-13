@@ -363,7 +363,11 @@ impl ContextApi {
                     .body(body.clone());
                 async move {
                     let request = if self.local {
-                        request
+                        // Bind every local call to this project, whatever the cboard window has open.
+                        request.header(
+                            crate::kit::mcp::PROJECT_HEADER,
+                            self.project.to_ascii_lowercase(),
+                        )
                     } else {
                         request.header(reqwest::header::AUTHORIZATION, self.bearer()?)
                     };
@@ -484,7 +488,8 @@ impl ContextApi {
         })
     }
 
-    /// Local writes land in whatever project the server has open: check it before every write.
+    /// Local calls are bound to `self.project` by header; this pre-check reports a server that is
+    /// missing the project, or an older one that ignores the binding, before any write.
     /// A transient failure is tried once more (a local server has no wake budget to retry within).
     async fn guard_project(&self) -> Result<(), ApiError> {
         let me = match self.call_tool("whoami", json!({})).await {
@@ -498,6 +503,18 @@ impl ContextApi {
                     self.project
                 )))
             }
+            Err(ApiError::Tool { code, .. }) if code == "PROJECT_NOT_FOUND" => {
+                return Err(ApiError::Msg(format!(
+                    "project {} is not on the local server; open or create it in cboard, or pass --project <id>",
+                    self.project
+                )))
+            }
+            Err(ApiError::Tool { code, .. }) if code == "BAD_PROJECT" => {
+                return Err(ApiError::Msg(format!(
+                    "the local server refused project {} (X-Cboard-Project); check the project id",
+                    self.project
+                )))
+            }
             other => other?,
         };
         let open = me
@@ -508,7 +525,7 @@ impl ContextApi {
             return Ok(());
         }
         Err(ApiError::Msg(format!(
-            "the local server's open project is {open}, not {}; open {} in cboard or pass --project {open}",
+            "the local server answered for project {open}, not {}: it ignores the project binding; update the cboard app, or open {} in cboard",
             self.project, self.project
         )))
     }

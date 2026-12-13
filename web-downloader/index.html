@@ -1374,8 +1374,8 @@
                   <p class="snippet-label">
                     <span>1. Start the local HTTP + MCP server</span>
                     <span class="snippet-hint"
-                      >CLI default port: 5393 (pass --project &lt;id-or-name&gt; for headless MCP,
-                      or --port 3847 to match Desktop)</span
+                      >CLI default port: 3847, as Desktop (pass --project &lt;id-or-name&gt; for
+                      headless MCP, or --port N if Desktop is already running)</span
                     >
                   </p>
                   <div class="code-block">
@@ -1401,7 +1401,7 @@
   "mcpServers": {
     "cboard": {
       "type": "http",
-      "url": "http://127.0.0.1:5393/mcp"
+      "url": "http://127.0.0.1:3847/mcp"
     }
   }
 }</code></pre>

@@ -3,7 +3,7 @@
 Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite for humans and AI agents.
 
 - **100% Local-First (Rust + SQLite).** Instant startup, full offline support, and all projects, boards, and graph nodes stored in a single local SQLite database—no accounts or cloud lock-in.
-- **AI-Native via MCP.** Built-in Streamable HTTP MCP server (22 tools) so Claude, Cursor, or Codex can orient from the knowledge graph, record decisions, and draw on AI whiteboards in the currently open project—no tokens required.
+- **AI-Native via MCP.** Built-in Streamable HTTP MCP server (27 tools) so Claude, Cursor, or Codex can orient from the knowledge graph, record decisions, and draw on AI whiteboards in the currently open project—no tokens required.
 - **Live + Offline Collaboration.** Share any project with a `cboard://join` invite link powered by Loro CRDTs and the lightweight self-hostable `cboard-relay` binary.
 - **Code layer for any language.** `cboard sync` adds symbols and imports from your repository to the graph.
 
@@ -21,7 +21,7 @@ Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite f
 
 ### Headless CLI + MCP
 
-Extract the `cboard` binary for your platform, place it on your `PATH`, and start the local server (default `127.0.0.1:5393`):
+Extract the `cboard` binary for your platform, place it on your `PATH`, and start the local server (default `127.0.0.1:3847`, the same port as the Desktop App):
 
 ```sh
 cboard serve --open
@@ -29,20 +29,22 @@ cboard serve --open
 cboard serve --project "My Project"
 ```
 
-Connect Claude, Cursor, or Codex by copying `.mcp.json.example` to `.mcp.json` and updating the port to `5393` (no auth headers needed):
+Connect Claude, Cursor, or Codex by copying `.mcp.json.example` to `.mcp.json` (no auth headers needed; `cboard connect` also adds an `X-Cboard-Project` header that binds calls to your project whatever the window has open):
 
 ```json
 {
   "mcpServers": {
     "cboard": {
       "type": "http",
-      "url": "http://127.0.0.1:5393/mcp"
+      "url": "http://127.0.0.1:3847/mcp"
     }
   }
 }
 ```
 
-Pass `--port 3847` to match the Desktop App port, or omit `--data-dir` to share the OS default SQLite database with the Desktop App.
+Omit `--data-dir` to share the OS default SQLite database with the Desktop App. Port in use (for example the Desktop App is running)? `cboard serve --port <N>` and set `server` in `.cboard.json` to match.
+
+Upgrading an existing setup: rerun `cboard connect` so a local `.mcp.json` gets the `X-Cboard-Project` header, and change any `127.0.0.1:5393` server URL in `.cboard.json` or `.mcp.json` to `3847`.
 
 ### Live + Offline CRDT Sync
 

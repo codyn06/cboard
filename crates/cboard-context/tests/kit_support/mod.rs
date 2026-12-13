@@ -19,6 +19,8 @@ pub const PROJECT: &str = "11111111-2222-7333-8444-555555555555";
 pub struct Req {
     pub path: String,
     pub auth: String,
+    /// The `X-Cboard-Project` header ("" when absent).
+    pub project: String,
     pub body: Value,
 }
 
@@ -95,6 +97,12 @@ async fn serve(State(state): State<AppState>, request: Request) -> Response {
         auth: parts
             .headers
             .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string(),
+        project: parts
+            .headers
+            .get("x-cboard-project")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string(),

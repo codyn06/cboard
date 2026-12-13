@@ -320,3 +320,68 @@ async fn local_tool_errors_halve_only_on_internal() {
     );
     assert_eq!(mock.tool_calls("submit_contribution").len(), 1);
 }
+
+#[tokio::test]
+async fn local_calls_carry_the_project_binding_and_hosted_calls_do_not() {
+    let mock = serve_raw(|req| match req.tool().as_deref() {
+        Some("whoami") => me(PROJECT),
+        _ => mcp_data(receipt()),
+    })
+    .await;
+    let api = ContextApi::new(
+        &mock.url,
+        &PROJECT.to_uppercase(),
+        Token::new(""),
+        ContextApiOptions {
+            local: true,
+            ..ContextApiOptions::default()
+        },
+    )
+    .unwrap();
+    api.submit(&envelope(&[])).await.unwrap();
+    let seen = mock.seen();
+    assert_eq!(seen.len(), 2);
+    for r in &seen {
+        assert_eq!(
+            r.headers.get("x-cboard-project").map(String::as_str),
+            Some(PROJECT),
+            "{:?}",
+            r.tool()
+        );
+    }
+
+    let mock = serve_raw(|_| mcp_data(receipt())).await;
+    let hosted = ContextApi::new(
+        &mock.url,
+        PROJECT,
+        Token::new("t"),
+        ContextApiOptions::default(),
+    )
+    .unwrap();
+    hosted.submit(&envelope(&[])).await.unwrap();
+    assert!(mock
+        .seen()
+        .iter()
+        .all(|r| !r.headers.contains_key("x-cboard-project")));
+}
+
+#[tokio::test]
+async fn a_missing_or_refused_bound_project_stops_the_write_clearly() {
+    for (code, want) in [
+        ("PROJECT_NOT_FOUND", "is not on the local server"),
+        ("BAD_PROJECT", "refused project"),
+    ] {
+        let mock = serve_raw(move |req| match req.tool().as_deref() {
+            Some("whoami") => mcp_tool_error(code),
+            _ => mcp_data(receipt()),
+        })
+        .await;
+        let error = local(&mock)
+            .submit(&envelope(&[]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(want) && error.contains(PROJECT), "{error}");
+        assert!(mock.tool_calls("submit_contribution").is_empty());
+    }
+}

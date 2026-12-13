@@ -6,12 +6,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cboard graph up 2>&1 || true",
+            "command": "cboard graph up 2>&1 || { echo \"cboard: graph up failed (exit $?); start the desktop app or run cboard serve\" >&2; exit 1; }",
             "timeout": 120
           },
           {
             "type": "command",
-            "command": "cboard brief || true",
+            "command": "cboard brief || { echo \"cboard: brief failed (exit $?); run cboard check\" >&2; exit 1; }",
             "timeout": 60
           }
         ]

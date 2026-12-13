@@ -90,22 +90,28 @@ pub async fn mcp_call(
             )
         })?;
     auth.set_sensitive(true);
-    call(api, Some(auth), name, args, timeout_ms).await
+    call(api, Some(auth), None, name, args, timeout_ms).await
 }
 
-/// Calls one tool of a local (tokenless) server: no Authorization header is sent.
+/// Header that binds a local MCP request to one project, whatever the cboard window has open.
+pub const PROJECT_HEADER: &str = "X-Cboard-Project";
+
+/// Calls one tool of a local (tokenless) server: no Authorization header is sent. `project` binds
+/// the call to that project (`X-Cboard-Project`); None uses the project open in the window.
 pub async fn mcp_call_local(
     api: &str,
+    project: Option<&str>,
     name: &str,
     args: Value,
     timeout_ms: u64,
 ) -> Result<Value, McpError> {
-    call(api, None, name, args, timeout_ms).await
+    call(api, None, project, name, args, timeout_ms).await
 }
 
 async fn call(
     api: &str,
     auth: Option<reqwest::header::HeaderValue>,
+    project: Option<&str>,
     name: &str,
     args: Value,
     timeout_ms: u64,
@@ -126,6 +132,9 @@ async fn call(
         .json(&body);
     if let Some(auth) = auth {
         request = request.header(reqwest::header::AUTHORIZATION, auth);
+    }
+    if let Some(project) = project {
+        request = request.header(PROJECT_HEADER, project.to_ascii_lowercase());
     }
     let res = request.send().await.map_err(|_| {
         McpError::new(

@@ -3,7 +3,7 @@
 //! the SQLite projection or the document; writes go through `SceneStore::write_ops` (atomic,
 //! validated). Agents write with the AI-board permission (graph:contribute + editor role).
 
-use super::tools_graph::{active_project, blocking, text, Args, Out};
+use super::tools_graph::{blocking, text, Args, Out};
 use super::{ToolFail, WRAPPER_NOTICE};
 use crate::app::AppState;
 use cboard_core::policy::{Action, Surface};
@@ -46,14 +46,14 @@ impl From<SceneError> for ToolFail {
     }
 }
 
-/// Authorizes `action` on the open project and returns its id.
+/// Authorizes `action` on the request's project and returns its id.
 async fn authorized(
     st: &Arc<AppState>,
     p: Principal,
+    id: String,
     action: Action,
     surface: Option<Surface>,
 ) -> Result<String, ToolFail> {
-    let id = active_project(st)?;
     blocking(st, move |st| {
         let conn = st.db.reader()?;
         let access = access::authorize(&conn, st.now(), &p, &id, action, surface)?;
@@ -80,8 +80,8 @@ pub(crate) fn row_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 pub(crate) const COLUMNS: &str =
     "node_id, parent_id, kind, position, depth, title, text, valid, meta";
 
-pub async fn query_scene(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = authorized(st, p, Action::BoardRead, None).await?;
+pub async fn query_scene(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let id = authorized(st, p, id, Action::BoardRead, None).await?;
     let limit = a
         .get("limit")
         .and_then(Value::as_i64)
@@ -134,14 +134,14 @@ pub async fn query_scene(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
     .await
 }
 
-pub async fn read_scene_node(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = authorized(st, p, Action::BoardRead, None).await?;
+pub async fn read_scene_node(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let id = authorized(st, p, id, Action::BoardRead, None).await?;
     let node = text(&a, "node_id").unwrap_or_default();
     Ok(st.scene.read(&id, |d| node_json(d, &node)).await??)
 }
 
-pub async fn write_scene_ops(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = authorized(st, p, Action::BoardWrite, Some(Surface::Ai)).await?;
+pub async fn write_scene_ops(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let id = authorized(st, p, id, Action::BoardWrite, Some(Surface::Ai)).await?;
     let raw = a.get("ops").cloned().unwrap_or(Value::Array(Vec::new()));
     if raw.as_array().is_some_and(|v| v.len() > MAX_OPS_PER_CALL) {
         return Err(SceneError::TooManyOps(raw.as_array().map_or(0, Vec::len)).into());
@@ -166,8 +166,8 @@ fn mode_filter(tokens: Value, mode: Option<String>) -> Value {
     }
 }
 
-pub async fn get_design_tokens(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = authorized(st, p, Action::BoardRead, None).await?;
+pub async fn get_design_tokens(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let id = authorized(st, p, id, Action::BoardRead, None).await?;
     let tokens = st.scene.read(&id, design_tokens).await?;
     Ok(json!({"modes": mode_filter(tokens, text(&a, "mode"))}))
 }
@@ -197,8 +197,8 @@ fn resolve_tokens(v: &Value, tokens: &Value, mode: &str) -> Value {
 
 /// A frame (or any node) and its descendants with stored geometry and resolved tokens. Layout is
 /// what the scene stores (x, y, width, height in meta); computed Auto Layout comes with the studio.
-pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, a: Args) -> Out {
-    let id = authorized(st, p, Action::BoardRead, None).await?;
+pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let id = authorized(st, p, id, Action::BoardRead, None).await?;
     let node = text(&a, "node_id").unwrap_or_default();
     let mode = text(&a, "mode").unwrap_or_else(|| "default".into());
     st.scene
@@ -269,8 +269,13 @@ fn nest(rows: Vec<Value>) -> Vec<Value> {
 }
 
 /// `resources/read`: the payload of one scene resource, wrapped as untrusted data.
-pub async fn read_resource(st: &Arc<AppState>, p: Principal, uri: &str) -> Result<Value, ToolFail> {
-    let id = authorized(st, p, Action::BoardRead, None).await?;
+pub async fn read_resource(
+    st: &Arc<AppState>,
+    p: Principal,
+    id: String,
+    uri: &str,
+) -> Result<Value, ToolFail> {
+    let id = authorized(st, p, id, Action::BoardRead, None).await?;
     let data = match uri {
         "cboard://project/scene/tree" => {
             blocking(st, move |st| {
