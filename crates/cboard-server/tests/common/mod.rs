@@ -138,9 +138,27 @@ impl TestApp {
         let addr = listener.local_addr().unwrap();
         let router = self.router.clone();
         tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
         });
         addr
+    }
+
+    /// `request` as if it came from `peer` over TCP (what `serve` records as connect info).
+    pub fn request_from(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        peer: std::net::SocketAddr,
+    ) -> Request<Body> {
+        let mut r = self.request(method, path, body);
+        r.extensions_mut().insert(axum::extract::ConnectInfo(peer));
+        r
     }
 
     /// Another user (not the local one: no session can carry it).

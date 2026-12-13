@@ -39,6 +39,7 @@ const KEPT_TABLES: &[&str] = &[
     "scene_links",
     "scene_nodes_fts",
     "project_assets",
+    "project_workspaces",
     "schema_migrations",
 ];
 
@@ -71,7 +72,7 @@ fn table_names(db: &Db) -> Vec<String> {
 #[test]
 fn migrate_is_idempotent_and_creates_every_kept_table() {
     let db = Db::open_in_memory().unwrap();
-    assert_eq!(migrate(&db).unwrap(), vec![1, 2, 3, 4]);
+    assert_eq!(migrate(&db).unwrap(), vec![1, 2, 3, 4, 5]);
     assert!(
         migrate(&db).unwrap().is_empty(),
         "second run must be a no-op"
@@ -164,7 +165,7 @@ fn file_database_uses_wal_and_separate_reader() {
     let n: i64 = reader
         .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(n, 4);
+    assert_eq!(n, 5);
     assert!(
         reader.execute("DELETE FROM schema_migrations", []).is_err(),
         "reader must be read-only"

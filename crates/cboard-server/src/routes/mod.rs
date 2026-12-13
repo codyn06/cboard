@@ -9,6 +9,7 @@ mod pdf;
 mod projects;
 mod scene;
 mod sync;
+pub mod workspace;
 
 use crate::{
     app::{Call, Reply},
@@ -47,6 +48,11 @@ pub enum Route<'a> {
     SyncStatus(&'a str),
     SyncShare(&'a str),
     SyncJoin,
+    WorkspaceGet(&'a str),
+    WorkspaceSet(&'a str),
+    WorkspaceDocs(&'a str),
+    WorkspaceFileGet(&'a str),
+    WorkspaceFilePut(&'a str),
 }
 
 /// The mounted routes. Everything else (`/v1/auth/config`, `/v1/device/*`, `/v1/oauth/*`,
@@ -79,6 +85,11 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("GET", ["v1", "projects", p, "sync"]) => SyncStatus(p),
         ("POST", ["v1", "projects", p, "sync", "share"]) => SyncShare(p),
         ("POST", ["v1", "sync", "join"]) => SyncJoin,
+        ("GET", ["v1", "projects", p, "workspace"]) => WorkspaceGet(p),
+        ("PUT", ["v1", "projects", p, "workspace"]) => WorkspaceSet(p),
+        ("GET", ["v1", "projects", p, "workspace", "docs"]) => WorkspaceDocs(p),
+        ("GET", ["v1", "projects", p, "workspace", "file"]) => WorkspaceFileGet(p),
+        ("PUT", ["v1", "projects", p, "workspace", "file"]) => WorkspaceFilePut(p),
         _ => return None,
     })
 }
@@ -111,6 +122,11 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         SyncStatus(p) => sync::status(call, p).await,
         SyncShare(p) => sync::share(call, p).await,
         SyncJoin => sync::join(call).await,
+        WorkspaceGet(p) => workspace::get_root(call, p).await,
+        WorkspaceSet(p) => workspace::set_root(call, p).await,
+        WorkspaceDocs(p) => workspace::list(call, p).await,
+        WorkspaceFileGet(p) => workspace::read_file(call, p).await,
+        WorkspaceFilePut(p) => workspace::write_file(call, p).await,
     }
 }
 
