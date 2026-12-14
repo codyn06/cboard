@@ -103,6 +103,17 @@ pub struct SceneResponse {
     /// Root canvases with meta `surface: "design"` (#286), first by position.
     #[serde(default)]
     pub designs: Vec<String>,
+    /// The same canvases with their titles, for the Pages list (#315).
+    #[serde(default)]
+    pub design_pages: Vec<DesignPage>,
+}
+
+/// A design canvas as the Pages list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DesignPage {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
 }
 
 /// The Canvas scene socket's state as the top bar's pill shows it (#311).

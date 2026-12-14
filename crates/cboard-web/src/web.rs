@@ -3,11 +3,13 @@
 //! geometry, tree and op logic lives in [`crate::design`] and `cboard-canvas`.
 
 use crate::design::{
-    boot, create_design_canvas_ops, create_ops, is_resize, Boot, DesignScene, Shape, Tool,
+    boot, create_design_canvas_ops, create_ops, create_page_ops, created_page, fit_camera,
+    is_resize, next_page_title, pages_of, press_action, Boot, DesignScene, Press, Shape, Tool,
     DEFAULT_SIZE, MIN_SIZE,
 };
 use crate::model::{
-    settle_after_write, Conn, ConnEvent, SceneResponse, Settling, WriteQueue, CLICK_SLOP,
+    settle_after_write, Conn, ConnEvent, DesignPage, SceneResponse, Settling, WriteQueue,
+    CLICK_SLOP,
 };
 use crate::notes::NotesFilter;
 use cboard_canvas::design::{handle_at, handle_point, resize, to_local, Handle, HANDLES};
@@ -19,8 +21,8 @@ use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
     AddEventListenerOptions, BinaryType, CanvasRenderingContext2d, Headers, HtmlCanvasElement,
-    MessageEvent, PointerEvent, Request, RequestCredentials, RequestInit, Response, WebSocket,
-    WheelEvent,
+    KeyboardEvent, MessageEvent, PointerEvent, Request, RequestCredentials, RequestInit, Response,
+    WebSocket, WheelEvent,
 };
 
 /// The mode the top bar's switcher shows (#311). Graph is a link out until Phase 5, never a mode.
@@ -33,6 +35,12 @@ enum Surface {
 
 /// Half the side of a resize handle, in screen px.
 const HANDLE_PX: f64 = 5.0;
+/// Each zoom button press multiplies or divides the zoom by this.
+const ZOOM_STEP: f64 = 1.25;
+/// Screen px kept around the content by Fit.
+const FIT_PAD: f64 = 48.0;
+/// Size of the frame the empty state's "Add frame" creates, in world px.
+const NEW_FRAME: (f64, f64) = (400.0, 300.0);
 
 /// Signals shared by the canvas shell and the side panel.
 #[derive(Clone, Copy)]
@@ -47,6 +55,20 @@ pub(crate) struct Ui {
     pub title: RwSignal<String>,
     /// The open project's id, empty until `init` resolves it.
     pub project: RwSignal<String>,
+    /// The camera zoom, for the zoom readout.
+    pub zoom: RwSignal<f64>,
+    /// The project's design canvases (the Pages list) and the one shown.
+    pub pages: RwSignal<Vec<DesignPage>>,
+    pub page: RwSignal<Option<String>>,
+    /// The Layers list shows frames only.
+    pub frames_only: RwSignal<bool>,
+}
+
+impl Ui {
+    /// Whether this session may add nodes now: edit rights and a whole (not truncated) read.
+    pub fn can_add(self) -> bool {
+        self.editable.get() && self.scene.get().is_none_or(|s| s.can_restructure())
+    }
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
@@ -65,6 +87,10 @@ fn App() -> impl IntoView {
         conn: RwSignal::new(Conn::Connecting),
         title: RwSignal::new(String::new()),
         project: RwSignal::new(String::new()),
+        zoom: RwSignal::new(1.0),
+        pages: RwSignal::new(Vec::new()),
+        page: RwSignal::new(None),
+        frames_only: RwSignal::new(false),
     };
     let notes_status = RwSignal::new(String::new());
     // `?notes` in the URL opens the notes view first.
@@ -89,15 +115,27 @@ fn App() -> impl IntoView {
             }
         }
     });
-    let tool_button = move |t: Tool, label: &'static str| {
-        view! {
-            <button class:active=move || ui.tool.get() == t
-                prop:disabled=move || t != Tool::Select && !ui.editable.get()
-                on:click=move |_| ui.tool.set(t)>
-                {label}
-            </button>
+    let tool_button =
+        move |(t, key, icon, name): (Tool, &'static str, &'static str, &'static str)| {
+            view! {
+                <button class:active=move || ui.tool.get() == t
+                    title=format!("{name} ({key})")
+                    aria-label=name
+                    aria-pressed=move || (ui.tool.get() == t).to_string()
+                    prop:disabled=move || t.creates() && !ui.can_add()
+                    on:click=move |_| ui.tool.set(t)>
+                    <span class="icon" aria-hidden="true">{icon}</span>
+                    <kbd aria-hidden="true">{key}</kbd>
+                </button>
+            }
+        };
+    // Edit rights lost (or a truncated read): a create tool falls back to Select.
+    Effect::new(move |_| {
+        if !ui.can_add() && ui.tool.get_untracked().creates() {
+            ui.tool.set(Tool::Select);
         }
-    };
+    });
+    let empty = move || ui.scene.get().is_some_and(|s| s.is_empty());
     let top = NodeRef::<leptos::html::Header>::new();
     let bar = TopBar {
         top,
@@ -158,17 +196,45 @@ fn App() -> impl IntoView {
         <div class="banner" class:hidden=move || ui.conn.get() != Conn::ReadOnly>
             "View only: you can look around but not edit this project."
         </div>
-        <div class="bar canvas-bar" class:hidden=move || surface.get() != Surface::Canvas>
-            {tool_button(Tool::Select, "Select")}
-            {tool_button(Tool::Frame, "Frame")}
-            {tool_button(Tool::Rect, "Rectangle")}
-            {tool_button(Tool::Ellipse, "Ellipse")}
-            {tool_button(Tool::Text, "Text")}
-        </div>
         // Both views stay mounted once started (their shells hold DOM references); CSS hides one.
         <div class="design-wrap" class:hidden=move || surface.get() != Surface::Canvas>
-            <canvas node_ref=canvas></canvas>
-            <crate::design_web::DesignPanel ui=ui />
+            <crate::design_web::PagesPanel ui=ui />
+            <div class="stage" class:hand=move || ui.tool.get() == Tool::Hand>
+                <canvas node_ref=canvas></canvas>
+                <div class="empty-state" class:hidden=move || !empty()>
+                    <div class="empty-title">
+                        {move || if ui.editable.get() { "Start with a frame" } else { "This page is empty" }}
+                    </div>
+                    <p>
+                        {move || if ui.editable.get() {
+                            "Press F, or pick a tool from the dock."
+                        } else {
+                            "Nothing has been added to this page yet."
+                        }}
+                    </p>
+                    <button class="primary" class:hidden=move || !ui.can_add()
+                        on:click=|_| add_frame()>
+                        "Add frame"
+                    </button>
+                </div>
+                <div class="dock" role="toolbar" aria-label="Tools">
+                    {Tool::DOCK.into_iter().map(tool_button).collect::<Vec<_>>()}
+                </div>
+                <div class="zoom-ctl" role="group" aria-label="Zoom">
+                    <button title="Zoom out" aria-label="Zoom out"
+                        on:click=|_| zoom_by(1.0 / ZOOM_STEP)>"−"</button>
+                    <button class="pct" title="Reset to 100%" aria-label="Reset zoom to 100%"
+                        on:click=|_| zoom_reset()>
+                        {move || format!("{}%", (ui.zoom.get() * 100.0).round())}
+                    </button>
+                    <button title="Zoom in" aria-label="Zoom in"
+                        on:click=|_| zoom_by(ZOOM_STEP)>"+"</button>
+                    <button class="fit" title="Zoom to fit (Shift+1)" on:click=|_| fit_view()>
+                        "Fit"
+                    </button>
+                </div>
+            </div>
+            <crate::design_web::Inspector ui=ui />
         </div>
         <div class="notes-wrap" class:hidden=move || !on_notes()>
             <crate::notes_web::NotesView status=notes_status active=notes_started filter=notes_filter />
@@ -288,6 +354,8 @@ struct State {
     drag: Drag,
     pointers: HashMap<i32, Point>,
     frame_pending: bool,
+    /// Each page's last camera, so switching back returns to the same view.
+    cameras: HashMap<String, Camera>,
 }
 
 #[derive(Clone)]
@@ -298,11 +366,59 @@ thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
 }
 
+fn with_shell(f: impl FnOnce(&Shell)) {
+    if let Some(s) = SHELL.with(|c| c.borrow().clone()) {
+        f(&s);
+    }
+}
+
 /// Sends a batch from the side panel through the shell's single write path.
 pub(crate) fn send_design_ops(ops: Value) {
-    if let Some(s) = SHELL.with(|c| c.borrow().clone()) {
-        s.send_ops(ops);
-    }
+    with_shell(|s| s.send_ops(ops));
+}
+
+/// Shows another page (design canvas).
+pub(crate) fn switch_page(id: String) {
+    with_shell(|s| s.switch_page(id));
+}
+
+/// Creates a page and shows it once the server names it.
+pub(crate) fn create_page() {
+    with_shell(Shell::create_page);
+}
+
+fn zoom_by(factor: f64) {
+    with_shell(|s| s.zoom_center(factor));
+}
+
+fn zoom_reset() {
+    with_shell(|s| {
+        let z = s.0.borrow().camera.zoom();
+        s.zoom_center(1.0 / z);
+    });
+}
+
+fn fit_view() {
+    with_shell(Shell::fit);
+}
+
+fn add_frame() {
+    with_shell(Shell::add_frame);
+}
+
+/// Whether a key press goes to a text field rather than to the canvas shortcuts.
+fn typing(ev: &KeyboardEvent) -> bool {
+    let Some(el) = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return false;
+    };
+    el.is_content_editable()
+        || matches!(
+            el.tag_name().to_ascii_lowercase().as_str(),
+            "input" | "textarea" | "select"
+        )
 }
 
 /// After a refused text edit, text fields diff against the server's text again, not the text
@@ -333,6 +449,7 @@ fn empty_scene(root: &str) -> Arc<DesignScene> {
             truncated: false,
             canvases: Vec::new(),
             designs: Vec::new(),
+            design_pages: Vec::new(),
         },
         root,
     ))
@@ -467,6 +584,7 @@ impl Shell {
             drag: Drag::None,
             pointers: HashMap::new(),
             frame_pending: false,
+            cameras: HashMap::new(),
         })));
         SHELL.with(|c| *c.borrow_mut() = Some(shell.clone()));
         shell.listen();
@@ -602,16 +720,26 @@ impl Shell {
             let got = fetch_json("GET", &url, None, None).await.and_then(|v| {
                 serde_json::from_value::<SceneResponse>(v).map_err(|e| e.to_string())
             });
-            let again = {
+            let (again, stale) = {
                 let mut s = me.0.borrow_mut();
                 s.fetching = false;
                 // A failed fetch keeps the hold: the shape stays where it was dropped.
                 if got.is_ok() && s.settling.as_ref().is_some_and(|h| h.done(seq)) {
                     s.settling = None;
                 }
-                std::mem::take(&mut s.refetch_again)
+                // The page changed while this read was in flight: drop it and read the new one.
+                let stale = s.design != root;
+                (std::mem::take(&mut s.refetch_again) || stale, stale)
             };
+            if let Ok(resp) = &got {
+                let pages = pages_of(resp);
+                let ui = me.0.borrow().ui;
+                if ui.pages.with_untracked(|p| *p != pages) {
+                    ui.pages.set(pages);
+                }
+            }
             match (got, root) {
+                _ if stale => {}
                 (Err(e), _) => me.status(format!("Could not load the scene: {e}")),
                 (Ok(resp), None) => me.boot(&resp.designs),
                 (Ok(resp), Some(root)) => me.apply(&resp, &root),
@@ -631,7 +759,10 @@ impl Shell {
         };
         match boot(designs, editable, refused) {
             Boot::Use(d) => {
-                self.0.borrow_mut().design = Some(d);
+                let mut s = self.0.borrow_mut();
+                s.ui.page.set(Some(d.clone()));
+                s.design = Some(d);
+                drop(s);
                 self.refetch();
             }
             Boot::Create => {
@@ -655,6 +786,7 @@ impl Shell {
                 let mut s = self.0.borrow_mut();
                 s.design = None;
                 s.creating = false;
+                s.ui.page.set(None);
                 s.ui.selected.set(None);
                 s.scene = empty_scene("");
                 s.ui.scene.set(None);
@@ -726,17 +858,156 @@ impl Shell {
             if res.is_err() && ops.to_string().contains("\"edit_text\"") {
                 reset_text_bases();
             }
-            match res {
-                Err(e) if create => me.status(format!("Could not create the design canvas: {e}")),
-                Err(e) => me.status(format!("Edit refused: {e}")),
-                Ok(_) => {}
-            }
+            let new_page = match &res {
+                Err(e) if create => {
+                    me.status(format!("Could not create the design canvas: {e}"));
+                    None
+                }
+                Err(e) => {
+                    me.status(format!("Edit refused: {e}"));
+                    None
+                }
+                Ok(reply) => created_page(&ops, reply),
+            };
             let next = me.0.borrow_mut().writes.done();
             if let Some(n) = next {
                 me.post(n);
             }
+            if let Some(id) = new_page {
+                me.switch_page(id);
+            }
             me.refetch();
         });
+    }
+
+    /// Shows page `id`: keeps the old page's camera, drops selection and any gesture.
+    fn switch_page(&self, id: String) {
+        {
+            let mut s = self.0.borrow_mut();
+            if s.design.as_deref() == Some(id.as_str()) {
+                return;
+            }
+            if let Some(old) = s.design.take() {
+                let cam = s.camera;
+                s.cameras.insert(old, cam);
+            }
+            s.camera = s.cameras.get(&id).copied().unwrap_or_default();
+            s.drag = Drag::None;
+            s.settling = None;
+            s.scene = empty_scene(&id);
+            s.ui.selected.set(None);
+            s.ui.scene.set(None);
+            s.ui.page.set(Some(id.clone()));
+            s.design = Some(id);
+        }
+        self.refetch();
+        self.request_frame();
+    }
+
+    fn create_page(&self) {
+        let ops = {
+            let s = self.0.borrow();
+            if s.editable != Some(true) {
+                return;
+            }
+            create_page_ops(&s.ui.pages.with_untracked(|p| next_page_title(p)))
+        };
+        self.send_ops(ops);
+    }
+
+    fn view_size(&self) -> (f64, f64) {
+        let s = self.0.borrow();
+        (
+            f64::from(s.el.client_width()),
+            f64::from(s.el.client_height()),
+        )
+    }
+
+    /// Zooms by `factor` about the middle of the view (the zoom buttons).
+    fn zoom_center(&self, factor: f64) {
+        let (w, h) = self.view_size();
+        self.0
+            .borrow_mut()
+            .camera
+            .zoom_at(Point::new(w / 2.0, h / 2.0), factor);
+        self.request_frame();
+    }
+
+    /// Shows the whole page; an empty page goes back to the origin at 100%.
+    fn fit(&self) {
+        let (w, h) = self.view_size();
+        let mut s = self.0.borrow_mut();
+        s.camera = match s.scene.bounds() {
+            Some(b) if w > 0.0 && h > 0.0 => fit_camera(&b, w, h, FIT_PAD),
+            _ => Camera::default(),
+        };
+        drop(s);
+        self.request_frame();
+    }
+
+    /// The empty state's button: a frame in the middle of the view.
+    fn add_frame(&self) {
+        let (w, h) = self.view_size();
+        let ops = {
+            let s = self.0.borrow();
+            let Some(root) = s.design.as_deref() else {
+                return;
+            };
+            if s.editable != Some(true) || !s.scene.can_restructure() {
+                return;
+            }
+            let c = s.camera.screen_to_world(Point::new(w / 2.0, h / 2.0));
+            let (fw, fh) = NEW_FRAME;
+            create_ops(
+                Tool::Frame,
+                root,
+                &Aabb::from_xywh(c.x - fw / 2.0, c.y - fh / 2.0, fw, fh),
+            )
+        };
+        if let Some(ops) = ops {
+            self.send_ops(ops);
+        }
+    }
+
+    /// Dock shortcuts (V H F R O T, Escape) and Shift+1 to fit, while the canvas is shown and
+    /// no text field has focus.
+    fn key(&self, ev: &KeyboardEvent) {
+        if ev.ctrl_key() || ev.meta_key() || ev.alt_key() || typing(ev) {
+            return;
+        }
+        let (shown, ui, can_add) = {
+            let s = self.0.borrow();
+            (
+                s.el.client_width() > 0,
+                s.ui,
+                s.editable == Some(true) && s.scene.can_restructure(),
+            )
+        };
+        if !shown {
+            return;
+        }
+        if ev.shift_key() && ev.code() == "Digit1" {
+            ev.prevent_default();
+            self.fit();
+            return;
+        }
+        let key = ev.key();
+        let tool = if key == "Escape" {
+            // Cancels a gesture in progress without writing, like pointercancel.
+            self.0.borrow_mut().drag = Drag::None;
+            ui.selected.set(None);
+            self.request_frame();
+            Some(Tool::Select)
+        } else {
+            Tool::for_key(&key)
+        };
+        match tool {
+            Some(t) if !t.creates() || can_add => {
+                ev.prevent_default();
+                ui.tool.set(t);
+            }
+            _ => {}
+        }
     }
 
     fn request_frame(&self) {
@@ -766,6 +1037,9 @@ impl Shell {
         ctx.set_fill_style_str("#f1f5f9");
         ctx.fill_rect(0.0, 0.0, f64::from(w), f64::from(h));
         let cam = s.camera;
+        if s.ui.zoom.get_untracked() != cam.zoom() {
+            s.ui.zoom.set(cam.zoom());
+        }
         let view = cam.viewport(f64::from(w), f64::from(h));
         // The node being dragged or held after a drop, drawn at its preview box.
         let preview = match (&s.drag, &s.settling) {
@@ -858,6 +1132,10 @@ impl Shell {
         let wheel = Closure::<dyn FnMut(WheelEvent)>::new(move |ev: WheelEvent| me.wheel(&ev));
         let me = self.clone();
         let resize = Closure::<dyn FnMut()>::new(move || me.request_frame());
+        let me = self.clone();
+        let key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| me.key(&ev));
+        let _ = window().add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref());
+        key.forget();
         let _ =
             target.add_event_listener_with_callback("pointerdown", down.as_ref().unchecked_ref());
         let _ = target.add_event_listener_with_callback("pointermove", mv.as_ref().unchecked_ref());
@@ -885,6 +1163,17 @@ impl Shell {
     fn pointer_down(&self, ev: &PointerEvent) {
         let p = offset(ev);
         let mut s = self.0.borrow_mut();
+        let tool = s.ui.tool.get_untracked();
+        // #327: routed by button before any hit-test, so a middle-button pan never selects,
+        // moves or creates whatever is under the pointer.
+        let press = press_action(ev.button(), tool);
+        if press == Press::Ignore {
+            return;
+        }
+        if ev.button() == 1 {
+            // No autoscroll or paste on the middle button.
+            ev.prevent_default();
+        }
         let _ = s.el.set_pointer_capture(ev.pointer_id());
         s.pointers.insert(ev.pointer_id(), p);
         if s.pointers.len() == 2 {
@@ -898,11 +1187,14 @@ impl Shell {
         if s.pointers.len() > 2 {
             return;
         }
+        if press == Press::Pan {
+            s.drag = Drag::Pan { last: p };
+            return;
+        }
         let world = s.camera.screen_to_world(p);
         let zoom = s.camera.zoom();
         let editable = s.editable == Some(true);
-        let tool = s.ui.tool.get_untracked();
-        if editable && tool != Tool::Select && s.design.is_some() {
+        if editable && tool.creates() && s.design.is_some() {
             if s.scene.can_restructure() {
                 s.drag = Drag::Create {
                     from: world,

@@ -2,9 +2,9 @@
 //! world boxes for frame-local children, and the ops every tool and inspector field sends.
 //! Tested natively; [`crate::web`] only wires these to pointer events and inputs.
 
-use crate::model::{SceneNode, SceneResponse};
+use crate::model::{DesignPage, SceneNode, SceneResponse};
 use cboard_canvas::design::{world_boxes, LocalNode};
-use cboard_canvas::{bounds_from_meta, Aabb, Item, Point, SceneIndex};
+use cboard_canvas::{bounds_from_meta, Aabb, Camera, Item, Point, SceneIndex};
 use cboard_core::scene::SceneNodeKind;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -19,10 +19,59 @@ const MAX_COLOR_LEN: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Select,
+    /// Pans with the primary button; never selects or edits.
+    Hand,
     Frame,
     Rect,
     Ellipse,
     Text,
+}
+
+impl Tool {
+    /// The dock's tools in order, with their keyboard shortcut and icon (design Frame 2).
+    pub const DOCK: [(Tool, &'static str, &'static str, &'static str); 6] = [
+        (Tool::Select, "V", "↖", "Select"),
+        (Tool::Hand, "H", "✋", "Hand"),
+        (Tool::Frame, "F", "▣", "Frame"),
+        (Tool::Rect, "R", "▭", "Rectangle"),
+        (Tool::Ellipse, "O", "○", "Ellipse"),
+        (Tool::Text, "T", "T", "Text"),
+    ];
+
+    /// Whether the tool writes (creates a node); such tools need edit rights.
+    pub fn creates(self) -> bool {
+        !matches!(self, Tool::Select | Tool::Hand)
+    }
+
+    /// The tool for a key press (case-insensitive); `None` for any other key.
+    pub fn for_key(key: &str) -> Option<Tool> {
+        Self::DOCK
+            .iter()
+            .find(|(_, k, _, _)| k.eq_ignore_ascii_case(key))
+            .map(|(t, ..)| *t)
+    }
+}
+
+/// What a pointer press on the canvas does, by `PointerEvent.button` (#327).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    /// Pans the view: no hit-test, no selection change, no create, no write.
+    Pan,
+    /// The primary-button path of the active tool (select, move, resize, create).
+    Primary,
+    /// Not handled (right button: room for a context menu; back/forward; pen eraser).
+    Ignore,
+}
+
+/// Routes a press: the middle button always pans, the primary button (also touch and pen
+/// contact) follows the tool (Hand pans), every other button is ignored.
+pub fn press_action(button: i16, tool: Tool) -> Press {
+    match button {
+        1 => Press::Pan,
+        0 if tool == Tool::Hand => Press::Pan,
+        0 => Press::Primary,
+        _ => Press::Ignore,
+    }
 }
 
 /// How a node is drawn.
@@ -52,24 +101,48 @@ impl Layer {
         self.node.parent.as_deref().unwrap_or_default()
     }
 
-    /// A short label for the layers list.
-    pub fn label(&self) -> String {
-        let name = match self.shape {
+    fn kind_name(&self) -> &str {
+        match self.shape {
             Shape::Frame => "Frame",
             Shape::Rect => "Rectangle",
             Shape::Ellipse => "Ellipse",
             Shape::Text => "Text",
             Shape::Other => self.node.kind.as_str(),
-        };
+        }
+    }
+
+    /// The node's own name: a frame's title or a text's first characters, else its kind.
+    pub fn name(&self) -> String {
         let extra = if self.shape == Shape::Text {
             self.node.text.chars().take(24).collect::<String>()
         } else {
             self.node.title.clone()
         };
         if extra.is_empty() {
-            name.into()
+            self.kind_name().into()
         } else {
-            format!("{name} · {extra}")
+            extra
+        }
+    }
+
+    /// Kind and name, for the inspector header ("Frame · Home").
+    pub fn label(&self) -> String {
+        let name = self.name();
+        if name == self.kind_name() {
+            name
+        } else {
+            format!("{} · {name}", self.kind_name())
+        }
+    }
+
+    /// The layers list icon (design Frame 2).
+    pub fn icon(&self) -> &'static str {
+        match self.shape {
+            Shape::Frame => "▣",
+            Shape::Rect => "▭",
+            Shape::Ellipse => "○",
+            Shape::Text => "T",
+            Shape::Other => "·",
         }
     }
 }
@@ -219,6 +292,39 @@ impl DesignScene {
             .unwrap_or_else(|| (self.root.clone(), Point::new(0.0, 0.0)))
     }
 
+    /// The box around every drawn node, for Fit; `None` on an empty page.
+    pub fn bounds(&self) -> Option<Aabb> {
+        self.layers.iter().filter_map(|l| l.world).reduce(|a, b| {
+            Aabb::from_corners(
+                Point::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
+                Point::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
+            )
+        })
+    }
+
+    /// Whether the page has no nodes at all (the empty state).
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
+
+    /// Moves `id` to an edge or the centre of its parent frame along one axis (one key, like
+    /// [`field_ops`]). `None` for a node on the page root (no box to align in) or without a box.
+    pub fn align_ops(&self, id: &str, align: Align) -> Option<Value> {
+        let layer = self.get(id)?;
+        let me = layer.local?;
+        let parent = self.get(layer.parent())?.local?;
+        let (key, room) = match align {
+            Align::Left | Align::HCenter | Align::Right => ("x", parent.width() - me.width()),
+            Align::Top | Align::VCenter | Align::Bottom => ("y", parent.height() - me.height()),
+        };
+        let v = match align {
+            Align::Left | Align::Top => 0.0,
+            Align::HCenter | Align::VCenter => room / 2.0,
+            Align::Right | Align::Bottom => room,
+        };
+        Some(json!([{"op": "set_meta", "node": id, "key": key, "value": v.round()}]))
+    }
+
     /// Whether new nodes and reorders are allowed (not on a truncated read).
     pub fn can_restructure(&self) -> bool {
         !self.truncated
@@ -312,11 +418,106 @@ pub fn create_design_canvas_ops() -> Value {
     json!([{"op": "create", "kind": "SpatialCanvas", "meta": {"title": "Design", "surface": "design"}}])
 }
 
+/// The `client_id` of a page create, so its reply names the new page.
+const NEW_PAGE: &str = "new-page";
+
+/// Creates another design canvas (a page) titled `title`.
+pub fn create_page_ops(title: &str) -> Value {
+    json!([{"op": "create", "kind": "SpatialCanvas", "client_id": NEW_PAGE,
+        "meta": {"title": title, "surface": "design"}}])
+}
+
+/// The page id a reply to [`create_page_ops`] created; `None` for any other batch.
+pub fn created_page(ops: &Value, reply: &Value) -> Option<String> {
+    (ops[0]["client_id"] == NEW_PAGE && ops[0]["kind"] == "SpatialCanvas").then_some(())?;
+    reply["created"]
+        .as_array()?
+        .iter()
+        .find(|c| c["client_id"] == NEW_PAGE)?["node_id"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The first "Page N" title not already taken.
+pub fn next_page_title(pages: &[DesignPage]) -> String {
+    (pages.len() + 1..)
+        .map(|n| format!("Page {n}"))
+        .find(|t| !pages.iter().any(|p| p.title == *t))
+        .unwrap_or_default()
+}
+
+/// Renames a page; `None` for a blank or unchanged title.
+pub fn rename_page_ops(page: &DesignPage, title: &str) -> Option<Value> {
+    let title = title.trim();
+    (!title.is_empty() && title != page.title)
+        .then(|| json!([{"op": "set_meta", "node": page.id, "key": "title", "value": title}]))
+}
+
+/// The pages of a read: titled when the server sends `design_pages`, else the bare ids.
+pub fn pages_of(resp: &SceneResponse) -> Vec<DesignPage> {
+    if resp.design_pages.len() == resp.designs.len() {
+        return resp.design_pages.clone();
+    }
+    resp.designs
+        .iter()
+        .map(|id| DesignPage {
+            id: id.clone(),
+            title: String::new(),
+        })
+        .collect()
+}
+
+/// The camera showing `content` whole and centred on a `width` x `height` view, with
+/// `pad` screen px around it, never zoomed in past 100%.
+pub fn fit_camera(content: &Aabb, width: f64, height: f64, pad: f64) -> Camera {
+    let (w, h) = (content.width().max(1.0), content.height().max(1.0));
+    let zoom = ((width - 2.0 * pad) / w)
+        .min((height - 2.0 * pad) / h)
+        .min(1.0);
+    let zoom = Camera::new(Point::new(0.0, 0.0), zoom).zoom();
+    let c = Point::new(
+        (content.min.x + content.max.x) / 2.0,
+        (content.min.y + content.max.y) / 2.0,
+    );
+    Camera::new(
+        Point::new(c.x - width / 2.0 / zoom, c.y - height / 2.0 / zoom),
+        zoom,
+    )
+}
+
+/// Inspector align buttons, in panel order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    HCenter,
+    Right,
+    Top,
+    VCenter,
+    Bottom,
+}
+
+impl Align {
+    /// `(value of data-align, icon, label)` for each button.
+    pub const ALL: [(Align, &'static str, &'static str, &'static str); 6] = [
+        (Align::Left, "left", "⇤", "Align left"),
+        (Align::HCenter, "hcenter", "⇔", "Align horizontal centres"),
+        (Align::Right, "right", "⇥", "Align right"),
+        (Align::Top, "top", "⤒", "Align top"),
+        (Align::VCenter, "vcenter", "⇕", "Align vertical centres"),
+        (Align::Bottom, "bottom", "⤓", "Align bottom"),
+    ];
+
+    pub fn parse(s: &str) -> Option<Align> {
+        Self::ALL.iter().find(|a| a.1 == s).map(|a| a.0)
+    }
+}
+
 fn geometry(b: &Aabb) -> Value {
     json!({"x": b.min.x.round(), "y": b.min.y.round(), "w": b.width().round(), "h": b.height().round()})
 }
 
-/// Creates a node for `tool` in `parent` at `local` (parent coordinates); `None` for Select.
+/// Creates a node for `tool` in `parent` at `local` (parent coordinates); `None` for Select
+/// and Hand.
 pub fn create_ops(tool: Tool, parent: &str, local: &Aabb) -> Option<Value> {
     let local = Aabb::from_xywh(
         local.min.x,
@@ -326,7 +527,7 @@ pub fn create_ops(tool: Tool, parent: &str, local: &Aabb) -> Option<Value> {
     );
     let mut meta = geometry(&local);
     let (kind, text) = match tool {
-        Tool::Select => return None,
+        Tool::Select | Tool::Hand => return None,
         Tool::Frame => {
             meta["title"] = json!("Frame");
             ("Frame", None)
@@ -373,6 +574,11 @@ pub fn is_resize(old: &Aabb, new: &Aabb) -> bool {
 /// Inspector fields in panel order.
 pub const FIELDS: [&str; 8] = ["x", "y", "w", "h", "fill", "stroke", "radius", "opacity"];
 
+/// Stored opacity (0..=1) as the inspector shows it, in percent.
+fn percent(v: f64) -> String {
+    format!("{}%", (v * 100.0).round())
+}
+
 /// The inspector's current text for `key` of `layer`.
 pub fn field_value(layer: &Layer, key: &str) -> String {
     match key {
@@ -388,6 +594,11 @@ pub fn field_value(layer: &Layer, key: &str) -> String {
                 v.to_string()
             })
             .unwrap_or_default(),
+        "opacity" => layer.node.meta[key]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .map(percent)
+            .unwrap_or_default(),
         _ => match &layer.node.meta[key] {
             Value::String(s) => s.clone(),
             Value::Number(n) => n.to_string(),
@@ -398,7 +609,7 @@ pub fn field_value(layer: &Layer, key: &str) -> String {
 
 /// Ops for an inspector field typed as `raw`; `None` (send nothing, restore the field) when the
 /// text is not valid for the key. Empty `fill`, `stroke`, `radius` or `opacity` removes the
-/// key; opacity is clamped to 0..=1.
+/// key; opacity is typed in percent (a trailing `%` is optional) and stored clamped to 0..=1.
 pub fn field_ops(layer: &Layer, key: &str, raw: &str) -> Option<Value> {
     let raw = raw.trim();
     let num = || raw.parse::<f64>().ok().filter(|v| v.is_finite());
@@ -419,7 +630,11 @@ pub fn field_ops(layer: &Layer, key: &str, raw: &str) -> Option<Value> {
         "fill" | "stroke" if raw.len() <= MAX_COLOR_LEN => set(json!(raw)),
         "radius" | "opacity" if raw.is_empty() => set(Value::Null),
         "radius" => set(json!(num().filter(|v| *v >= 0.0)?)),
-        "opacity" => set(json!(num()?.clamp(0.0, 1.0))),
+        "opacity" => {
+            let pct = raw.strip_suffix('%').unwrap_or(raw).trim();
+            let v = pct.parse::<f64>().ok().filter(|v| v.is_finite())?;
+            set(json!((v / 100.0).clamp(0.0, 1.0)))
+        }
         _ => None,
     }
 }
@@ -687,6 +902,7 @@ mod tests {
     fn create_ops_per_tool() {
         let b = Aabb::from_xywh(10.4, 20.6, 100.0, 50.0);
         assert!(create_ops(Tool::Select, "c", &b).is_none());
+        assert!(create_ops(Tool::Hand, "c", &b).is_none());
         for (tool, kind, shape) in [
             (Tool::Frame, SceneNodeKind::Frame, None),
             (Tool::Rect, SceneNodeKind::VectorPath, Some("rect")),
@@ -755,8 +971,11 @@ mod tests {
         assert!(field_ops(r, "fill", &"x".repeat(65)).is_none());
         assert_eq!(one("radius", "8"), Some(json!(8.0)));
         assert!(field_ops(r, "radius", "-1").is_none());
-        assert_eq!(one("opacity", "1.7"), Some(json!(1.0)));
-        assert_eq!(one("opacity", "-3"), Some(json!(0.0)));
+        assert_eq!(one("opacity", "50%"), Some(json!(0.5)), "typed in percent");
+        assert_eq!(one("opacity", " 25 "), Some(json!(0.25)));
+        assert_eq!(one("opacity", "170"), Some(json!(1.0)));
+        assert_eq!(one("opacity", "-3%"), Some(json!(0.0)));
+        assert!(field_ops(r, "opacity", "half").is_none());
         assert!(field_ops(r, "rotation", "5").is_none(), "unknown key");
         let agent = s.get("agent").unwrap();
         assert!(field_ops(agent, "x", "5").is_none(), "no box to edit");
@@ -765,6 +984,170 @@ mod tests {
                 let _: Vec<SceneOp> = serde_json::from_value(v).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn opacity_shows_in_percent() {
+        let s = DesignScene::new(
+            &resp(
+                json!([{"id": "a", "kind": "VectorPath", "parent": "c", "position": 0,
+                    "meta": {"x": 0, "y": 0, "w": 10, "h": 10, "opacity": 0.255}}]),
+                false,
+            ),
+            "c",
+        );
+        assert_eq!(field_value(s.get("a").unwrap(), "opacity"), "26%");
+        assert_eq!(field_value(scene().get("r").unwrap(), "opacity"), "");
+    }
+
+    /// #327: the middle button pans whatever is under it and whatever tool is active.
+    #[test]
+    fn presses_route_by_button() {
+        for tool in [
+            Tool::Select,
+            Tool::Hand,
+            Tool::Frame,
+            Tool::Rect,
+            Tool::Ellipse,
+            Tool::Text,
+        ] {
+            assert_eq!(press_action(1, tool), Press::Pan, "{tool:?} middle");
+            for other in [2, 3, 4, 5, -1] {
+                assert_eq!(press_action(other, tool), Press::Ignore, "{tool:?} {other}");
+            }
+        }
+        assert_eq!(press_action(0, Tool::Select), Press::Primary);
+        assert_eq!(press_action(0, Tool::Frame), Press::Primary);
+        assert_eq!(press_action(0, Tool::Hand), Press::Pan);
+    }
+
+    #[test]
+    fn dock_shortcuts() {
+        assert_eq!(Tool::for_key("v"), Some(Tool::Select));
+        assert_eq!(Tool::for_key("H"), Some(Tool::Hand));
+        assert_eq!(Tool::for_key("o"), Some(Tool::Ellipse));
+        assert_eq!(Tool::for_key("x"), None);
+        assert_eq!(Tool::for_key("Enter"), None);
+        assert!(!Tool::Select.creates() && !Tool::Hand.creates() && Tool::Text.creates());
+    }
+
+    #[test]
+    fn layer_names_and_icons() {
+        let s = scene();
+        let f1 = s.get("f1").unwrap();
+        assert_eq!(
+            (f1.name(), f1.label(), f1.icon()),
+            ("Frame".into(), "Frame".into(), "▣")
+        );
+        let t = s.get("t").unwrap();
+        assert_eq!(
+            (t.name(), t.label(), t.icon()),
+            ("Hello".into(), "Text · Hello".into(), "T")
+        );
+        assert_eq!(s.get("e").unwrap().icon(), "○");
+    }
+
+    #[test]
+    fn align_within_the_parent_frame() {
+        let s = scene();
+        // r: 50x50 at (10,20) in f1 (400x300).
+        let v = |a| {
+            s.align_ops("r", a)
+                .map(|o| (o[0]["key"].clone(), o[0]["value"].clone()))
+        };
+        assert_eq!(v(Align::Left), Some((json!("x"), json!(0.0))));
+        assert_eq!(v(Align::HCenter), Some((json!("x"), json!(175.0))));
+        assert_eq!(v(Align::Right), Some((json!("x"), json!(350.0))));
+        assert_eq!(v(Align::Top), Some((json!("y"), json!(0.0))));
+        assert_eq!(v(Align::VCenter), Some((json!("y"), json!(125.0))));
+        assert_eq!(v(Align::Bottom), Some((json!("y"), json!(250.0))));
+        assert_eq!(s.align_ops("f1", Align::Left), None, "page root has no box");
+        assert_eq!(
+            s.align_ops("under-agent", Align::Left),
+            None,
+            "parent has no box"
+        );
+        assert_eq!(Align::parse("vcenter"), Some(Align::VCenter));
+        assert_eq!(Align::parse("middle"), None);
+        let _: Vec<SceneOp> =
+            serde_json::from_value(s.align_ops("r", Align::Top).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn bounds_and_fit() {
+        let s = scene();
+        assert_eq!(s.bounds(), Some(Aabb::from_xywh(100.0, 0.0, 600.0, 400.0)));
+        assert!(!s.is_empty());
+        let empty = DesignScene::new(&resp(json!([]), false), "c");
+        assert!(empty.is_empty() && empty.bounds().is_none());
+        // 600x400 content in an 800x500 view with 50 px padding: limited by height (400/400).
+        let cam = fit_camera(
+            &Aabb::from_xywh(100.0, 0.0, 600.0, 400.0),
+            800.0,
+            500.0,
+            50.0,
+        );
+        assert_eq!(cam.zoom(), 1.0);
+        let tl = cam.world_to_screen(Point::new(100.0, 0.0));
+        assert_eq!((tl.x, tl.y), (100.0, 50.0), "centred");
+        // Big content zooms out; tiny content is not blown up past 100%.
+        let big = fit_camera(
+            &Aabb::from_xywh(0.0, 0.0, 4000.0, 1000.0),
+            800.0,
+            500.0,
+            0.0,
+        );
+        assert_eq!(big.zoom(), 0.2);
+        let tiny = fit_camera(&Aabb::from_xywh(0.0, 0.0, 1.0, 1.0), 800.0, 500.0, 0.0);
+        assert_eq!(tiny.zoom(), 1.0);
+    }
+
+    #[test]
+    fn pages_create_rename_and_list() {
+        let ops = create_page_ops("Page 2");
+        let parsed: Vec<SceneOp> = serde_json::from_value(ops.clone()).unwrap();
+        assert!(
+            matches!(&parsed[0], SceneOp::Create { kind: SceneNodeKind::SpatialCanvas, parent: None, meta, .. } if meta["surface"] == "design" && meta["title"] == "Page 2")
+        );
+        let reply = json!({"applied": 1, "created": [{"client_id": "new-page", "node_id": "9@1"}]});
+        assert_eq!(created_page(&ops, &reply), Some("9@1".into()));
+        assert_eq!(created_page(&create_design_canvas_ops(), &reply), None);
+        assert_eq!(created_page(&ops, &json!({"applied": 1})), None);
+
+        let pages = |titles: &[&str]| -> Vec<DesignPage> {
+            titles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| DesignPage {
+                    id: i.to_string(),
+                    title: (*t).into(),
+                })
+                .collect()
+        };
+        assert_eq!(next_page_title(&pages(&["Design"])), "Page 2");
+        assert_eq!(next_page_title(&pages(&["Design", "Page 3"])), "Page 4");
+        let p = &pages(&["Design"])[0];
+        assert_eq!(rename_page_ops(p, "  "), None);
+        assert_eq!(rename_page_ops(p, "Design"), None);
+        assert_eq!(
+            rename_page_ops(p, " Wireframes "),
+            Some(json!([{"op": "set_meta", "node": "0", "key": "title", "value": "Wireframes"}]))
+        );
+
+        // An older server sends ids only; a newer one titles them.
+        let mut r = resp(json!([]), false);
+        assert_eq!(
+            pages_of(&r),
+            vec![DesignPage {
+                id: "c".into(),
+                title: String::new()
+            }]
+        );
+        r.design_pages = vec![DesignPage {
+            id: "c".into(),
+            title: "Design".into(),
+        }];
+        assert_eq!(pages_of(&r)[0].title, "Design");
     }
 
     #[test]

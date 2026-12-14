@@ -80,7 +80,8 @@ fn parse_query(raw: Option<&str>) -> ApiResult<Query> {
 /// order, at most [`MAX_READ_ROWS`]. Text rows also carry `richtext` (the Loro delta with marks), which
 /// the projection does not keep, so the editor can split and merge blocks without losing marks.
 /// `canvases` lists root canvases that were not imported from legacy whiteboards (S7); `designs`
-/// lists those with meta `surface: "design"` (#286).
+/// lists those with meta `surface: "design"` (#286), and `design_pages` the same canvases with
+/// their titles for the /next Pages list (#315).
 pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
     let q = parse_query(call.query.as_deref())?;
@@ -153,16 +154,24 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
                 .collect::<Result<_, _>>()?;
             // #286: root canvases of the design workspace, first by position.
             let mut designs = conn.prepare(&format!(
-                "SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND valid = 1
+                "SELECT node_id, title FROM scene_nodes WHERE project_id = ?1 AND valid = 1
                    AND kind = 'SpatialCanvas' AND parent_id IS NULL
                    AND json_extract(meta, '$.legacy_id') IS NULL
                    AND json_extract(meta, '$.surface') = 'design'
                  ORDER BY position LIMIT {MAX_CANVASES}"
             ))?;
-            let designs: Vec<String> = designs
-                .query_map([&id], |r| r.get(0))?
+            let pages: Vec<(String, String)> = designs
+                .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<_, _>>()?;
-            Ok(json!({"nodes": nodes, "truncated": truncated, "canvases": canvases, "designs": designs}))
+            let designs: Vec<&str> = pages.iter().map(|(id, _)| id.as_str()).collect();
+            let design_pages: Vec<Value> = pages
+                .iter()
+                .map(|(id, title)| json!({"id": id, "title": title}))
+                .collect();
+            Ok(
+                json!({"nodes": nodes, "truncated": truncated, "canvases": canvases,
+                "designs": designs, "design_pages": design_pages}),
+            )
         })
     })
     .await?;

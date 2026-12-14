@@ -306,6 +306,24 @@ async fn design_canvas_ops_round_trip() {
     );
     let all = app.get(&format!("/v1/projects/{p}/scene")).await.json();
     assert_eq!(all["designs"], json!([design]));
+    assert_eq!(
+        all["design_pages"],
+        json!([{"id": design, "title": "Design"}]),
+        "#315: the Pages list gets titles"
+    );
+    // A renamed page shows its new title.
+    let r = app
+        .post(
+            &path,
+            json!([{"op": "set_meta", "node": design, "key": "title", "value": "Wireframes"}]),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let all = app
+        .get(&format!("/v1/projects/{p}/scene?root={design}"))
+        .await
+        .json();
+    assert_eq!(all["design_pages"][0]["title"], "Wireframes");
     assert!(all["canvases"].as_array().unwrap().contains(&json!(plain)));
 
     // Every style key the inspector writes, then null removes one.
