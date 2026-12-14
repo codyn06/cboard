@@ -228,6 +228,14 @@ fn clear_replay(s: &mut State) {
     s.replay_queued.clear();
 }
 
+/// Pen and eraser need the whole notebook; a capped (truncated) scene read turns them off.
+fn too_large_for_ink() -> String {
+    format!(
+        "Notebook too large for ink (over {} scene rows)",
+        cboard_core::scene::MAX_READ_ROWS
+    )
+}
+
 impl Notes {
     pub(crate) fn start(
         root: HtmlElement,
@@ -833,7 +841,7 @@ impl Notes {
                         };
                         me.0.borrow_mut().truncated = resp.truncated;
                         if resp.truncated {
-                            me.status("Notebook too large for ink (over 2000 scene rows)");
+                            me.status(too_large_for_ink());
                         }
                         let pages = pages_of(&resp, &nb);
                         let new_stroke = {

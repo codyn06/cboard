@@ -221,6 +221,11 @@ pub type NodeRef = String;
 /// Upper bound of operations accepted in one `write_scene_ops` call (applied atomically).
 pub const MAX_OPS_PER_CALL: usize = 500;
 
+/// Rows one scene read (`GET /v1/projects/:id/scene`) returns at most; past it the read is
+/// `truncated` and the clients turn off restructuring (#314: the 11 shell wireframes alone took
+/// 1,508 rows under the old 2,000 cap).
+pub const MAX_READ_ROWS: usize = 20_000;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SceneOp {

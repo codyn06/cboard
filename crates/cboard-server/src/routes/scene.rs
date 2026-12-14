@@ -10,15 +10,13 @@ use crate::{
 };
 use cboard_core::{
     policy::{Action, Surface},
-    scene::{valid_node_id, SceneError, SceneOp, MAX_OPS_PER_CALL},
+    scene::{valid_node_id, SceneError, SceneOp, MAX_OPS_PER_CALL, MAX_READ_ROWS},
 };
 use cboard_storage::access::{self, Principal};
 use cboard_sync::{scene::richtext_of, scene_store::Origin};
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Value};
 
-/// Rows one read returns at most (then `truncated` is true).
-pub(crate) const MAX_ROWS: usize = 2000;
 /// 500 operations with text splices and meta fit well inside this.
 const OPS_BODY_MAX: usize = 2 * 1024 * 1024;
 /// Root canvases listed with every read, so the shell can pick one to draw and create in.
@@ -79,7 +77,7 @@ fn parse_query(raw: Option<&str>) -> ApiResult<Query> {
 
 /// `GET /v1/projects/:id/scene?bbox=&root=`: valid projection rows (descendants of `root` when
 /// given; only nodes whose `x`/`y`/`w`/`h` box meets `bbox` when given), in depth then sibling
-/// order, at most [`MAX_ROWS`]. Text rows also carry `richtext` (the Loro delta with marks), which
+/// order, at most [`MAX_READ_ROWS`]. Text rows also carry `richtext` (the Loro delta with marks), which
 /// the projection does not keep, so the editor can split and merge blocks without losing marks.
 /// `canvases` lists root canvases that were not imported from legacy whiteboards (S7); `designs`
 /// lists those with meta `surface: "design"` (#286).
@@ -136,14 +134,14 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
             }
             sql.push_str(&format!(
                 " ORDER BY depth, parent_id, position LIMIT {}",
-                MAX_ROWS + 1
+                MAX_READ_ROWS + 1
             ));
             let mut stmt = conn.prepare(&sql)?;
             let mut nodes: Vec<Value> = stmt
                 .query_map(rusqlite::params_from_iter(args.iter()), row_json)?
                 .collect::<Result<_, _>>()?;
-            let truncated = nodes.len() > MAX_ROWS;
-            nodes.truncate(MAX_ROWS);
+            let truncated = nodes.len() > MAX_READ_ROWS;
+            nodes.truncate(MAX_READ_ROWS);
             let mut canvases = conn.prepare(&format!(
                 "SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND valid = 1
                    AND kind = 'SpatialCanvas' AND parent_id IS NULL

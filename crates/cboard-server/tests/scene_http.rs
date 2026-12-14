@@ -3,6 +3,7 @@
 
 mod common;
 use axum::{body::Body, http::Request};
+use cboard_core::scene::{MAX_OPS_PER_CALL, MAX_READ_ROWS};
 use common::*;
 use serde_json::{json, Value};
 
@@ -114,25 +115,57 @@ async fn scene_get_rejects_bad_queries() {
     assert_eq!(r.status, 400);
 }
 
-#[tokio::test]
-async fn scene_get_caps_rows() {
-    let (mut app, p) = owner_app().await;
+/// One canvas and 499 frames: a full batch of [`MAX_OPS_PER_CALL`] rows.
+async fn post_canvas_batch(app: &mut TestApp, p: &str) {
     let mut ops = vec![json!({"op": "create", "kind": "SpatialCanvas", "client_id": "c"})];
-    ops.extend((0..499).map(|i| {
+    ops.extend((0..MAX_OPS_PER_CALL - 1).map(|i| {
         json!({"op": "create", "kind": "Frame", "parent": "$c",
         "meta": {"x": i, "y": 0, "w": 1, "h": 1}})
     }));
+    let r = app
+        .post(&format!("/v1/projects/{p}/scene/ops"), Value::Array(ops))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+}
+
+/// #314: a design past the old 2,000-row cap reads whole; only [`MAX_READ_ROWS`] truncates.
+#[tokio::test]
+async fn scene_get_reads_past_2000_rows_and_caps_at_max_read_rows() {
+    let (mut app, p) = owner_app().await;
     for _ in 0..5 {
-        let r = app
-            .post(
-                &format!("/v1/projects/{p}/scene/ops"),
-                Value::Array(ops.clone()),
-            )
-            .await;
-        assert_eq!(r.status, 200);
+        post_canvas_batch(&mut app, &p).await;
     }
     let r = app.get(&format!("/v1/projects/{p}/scene")).await.json();
-    assert_eq!(r["nodes"].as_array().unwrap().len(), 2000);
+    assert_eq!(r["nodes"].as_array().unwrap().len(), 2500);
+    assert_eq!(r["truncated"], false);
+    // A rooted read (the /next design canvas) is under the same cap.
+    let canvas = r["canvases"][0].as_str().unwrap().to_owned();
+    let rooted = app
+        .get(&format!("/v1/projects/{p}/scene?root={canvas}"))
+        .await
+        .json();
+    assert_eq!(
+        rooted["nodes"].as_array().unwrap().len(),
+        MAX_OPS_PER_CALL - 1
+    );
+    assert_eq!(rooted["truncated"], false);
+
+    // The read only sees the projection: top it up to one row past the cap directly, since
+    // ~18,000 more rows through write_ops take over a minute in a debug build.
+    app.db
+        .write(|c| {
+            let mut ins = c.prepare(
+                "INSERT INTO scene_nodes(project_id, node_id, parent_id, kind, position, depth, meta, valid)
+                 VALUES (?1, ?2, ?3, 'Frame', ?4, 1, '{\"x\":0,\"y\":0,\"w\":1,\"h\":1}', 1)",
+            )?;
+            for i in 2500..=MAX_READ_ROWS {
+                ins.execute((&p, format!("{i}@1"), &canvas, i as i64))?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+    let r = app.get(&format!("/v1/projects/{p}/scene")).await.json();
+    assert_eq!(r["nodes"].as_array().unwrap().len(), MAX_READ_ROWS);
     assert_eq!(r["truncated"], true);
 }
 
