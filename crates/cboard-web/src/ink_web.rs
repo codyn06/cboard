@@ -3,7 +3,7 @@
 //! class on the scroll area switches it, see `index.html`). Geometry lives in
 //! `cboard_canvas::ink` and the stroke model in `crate::notes`; this file only touches the DOM.
 
-use super::{colour, doc, now, Notes, TAG_EPHEMERAL};
+use super::{colour, doc, now, too_large_for_ink, Notes, TAG_EPHEMERAL};
 use crate::notes::{
     default_pen, ink_create_ops, ink_delete_ops, still_present, stroke_meta, Eraser, Page,
 };
@@ -375,9 +375,9 @@ impl Notes {
     pub(super) fn set_tool(&self, tool: Tool) {
         if tool != Tool::Text && !self.ink_allowed() {
             self.status(if self.0.borrow().truncated {
-                "Notebook too large for ink (over 2000 scene rows)"
+                too_large_for_ink()
             } else {
-                "Read only"
+                "Read only".into()
             });
             return;
         }
