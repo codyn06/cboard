@@ -5,12 +5,14 @@
 
 use crate::model::SceneResponse;
 use crate::notes::{
-    add_block_ops, add_page_ops, apply_local, blocks_to_rerender, classify_after_load,
-    create_notebook_ops, diff_edit, give_up_replay, input_action, insert_link_ops, keeps_open,
-    merge_ops, nearest_block, notebooks, on_changed_hint, op_block, pages_near_view, pages_of,
-    pdf_import_url, pdf_page_url, picker_rows, picker_trigger, picker_url, render_html,
-    replay_fetch_applies, replay_plan, split_ops, structural_after_flush, text_of, toggle_mark_ops,
-    Batch, HintStep, InputAction, Notebook, NotesFilter, Page, SplitGate, BATCH_MS, NEAR_BLOCK_PX,
+    add_block_ops, add_page_ops, apply_local, block_style_ops, blocks_to_rerender,
+    classify_after_load, create_notebook_ops, current_page, diff_edit, doc_outline, fit_zoom,
+    give_up_replay, input_action, insert_link_ops, keeps_open, merge_ops, nearest_block, notebooks,
+    on_changed_hint, op_block, page_templates, pages_near_view, pages_of, pdf_import_url,
+    pdf_page_url, picker_rows, picker_trigger, picker_url, render_html, replay_fetch_applies,
+    replay_plan, split_ops, step_zoom, structural_after_flush, text_of, toggle_mark_ops, Batch,
+    BlockStyle, HintStep, InputAction, Notebook, NotesFilter, Page, SplitGate, BATCH_MS,
+    NEAR_BLOCK_PX,
 };
 use crate::web::{fetch_body, fetch_json, window};
 #[path = "ink_web.rs"]
@@ -37,7 +39,9 @@ use web_sys::{
 /// Ephemeral frame tag (`cboard_sync::client::TAG_EPHEMERAL`).
 const TAG_EPHEMERAL: u8 = 0x03;
 /// Page padding of a `doc` page (its fixed content width is the page width minus twice this).
-const DOC_PAD: f64 = 72.0;
+/// A document page is 816 px wide with a 680 px text column (Frame 4): 68 px each side.
+const DOC_PAD_X: f64 = 68.0;
+const DOC_PAD_Y: f64 = 72.0;
 /// Left margin of the page column in the scroll area.
 const LEFT: f64 = 24.0;
 /// Remote carets fade after this many ms without a frame (#283 S6).
@@ -111,6 +115,14 @@ pub(crate) struct State {
     /// The last notebook read hit the server's row cap: pen and eraser are off.
     truncated: bool,
     ink: InkState,
+    /// Notebook zoom (1.0 = actual size); Documents always show at 1.0.
+    zoom: f64,
+    /// Left edge of the page column in layout px (pages are centred in the scroll area).
+    origin_x: f64,
+    /// What the page strip / outline were last built from (empty: rebuild).
+    chrome_key: String,
+    /// The margin ink of a Document is hidden (the view only: strokes stay saved).
+    margin_hidden: bool,
     /// One line break in flight; editor input waits for it (#298 P1).
     split: SplitGate,
     split_timer: Option<i32>,
@@ -278,6 +290,10 @@ impl Notes {
             stalled: false,
             truncated: false,
             ink: InkState::default(),
+            zoom: 1.0,
+            chrome_key: String::new(),
+            origin_x: LEFT,
+            margin_hidden: false,
             split: SplitGate::default(),
             split_timer: None,
             creating_block: false,
@@ -299,6 +315,7 @@ impl Notes {
             500,
         );
         fade.forget();
+        me.refresh_chrome();
         me
     }
 
@@ -419,11 +436,240 @@ impl Notes {
         });
     }
 
+    /// "+ Page": a page of the template picked in the toolbar (Notebooks) or a typed page (Documents).
     pub(crate) fn add_page(&self, template: PageTemplate) {
         let Some(nb) = self.0.borrow().current.clone() else {
             return;
         };
+        let tab = self.0.borrow().filter.get_untracked();
+        // Each tab adds only its own kind of page (UI rule, #316).
+        if !page_templates(tab).contains(&template) {
+            return;
+        }
         self.post(add_page_ops(&nb, template), |_, _| {});
+    }
+
+    fn template_choice(&self) -> PageTemplate {
+        let tab = self.0.borrow().filter.get_untracked();
+        let fallback = page_templates(tab)[0];
+        let host = self.0.borrow().root.closest(".notes").ok().flatten();
+        host.and_then(|h| h.query_selector("select.tpl").ok().flatten())
+            .map(|s| s.unchecked_into::<web_sys::HtmlSelectElement>().value())
+            .and_then(|v| PageTemplate::parse(&v))
+            .filter(|t| page_templates(tab).contains(t))
+            .unwrap_or(fallback)
+    }
+
+    /// The H1 to H3, list and quote buttons: restyle the focused block (a repeat toggles back).
+    pub(crate) fn set_style(&self, style: BlockStyle) {
+        let Some(id) = self.0.borrow().focused.clone() else {
+            self.status("Click in the text first");
+            return;
+        };
+        let Some(b) = self.block(&id) else { return };
+        let ops: Vec<SceneOp> =
+            serde_json::from_value(block_style_ops(&b, style)).unwrap_or_default();
+        let caret = scalar_to_utf16(&text_of(&b.spans), usize::MAX);
+        self.structural(ops, "Could not change the block", move |_| {
+            Some((id, caret))
+        });
+    }
+
+    pub(crate) fn set_zoom(&self, z: f64) {
+        self.0.borrow_mut().zoom = z;
+        self.relayout();
+        self.redraw_ink();
+    }
+
+    pub(crate) fn zoom_by(&self, dir: i32) {
+        let z = step_zoom(self.zoom(), dir);
+        self.set_zoom(z);
+    }
+
+    /// Fit width: the widest page across the scroll area.
+    pub(crate) fn fit_width(&self) {
+        let (root, widest) = {
+            let s = self.0.borrow();
+            (
+                s.root.clone(),
+                s.pages.iter().fold(0.0_f64, |m, p| m.max(p.w)),
+            )
+        };
+        let avail = f64::from(root.client_width()) - 2.0 * LEFT;
+        self.set_zoom(fit_zoom(avail, widest));
+    }
+
+    pub(crate) fn toggle_margin_ink(&self) {
+        let (hidden, tool) = {
+            let mut s = self.0.borrow_mut();
+            s.margin_hidden = !s.margin_hidden;
+            (s.margin_hidden, s.ink.tool)
+        };
+        // Hidden ink cannot be drawn on: a drawing tool gives way to text.
+        if hidden && tool != Tool::Text {
+            self.set_tool(Tool::Text);
+        }
+        self.sync_tool_ui();
+        self.refresh_chrome();
+    }
+
+    /// Scrolls to layout y (a thumbnail click) or to a block (an outline click).
+    pub(crate) fn scroll_to_page(&self, i: usize) {
+        let (root, y, z) = {
+            let s = self.0.borrow();
+            let Some(b) = s.boxes.get(i) else { return };
+            (s.root.clone(), b.min.y + LEFT, self.zoom())
+        };
+        root.set_scroll_top((y * z) as i32 - 8);
+        self.refresh_chrome();
+    }
+
+    pub(crate) fn scroll_to_block(&self, id: &str) {
+        let root = self.0.borrow().root.clone();
+        if let Some(e) = root
+            .query_selector(&format!("[data-block=\"{id}\"]"))
+            .ok()
+            .flatten()
+        {
+            e.scroll_into_view();
+        }
+    }
+
+    /// Everything outside the pages that follows the open notebook: the Notebooks' page strip,
+    /// zoom bar and indicator, the Documents' outline and margin-ink panel, and the write gates.
+    pub(crate) fn refresh_chrome(&self) {
+        // What the lists are built from: read under the borrow without cloning the pages, and
+        // compared with the last build so a keystroke that changes none of it rebuilds nothing.
+        let (root, filter, hidden, outline, dims) = {
+            let s = self.0.borrow();
+            let filter = s.filter.get_untracked();
+            let docs = filter == NotesFilter::Documents;
+            (
+                s.root.clone(),
+                filter,
+                s.margin_hidden,
+                docs.then(|| doc_outline(&s.pages)),
+                (!docs).then(|| {
+                    s.pages
+                        .iter()
+                        .map(|p| (p.w as i64, p.h as i64))
+                        .collect::<Vec<_>>()
+                }),
+            )
+        };
+        let key = format!("{filter:?}{hidden}{outline:?}{dims:?}");
+        let unchanged = std::mem::replace(&mut self.0.borrow_mut().chrome_key, key.clone()) == key;
+        let Some(host) = root.closest(".notes").ok().flatten() else {
+            return;
+        };
+        let find = |sel: &str| -> Option<HtmlElement> {
+            host.query_selector(sel)
+                .ok()
+                .flatten()
+                .map(|e| e.unchecked_into())
+        };
+        let open = self.0.borrow().current.is_some();
+        if let Some(title) = find(".nbtitle") {
+            title.set_text_content(Some(if filter == NotesFilter::Documents {
+                "DOCUMENTS"
+            } else {
+                "NOTEBOOKS"
+            }));
+        }
+        if filter == NotesFilter::Documents {
+            let o = outline.unwrap_or_default();
+            if let (false, Some(list)) = (unchanged, find(".olist")) {
+                list.set_inner_html("");
+                for h in &o.headings {
+                    let b = el("button", &format!("o l{}", h.level));
+                    b.set_text_content(Some(&h.title));
+                    let _ = b.set_attribute("data-goto", &h.block);
+                    let _ = list.append_child(&b);
+                }
+                if o.headings.is_empty() {
+                    let e = el("div", "empty");
+                    e.set_text_content(Some(if open { "No headings yet" } else { "" }));
+                    let _ = list.append_child(&e);
+                }
+            }
+            if let (false, Some(list)) = (unchanged, find(".mlist")) {
+                list.set_inner_html("");
+                let marks = |n: usize| format!("{n} mark{}", if n == 1 { "" } else { "s" });
+                let row = |title: &str, n: usize| {
+                    let r = el("div", if n == 0 { "m none" } else { "m" });
+                    let t = el("span", "t");
+                    t.set_text_content(Some(title));
+                    let c = el("span", "c");
+                    c.set_text_content(Some(&marks(n)));
+                    let _ = r.append_child(&t);
+                    let _ = r.append_child(&c);
+                    let _ = list.append_child(&r);
+                };
+                if o.intro_marks > 0 {
+                    row("Before the first heading", o.intro_marks);
+                }
+                for h in &o.headings {
+                    row(&h.title, h.marks);
+                }
+            }
+            if let Some(t) = find("[data-act=\"margin-toggle\"]") {
+                t.set_text_content(Some(&format!(
+                    "Margin ink: {} · {}",
+                    if hidden { "Hidden" } else { "Shown" },
+                    if o.total_marks() == 1 {
+                        "1 mark".to_owned()
+                    } else {
+                        format!("{} marks", o.total_marks())
+                    }
+                )));
+            }
+        } else if let (false, Some(list)) = (unchanged, find(".tlist")) {
+            list.set_inner_html("");
+            for (i, (w, h)) in dims.unwrap_or_default().into_iter().enumerate() {
+                let b = el("button", "thumb");
+                let _ = b.set_attribute("data-thumb", &i.to_string());
+                let h = (64.0 * h as f64 / (w as f64).max(1.0)).clamp(40.0, 110.0);
+                px(&b, "height", h);
+                b.set_text_content(Some(&(i + 1).to_string()));
+                let _ = list.append_child(&b);
+            }
+        }
+        self.refresh_page_indicator();
+        self.sync_tool_ui();
+    }
+
+    /// "Page N of M", the zoom label and the active thumbnail; cheap enough for every scroll.
+    pub(crate) fn refresh_page_indicator(&self) {
+        let (root, boxes, n) = {
+            let s = self.0.borrow();
+            (s.root.clone(), s.boxes.clone(), s.pages.len())
+        };
+        let Some(host) = root.closest(".notes").ok().flatten() else {
+            return;
+        };
+        let z = self.zoom();
+        let cur = current_page(
+            &boxes,
+            f64::from(root.scroll_top()) / z - LEFT,
+            f64::from(root.client_height()) / z,
+        );
+        if let Some(e) = host.query_selector(".pageof").ok().flatten() {
+            e.set_text_content(Some(&match cur {
+                Some(i) => format!("Page {} of {n}", i + 1),
+                None => format!("{n} page{}", if n == 1 { "" } else { "s" }),
+            }));
+        }
+        if let Some(e) = host.query_selector(".zlabel").ok().flatten() {
+            e.set_text_content(Some(&format!("{}%", (z * 100.0).round())));
+        }
+        if let Ok(list) = host.query_selector_all(".thumb") {
+            for i in 0..list.length() {
+                if let Some(e) = list.item(i).and_then(|e| e.dyn_into::<Element>().ok()) {
+                    let on = Some(i as usize) == cur;
+                    let _ = e.class_list().toggle_with_force("active", on);
+                }
+            }
+        }
     }
 
     pub(crate) fn open(&self, id: String) {
@@ -456,6 +702,8 @@ impl Notes {
     pub(crate) fn apply_filter(&self) {
         let nbs = self.0.borrow().list.clone();
         self.render_list(&nbs);
+        // The sidebar heading and surface parts follow the tab even with nothing open.
+        self.refresh_chrome();
         let close = {
             let s = self.0.borrow();
             !keeps_open(&s.list, s.current.as_deref(), s.filter.get_untracked())
@@ -514,12 +762,15 @@ impl Notes {
             s.ink.tool = Tool::Text;
             s.tool_defaulted = false;
             s.open_gen += 1;
+            s.zoom = 1.0;
+            s.chrome_key.clear();
             // Dropped keystrokes of the notebook being left; other messages stay visible.
             if s.status.get_untracked() == "Saving…" {
                 s.status.set(String::new());
             }
         }
         self.sync_tool_ui();
+        self.refresh_chrome();
     }
 
     /// Sends ops now (structural edits); `then` gets the reply and this shell.
@@ -966,7 +1217,9 @@ impl Notes {
                 .unchecked_into();
             let doc_page = page.template == PageTemplate::Doc;
             if doc_page {
-                px(&flow, "padding", DOC_PAD);
+                let _ = flow
+                    .style()
+                    .set_property("padding", &format!("{DOC_PAD_Y}px {DOC_PAD_X}px"));
             } else {
                 let _ = flow.style().set_property("padding", "0");
             }
@@ -992,9 +1245,11 @@ impl Notes {
                     match b.kind {
                         cboard_core::scene::RichBlockKind::Heading => "heading",
                         cboard_core::scene::RichBlockKind::List => "list",
+                        cboard_core::scene::RichBlockKind::Callout => "quote",
                         _ => "paragraph",
                     },
                 );
+                let _ = bel.set_attribute("data-level", &b.level.to_string());
                 if rerender.contains(&b.id) {
                     let html = render_html(&b.spans);
                     if bel.inner_html() != html {
@@ -1061,6 +1316,7 @@ impl Notes {
             let s = self.0.borrow();
             (s.root.clone(), s.pages.clone())
         };
+        let z = self.zoom();
         let mut sizes = Vec::new();
         for p in &pages {
             let mut h = p.h;
@@ -1071,12 +1327,22 @@ impl Notes {
                     .flatten()
                 {
                     let flow: HtmlElement = flow.unchecked_into();
-                    h = h.max(f64::from(flow.scroll_height()));
+                    // Layout px: a zoomed page reports screen px.
+                    let natural = if z == 1.0 {
+                        f64::from(flow.scroll_height())
+                    } else {
+                        (flow.get_bounding_client_rect().height() / z).ceil()
+                    };
+                    h = h.max(natural);
                 }
             }
             sizes.push((p.w, h));
         }
         let boxes = layout_pages(&sizes);
+        // Pages are centred as a column as wide as the widest (Frames 3 and 4).
+        let widest = sizes.iter().fold(0.0_f64, |m, s| m.max(s.0));
+        let x0 = ((f64::from(root.client_width()) / z - widest) / 2.0).max(LEFT);
+        self.0.borrow_mut().origin_x = x0;
         for (p, b) in pages.iter().zip(&boxes) {
             let Some(pel) = root
                 .query_selector(&format!("[data-page=\"{}\"]", p.id))
@@ -1087,8 +1353,10 @@ impl Notes {
             };
             let pel: HtmlElement = pel.unchecked_into();
             px(&pel, "top", b.min.y + LEFT);
-            px(&pel, "left", LEFT);
+            px(&pel, "left", x0);
             px(&pel, "height", b.height());
+            // CSS zoom scales the page's own lengths too, so layout px stay unscaled here.
+            let _ = pel.style().set_property("zoom", &z.to_string());
             self.size_ink(&pel, b);
             if let Some(c) = pel.query_selector("canvas.bg").ok().flatten() {
                 let c: HtmlCanvasElement = c.unchecked_into();
@@ -1124,7 +1392,8 @@ impl Notes {
                 }
             }
         }
-        let bottom = boxes.last().map_or(0.0, |b| b.max.y) + 2.0 * LEFT;
+        // The spacer is not zoomed.
+        let bottom = (boxes.last().map_or(0.0, |b| b.max.y) + 2.0 * LEFT) * z;
         if let Some(spacer) = root.query_selector(".spacer").ok().flatten() {
             px(&spacer.unchecked_into(), "top", bottom);
         } else {
@@ -1135,6 +1404,17 @@ impl Notes {
         self.0.borrow_mut().boxes = boxes;
         self.draw_ink();
         self.load_pdf_images();
+        self.refresh_chrome();
+    }
+
+    /// The zoom now showing: Notebooks' own, 1.0 on Documents.
+    fn zoom(&self) -> f64 {
+        let s = self.0.borrow();
+        if s.filter.get_untracked() == NotesFilter::Documents {
+            1.0
+        } else {
+            s.zoom
+        }
     }
 
     /// Starts loading the images of PDF pages near the scrolled view (#285: lazy, per page).
@@ -1143,8 +1423,9 @@ impl Notes {
             let s = self.0.borrow();
             (s.root.clone(), s.pages.clone(), s.boxes.clone())
         };
-        let top = f64::from(root.scroll_top()) - LEFT;
-        let height = f64::from(root.client_height()).max(1.0);
+        let z = self.zoom();
+        let top = f64::from(root.scroll_top()) / z - LEFT;
+        let height = (f64::from(root.client_height()) / z).max(1.0);
         for i in pages_near_view(&boxes, top, height) {
             let Some(p) = pages.get(i).filter(|p| p.pdf.is_some()) else {
                 continue;
@@ -1453,6 +1734,15 @@ impl Notes {
     fn on_keydown(&self, ev: &KeyboardEvent) {
         if ev.key() == "Escape" {
             self.close_picker();
+            self.clear_selection();
+            return;
+        }
+        if matches!(ev.key().as_str(), "Delete" | "Backspace")
+            && self.has_selection()
+            && self.0.borrow().ink.tool == Tool::Lasso
+        {
+            ev.prevent_default();
+            self.delete_selection();
             return;
         }
         if !(ev.ctrl_key() || ev.meta_key()) || !self.can_edit() {
@@ -1596,9 +1886,11 @@ impl Notes {
             return;
         }
         let pr = pel.get_bounding_client_rect();
+        // Page px, whatever the zoom.
+        let sc = self.page_scale(&pid, &pr);
         let at = (
-            f64::from(ev.client_x()) - pr.left(),
-            f64::from(ev.client_y()) - pr.top(),
+            (f64::from(ev.client_x()) - pr.left()) / sc,
+            (f64::from(ev.client_y()) - pr.top()) / sc,
         );
         // Like a document editor: clicking a doc page's blank space continues its last line;
         // a free-form page focuses the box the click is next to. Only an empty spot makes one.
@@ -1614,10 +1906,10 @@ impl Notes {
                         .map(|el| {
                             let r = el.get_bounding_client_rect();
                             (
-                                r.left() - pr.left(),
-                                r.top() - pr.top(),
-                                r.width(),
-                                r.height(),
+                                (r.left() - pr.left()) / sc,
+                                (r.top() - pr.top()) / sc,
+                                r.width() / sc,
+                                r.height() / sc,
                             )
                         })
                         .unwrap_or((f64::INFINITY, f64::INFINITY, 0.0, 0.0))
@@ -1688,9 +1980,10 @@ impl Notes {
         };
         let r = range.get_bounding_client_rect();
         let base = root.get_bounding_client_rect();
+        let (z, origin_x) = (self.zoom(), self.0.borrow().origin_x);
         let (x, y) = (
-            r.left() - base.left() + f64::from(root.scroll_left()) - LEFT,
-            r.top() - base.top() + f64::from(root.scroll_top()) - LEFT,
+            (r.left() - base.left() + f64::from(root.scroll_left())) / z - origin_x,
+            (r.top() - base.top() + f64::from(root.scroll_top())) / z - LEFT,
         );
         self.0.borrow_mut().last_caret = now();
         for e in [
@@ -1726,6 +2019,7 @@ impl Notes {
             return;
         }
         let root = self.0.borrow().root.clone();
+        let (z, origin_x) = (self.zoom(), self.0.borrow().origin_x);
         let mut s = self.0.borrow_mut();
         let r = s.remotes.entry(c.peer).or_insert_with(|| {
             let e = el("div", "caret");
@@ -1735,8 +2029,8 @@ impl Notes {
         });
         r.seen = now();
         r.el.set_class_name("caret");
-        px(&r.el, "left", f64::from(c.x) + LEFT);
-        px(&r.el, "top", f64::from(c.y) + LEFT);
+        px(&r.el, "left", (f64::from(c.x) + origin_x) * z);
+        px(&r.el, "top", (f64::from(c.y) + LEFT) * z);
     }
 
     /// Stale remote carets fade, then go (5 s after their last frame).
@@ -1831,9 +2125,18 @@ impl Notes {
         let root = self.0.borrow().root.clone();
         let target: &web_sys::EventTarget = root.as_ref();
         let me = self.clone();
-        let scroll = Closure::<dyn FnMut()>::new(move || me.load_pdf_images());
+        let scroll = Closure::<dyn FnMut()>::new(move || {
+            me.load_pdf_images();
+            me.refresh_page_indicator();
+        });
         let _ = target.add_event_listener_with_callback("scroll", scroll.as_ref().unchecked_ref());
         scroll.forget();
+        // Pages are centred: a resize moves them.
+        let me = self.clone();
+        let resize = Closure::<dyn FnMut()>::new(move || me.relayout());
+        let _ =
+            window().add_event_listener_with_callback("resize", resize.as_ref().unchecked_ref());
+        resize.forget();
         let me = self.clone();
         let before =
             Closure::<dyn FnMut(InputEvent)>::new(move |ev: InputEvent| me.on_beforeinput(&ev));
@@ -1916,26 +2219,59 @@ impl Notes {
     }
 }
 
-/// Builds the sidebar and toolbar (plain DOM: Leptos view generics cost far more wasm than these
-/// few static buttons) and returns the scroll area and the notebook list element.
+/// Builds the sidebar, toolbars, page strip, outline and zoom bar (plain DOM: Leptos view generics
+/// cost far more wasm than these few static buttons) and returns the scroll area and the notebook
+/// list element. Each surface shows its own parts (`.only-doc`/`.only-nb`, see `index.html`).
 fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement, HtmlElement) {
     let shell2 = Rc::clone(&shell);
-    host.set_inner_html(
-        "<aside class=\"nblist\"><button data-act=\"new-doc\">New document</button>\
-         <button data-act=\"new-notebook\">New notebook</button>\
-         <button data-act=\"import-pdf\">Import PDF</button>\
+    let swatches: String = ink_web::INK_COLORS
+        .iter()
+        .map(|c| format!("<button data-color=\"{c}\" class=\"sw\" style=\"background:{c}\" title=\"{c}\"></button>"))
+        .collect();
+    let widths: String = ink_web::INK_WIDTHS
+        .iter()
+        .map(|w| format!("<button data-width=\"{w}\" class=\"wd\" title=\"{w} px\"><i style=\"width:{}px;height:{}px\"></i></button>", w + 2.0, w + 2.0))
+        .collect();
+    host.set_inner_html(&format!(
+        "<aside class=\"nblist\"><div class=\"nbhead\"><span class=\"nbtitle\"></span></div>\
+         <button data-act=\"new-doc\" data-write>New document</button>\
+         <button data-act=\"new-notebook\" data-write>New notebook</button>\
+         <button data-act=\"import-pdf\" data-write>Import PDF…</button>\
          <input type=\"file\" accept=\"application/pdf\" class=\"pdf-file\" hidden>\
          <div class=\"nbs\"></div></aside>\
          <div class=\"notes-main\"><div class=\"bar\">\
-         <button data-mark=\"bold\"><b>B</b></button><button data-mark=\"italic\"><i>I</i></button>\
-         <button data-mark=\"code\">Code</button><button data-mark=\"link\">Link</button>\
-         <span class=\"sep\"></span><button data-tool=\"text\" class=\"active\">Text</button>\
-         <button data-tool=\"pen\">Pen</button><button data-tool=\"eraser\">Eraser</button>\
-         <span class=\"sep\"></span><span>Add page:</span>\
-         <button data-page=\"doc\">doc</button><button data-page=\"ruled\">ruled</button>\
-         <button data-page=\"grid\">grid</button><button data-page=\"blank\">blank</button>\
-         </div><div class=\"pages\"></div></div>",
-    );
+         <span class=\"grp only-doc\">\
+         <button data-style=\"h1\" data-write>H1</button><button data-style=\"h2\" data-write>H2</button>\
+         <button data-style=\"h3\" data-write>H3</button><span class=\"sep\"></span>\
+         <button data-mark=\"bold\" data-write><b>B</b></button><button data-mark=\"italic\" data-write><i>I</i></button>\
+         <button data-mark=\"underline\" data-write><u>U</u></button><button data-mark=\"strike\" data-write><s>S</s></button>\
+         <button data-mark=\"code\" data-write>&lt;/&gt;</button><button data-mark=\"link\" data-write>Link</button>\
+         <span class=\"sep\"></span><button data-style=\"list\" data-write>• List</button>\
+         <button data-style=\"quote\" data-write>❝ Quote</button><span class=\"sep\"></span>\
+         <button data-tool=\"text\" class=\"active\">Text</button><button data-tool=\"pen\">Margin pen</button>\
+         <button data-tool=\"eraser\">Eraser</button>\
+         <button data-act=\"margin-toggle\" class=\"margin-toggle\">Margin ink: Shown · 0 marks</button></span>\
+         <span class=\"grp only-nb\">\
+         <button data-tool=\"pen\">✎ Pen</button><button data-tool=\"highlighter\">▬ Highlighter</button>\
+         <button data-tool=\"eraser\">⌫ Eraser</button><button data-tool=\"lasso\">⌁ Lasso</button>\
+         <button data-act=\"lasso-delete\" data-write hidden>Delete</button><span class=\"sep\"></span>\
+         {swatches}<span class=\"sep\"></span>{widths}<span class=\"sep\"></span>\
+         <button data-tool=\"text\" class=\"active\">Text</button>\
+         <span class=\"sep\"></span><button data-act=\"import-pdf\" data-write>PDF ⇪</button>\
+         <select class=\"tpl\" data-write title=\"Template of the next page\">\
+         <option value=\"ruled\">Ruled</option><option value=\"grid\">Grid</option>\
+         <option value=\"blank\">Blank</option></select></span>\
+         </div><div class=\"workarea\">\
+         <aside class=\"thumbs only-nb\"><div class=\"thead\"><span>Pages</span>\
+         <button data-act=\"toggle-thumbs\" title=\"Collapse the page strip\">«</button></div>\
+         <div class=\"tlist\"></div><button data-act=\"add-page\" data-write>+ Page</button></aside>\
+         <div class=\"pages\"></div>\
+         <aside class=\"outline only-doc\"><h4>OUTLINE</h4><div class=\"olist\"></div>\
+         <h4>MARGIN INK</h4><div class=\"mlist\"></div></aside></div>\
+         <div class=\"zoombar only-nb\"><button data-act=\"zoom-out\" title=\"Zoom out\">−</button>\
+         <button data-act=\"fit\">Fit width</button><button data-act=\"zoom-in\" title=\"Zoom in\">+</button>\
+         <span class=\"zlabel\"></span><span class=\"pageof\"></span></div></div>"
+    ));
     let q = |s: &str| -> HtmlElement {
         host.query_selector(s)
             .ok()
@@ -1943,17 +2279,18 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
             .expect("chrome")
             .unchecked_into()
     };
-    // Mark buttons must not take focus from the block whose selection they format.
+    // Format buttons must not take focus from the block whose selection they change.
     let down = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
         let on_button = ev
             .target()
             .and_then(|t| t.dyn_into::<Element>().ok())
-            .and_then(|e| e.closest("[data-mark]").ok().flatten())
+            .and_then(|e| e.closest("[data-mark],[data-style]").ok().flatten())
             .is_some();
         if on_button {
             ev.prevent_default();
         }
     });
+    let host2 = host.clone();
     let click = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
         let Some(t) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
             return;
@@ -1964,34 +2301,56 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
         let Some(s) = shell.borrow().clone() else {
             return;
         };
-        if let Some(m) = b.get_attribute("data-mark") {
+        let attr = |k: &str| b.get_attribute(k);
+        if let Some(m) = attr("data-mark") {
             s.toggle(&m);
-        } else if let Some(t) = b.get_attribute("data-tool").and_then(|t| Tool::parse(&t)) {
+        } else if let Some(t) = attr("data-tool").and_then(|t| Tool::parse(&t)) {
             s.set_tool(t);
-        } else if let Some(p) = b
-            .get_attribute("data-page")
-            .and_then(|p| PageTemplate::parse(&p))
-        {
-            s.add_page(p);
-        } else if b.get_attribute("data-act").as_deref() == Some("import-pdf") {
-            if let Some(input) = b
-                .parent_element()
-                .and_then(|a| a.query_selector("input.pdf-file").ok().flatten())
-            {
-                let input: HtmlElement = input.unchecked_into();
-                input.click();
+        } else if let Some(st) = attr("data-style") {
+            s.set_style(match st.as_str() {
+                "h1" => BlockStyle::Heading(1),
+                "h2" => BlockStyle::Heading(2),
+                "h3" => BlockStyle::Heading(3),
+                "list" => BlockStyle::List,
+                _ => BlockStyle::Quote,
+            });
+        } else if let Some(c) = attr("data-color") {
+            s.set_ink_color(&c);
+        } else if let Some(w) = attr("data-width").and_then(|w| w.parse::<f64>().ok()) {
+            s.set_ink_width(w);
+        } else if let Some(i) = attr("data-thumb").and_then(|i| i.parse::<usize>().ok()) {
+            s.scroll_to_page(i);
+        } else if let Some(id) = attr("data-goto") {
+            s.scroll_to_block(&id);
+        } else {
+            match attr("data-act").as_deref() {
+                Some("import-pdf") => {
+                    if let Some(input) = host2.query_selector("input.pdf-file").ok().flatten() {
+                        input.unchecked_into::<HtmlElement>().click();
+                    }
+                }
+                Some("new-doc") => s.create_notebook(PageTemplate::Doc),
+                Some("new-notebook") => s.create_notebook(PageTemplate::Ruled),
+                Some("add-page") => s.add_page(s.template_choice()),
+                Some("toggle-thumbs") => {
+                    if let Ok(Some(strip)) = host2.query_selector(".thumbs") {
+                        let collapsed = strip.class_list().toggle("collapsed").unwrap_or(false);
+                        b.set_text_content(Some(if collapsed { "»" } else { "«" }));
+                        // The scroll area changed width: pages stay centred.
+                        s.relayout();
+                    }
+                }
+                Some("zoom-in") => s.zoom_by(1),
+                Some("zoom-out") => s.zoom_by(-1),
+                Some("fit") => s.fit_width(),
+                Some("margin-toggle") => s.toggle_margin_ink(),
+                Some("lasso-delete") => s.delete_selection(),
+                _ => {}
             }
-        } else if let Some(t) = match b.get_attribute("data-act").as_deref() {
-            Some("new-doc") => Some(PageTemplate::Doc),
-            Some("new-notebook") => Some(PageTemplate::Ruled),
-            _ => None,
-        } {
-            s.create_notebook(t);
         }
     });
-    let bar = q(".bar");
-    let aside = q(".nblist");
-    for target in [&bar, &aside] {
+    for sel in [".bar", ".nblist", ".thumbs", ".outline", ".zoombar"] {
+        let target = q(sel);
         let _ = target.add_event_listener_with_callback("mousedown", down.as_ref().unchecked_ref());
         let _ = target.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
     }
@@ -2009,6 +2368,9 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
     });
     file_input.set_onchange(Some(change.as_ref().unchecked_ref()));
     change.forget();
+    // Focusable by script so Delete and Escape reach a lasso selection once ink mode has blurred
+    // everything else.
+    let _ = q(".pages").set_attribute("tabindex", "-1");
     (q(".pages"), q(".nbs"))
 }
 

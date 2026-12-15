@@ -130,7 +130,7 @@ mod imp {
             None => {
                 ops.push(
                     json!({"op": "create", "kind": "NotebookDoc", "client_id": "nb",
-                    "meta": {"title": title}}),
+                    "meta": {"title": title, "format": "notebook"}}),
                 );
                 "$nb".to_owned()
             }
@@ -350,6 +350,10 @@ mod imp {
             let ops = import_ops(None, "Doc", "ab", &[(612.0, 792.0), (100.0, 50.5)]);
             assert_eq!(ops.len(), 4);
             assert_eq!(ops[0]["kind"], "NotebookDoc");
+            assert_eq!(
+                ops[0]["meta"]["format"], "notebook",
+                "an imported PDF is a Notebook (#316)"
+            );
             assert_eq!(ops[1]["parent"], "$nb");
             assert_eq!(ops[1]["meta"]["page_count"], 2);
             assert_eq!(ops[2]["meta"], json!({"index": 0, "w": 816.0, "h": 1056.0}));

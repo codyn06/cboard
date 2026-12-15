@@ -9,7 +9,7 @@ use cboard_canvas::{Aabb, Point};
 use cboard_core::notes::{merge_block_ops, spans_from_delta, spans_len, split_block_ops, Span};
 use cboard_core::scene::{PageTemplate, RichBlockKind, SceneOp, PAGE_DEFAULT_H, PAGE_DEFAULT_W};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Width of a free-placed text box created by a click, in world px.
 pub const BOX_W: f64 = 300.0;
@@ -47,10 +47,23 @@ pub fn notebooks(resp: &SceneResponse) -> Vec<Notebook> {
         .collect()
 }
 
-/// A notebook is a Document when its first child by position is a `SpatialCanvas` with the `doc`
-/// template. A `PdfDocument` first, or no child at all (for example a truncated read), is a
-/// Notebook.
+/// A notebook is a Document when its `meta.format` says so (#316). Rows without a valid format
+/// (written before #316) fall back to the first child by position: a `SpatialCanvas` with the
+/// `doc` template. A `PdfDocument` first, or no child at all (for example a truncated read), is
+/// a Notebook. An explicit format is never overridden by pages, so reordering or inserting a PDF
+/// cannot flip a notebook.
 fn is_document(resp: &SceneResponse, notebook: &str) -> bool {
+    let format = resp
+        .nodes
+        .iter()
+        .find(|n| n.id == notebook)
+        .and_then(|n| n.meta.get("format"))
+        .and_then(Value::as_str);
+    match format {
+        Some("document") => return true,
+        Some("notebook") => return false,
+        _ => {}
+    }
     resp.nodes
         .iter()
         .filter(|n| n.parent.as_deref() == Some(notebook) && !hidden_in_next(n))
@@ -113,6 +126,8 @@ pub struct Block {
     pub spans: Vec<Span>,
     /// Child index on the page (the server's `position`), used to insert after this block.
     pub pos: usize,
+    /// Heading depth 1 to 3 (`meta.level`, #316); 1 when unset or out of range.
+    pub level: u8,
     /// Free-placed boxes (non-`doc` pages) only; page-local.
     pub x: Option<f64>,
     pub y: Option<f64>,
@@ -154,6 +169,8 @@ pub struct Stroke {
     pub h: f64,
     pub stroke_width: f64,
     pub color: String,
+    /// Saved with `tool: "highlighter"` (#316): drawn wide, translucent and without pressure.
+    pub highlighter: bool,
     pub samples: Vec<Sample>,
 }
 
@@ -214,6 +231,7 @@ pub fn stroke_from_meta(id: &str, meta: &Value) -> Option<Stroke> {
             .filter(|c| c.len() == 7 && c.starts_with('#'))
             .unwrap_or(cboard_canvas::ink::PEN_COLOR)
             .to_owned(),
+        highlighter: meta.get("tool").and_then(Value::as_str) == Some("highlighter"),
         samples: vals
             .chunks(3)
             .map(|c| Sample::new(c[0], c[1], c[2] as f32))
@@ -231,6 +249,7 @@ pub fn stroke_meta(
     samples: &[Sample],
     stroke_width: f64,
     color: &str,
+    highlighter: bool,
     anchor: Option<(&str, Point)>,
 ) -> Option<Value> {
     let b = stroke_box(samples, stroke_width)?;
@@ -241,7 +260,8 @@ pub fn stroke_meta(
         .collect();
     let mut meta = json!({
         "v": 1, "x": x, "y": y, "w": r2(b.width()), "h": r2(b.height()),
-        "points": points, "stroke_width": stroke_width, "color": color, "tool": "pen",
+        "points": points, "stroke_width": stroke_width, "color": color,
+        "tool": if highlighter { "highlighter" } else { "pen" },
     });
     if let Some((id, tl)) = anchor {
         meta["anchor"] = json!(id);
@@ -345,6 +365,12 @@ fn block_of(n: &SceneNode) -> Block {
             .unwrap_or(RichBlockKind::Paragraph),
         spans,
         pos: usize::try_from(n.position).unwrap_or(0),
+        level: n
+            .meta
+            .get("level")
+            .and_then(Value::as_u64)
+            .filter(|l| (1..=3).contains(l))
+            .map_or(1, |l| l as u8),
         x: num(&n.meta, "x"),
         y: num(&n.meta, "y"),
         w: num(&n.meta, "w"),
@@ -488,10 +514,15 @@ fn page_meta(template: PageTemplate) -> Value {
 }
 
 /// A new notebook whose first page has `template`: `doc` for a typed document, `ruled` for a
-/// handwritten notebook.
+/// handwritten notebook. `meta.format` records which (#316), so later page changes never decide.
 pub fn create_notebook_ops(title: &str, template: PageTemplate) -> Value {
+    let format = if template == PageTemplate::Doc {
+        "document"
+    } else {
+        "notebook"
+    };
     json!([
-        {"op": "create", "kind": "NotebookDoc", "client_id": "nb", "meta": {"title": title}},
+        {"op": "create", "kind": "NotebookDoc", "client_id": "nb", "meta": {"title": title, "format": format}},
         {"op": "create", "kind": "SpatialCanvas", "parent": "$nb", "meta": page_meta(template)},
     ])
 }
@@ -1193,6 +1224,196 @@ pub fn default_pen(first: PageTemplate, ink_allowed: bool) -> Option<bool> {
     }
 }
 
+/// The class of the scroll area: the tool, and `ink-hidden` only on a Document (the margin-ink
+/// toggle exists there alone, so a Notebook's ink never inherits a hidden state).
+pub fn pages_class(tool: &str, margin_hidden: bool, filter: NotesFilter) -> String {
+    let hidden = margin_hidden && filter == NotesFilter::Documents;
+    format!(
+        "pages tool-{tool}{}",
+        if hidden { " ink-hidden" } else { "" }
+    )
+}
+
+/// Page templates the "+ Page" control offers on each tab (#316): a Document is typed pages only,
+/// a Notebook is handwritten pages only (UI-enforced; the scene allows any).
+pub fn page_templates(filter: NotesFilter) -> &'static [PageTemplate] {
+    match filter {
+        NotesFilter::Documents => &[PageTemplate::Doc],
+        NotesFilter::Notebooks => &[PageTemplate::Ruled, PageTemplate::Grid, PageTemplate::Blank],
+    }
+}
+
+/// The ops that make `block` a heading of `level`, or a paragraph again when it already is one
+/// of that level (the H1 to H3 buttons toggle). `quote` and `list` toggle the same way.
+pub fn block_style_ops(block: &Block, want: BlockStyle) -> Value {
+    let same = match want {
+        BlockStyle::Heading(l) => block.kind == RichBlockKind::Heading && block.level == l,
+        BlockStyle::List => block.kind == RichBlockKind::List,
+        BlockStyle::Quote => block.kind == RichBlockKind::Callout,
+    };
+    let (kind, level) = if same {
+        ("paragraph", None)
+    } else {
+        match want {
+            BlockStyle::Heading(l) => ("heading", Some(l)),
+            BlockStyle::List => ("list", None),
+            BlockStyle::Quote => ("callout", None),
+        }
+    };
+    let set = |key: &str, value: Value| json!({"op": "set_meta", "node": block.id, "key": key, "value": value});
+    json!([set("block", json!(kind)), set("level", json!(level))])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockStyle {
+    Heading(u8),
+    List,
+    Quote,
+}
+
+/// One heading of a document and the margin-ink strokes that belong to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heading {
+    pub block: String,
+    pub level: u8,
+    pub title: String,
+    pub marks: usize,
+}
+
+/// A document's outline and margin-ink counts (#316). A stroke counts under the last heading at
+/// or before its anchor block; strokes before the first heading, or without an anchor, are
+/// `intro_marks`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DocOutline {
+    pub headings: Vec<Heading>,
+    pub intro_marks: usize,
+}
+
+impl DocOutline {
+    pub fn total_marks(&self) -> usize {
+        self.intro_marks + self.headings.iter().map(|h| h.marks).sum::<usize>()
+    }
+}
+
+pub fn doc_outline(pages: &[Page]) -> DocOutline {
+    let mut out = DocOutline::default();
+    // Block id to the index in `headings` of the heading in force there (None before the first).
+    let mut in_force: HashMap<&str, Option<usize>> = HashMap::new();
+    for page in pages.iter().filter(|p| p.template == PageTemplate::Doc) {
+        for b in &page.blocks {
+            if b.kind == RichBlockKind::Heading {
+                let title = text_of(&b.spans);
+                out.headings.push(Heading {
+                    block: b.id.clone(),
+                    level: b.level,
+                    title: if title.trim().is_empty() {
+                        "Untitled heading".into()
+                    } else {
+                        title
+                    },
+                    marks: 0,
+                });
+            }
+            in_force.insert(&b.id, out.headings.len().checked_sub(1));
+        }
+    }
+    for st in pages
+        .iter()
+        .filter(|p| p.template == PageTemplate::Doc)
+        .flat_map(|p| &p.strokes)
+    {
+        let at = st
+            .anchor
+            .as_ref()
+            .and_then(|(a, _, _)| in_force.get(a.as_str()).copied().flatten());
+        match at {
+            Some(i) => out.headings[i].marks += 1,
+            None => out.intro_marks += 1,
+        }
+    }
+    out
+}
+
+/// The page that shows most of the viewport `[top, top + height)` (the first on a tie).
+pub fn current_page(boxes: &[Aabb], top: f64, height: f64) -> Option<usize> {
+    let (a, z) = (top, top + height);
+    boxes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (i, (b.max.y.min(z) - b.min.y.max(a)).max(0.0)))
+        .filter(|(_, v)| *v > 0.0)
+        .fold(None, |best: Option<(usize, f64)>, c| match best {
+            Some(b) if b.1 >= c.1 => Some(b),
+            _ => Some(c),
+        })
+        .map(|(i, _)| i)
+}
+
+/// Fit-width zoom: the widest page across `avail` px, within the zoom range.
+pub fn fit_zoom(avail: f64, widest: f64) -> f64 {
+    if avail.is_finite() && widest.is_finite() && avail > 0.0 && widest > 0.0 {
+        (avail / widest).clamp(ZOOM_MIN, ZOOM_MAX)
+    } else {
+        1.0
+    }
+}
+
+pub const ZOOM_MIN: f64 = 0.25;
+pub const ZOOM_MAX: f64 = 3.0;
+
+/// One zoom step in or out (about 10 percentage points, within range).
+pub fn step_zoom(z: f64, dir: i32) -> f64 {
+    ((z * 10.0).round() / 10.0 + 0.1 * f64::from(dir)).clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+/// Whether `pt` is inside the closed polygon (even-odd rule).
+pub fn in_polygon(poly: &[(f64, f64)], pt: (f64, f64)) -> bool {
+    let mut inside = false;
+    let mut j = poly.len().wrapping_sub(1);
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[j]);
+        if (a.1 > pt.1) != (b.1 > pt.1) && pt.0 < (b.0 - a.0) * (pt.1 - a.1) / (b.1 - a.1) + a.0 {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// The strokes (`id`, placed samples) a lasso selects: at least half of a stroke's samples lie
+/// inside the polygon. Fewer than 3 polygon points select nothing.
+pub fn lasso_hits<'a>(
+    poly: &[(f64, f64)],
+    strokes: impl IntoIterator<Item = (&'a str, &'a [Sample])>,
+) -> Vec<String> {
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+    strokes
+        .into_iter()
+        .filter(|(_, s)| {
+            let inside = s.iter().filter(|p| in_polygon(poly, (p.x, p.y))).count();
+            !s.is_empty() && inside * 2 >= s.len()
+        })
+        .map(|(id, _)| id.to_owned())
+        .collect()
+}
+
+/// Moves saved strokes by `(dx, dy)`: one `set_meta` pair per stroke on its box corner (the
+/// samples are relative to it). Anchored strokes keep their anchor offsets, so they are not moved.
+pub fn lasso_move_ops(strokes: &[Stroke], ids: &[String], dx: f64, dy: f64) -> Value {
+    let mut ops = Vec::new();
+    for st in strokes
+        .iter()
+        .filter(|s| ids.contains(&s.id) && s.anchor.is_none())
+    {
+        let set = |key: &str, v: f64| json!({"op": "set_meta", "node": st.id, "key": key, "value": r2(v)});
+        ops.push(set("x", st.x + dx));
+        ops.push(set("y", st.y + dy));
+    }
+    Value::Array(ops)
+}
+
 /// Clicks this close (page px) to a block focus it instead of making a new box.
 pub const NEAR_BLOCK_PX: f64 = 24.0;
 
@@ -1692,6 +1913,7 @@ mod tests {
             &samples,
             2.0,
             "#112233",
+            false,
             Some(("blk", Point::new(72.0, 150.0))),
         )
         .unwrap();
@@ -1716,7 +1938,11 @@ mod tests {
             Point::new(99.0, 299.0)
         );
         assert_eq!(s.origin(None), Point::new(99.0, 199.0));
-        assert!(stroke_meta(&[], 2.0, "#000000", None).is_none());
+        assert!(stroke_meta(&[], 2.0, "#000000", false, None).is_none());
+        let hl = stroke_meta(&samples, 14.0, "#fde047", true, None).unwrap();
+        assert_eq!(hl["tool"], "highlighter");
+        assert!(stroke_from_meta("h", &hl).unwrap().highlighter);
+        assert!(!stroke_from_meta("p", &meta).unwrap().highlighter);
     }
 
     #[test]
@@ -1761,6 +1987,7 @@ mod tests {
             kind: RichBlockKind::List,
             spans: vec![Span::plain("abc")],
             pos: 2,
+            level: 1,
             x: None,
             y: None,
             w: None,
@@ -2013,6 +2240,231 @@ mod tests {
             ],
             "doc first, ruled first, PDF first, no pages; legacy hidden"
         );
+    }
+
+    #[test]
+    fn explicit_format_wins_over_pages_and_bad_values_fall_back() {
+        let r = resp(json!([
+            {"id": "n", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "N", "meta": {"format": "notebook"}},
+            {"id": "n1", "kind": "SpatialCanvas", "parent": "n", "position": 0, "title": "", "meta": {"template": "doc"}},
+            {"id": "d", "kind": "NotebookDoc", "parent": null, "position": 1, "title": "D", "meta": {"format": "document"}},
+            {"id": "d0", "kind": "PdfDocument", "parent": "d", "position": 0, "title": "", "meta": {"asset": "ab"}},
+            {"id": "d1", "kind": "SpatialCanvas", "parent": "d", "position": 1, "title": "", "meta": {"template": "ruled"}},
+            {"id": "b", "kind": "NotebookDoc", "parent": null, "position": 2, "title": "B", "meta": {"format": 7}},
+            {"id": "b1", "kind": "SpatialCanvas", "parent": "b", "position": 0, "title": "", "meta": {"template": "doc"}}
+        ]));
+        let got: Vec<_> = notebooks(&r)
+            .into_iter()
+            .map(|n| (n.id, n.document))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("n".to_string(), false),
+                ("d".to_string(), true),
+                ("b".to_string(), true)
+            ],
+            "format beats the first page; a bad format uses the legacy rule"
+        );
+    }
+
+    #[test]
+    fn new_notebooks_record_their_format() {
+        let fmt = |t| create_notebook_ops("N", t)[0]["meta"]["format"].clone();
+        assert_eq!(fmt(PageTemplate::Doc), "document");
+        for t in [PageTemplate::Ruled, PageTemplate::Grid, PageTemplate::Blank] {
+            assert_eq!(fmt(t), "notebook");
+        }
+    }
+
+    fn blk(id: &str, kind: RichBlockKind, level: u8, text: &str) -> Block {
+        Block {
+            id: id.into(),
+            kind,
+            spans: vec![Span::plain(text)],
+            pos: 0,
+            level,
+            x: None,
+            y: None,
+            w: None,
+        }
+    }
+
+    fn stroke_at(id: &str, anchor: Option<&str>, x: f64) -> Stroke {
+        Stroke {
+            id: id.into(),
+            anchor: anchor.map(|a| (a.to_owned(), 1.0, 2.0)),
+            x,
+            y: 10.0,
+            w: 4.0,
+            h: 4.0,
+            stroke_width: 2.0,
+            color: "#000000".into(),
+            highlighter: false,
+            samples: vec![Sample::new(0.0, 0.0, 0.5), Sample::new(4.0, 4.0, 0.5)],
+        }
+    }
+
+    fn doc_page(blocks: Vec<Block>, strokes: Vec<Stroke>) -> Page {
+        Page {
+            id: "p".into(),
+            template: PageTemplate::Doc,
+            w: 816.0,
+            h: 1056.0,
+            blocks,
+            layers: vec![],
+            strokes,
+            pdf: None,
+        }
+    }
+
+    #[test]
+    fn outline_lists_headings_and_counts_margin_ink_under_the_heading_in_force() {
+        use RichBlockKind::*;
+        let page = doc_page(
+            vec![
+                blk("intro", Paragraph, 1, "hello"),
+                blk("h1", Heading, 1, "One"),
+                blk("a", Paragraph, 1, "text"),
+                blk("h2", Heading, 2, ""),
+                blk("b", Paragraph, 1, "more"),
+            ],
+            vec![
+                stroke_at("s0", Some("intro"), 0.0),
+                stroke_at("s1", Some("a"), 0.0),
+                stroke_at("s2", Some("a"), 5.0),
+                stroke_at("s3", Some("b"), 0.0),
+                stroke_at("s4", Some("gone"), 0.0),
+                stroke_at("s5", None, 0.0),
+            ],
+        );
+        let ruled = Page {
+            template: PageTemplate::Ruled,
+            ..doc_page(
+                vec![blk("x", Heading, 1, "Skip")],
+                vec![stroke_at("sx", None, 0.0)],
+            )
+        };
+        let o = doc_outline(&[page, ruled]);
+        let got: Vec<_> = o
+            .headings
+            .iter()
+            .map(|h| (h.title.as_str(), h.level, h.marks))
+            .collect();
+        assert_eq!(got, [("One", 1, 2), ("Untitled heading", 2, 1)]);
+        assert_eq!(
+            o.intro_marks, 3,
+            "before the first heading, a missing anchor, no anchor"
+        );
+        assert_eq!(o.total_marks(), 6);
+    }
+
+    #[test]
+    fn block_styles_toggle_back_to_a_paragraph() {
+        use RichBlockKind::*;
+        let para = blk("b", Paragraph, 1, "t");
+        let ops = block_style_ops(&para, BlockStyle::Heading(2));
+        assert_eq!(ops[0]["value"], "heading");
+        assert_eq!(ops[1]["value"], 2);
+        let parsed: Vec<SceneOp> = serde_json::from_value(ops).unwrap();
+        assert_eq!(parsed.len(), 2);
+        let h2 = blk("b", Heading, 2, "t");
+        let again = block_style_ops(&h2, BlockStyle::Heading(2));
+        assert_eq!(
+            (again[0]["value"].clone(), again[1]["value"].clone()),
+            (json!("paragraph"), Value::Null)
+        );
+        assert_eq!(block_style_ops(&h2, BlockStyle::Heading(3))[1]["value"], 3);
+        assert_eq!(
+            block_style_ops(&h2, BlockStyle::Quote)[0]["value"],
+            "callout"
+        );
+        assert_eq!(
+            block_style_ops(&blk("b", List, 1, ""), BlockStyle::List)[0]["value"],
+            "paragraph"
+        );
+    }
+
+    #[test]
+    fn hidden_margin_ink_applies_to_documents_only() {
+        assert_eq!(
+            pages_class("pen", true, NotesFilter::Documents),
+            "pages tool-pen ink-hidden"
+        );
+        assert_eq!(
+            pages_class("pen", false, NotesFilter::Documents),
+            "pages tool-pen"
+        );
+        assert_eq!(
+            pages_class("lasso", true, NotesFilter::Notebooks),
+            "pages tool-lasso"
+        );
+    }
+
+    #[test]
+    fn each_tab_offers_only_its_page_templates() {
+        assert_eq!(page_templates(NotesFilter::Documents), [PageTemplate::Doc]);
+        assert!(!page_templates(NotesFilter::Notebooks).contains(&PageTemplate::Doc));
+        assert_eq!(page_templates(NotesFilter::Notebooks).len(), 3);
+    }
+
+    #[test]
+    fn current_page_is_the_one_with_most_of_the_view() {
+        let boxes = cboard_canvas::layout_pages(&[(816.0, 1000.0); 3]);
+        assert_eq!(current_page(&boxes, 0.0, 600.0), Some(0));
+        let second = boxes[1].min.y;
+        assert_eq!(current_page(&boxes, second - 100.0, 600.0), Some(1));
+        assert_eq!(
+            current_page(&boxes, second - 400.0, 600.0),
+            Some(0),
+            "tie goes to the first"
+        );
+        assert_eq!(current_page(&[], 0.0, 600.0), None);
+        assert_eq!(current_page(&boxes, 1.0e6, 600.0), None);
+    }
+
+    #[test]
+    fn zoom_fits_steps_and_stays_in_range() {
+        assert_eq!(fit_zoom(408.0, 816.0), 0.5);
+        assert_eq!(fit_zoom(10.0, 816.0), ZOOM_MIN);
+        assert_eq!(fit_zoom(1.0e6, 816.0), ZOOM_MAX);
+        assert_eq!(fit_zoom(f64::NAN, 816.0), 1.0);
+        assert_eq!(fit_zoom(800.0, 0.0), 1.0);
+        assert_eq!(step_zoom(1.0, 1), 1.1);
+        assert_eq!(step_zoom(0.25, -1), ZOOM_MIN);
+        assert_eq!(step_zoom(3.0, 1), ZOOM_MAX);
+    }
+
+    #[test]
+    fn lasso_selects_strokes_mostly_inside_and_moves_unanchored_ones() {
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert!(in_polygon(&square, (5.0, 5.0)) && !in_polygon(&square, (15.0, 5.0)));
+        let inside = [Sample::new(1.0, 1.0, 0.5), Sample::new(9.0, 9.0, 0.5)];
+        let half = [Sample::new(5.0, 5.0, 0.5), Sample::new(50.0, 50.0, 0.5)];
+        let out = [Sample::new(50.0, 50.0, 0.5), Sample::new(60.0, 60.0, 0.5)];
+        let hits = lasso_hits(
+            &square,
+            [("a", &inside[..]), ("b", &half[..]), ("c", &out[..])],
+        );
+        assert_eq!(hits, ["a", "b"]);
+        assert!(
+            lasso_hits(&square[..2], [("a", &inside[..])]).is_empty(),
+            "no polygon yet"
+        );
+        let strokes = [
+            stroke_at("a", None, 10.0),
+            stroke_at("b", Some("blk"), 20.0),
+        ];
+        let ops = lasso_move_ops(&strokes, &["a".into(), "b".into()], 5.0, -2.0);
+        let ops = ops.as_array().unwrap();
+        assert_eq!(ops.len(), 2, "the anchored stroke stays");
+        assert_eq!(
+            (ops[0]["key"].clone(), ops[0]["value"].clone()),
+            (json!("x"), json!(15.0))
+        );
+        assert_eq!(ops[1]["value"], 8.0);
+        let parsed: Vec<SceneOp> = serde_json::from_value(Value::Array(ops.clone())).unwrap();
+        assert_eq!(parsed.len(), 2);
     }
 
     #[test]
