@@ -64,6 +64,12 @@ impl View {
     }
 }
 
+/// Whether the address already names `v` with a `view` key, whatever the order of its keys:
+/// `?view=canvas&project=x` needs no rewrite to `?project=x&view=canvas` (a rewrite adds history).
+pub fn names_view(search: &str, v: View) -> bool {
+    param(search, "view").is_some() && View::from_search(search) == v
+}
+
 /// The value of `key` in a `?a=b&c` query (empty for a bare key).
 fn param<'a>(search: &'a str, key: &str) -> Option<&'a str> {
     search
@@ -173,6 +179,32 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// The key a chip or sidebar item carries in the page (`data-scope`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::All => "all",
+            Scope::Owned => "owned",
+            Scope::Shared => "shared",
+            Scope::Public => "public",
+            Scope::Recent => "recent",
+            Scope::Archived => "archived",
+        }
+    }
+
+    /// The scope named by `key`; anything unknown lists everything.
+    pub fn parse(key: &str) -> Scope {
+        [
+            Scope::Owned,
+            Scope::Shared,
+            Scope::Public,
+            Scope::Recent,
+            Scope::Archived,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == key)
+        .unwrap_or(Scope::All)
+    }
+
     /// The four chips of the project header; Recent and Archived live in the sidebar.
     pub const CHIPS: [(Scope, &'static str); 4] = [
         (Scope::All, "All"),
@@ -254,6 +286,11 @@ impl Theme {
             Theme::Light => "light",
             Theme::Dark => "dark",
         }
+    }
+
+    /// Whether the stored value leaves the choice to the system (nothing, or anything but a theme).
+    pub fn follows_system(stored: Option<&str>) -> bool {
+        !matches!(stored, Some("light" | "dark"))
     }
 
     pub fn other(self) -> Theme {
@@ -364,10 +401,11 @@ impl Fault {
         matches!(self, Fault::NotFound | Fault::Forbidden)
     }
 
-    /// The Login / Pairing screen is only for a LAN or remote visit the server turned away. A
-    /// loopback visit never sees it.
+    /// The Login / Pairing screen is only for a LAN or remote visit with no session. A loopback
+    /// visit never sees it. A 403 is a refusal for this project (a revoked role, a wrong origin),
+    /// so it keeps the shell and its way back to Home.
     pub fn needs_pairing(self, loopback: bool) -> bool {
-        !loopback && matches!(self, Fault::Unauthenticated | Fault::Forbidden)
+        !loopback && self == Fault::Unauthenticated
     }
 }
 
@@ -403,10 +441,10 @@ pub fn api_message(err: &str) -> String {
         .ok()
         .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
         .unwrap_or_else(|| {
-            if body.is_empty() || body.starts_with('{') {
+            if body.is_empty() || body.starts_with('{') || body.starts_with('<') {
                 "The request failed.".to_owned()
             } else {
-                body.to_owned()
+                body.chars().take(200).collect()
             }
         })
 }
@@ -459,6 +497,41 @@ mod tests {
     fn only_a_canonical_uuid_is_an_id() {
         assert!(is_uuid(A));
         assert!(!is_uuid("not-a-uuid") && !is_uuid("") && !is_uuid(&A.replace('-', "x")));
+    }
+
+    #[test]
+    fn scopes_round_trip_and_unknown_lists_everything() {
+        for s in [
+            Scope::All,
+            Scope::Owned,
+            Scope::Shared,
+            Scope::Public,
+            Scope::Recent,
+            Scope::Archived,
+        ] {
+            assert_eq!(Scope::parse(s.as_str()), s);
+        }
+        assert_eq!(Scope::parse("nope"), Scope::All);
+    }
+
+    #[test]
+    fn the_theme_follows_the_system_unless_one_was_chosen() {
+        assert!(Theme::follows_system(None));
+        assert!(Theme::follows_system(Some("system")));
+        assert!(!Theme::follows_system(Some("dark")));
+        assert!(!Theme::follows_system(Some("light")));
+    }
+
+    #[test]
+    fn a_view_key_in_any_order_needs_no_rewrite() {
+        assert!(names_view("?view=canvas&project=x", View::Canvas));
+        assert!(names_view("?project=x&view=home", View::Home));
+        assert!(!names_view("?project=x", View::Canvas), "no key yet");
+        assert!(
+            !names_view("?notes", View::Notebooks),
+            "the older flag is rewritten"
+        );
+        assert!(!names_view("?view=home", View::Canvas));
     }
 
     #[test]
@@ -621,11 +694,13 @@ mod tests {
 
     #[test]
     fn the_pairing_screen_never_shows_on_loopback() {
-        for f in [Fault::Unauthenticated, Fault::Forbidden] {
-            assert!(!f.needs_pairing(true), "{f:?} on loopback");
-            assert!(f.needs_pairing(false), "{f:?} on a LAN visit");
-        }
+        assert!(!Fault::Unauthenticated.needs_pairing(true), "on loopback");
+        assert!(
+            Fault::Unauthenticated.needs_pairing(false),
+            "on a LAN visit"
+        );
         for f in [
+            Fault::Forbidden,
             Fault::NotFound,
             Fault::Offline,
             Fault::Failed,
@@ -643,5 +718,12 @@ mod tests {
         );
         assert_eq!(api_message("502 bad gateway"), "bad gateway");
         assert_eq!(api_message("500 {}"), "The request failed.");
+        assert_eq!(
+            api_message("502 <html><body>Bad gateway</body></html>"),
+            "The request failed.",
+            "an HTML error page is not a message"
+        );
+        let long = format!("500 {}", "x".repeat(900));
+        assert_eq!(api_message(&long).chars().count(), 200);
     }
 }

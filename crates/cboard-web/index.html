@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>cboard</title>
     <link rel="icon" href="data:," />
     <script>
@@ -1044,6 +1044,7 @@
         --danger-soft: #fee2e2;
       }
       [data-theme="dark"] {
+        --text-muted: #a8b3c7;
         --danger-soft: #3b1414;
       }
       /* The paper stays white in the dark theme: ink colours and ruling assume it. */
@@ -1168,44 +1169,44 @@
         background: var(--surface);
         color: var(--text);
       }
-      .muted {
+      :where(.hub-wrap, .fault-wrap, #overlays) .muted{
         color: var(--text-2);
       }
-      .error {
+      :where(.hub-wrap, .fault-wrap, #overlays) .error{
         color: var(--danger);
         margin: var(--space-2) 0 0;
         min-height: 0;
       }
-      .mono,
-      code.path {
+      :where(.hub-wrap, .fault-wrap, #overlays) .mono,
+      :where(.hub-wrap, .fault-wrap, #overlays) code.path{
         font-family: ui-monospace, Consolas, monospace;
         font-size: var(--text-sm);
         overflow-wrap: anywhere;
       }
-      code.path {
+      :where(.hub-wrap, .fault-wrap, #overlays) code.path{
         padding: 4px 8px;
         border-radius: var(--radius-sm);
         background: var(--surface-2);
       }
-      .grow {
+      :where(.hub-wrap, .fault-wrap, #overlays) .grow{
         flex: 1;
         min-width: 0;
       }
-      .row {
+      :where(.hub-wrap, .fault-wrap, #overlays) .row{
         display: flex;
         align-items: center;
         gap: var(--space-2);
         flex-wrap: wrap;
         margin: var(--space-2) 0;
       }
-      .row.center {
+      :where(.hub-wrap, .fault-wrap, #overlays) .row.center{
         justify-content: center;
       }
-      .row.end {
+      :where(.hub-wrap, .fault-wrap, #overlays) .row.end{
         justify-content: flex-end;
       }
-      .chip,
-      .tag {
+      :where(.hub-wrap, .fault-wrap, #overlays) .chip,
+      :where(.hub-wrap, .fault-wrap, #overlays) .tag{
         display: inline-flex;
         align-items: center;
         padding: 1px 8px;
@@ -1215,11 +1216,11 @@
         font-size: var(--text-xs);
         white-space: nowrap;
       }
-      .tag.live {
+      :where(.hub-wrap, .fault-wrap, #overlays) .tag.live{
         background: var(--accent-soft);
         color: var(--accent);
       }
-      .badge {
+      :where(.hub-wrap, .fault-wrap, #overlays) .badge{
         display: inline-block;
         margin-left: var(--space-2);
         padding: 1px 8px;
@@ -1230,7 +1231,7 @@
         font-weight: 500;
         vertical-align: middle;
       }
-      .avatar {
+      :where(.hub-wrap, .fault-wrap, #overlays) .avatar{
         flex: none;
         width: 32px;
         height: 32px;
@@ -1242,7 +1243,7 @@
         color: var(--accent);
         font-weight: 600;
       }
-      kbd {
+      :where(.hub-wrap, .fault-wrap, #overlays) kbd{
         padding: 1px 6px;
         border: 1px solid var(--border-strong);
         border-radius: var(--radius-sm);
@@ -1250,21 +1251,21 @@
         font: inherit;
         font-size: var(--text-xs);
       }
-      .seg {
+      :where(.hub-wrap, .fault-wrap, #overlays) .seg{
         display: inline-flex;
       }
-      .seg button {
+      :where(.hub-wrap, .fault-wrap, #overlays) .seg button{
         border-radius: 0 !important;
       }
-      .seg button:first-child {
+      :where(.hub-wrap, .fault-wrap, #overlays) .seg button:first-child{
         border-radius: var(--radius-md) 0 0 var(--radius-md) !important;
       }
-      .seg button:last-child {
+      :where(.hub-wrap, .fault-wrap, #overlays) .seg button:last-child{
         border-radius: 0 var(--radius-md) var(--radius-md) 0 !important;
         border-left: none !important;
       }
-      .seg button[aria-pressed="true"],
-      .chip-btn.on {
+      :where(.hub-wrap, .fault-wrap, #overlays) .seg button[aria-pressed="true"],
+      :where(.hub-wrap, .fault-wrap, #overlays) .chip-btn.on{
         background: var(--accent-soft) !important;
         border-color: var(--accent) !important;
         color: var(--accent) !important;
@@ -1347,13 +1348,13 @@
         flex-direction: column;
         gap: var(--space-2);
       }
-      .card {
+      :where(.hub-wrap, .fault-wrap, #overlays) .card{
         position: relative;
         border: 1px solid var(--border);
         border-radius: var(--radius-lg);
         background: var(--surface);
       }
-      .card.current {
+      :where(.hub-wrap, .fault-wrap, #overlays) .card.current{
         border-color: var(--accent);
       }
       .hub-wrap .card-open {
@@ -1391,7 +1392,7 @@
         border: none;
         background: none;
       }
-      .menu {
+      :where(.hub-wrap, .fault-wrap, #overlays) .menu{
         position: absolute;
         top: 40px;
         right: var(--space-2);
@@ -1412,11 +1413,11 @@
       .hub-wrap .menu button.danger {
         color: var(--danger);
       }
-      .card.skeleton {
+      :where(.hub-wrap, .fault-wrap, #overlays) .card.skeleton{
         min-height: 88px;
         padding: var(--space-3);
       }
-      .skeleton span {
+      :where(.hub-wrap, .fault-wrap, #overlays) .skeleton span{
         display: block;
         height: 12px;
         margin-bottom: var(--space-3);
@@ -1425,7 +1426,7 @@
         background-size: 200% 100%;
         animation: shimmer 1.4s linear infinite;
       }
-      .skeleton span:last-child {
+      :where(.hub-wrap, .fault-wrap, #overlays) .skeleton span:last-child{
         width: 55%;
       }
       @keyframes shimmer {
@@ -1434,17 +1435,17 @@
         }
       }
       @media (prefers-reduced-motion: reduce) {
-        .skeleton span {
+        :where(.hub-wrap, .fault-wrap, #overlays) .skeleton span{
           animation: none;
         }
       }
-      .empty {
+      :where(.hub-wrap, .fault-wrap, #overlays) .empty{
         padding: var(--space-8);
         border: 1px dashed var(--border-strong);
         border-radius: var(--radius-lg);
         text-align: center;
       }
-      .empty-title {
+      :where(.hub-wrap, .fault-wrap, #overlays) .empty-title{
         font-size: var(--text-lg);
         font-weight: 600;
       }
@@ -1472,22 +1473,22 @@
         font-size: var(--text-sm);
         color: var(--text-2);
       }
-      .kv {
+      :where(.hub-wrap, .fault-wrap, #overlays) .kv{
         display: flex;
         align-items: center;
         gap: var(--space-2);
         margin-bottom: var(--space-1);
       }
-      .dot {
+      :where(.hub-wrap, .fault-wrap, #overlays) .dot{
         width: 8px;
         height: 8px;
         border-radius: 50%;
         background: var(--offline);
       }
-      .dot.ok {
+      :where(.hub-wrap, .fault-wrap, #overlays) .dot.ok{
         background: var(--live);
       }
-      .dot.bad {
+      :where(.hub-wrap, .fault-wrap, #overlays) .dot.bad{
         background: var(--danger);
       }
       .hub-wrap .link-row {
@@ -1536,18 +1537,18 @@
         gap: var(--space-3);
         flex-wrap: wrap;
       }
-      .label {
+      :where(.hub-wrap, .fault-wrap, #overlays) .label{
         width: 80px;
         color: var(--text-2);
       }
-      .pair {
+      :where(.hub-wrap, .fault-wrap, #overlays) .pair{
         display: flex;
         gap: var(--space-4);
         align-items: center;
         flex-wrap: wrap;
         opacity: 0.7;
       }
-      .qr {
+      :where(.hub-wrap, .fault-wrap, #overlays) .qr{
         width: 112px;
         height: 112px;
         display: flex;
@@ -1557,23 +1558,23 @@
         border-radius: var(--radius-md);
         color: var(--text-3);
       }
-      .token {
+      :where(.hub-wrap, .fault-wrap, #overlays) .token{
         font: 600 var(--text-xl) ui-monospace, Consolas, monospace;
         letter-spacing: 0.1em;
       }
-      .keys {
+      :where(.hub-wrap, .fault-wrap, #overlays) .keys{
         list-style: none;
         margin: 0;
         padding: 0;
         display: grid;
         gap: var(--space-2);
       }
-      .keys li {
+      :where(.hub-wrap, .fault-wrap, #overlays) .keys li{
         display: flex;
         align-items: center;
         gap: var(--space-2);
       }
-      .keys li span {
+      :where(.hub-wrap, .fault-wrap, #overlays) .keys li span{
         margin-left: var(--space-2);
         color: var(--text-2);
       }
@@ -1621,7 +1622,7 @@
         width: 100%;
         margin-bottom: var(--space-3);
       }
-      .field-label {
+      :where(.hub-wrap, .fault-wrap, #overlays) .field-label{
         display: block;
         margin: var(--space-3) 0 var(--space-1);
         color: var(--text-2);
@@ -1688,7 +1689,7 @@
       .dialog input[type="text"] {
         width: 100%;
       }
-      .check {
+      :where(.hub-wrap, .fault-wrap, #overlays) .check{
         display: flex;
         align-items: center;
         gap: var(--space-2);
@@ -1712,6 +1713,9 @@
         background: none;
         outline: none;
         font-size: var(--text-lg);
+      }
+      #overlays .pal-in:focus-within {
+        box-shadow: inset 0 -2px 0 var(--accent);
       }
       #pal-list {
         max-height: min(50vh, 420px);
@@ -1770,7 +1774,7 @@
         font-size: var(--text-xs);
         letter-spacing: 0.04em;
       }
-      .people {
+      :where(.hub-wrap, .fault-wrap, #overlays) .people{
         list-style: none;
         margin: 0;
         padding: 0;
@@ -1778,7 +1782,7 @@
         flex-direction: column;
         gap: var(--space-2);
       }
-      .people li {
+      :where(.hub-wrap, .fault-wrap, #overlays) .people li{
         display: flex;
         align-items: center;
         gap: var(--space-3);
@@ -1862,7 +1866,14 @@
           position: absolute;
           z-index: 15;
           box-shadow: var(--shadow-md);
-          transition: transform 0.15s ease;
+          visibility: hidden;
+          transition: transform 0.15s ease, visibility 0s 0.15s;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .design-wrap .left-panel,
+          .design-wrap .inspector {
+            transition: none;
+          }
         }
         .design-wrap .left-panel {
           top: 0;
@@ -1883,6 +1894,8 @@
         body.show-left .design-wrap .left-panel,
         body.show-insp .design-wrap .inspector {
           transform: none;
+          visibility: visible;
+          transition-delay: 0s;
         }
         .home {
           grid-template-columns: 200px minmax(0, 1fr);
@@ -1917,8 +1930,15 @@
         .fault-wrap button,
         #overlays button,
         .tb-btn,
-        .pal-item {
+        .pal-item,
+        .hub-wrap input[type="text"],
+        .hub-wrap input[type="search"],
+        #overlays input[type="text"],
+        #overlays select {
           min-height: var(--control-touch);
+        }
+        .hub-wrap .card-menu {
+          min-width: var(--control-touch);
         }
       }
       /* Phone (<768): the switcher is a bottom tab bar; panels and dialogs fill the width. */

@@ -163,6 +163,11 @@ fn App() -> impl IntoView {
         ] {
             if let Some(b) = bar.part(sel) {
                 let _ = b.class_list().toggle_with_force("active", now == v);
+                if now == v {
+                    let _ = b.set_attribute("aria-current", "page");
+                } else {
+                    let _ = b.remove_attribute("aria-current");
+                }
             }
         }
     });
@@ -483,16 +488,28 @@ pub(crate) fn window() -> web_sys::Window {
 }
 
 /// Whether the page shows the dark theme (the canvas draws its pasteboard and labels to match).
+/// Read once per theme change: the draw loop asks per frame and per text node.
 fn dark_theme() -> bool {
-    window()
-        .document()
-        .and_then(|d| d.document_element())
-        .and_then(|e| e.get_attribute("data-theme"))
-        .is_some_and(|t| t == "dark")
+    DARK.with(|d| {
+        d.get().unwrap_or_else(|| {
+            let dark = window()
+                .document()
+                .and_then(|d| d.document_element())
+                .and_then(|e| e.get_attribute("data-theme"))
+                .is_some_and(|t| t == "dark");
+            d.set(Some(dark));
+            dark
+        })
+    })
 }
 
-/// Draws the canvas again, after the theme changed.
+thread_local! {
+    static DARK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The theme changed: forget the cached answer and draw the canvas again.
 pub(crate) fn redraw() {
+    DARK.with(|d| d.set(None));
     with_shell(Shell::request_frame);
 }
 
@@ -552,7 +569,7 @@ pub(crate) async fn fetch_body(
 
 /// The project's title for the top bar, from the graph's project list. Decoration only: a failed
 /// read leaves it empty.
-fn load_title(ui: Ui, project: String) {
+pub(crate) fn load_title(ui: Ui, project: String) {
     spawn_local(async move {
         let Ok(v) = fetch_json("GET", "/v1/graph/projects", None, None).await else {
             return;
@@ -580,7 +597,8 @@ pub(crate) async fn resolve_project() -> Result<Option<String>, String> {
         .and_then(|q| q.get("project"))
         .filter(|p| !p.is_empty())
     {
-        return Ok(Some(p));
+        // Ids are lowercase; an uppercase link must match the project the rest of the page compares.
+        return Ok(Some(p.to_ascii_lowercase()));
     }
     let v = fetch_json("GET", "/v1/session/active-project", None, None).await?;
     Ok(v["project_id"].as_str().map(str::to_owned))

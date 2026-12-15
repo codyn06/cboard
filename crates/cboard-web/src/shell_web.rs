@@ -9,16 +9,16 @@
 use crate::model::DesignPage;
 use crate::notes::NotesFilter;
 use crate::shell::{
-    api_message, fault_of, filter_commands, is_loopback_host, open_url, parse_projects,
-    parse_recent, push_recent, visible_projects, with_view, Command, Fault, Group, ProjectEntry,
-    Scope, Theme, View, RECENT_KEY, THEME_KEY,
+    api_message, fault_of, filter_commands, is_loopback_host, names_view, open_url, parse_projects,
+    parse_recent, push_recent, status_of, visible_projects, with_view, Command, Fault, Group,
+    ProjectEntry, Scope, Theme, View, RECENT_KEY, THEME_KEY,
 };
 use crate::web::{create_page, fetch_json, switch_page, window, Ui};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use wasm_bindgen::{closure::Closure, convert::FromWasmAbi, JsCast, JsValue};
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{Element, EventTarget, HtmlElement, HtmlInputElement, KeyboardEvent, MouseEvent};
 
 /// The signals every view change goes through (all `Copy`; made in `App`).
@@ -42,7 +42,10 @@ impl Nav {
                 NotesFilter::Notebooks
             });
         }
-        self.view.set(v);
+        // A signal notifies even for the same value: a chip click on Home must not reload Home.
+        if self.view.get_untracked() != v {
+            self.view.set(v);
+        }
     }
 }
 
@@ -99,6 +102,10 @@ struct Hub {
     modal_err: Option<String>,
     share: Option<Share>,
     url_synced: bool,
+    /// What had focus when a layer opened, so closing it gives focus back.
+    opener: Option<HtmlElement>,
+    /// Why the workspace path could not be read (a failed read is not "Not bound").
+    root_err: Option<String>,
 }
 
 thread_local! {
@@ -131,6 +138,8 @@ impl Hub {
             modal_err: None,
             share: None,
             url_synced: false,
+            opener: None,
+            root_err: None,
         }
     }
 }
@@ -209,6 +218,12 @@ fn storage_get(key: &str) -> Option<String> {
         .and_then(|s| s.get_item(key).ok().flatten())
 }
 
+fn storage_remove(key: &str) {
+    if let Some(s) = window().local_storage().ok().flatten() {
+        let _ = s.remove_item(key);
+    }
+}
+
 fn storage_set(key: &str, value: &str) {
     if let Some(s) = window().local_storage().ok().flatten() {
         let _ = s.set_item(key, value);
@@ -222,7 +237,7 @@ fn after(ms: i32, f: impl FnOnce() + 'static) {
 
 /// Copies `text` to the clipboard (needs a secure context; 127.0.0.1 is one).
 fn copy_text(text: &str) {
-    let ok = js_sys::Reflect::get(&window().navigator(), &JsValue::from_str("clipboard"))
+    let promise = js_sys::Reflect::get(&window().navigator(), &JsValue::from_str("clipboard"))
         .ok()
         .filter(|c| !c.is_undefined())
         .and_then(|c| {
@@ -232,15 +247,21 @@ fn copy_text(text: &str) {
                 .call1(&c, &JsValue::from_str(text))
                 .ok()
         })
-        .is_some();
-    toast(
-        if ok { "ok" } else { "warn" },
-        if ok {
-            "Copied"
-        } else {
-            "Could not copy: select the text and press Ctrl+C"
-        },
-    );
+        .and_then(|p| p.dyn_into::<js_sys::Promise>().ok());
+    spawn_local(async move {
+        let ok = match promise {
+            Some(p) => JsFuture::from(p).await.is_ok(),
+            None => false,
+        };
+        toast(
+            if ok { "ok" } else { "warn" },
+            if ok {
+                "Copied"
+            } else {
+                "Could not copy: select the text and press Ctrl+C"
+            },
+        );
+    });
 }
 
 /// Clicks the first `sel` element once the notes view is running, for about two seconds. Its
@@ -292,6 +313,18 @@ fn set_theme(t: Theme, save: bool) {
         storage_set(THEME_KEY, t.as_str());
     }
     crate::web::redraw();
+}
+
+/// A choice from Settings: `system` forgets the stored theme so the page follows the system again.
+fn choose_theme(mode: &str) {
+    match mode {
+        "dark" => set_theme(Theme::Dark, true),
+        "light" => set_theme(Theme::Light, true),
+        _ => {
+            storage_remove(THEME_KEY);
+            set_theme(Theme::resolve(None, system_dark()), false);
+        }
+    }
 }
 
 // ---- Toasts -----------------------------------------------------------------------------------
@@ -351,6 +384,16 @@ pub(crate) fn mount(host: HtmlElement, fault_host: HtmlElement, nav: Nav) {
             nav.go(v);
         }
     });
+    if let Ok(Some(mq)) = window().match_media("(prefers-color-scheme: dark)") {
+        listen(&mq, "change", false, move |_: web_sys::Event| {
+            if Theme::follows_system(storage_get(THEME_KEY).as_deref()) {
+                set_theme(theme(), false);
+                if nav.view.get_untracked() == View::Settings {
+                    render_settings();
+                }
+            }
+        });
+    }
     listen(&window(), "offline", false, |_: web_sys::Event| {
         toast(
             "warn",
@@ -402,7 +445,7 @@ fn sync_url(v: View) {
     let loc = window().location();
     let search = loc.search().unwrap_or_default();
     let want = with_view(&search, v);
-    if want == search {
+    if want == search || names_view(&search, v) {
         hub(|h| h.url_synced = true);
         return;
     }
@@ -425,6 +468,7 @@ pub(crate) fn on_project(id: String) {
     let json = hub(|h| {
         push_recent(&mut h.recent, &id);
         h.root = None;
+        h.root_err = None;
         h.role = None;
         serde_json::to_string(&h.recent).unwrap_or_default()
     });
@@ -448,13 +492,28 @@ fn render_view() {
 }
 
 fn close_layers() {
-    hub(|h| {
+    let opener = hub(|h| {
         h.pal = None;
         h.modal = None;
         h.share = None;
         h.menu = None;
+        h.opener.take()
     });
     set_html("layer", "");
+    if let Some(o) = opener.filter(|o| o.is_connected()) {
+        let _ = o.focus();
+    }
+}
+
+/// Notes what has focus as a layer opens (the first layer of a chain wins).
+fn remember_opener() {
+    hub(|h| {
+        if h.opener.is_none() {
+            h.opener = doc()
+                .active_element()
+                .and_then(|e| e.dyn_into::<HtmlElement>().ok());
+        }
+    });
 }
 
 // ---- Session and API --------------------------------------------------------------------------
@@ -475,12 +534,20 @@ async fn session() -> Result<Session, String> {
 
 /// A request with the CSRF header on writes.
 async fn api(method: &str, url: &str, body: Option<Value>) -> Result<Value, String> {
-    let csrf = if method == "GET" {
-        None
-    } else {
-        Some(session().await?.csrf)
-    };
-    fetch_json(method, url, body.as_ref(), csrf.as_deref()).await
+    if method == "GET" {
+        return fetch_json(method, url, body.as_ref(), None).await;
+    }
+    let csrf = session().await?.csrf;
+    match fetch_json(method, url, body.as_ref(), Some(&csrf)).await {
+        // The cookie or its CSRF token may have been replaced since the first read: take a fresh
+        // session and try once more (a refused write changed nothing).
+        Err(e) if matches!(status_of(&e), Some(401 | 403)) => {
+            hub(|h| h.session = None);
+            let csrf = session().await?.csrf;
+            fetch_json(method, url, body.as_ref(), Some(&csrf)).await
+        }
+        r => r,
+    }
 }
 
 /// A refusal that means this visit is not signed in: the pairing screen, on a LAN or remote visit.
@@ -513,7 +580,15 @@ fn refresh_projects() {
             }
         }
         if nav().view.get_untracked() == View::Home {
-            render_home();
+            // A re-render would drop the caret of a search being typed.
+            let typing = by_id("home-q")
+                .zip(doc().active_element())
+                .is_some_and(|(q, a)| a.is_same_node(Some(&q)));
+            if typing {
+                render_cards();
+            } else {
+                render_home();
+            }
         }
         if hub(|h| h.share.is_some()) {
             render_share();
@@ -538,7 +613,16 @@ fn refresh_workspace() {
     }
     spawn_local(async move {
         let r = api("GET", &format!("/v1/projects/{p}/workspace"), None).await;
-        hub(|h| h.root = Some(r.ok().and_then(|v| v["root"].as_str().map(str::to_owned))));
+        hub(|h| match r {
+            Ok(v) => {
+                h.root = Some(v["root"].as_str().map(str::to_owned));
+                h.root_err = None;
+            }
+            Err(e) => {
+                h.root = None;
+                h.root_err = Some(api_message(&e));
+            }
+        });
         if nav().view.get_untracked() == View::Settings {
             set_html("ws-box", &workspace_html());
         }
@@ -605,7 +689,7 @@ fn home_html(h: &Hub) -> String {
             format!(
                 "<button class=\"chip-btn{}\" data-act=\"scope\" data-scope=\"{}\" aria-pressed=\"{}\">{label}</button>",
                 if h.scope == *s { " on" } else { "" },
-                scope_key(*s),
+                s.as_str(),
                 h.scope == *s
             )
         })
@@ -688,31 +772,6 @@ fn home_html(h: &Hub) -> String {
     )
 }
 
-fn scope_key(s: Scope) -> &'static str {
-    match s {
-        Scope::All => "all",
-        Scope::Owned => "owned",
-        Scope::Shared => "shared",
-        Scope::Public => "public",
-        Scope::Recent => "recent",
-        Scope::Archived => "archived",
-    }
-}
-
-fn scope_of(k: &str) -> Scope {
-    [
-        Scope::All,
-        Scope::Owned,
-        Scope::Shared,
-        Scope::Public,
-        Scope::Recent,
-        Scope::Archived,
-    ]
-    .into_iter()
-    .find(|s| scope_key(*s) == k)
-    .unwrap_or(Scope::All)
-}
-
 fn health_html(ok: Option<bool>) -> String {
     match ok {
         None => "<div class=\"kv\"><span class=\"dot\"></span>Checking…</div>".to_owned(),
@@ -768,7 +827,8 @@ fn cards_html(h: &Hub) -> String {
         .iter()
         .map(|p| {
             let owner = !me.is_empty() && p.owner_id == me;
-            let menu = if h.menu.as_deref() == Some(p.id.as_str()) {
+            let expanded = h.menu.as_deref() == Some(p.id.as_str());
+            let menu = if expanded {
                 let item = |act: &str, label: &str, danger: bool| {
                     format!(
                         "<button role=\"menuitem\" class=\"{}\" data-act=\"{act}\" data-id=\"{}\">{label}</button>",
@@ -778,11 +838,11 @@ fn cards_html(h: &Hub) -> String {
                 };
                 let mut m = item("open", "Open", false);
                 if owner {
-                    m += &item("rename", "Rename…", false);
+                    // The server refuses to rename an archived project.
                     m += &if p.archived {
                         item("restore", "Restore", false) + &item("delete", "Delete…", true)
                     } else {
-                        item("archive", "Archive", false)
+                        item("rename", "Rename…", false) + &item("archive", "Archive", false)
                     };
                 }
                 format!("<div class=\"menu\" role=\"menu\">{m}</div>")
@@ -792,7 +852,7 @@ fn cards_html(h: &Hub) -> String {
             format!(
                 "<article class=\"card{}\"><button class=\"card-open\" data-act=\"open\" data-id=\"{id}\">\
                  <span class=\"card-title\">{}</span><span class=\"card-meta\">{}{}{}{}</span></button>\
-                 <button class=\"card-menu\" data-act=\"menu\" data-id=\"{id}\" aria-haspopup=\"menu\" aria-label=\"Actions for {}\">⋯</button>{menu}</article>",
+                 <button class=\"card-menu\" data-act=\"menu\" data-id=\"{id}\" aria-haspopup=\"menu\" aria-expanded=\"{expanded}\" aria-label=\"Actions for {}\">⋯</button>{menu}</article>",
                 if p.id == open { " current" } else { "" },
                 esc(p.name()),
                 if p.id == open { "<span class=\"tag live\">Open</span>" } else { "" },
@@ -826,14 +886,16 @@ fn status_html() -> String {
     });
     let local = loopback();
     let name = session.map(|s| s.name).filter(|n| !n.is_empty());
+    // The role is the server's word; until it answers (or when it refuses, as for a project this
+    // person only reads) none is claimed.
+    let with_role = |lead: &str| match role.as_deref() {
+        Some(r) => format!("{lead} · {r}"),
+        None => lead.to_owned(),
+    };
     let title = if local {
-        format!("Local Mode · {}", role.as_deref().unwrap_or("Owner"))
+        with_role("Local Mode")
     } else {
-        format!(
-            "{} · {}",
-            name.as_deref().unwrap_or("Signed in"),
-            role.as_deref().unwrap_or("Member")
-        )
+        with_role(name.as_deref().unwrap_or("Signed in"))
     };
     let sub = if local {
         format!(
@@ -845,21 +907,34 @@ fn status_html() -> String {
     };
     format!(
         "<span class=\"avatar\" aria-hidden=\"true\">{}</span><div class=\"grow\"><strong>{}</strong><div class=\"muted\">{sub}</div></div>\
-         <span class=\"chip\">{}</span><span class=\"chip\">{}</span>",
+         {}<span class=\"chip\">{}</span>",
         if local { "L" } else { "R" },
         esc(&title),
-        esc(role.as_deref().unwrap_or(if local { "Owner" } else { "Member" })),
+        role.as_deref()
+            .map(|r| format!("<span class=\"chip\">{}</span>", esc(r)))
+            .unwrap_or_default(),
         if local { "Loopback" } else { "LAN / remote" }
     )
 }
 
 fn workspace_html() -> String {
-    let (root, edit, err) = hub(|h| (h.root.clone(), h.ws_edit, h.ws_err.clone()));
+    let (root, edit, err, read_err) = hub(|h| {
+        (
+            h.root.clone(),
+            h.ws_edit,
+            h.ws_err.clone(),
+            h.root_err.clone(),
+        )
+    });
     let local = loopback();
     if project().is_empty() {
         return "<p class=\"muted\">Open a project to bind its workspace folder.</p>".to_owned();
     }
     let path = match &root {
+        None if read_err.is_some() => format!(
+            "<span class=\"error\" role=\"alert\">Could not read the workspace: {}</span> <button data-act=\"ws-retry\">Try again</button>",
+            esc(read_err.as_deref().unwrap_or_default())
+        ),
         None => "<span class=\"muted\">Reading…</span>".to_owned(),
         Some(None) => "<span class=\"muted\">Not bound</span>".to_owned(),
         Some(Some(r)) => format!("<code class=\"path\">{}</code>", esc(r)),
@@ -880,7 +955,7 @@ fn workspace_html() -> String {
          <button disabled title=\"Planned: the server cannot unbind a workspace yet\">Unbind</button></div>{form}\
          <p class=\"muted\">{}</p>",
         if bound { "<span class=\"tag live\">Bound</span>" } else { "" },
-        if local { "" } else { "disabled" },
+        if local && root.is_some() { "" } else { "disabled" },
         if local {
             "Only this machine can rebind the path (loopback-only guard)."
         } else {
@@ -891,6 +966,7 @@ fn workspace_html() -> String {
 
 fn settings_html() -> String {
     let origin = window().location().origin().unwrap_or_default();
+    let system = Theme::follows_system(storage_get(THEME_KEY).as_deref());
     let dark = theme() == Theme::Dark;
     let healthy = hub(|h| h.healthy);
     let keys: String = crate::design::Tool::DOCK
@@ -908,6 +984,7 @@ fn settings_html() -> String {
          <section id=\"sec-workspace\" class=\"set-card\"><h2>Workspace repo path</h2><div id=\"ws-box\">{}</div></section>\
          <section id=\"sec-appearance\" class=\"set-card\"><h2>Appearance</h2><div class=\"row\"><span>Theme</span>\
          <div class=\"seg\" role=\"group\" aria-label=\"Theme\">\
+         <button data-act=\"theme\" data-mode=\"system\" aria-pressed=\"{}\">System</button>\
          <button data-act=\"theme\" data-mode=\"light\" aria-pressed=\"{}\">Light</button>\
          <button data-act=\"theme\" data-mode=\"dark\" aria-pressed=\"{}\">Dark</button></div></div></section>\
          <section id=\"sec-lan\" class=\"set-card\"><h2>Mobile / LAN access <span class=\"badge\">Planned</span></h2>\
@@ -919,7 +996,7 @@ fn settings_html() -> String {
          <p class=\"muted\">Connect this machine to a relay or hosted server to sync with other people. Not built yet: cboard keeps working locally without it.</p>\
          <button disabled>Connect…</button></details></section>\
          <section id=\"sec-keys\" class=\"set-card\"><h2>Keyboard shortcuts</h2><ul class=\"keys\">\
-         <li><kbd>Ctrl</kbd>+<kbd>K</kbd><span>Command palette (<kbd>⌘</kbd>+<kbd>K</kbd> on a Mac)</span></li>\
+         <li><kbd>Ctrl</kbd>+<kbd>K</kbd><span>Command palette (<kbd>⌘</kbd>+<kbd>K</kbd> on a Mac; in a text block it inserts a link)</span></li>\
          <li><kbd>Esc</kbd><span>Close a dialog, or cancel a canvas gesture</span></li>{keys}\
          <li><kbd>Shift</kbd>+<kbd>1</kbd><span>Zoom the canvas to fit</span></li></ul></section>\
          <section id=\"sec-server\" class=\"set-card\"><h2>Server &amp; MCP</h2>\
@@ -935,8 +1012,9 @@ fn settings_html() -> String {
         nav_item("sec-server", "Server &amp; MCP"),
         status_html(),
         workspace_html(),
-        !dark,
-        dark,
+        system,
+        !system && !dark,
+        !system && dark,
         esc(&origin),
         health_html(healthy),
         esc(&origin),
@@ -958,6 +1036,8 @@ pub(crate) fn on_fault(f: Option<Fault>, view: View) {
     };
     let nav = nav();
     if f == Some(Fault::NoProject) && !view.is_hub() {
+        // Replace, not push: Back must not return to a Canvas that redirects again.
+        hub(|h| h.url_synced = false);
         nav.go(View::Home);
     }
     let (html, class) = match f {
@@ -1071,6 +1151,12 @@ fn on_input(ev: &web_sys::Event) {
 /// open it owns the keyboard, so the canvas tool keys never fire behind it.
 fn on_key(ev: &KeyboardEvent) {
     if (ev.ctrl_key() || ev.meta_key()) && ev.key().eq_ignore_ascii_case("k") {
+        // In a notes text block Ctrl+K is the editor's link shortcut: it keeps it.
+        let in_text =
+            target_el(ev).is_some_and(|t| t.closest("[data-block]").ok().flatten().is_some());
+        if in_text && hub(|h| h.pal.is_none()) {
+            return;
+        }
         // The browsers would send this to the address bar or a search box.
         ev.prevent_default();
         ev.stop_propagation();
@@ -1080,6 +1166,17 @@ fn on_key(ev: &KeyboardEvent) {
             open_palette();
         }
         return;
+    }
+    if ev.key() == "Escape" {
+        if let Some(id) = hub(|h| h.menu.take()) {
+            render_cards();
+            if let Ok(Some(b)) =
+                doc().query_selector(&format!("[data-act=\"menu\"][data-id=\"{id}\"]"))
+            {
+                let _ = b.unchecked_into::<HtmlElement>().focus();
+            }
+            return;
+        }
     }
     let (pal, layer) = hub(|h| {
         (
@@ -1113,14 +1210,14 @@ fn on_key(ev: &KeyboardEvent) {
             });
             render_palette_list();
         }
-        "Enter" if pal => {
+        "Enter" if pal && !ev.is_composing() => {
             ev.prevent_default();
             let i = hub(|h| h.pal.as_ref().map(|p| p.sel));
             if let Some(i) = i {
                 run_palette(i);
             }
         }
-        "Enter" if hub(|h| h.modal.is_some()) => {
+        "Enter" if !ev.is_composing() && hub(|h| h.modal.is_some()) => {
             // Enter in the dialog's text field submits it.
             if target_el(ev).is_some_and(|t| t.id() == "m-in") {
                 ev.prevent_default();
@@ -1182,7 +1279,7 @@ pub(crate) fn on_click(ev: &MouseEvent) {
     let nav = nav();
     match act.as_str() {
         "scope" => {
-            hub(|h| h.scope = scope_of(&attr("data-scope")));
+            hub(|h| h.scope = Scope::parse(&attr("data-scope")));
             nav.go(View::Home);
             render_home();
         }
@@ -1236,14 +1333,7 @@ pub(crate) fn on_click(ev: &MouseEvent) {
         "modal-cancel" | "close-layer" => close_layers(),
         "backdrop" => close_layers(),
         "theme" => {
-            set_theme(
-                if attr("data-mode") == "dark" {
-                    Theme::Dark
-                } else {
-                    Theme::Light
-                },
-                true,
-            );
+            choose_theme(&attr("data-mode"));
             if nav.view.get_untracked() == View::Settings {
                 render_settings();
             }
@@ -1263,6 +1353,11 @@ pub(crate) fn on_click(ev: &MouseEvent) {
             if let Some(i) = by_id("ws-in") {
                 let _ = i.focus();
             }
+        }
+        "ws-retry" => {
+            hub(|h| h.root_err = None);
+            set_html("ws-box", &workspace_html());
+            refresh_workspace();
         }
         "ws-cancel" => {
             hub(|h| h.ws_edit = false);
@@ -1366,6 +1461,7 @@ fn open_modal(m: Modal) {
         }
     }
     });
+    remember_opener();
     hub(|h| {
         h.share = None;
         h.pal = None;
@@ -1406,6 +1502,10 @@ fn submit_modal() {
     }) else {
         return;
     };
+    // The button is off while a request is in flight and, for Delete, until the name matches.
+    if by_id("m-ok").is_some_and(|b| b.has_attribute("disabled")) {
+        return;
+    }
     let text = input_value("m-in");
     let public = by_id("m-pub")
         .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
@@ -1439,7 +1539,12 @@ fn submit_modal() {
                             let _ = window().location().assign(&open_url(id));
                         }
                     }
-                    1 => toast("ok", "Project renamed"),
+                    1 => {
+                        toast("ok", "Project renamed");
+                        if kind.1 == project() {
+                            crate::web::load_title(nav().ui, kind.1.clone());
+                        }
+                    }
                     _ => toast("ok", "Project deleted"),
                 }
                 if kind.0 != 0 {
@@ -1508,6 +1613,10 @@ fn save_workspace() {
             Err(e) => hub(|h| h.ws_err = Some(api_message(&e))),
         }
         set_html("ws-box", &workspace_html());
+        // A refused save keeps what was typed.
+        if let Some(i) = by_id("ws-in").and_then(|e| e.dyn_into::<HtmlInputElement>().ok()) {
+            i.set_value(&root);
+        }
     });
 }
 
@@ -1624,6 +1733,7 @@ fn palette_commands() -> Vec<Command> {
 fn open_palette() {
     let all = palette_commands();
     let shown = filter_commands(&all, "");
+    remember_opener();
     hub(|h| {
         h.modal = None;
         h.share = None;
@@ -1666,13 +1776,13 @@ fn render_palette_list() {
             let c = &p.all[i];
             if last != Some(c.group) {
                 out += &format!(
-                    "<div class=\"pal-group\">{}</div>",
+                    "<div class=\"pal-group\" role=\"presentation\">{}</div>",
                     c.group.title().to_uppercase()
                 );
                 last = Some(c.group);
             }
             out += &format!(
-                "<div class=\"pal-item{}\" role=\"option\" aria-selected=\"{}\" data-act=\"cmd\" data-i=\"{pos}\"><span class=\"ic\" aria-hidden=\"true\">{}</span>{}</div>",
+                "<div id=\"pal-opt-{pos}\" class=\"pal-item{}\" role=\"option\" aria-selected=\"{}\" data-act=\"cmd\" data-i=\"{pos}\"><span class=\"ic\" aria-hidden=\"true\">{}</span>{}</div>",
                 if pos == p.sel { " sel" } else { "" },
                 pos == p.sel,
                 c.icon,
@@ -1682,6 +1792,21 @@ fn render_palette_list() {
         out
     });
     set_html("pal-list", &html);
+    if let Some(q) = by_id("pal-q") {
+        match hub(|h| {
+            h.pal
+                .as_ref()
+                .filter(|p| !p.shown.is_empty())
+                .map(|p| p.sel)
+        }) {
+            Some(sel) => {
+                let _ = q.set_attribute("aria-activedescendant", &format!("pal-opt-{sel}"));
+            }
+            None => {
+                let _ = q.remove_attribute("aria-activedescendant");
+            }
+        }
+    }
     if let Some(e) = doc().query_selector("#pal-list .sel").ok().flatten() {
         e.scroll_into_view();
     }
@@ -1751,6 +1876,7 @@ fn open_share() {
         toast("warn", "Open a project first.");
         return;
     }
+    remember_opener();
     hub(|h| {
         h.pal = None;
         h.modal = None;
@@ -1825,6 +1951,9 @@ fn render_share() {
             .map(|x| x.principal.clone())
             .unwrap_or_default();
         let name = nav.ui.title.get_untracked();
+        // Visibility comes from the project list; until it answers nothing is shown as chosen.
+        let known = entry.is_some();
+        let archived = entry.is_some_and(|e| e.archived);
         let public = entry.is_some_and(ProjectEntry::is_public);
         let owner = s.role == "owner" || entry.is_some_and(|e| !me.is_empty() && e.owner_id == me);
         let people = match &s.members {
@@ -1847,7 +1976,7 @@ fn render_share() {
         let vis = |v: &str, label: &str, on: bool| {
             format!(
                 "<button class=\"radio\" role=\"radio\" aria-checked=\"{on}\" data-act=\"vis\" data-v=\"{v}\" {}><span class=\"rd\" aria-hidden=\"true\"></span>{label}</button>",
-                if owner { "" } else { "disabled" }
+                if owner && known && !archived { "" } else { "disabled" }
             )
         };
         let origin = window().location().origin().unwrap_or_default();
@@ -1867,9 +1996,21 @@ fn render_share() {
              <p class=\"muted\">{} {relay}</p>\
              <p class=\"muted\">Hosted invites and named presence arrive in Phase 7.</p></section></div>",
             esc(&name),
-            vis("private", "Private: only the people above", !public),
-            vis("public", "Public, read-only: anyone with the link", public),
-            if owner { "" } else { "<p class=\"muted\">Only the owner can change this.</p>" },
+            vis("private", "Private: only the people above", known && !public),
+            vis("public", "Public, read-only: anyone with the link", known && public),
+            if !known {
+                if h.loaded {
+                    "<p class=\"muted\">This project's access could not be read.</p>"
+                } else {
+                    "<p class=\"muted\">Reading access…</p>"
+                }
+            } else if archived {
+                "<p class=\"muted\">An archived project's access cannot change. Restore it first.</p>"
+            } else if !owner {
+                "<p class=\"muted\">Only the owner can change this.</p>"
+            } else {
+                ""
+            },
             esc(&link),
             esc(&link),
             if loopback() {
