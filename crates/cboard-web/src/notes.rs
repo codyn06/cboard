@@ -1390,6 +1390,15 @@ pub fn current_page(boxes: &[Aabb], top: f64, height: f64) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// Clamps a flowing Document page's display width to the scroll container on narrow viewports,
+/// keeping `gutter` px of breathing room on each side while preserving full `page_w` on desktop.
+pub fn doc_page_width(page_w: f64, avail_w: f64, gutter: f64) -> f64 {
+    if avail_w <= 0.0 || !avail_w.is_finite() {
+        return page_w;
+    }
+    page_w.min((avail_w - 2.0 * gutter).max(240.0))
+}
+
 /// Fit-width zoom: the widest page across `avail` px, within the zoom range.
 pub fn fit_zoom(avail: f64, widest: f64) -> f64 {
     if avail.is_finite() && widest.is_finite() && avail > 0.0 && widest > 0.0 {
@@ -2489,6 +2498,15 @@ mod tests {
         );
         assert_eq!(current_page(&[], 0.0, 600.0), None);
         assert_eq!(current_page(&boxes, 1.0e6, 600.0), None);
+    }
+
+    #[test]
+    fn doc_page_width_is_fluid_on_narrow_viewports_and_capped_on_desktop() {
+        assert_eq!(doc_page_width(816.0, 1100.0, 24.0), 816.0);
+        assert_eq!(doc_page_width(816.0, 634.0, 16.0), 602.0);
+        assert_eq!(doc_page_width(816.0, 390.0, 12.0), 366.0);
+        assert_eq!(doc_page_width(816.0, 200.0, 12.0), 240.0);
+        assert_eq!(doc_page_width(816.0, 0.0, 12.0), 816.0);
     }
 
     #[test]

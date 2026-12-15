@@ -7,13 +7,13 @@ use crate::icons::Icon;
 use crate::model::SceneResponse;
 use crate::notes::{
     add_block_ops, add_page_ops, apply_local, block_style_ops, blocks_to_rerender,
-    classify_after_load, create_notebook_ops, current_page, diff_edit, doc_outline, fit_zoom,
-    give_up_replay, input_action, insert_link_ops, keeps_open, merge_ops, nearest_block, notebooks,
-    on_changed_hint, op_block, page_templates, pages_near_view, pages_of, pdf_import_url,
-    pdf_page_url, picker_rows, picker_trigger, picker_url, render_html, replay_fetch_applies,
-    replay_plan, split_ops, step_zoom, structural_after_flush, text_of, toggle_mark_ops, Batch,
-    BlockStyle, HintStep, InputAction, ListGate, Notebook, NotesFilter, Page, SplitGate, BATCH_MS,
-    LIST_DEBOUNCE_MS, NEAR_BLOCK_PX,
+    classify_after_load, create_notebook_ops, current_page, diff_edit, doc_outline, doc_page_width,
+    fit_zoom, give_up_replay, input_action, insert_link_ops, keeps_open, merge_ops, nearest_block,
+    notebooks, on_changed_hint, op_block, page_templates, pages_near_view, pages_of,
+    pdf_import_url, pdf_page_url, picker_rows, picker_trigger, picker_url, render_html,
+    replay_fetch_applies, replay_plan, split_ops, step_zoom, structural_after_flush, text_of,
+    toggle_mark_ops, Batch, BlockStyle, HintStep, InputAction, ListGate, Notebook, NotesFilter,
+    Page, SplitGate, BATCH_MS, LIST_DEBOUNCE_MS, NEAR_BLOCK_PX,
 };
 use crate::shell::{api_message, esc};
 use crate::web::{fetch_body, fetch_json, window};
@@ -40,12 +40,11 @@ use web_sys::{
 
 /// Ephemeral frame tag (`cboard_sync::client::TAG_EPHEMERAL`).
 const TAG_EPHEMERAL: u8 = 0x03;
-/// Page padding of a `doc` page (its fixed content width is the page width minus twice this).
-/// A document page is 816 px wide with a 680 px text column (Frame 4): 68 px each side.
-const DOC_PAD_X: f64 = 68.0;
-const DOC_PAD_Y: f64 = 72.0;
-/// Left margin of the page column in the scroll area.
+/// Left margin of the page column in the scroll area on desktop.
 const LEFT: f64 = 24.0;
+/// Narrower outer page gutter on tablet and phone viewports.
+const GUTTER_TABLET: f64 = 16.0;
+const GUTTER_PHONE: f64 = 12.0;
 /// Remote carets fade after this many ms without a frame (#283 S6).
 const CARET_TTL_MS: f64 = 5000.0;
 /// At most one caret frame per this many ms (the socket rate-limits ephemeral frames).
@@ -1346,9 +1345,8 @@ impl Notes {
                 .unchecked_into();
             let doc_page = page.template == PageTemplate::Doc;
             if doc_page {
-                let _ = flow
-                    .style()
-                    .set_property("padding", &format!("{DOC_PAD_Y}px {DOC_PAD_X}px"));
+                // Document padding is responsive in CSS (68px desktop, 32px tablet, 20px phone).
+                let _ = flow.style().remove_property("padding");
             } else {
                 let _ = flow.style().set_property("padding", "0");
             }
@@ -1446,31 +1444,53 @@ impl Notes {
             (s.root.clone(), s.pages.clone())
         };
         let z = self.zoom();
+        let vp_w = window()
+            .inner_width()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1440.0);
+        let gutter = if vp_w < 768.0 {
+            GUTTER_PHONE
+        } else if vp_w < 1200.0 {
+            GUTTER_TABLET
+        } else {
+            LEFT
+        };
+        let avail_w = f64::from(root.client_width()) / z;
         let mut sizes = Vec::new();
         for p in &pages {
+            let w = if p.template == PageTemplate::Doc {
+                doc_page_width(p.w, avail_w, gutter)
+            } else {
+                p.w
+            };
             let mut h = p.h;
             if p.template == PageTemplate::Doc {
-                if let Some(flow) = root
-                    .query_selector(&format!("[data-page=\"{}\"] .flow", p.id))
+                if let Some(pel) = root
+                    .query_selector(&format!("[data-page=\"{}\"]", p.id))
                     .ok()
                     .flatten()
                 {
-                    let flow: HtmlElement = flow.unchecked_into();
-                    // Layout px: a zoomed page reports screen px.
-                    let natural = if z == 1.0 {
-                        f64::from(flow.scroll_height())
-                    } else {
-                        (flow.get_bounding_client_rect().height() / z).ceil()
-                    };
-                    h = h.max(natural);
+                    let pel: HtmlElement = pel.unchecked_into();
+                    px(&pel, "width", w);
+                    if let Some(flow) = pel.query_selector(".flow").ok().flatten() {
+                        let flow: HtmlElement = flow.unchecked_into();
+                        // Layout px: a zoomed page reports screen px.
+                        let natural = if z == 1.0 {
+                            f64::from(flow.scroll_height())
+                        } else {
+                            (flow.get_bounding_client_rect().height() / z).ceil()
+                        };
+                        h = h.max(natural);
+                    }
                 }
             }
-            sizes.push((p.w, h));
+            sizes.push((w, h));
         }
         let boxes = layout_pages(&sizes);
         // Pages are centred as a column as wide as the widest (Frames 3 and 4).
         let widest = sizes.iter().fold(0.0_f64, |m, s| m.max(s.0));
-        let x0 = ((f64::from(root.client_width()) / z - widest) / 2.0).max(LEFT);
+        let x0 = ((avail_w - widest) / 2.0).max(gutter);
         self.0.borrow_mut().origin_x = x0;
         for (p, b) in pages.iter().zip(&boxes) {
             let Some(pel) = root
@@ -1481,8 +1501,9 @@ impl Notes {
                 continue;
             };
             let pel: HtmlElement = pel.unchecked_into();
-            px(&pel, "top", b.min.y + LEFT);
+            px(&pel, "top", b.min.y + gutter);
             px(&pel, "left", x0);
+            px(&pel, "width", b.width());
             px(&pel, "height", b.height());
             // CSS zoom scales the page's own lengths too, so layout px stay unscaled here.
             let _ = pel.style().set_property("zoom", &z.to_string());
