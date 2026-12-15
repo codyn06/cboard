@@ -111,80 +111,380 @@
         align-self: stretch;
         background: var(--border);
       }
-      /* #286 design workspace: placeholder chrome until the shell refactor. */
+      /* #315 Canvas surface (design Frame 2): Pages/Layers, stage, dock, zoom, inspector. */
       .design-wrap {
         flex: 1;
         min-height: 0;
         display: flex;
+        background: var(--bg-app);
       }
-      .design-wrap canvas {
-        flex: 1;
-        width: auto;
-        min-width: 0;
-        height: 100%;
+      .design-wrap button {
+        font: inherit;
+        color: inherit;
       }
-      .design-panel {
-        width: 240px;
-        border-left: 1px solid var(--border);
+      .design-wrap button:focus-visible,
+      .design-wrap input:focus-visible {
+        outline: 2px solid var(--focus-ring);
+        outline-offset: 1px;
+      }
+      .design-wrap button:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      .design-wrap .left-panel,
+      .design-wrap .inspector {
+        flex: none;
         overflow: auto;
         display: flex;
         flex-direction: column;
+        background: var(--surface);
       }
-      .design-panel .heading,
-      .inspector .title {
+      .design-wrap .left-panel {
+        width: var(--panel-left);
+        border-right: 1px solid var(--border);
+      }
+      .design-wrap .inspector {
+        width: var(--panel-right);
+        border-left: 1px solid var(--border);
+      }
+      .design-wrap .section-title {
+        font-size: var(--text-xs);
         font-weight: 600;
-        padding: 6px 8px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--text-3);
       }
-      .layer {
+      .design-wrap .panel-head {
         display: flex;
         align-items: center;
-        gap: 2px;
-        min-height: 28px;
-        cursor: default;
+        justify-content: space-between;
+        min-height: 40px;
+        padding: var(--space-1) var(--space-2) 0 var(--space-4);
       }
-      .layer .name {
+      .design-wrap .layers-head {
+        border-top: 1px solid var(--border);
+      }
+      .design-wrap .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 28px;
+        height: 28px;
+        padding: 0;
+        border: none;
+        border-radius: var(--radius-md);
+        background: none;
+        color: var(--text-2);
+      }
+      .design-wrap .icon-btn:hover:not(:disabled) {
+        background: var(--surface-2);
+      }
+      .design-wrap .page-list,
+      .design-wrap .layers {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 0 var(--space-2) var(--space-2);
+      }
+      .design-wrap .page-row,
+      .design-wrap .layer .name {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        min-height: 28px;
+        padding: 0 var(--space-3);
+        border: none;
+        border-radius: var(--radius-md);
+        background: none;
+        text-align: left;
+        cursor: pointer;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      .design-wrap .page-row:hover,
+      .design-wrap .layer:hover {
+        background: var(--surface-2);
+      }
+      .design-wrap .page-row.active {
+        background: var(--accent-soft);
+        color: var(--accent-hover);
+      }
+      .design-wrap .icon {
+        flex: none;
+        width: 14px;
+        text-align: center;
+        color: var(--text-3);
+      }
+      .design-wrap .page-row.active .icon {
+        color: var(--accent);
+      }
+      .design-wrap .page-row .name,
+      .design-wrap .layer .name span:last-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .design-wrap .toggle {
+        padding: 2px var(--space-2);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        background: none;
+        font-size: var(--text-xs);
+        color: var(--text-2);
+        cursor: pointer;
+      }
+      .design-wrap .toggle.on {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        color: var(--accent-hover);
+      }
+      .design-wrap .layer {
+        display: flex;
+        align-items: center;
+        border-radius: var(--radius-md);
+      }
+      .design-wrap .layer .name {
         flex: 1;
+        min-width: 0;
+        padding-left: 4px;
+      }
+      .design-wrap .layer.sel {
+        background: var(--accent-soft);
+      }
+      .design-wrap .layer.nobox .name {
+        color: var(--text-3);
+      }
+      .design-wrap .layer .icon-btn {
+        min-width: 24px;
+        height: 24px;
+        font-size: var(--text-xs);
+        visibility: hidden;
+      }
+      .design-wrap .layer:hover .icon-btn,
+      .design-wrap .layer.sel .icon-btn,
+      .design-wrap .layer:focus-within .icon-btn {
+        visibility: visible;
+      }
+      .design-wrap .muted {
+        padding: var(--space-2) var(--space-3);
+        font-size: var(--text-sm);
+        color: var(--text-3);
+      }
+      .design-wrap .stage {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+        display: flex;
+      }
+      .design-wrap .stage canvas {
+        flex: 1;
+        width: 100%;
+        height: 100%;
+      }
+      .design-wrap .stage.hand canvas {
+        cursor: grab;
+      }
+      .design-wrap .dock,
+      .design-wrap .zoom-ctl {
+        position: absolute;
+        bottom: var(--space-4);
+        display: flex;
+        align-items: center;
+        gap: var(--space-1);
+        padding: 6px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-xl);
+        background: var(--surface);
+        box-shadow: var(--shadow-md);
+      }
+      .design-wrap .dock {
+        left: 50%;
+        transform: translateX(-50%);
+      }
+      .design-wrap .zoom-ctl {
+        right: var(--space-4);
+        padding: var(--space-1);
+        border-radius: var(--radius-lg);
+      }
+      .design-wrap .dock button,
+      .design-wrap .zoom-ctl button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-width: var(--control);
+        height: 36px;
+        padding: 0 10px;
+        border: none;
+        border-radius: 8px;
+        background: none;
+        color: var(--text-2);
+        cursor: pointer;
+      }
+      .design-wrap .zoom-ctl button {
+        height: var(--control);
+        padding: 0 var(--space-2);
+        border-radius: var(--radius-md);
+      }
+      .design-wrap .dock button:hover:not(:disabled),
+      .design-wrap .zoom-ctl button:hover {
+        background: var(--surface-2);
+      }
+      .design-wrap .dock button.active {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .design-wrap .dock kbd {
+        font: inherit;
+        font-size: var(--text-xs);
+        color: var(--text-3);
+      }
+      .design-wrap .zoom-ctl .pct {
+        min-width: 52px;
+        color: var(--text);
+        font-variant-numeric: tabular-nums;
+      }
+      .design-wrap .zoom-ctl .fit {
+        color: var(--accent);
+        font-weight: 600;
+      }
+      /* Pan and zoom pass through the card (#327); only its button takes the pointer. */
+      .design-wrap .empty-state {
+        pointer-events: none;
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        width: 360px;
+        box-sizing: border-box;
+        padding: var(--space-6) var(--space-4) var(--space-4);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-xl);
+        background: var(--surface);
+        box-shadow: var(--shadow-md);
+        text-align: center;
+      }
+      .design-wrap .empty-title {
+        font-size: var(--text-lg);
+        font-weight: 600;
+      }
+      .design-wrap .empty-state p {
+        margin: var(--space-2) 0 var(--space-4);
+        color: var(--text-2);
+      }
+      .design-wrap .primary {
+        pointer-events: auto;
+        min-height: var(--control);
+        padding: 0 var(--space-4);
+        border: none;
+        border-radius: var(--radius-md);
+        background: var(--accent);
+        color: #fff;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .design-wrap .primary:hover {
+        background: var(--accent-hover);
+      }
+      .design-wrap .insp-title {
+        padding: 14px var(--space-4);
+        border-bottom: 1px solid var(--border);
+        font-weight: 600;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .layer.sel {
-        background: var(--accent-soft);
-      }
-      .layer.nobox .name {
+      .design-wrap .insp-empty {
+        padding: var(--space-4);
+        font-size: var(--text-sm);
         color: var(--text-3);
       }
-      .layer button {
-        border: none;
-        background: none;
-        min-width: 24px;
-      }
-      .inspector {
-        border-top: 1px solid var(--border);
+      .design-wrap .section {
         display: flex;
         flex-direction: column;
-        gap: 4px;
-        padding-bottom: 8px;
+        align-items: stretch;
+        gap: var(--space-2);
+        padding: var(--space-3) var(--space-4);
+        border-bottom: 1px solid var(--border);
       }
-      .inspector label {
+      .design-wrap .pair {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: var(--space-4);
+      }
+      .design-wrap .field {
         display: flex;
-        gap: 6px;
         align-items: center;
-        padding: 0 8px;
+        gap: 6px;
+        min-width: 0;
       }
-      .inspector label span {
-        width: 56px;
-        color: var(--text-2);
+      .design-wrap .field span {
+        flex: none;
+        font-size: var(--text-xs);
+        color: var(--text-3);
       }
-      .inspector input {
+      .design-wrap .field input {
         flex: 1;
         min-width: 0;
-        min-height: 26px;
+        height: var(--control);
+        box-sizing: border-box;
+        padding: 0 10px;
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-md);
+        background: var(--surface);
+        color: var(--text);
+        font: inherit;
       }
-      .inspector .danger {
-        margin: 4px 8px 0;
-        min-height: 30px;
+      .design-wrap .field input:focus {
+        border-color: var(--accent);
+      }
+      .design-wrap .field input:disabled {
+        background: var(--surface-2);
+        color: var(--text-2);
+      }
+      .design-wrap .align {
+        display: flex;
+        gap: var(--space-1);
+      }
+      .design-wrap .align .icon-btn {
+        min-width: var(--control);
+        height: var(--control);
+        background: var(--surface-2);
+      }
+      .design-wrap .color {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+      }
+      .design-wrap .color .field {
+        flex: 1;
+      }
+      .design-wrap .swatch {
+        flex: none;
+        width: 24px;
+        height: 24px;
+        box-sizing: border-box;
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-sm);
+      }
+      .design-wrap .phase-chip {
+        align-self: flex-start;
+        padding: 2px 10px;
+        border-radius: 999px;
+        background: var(--surface-2);
+        font-size: var(--text-xs);
+        color: var(--text-2);
+      }
+      .design-wrap .section .muted {
+        padding: 0;
+      }
+      .design-wrap .danger {
+        margin: var(--space-3) var(--space-4);
+        min-height: var(--control);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-md);
+        background: var(--surface);
         color: var(--danger);
+        cursor: pointer;
       }
       .notes-wrap {
         flex: 1;
@@ -452,12 +752,6 @@
         border-bottom: 1px solid var(--border);
         background: var(--warn-soft);
         color: var(--warn);
-      }
-      .canvas-bar {
-        flex: none;
-        height: var(--toolbar-h);
-        box-sizing: border-box;
-        padding: 0 var(--space-2);
       }
       /* Each notes tab shows only its own create buttons (Documents vs Notebooks). */
       .notes.documents [data-act="new-notebook"],
