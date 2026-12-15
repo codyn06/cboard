@@ -1151,9 +1151,13 @@
       #overlays button.primary:hover:not(:disabled) {
         background: var(--accent-hover);
       }
-      #overlays button.primary.danger {
+      #overlays button.primary.danger,
+      #overlays button.primary.danger:hover:not(:disabled) {
         border-color: var(--danger);
         background: var(--danger);
+      }
+      #overlays button.primary.danger:hover:not(:disabled) {
+        filter: brightness(1.1);
       }
       .hub-wrap input[type="text"],
       .hub-wrap input[type="search"],
@@ -1307,7 +1311,8 @@
         text-align: left;
         color: var(--text-2);
       }
-      .hub-wrap .side-item.active {
+      .hub-wrap .side-item.active,
+      .hub-wrap .side-item.active:hover:not(:disabled) {
         background: var(--accent-soft);
         color: var(--accent);
       }

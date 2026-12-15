@@ -167,6 +167,39 @@ pub fn parse_projects(v: &Value) -> Vec<ProjectEntry> {
         .unwrap_or_default()
 }
 
+/// The actions a project card's menu offers, as `(action, danger)`. Only the owner changes a
+/// project; the server refuses to rename an archived one and deletes only an archived one.
+pub fn card_actions(owner: bool, archived: bool) -> Vec<(&'static str, bool)> {
+    let mut v = vec![("open", false)];
+    if owner {
+        if archived {
+            v.extend([("restore", false), ("delete", true)]);
+        } else {
+            v.extend([("rename", false), ("archive", false)]);
+        }
+    }
+    v
+}
+
+/// Whether the Delete dialog's button is on: the project's exact name was typed.
+pub fn delete_enabled(list: &[ProjectEntry], id: &str, typed: &str) -> bool {
+    list.iter().any(|p| p.id == id && p.title == typed)
+}
+
+/// The palette row after one arrow key, wrapping at both ends.
+pub fn step(sel: usize, n: usize, down: bool) -> usize {
+    match (n, down) {
+        (0, _) => 0,
+        (_, true) => (sel + 1) % n,
+        (_, false) => (sel + n - 1) % n,
+    }
+}
+
+/// Whether the Share popover lets this person change the project's visibility.
+pub fn can_set_visibility(owner: bool, known: bool, archived: bool) -> bool {
+    owner && known && !archived
+}
+
 /// Home's sidebar and filter chips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -534,6 +567,50 @@ mod tests {
             "ampersands first, so nothing is escaped twice"
         );
         assert_eq!(esc("plain"), "plain");
+    }
+
+    #[test]
+    fn the_card_menu_follows_ownership_and_archive_state() {
+        let acts = |o, a| {
+            card_actions(o, a)
+                .into_iter()
+                .map(|(x, _)| x)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(acts(false, false), ["open"]);
+        assert_eq!(acts(false, true), ["open"]);
+        assert_eq!(acts(true, false), ["open", "rename", "archive"]);
+        assert_eq!(
+            acts(true, true),
+            ["open", "restore", "delete"],
+            "no rename while archived; delete only once archived"
+        );
+        assert!(card_actions(true, true).contains(&("delete", true)));
+    }
+
+    #[test]
+    fn delete_needs_the_exact_name() {
+        let list = vec![entry(A, "Field research", "me", "private", true)];
+        assert!(delete_enabled(&list, A, "Field research"));
+        assert!(!delete_enabled(&list, A, "field research"));
+        assert!(!delete_enabled(&list, A, "Field research "));
+        assert!(!delete_enabled(&list, B, "Field research"));
+    }
+
+    #[test]
+    fn palette_arrows_wrap() {
+        assert_eq!(step(0, 3, true), 1);
+        assert_eq!(step(2, 3, true), 0);
+        assert_eq!(step(0, 3, false), 2);
+        assert_eq!(step(0, 0, true), 0);
+    }
+
+    #[test]
+    fn only_a_known_live_project_owner_changes_visibility() {
+        assert!(can_set_visibility(true, true, false));
+        assert!(!can_set_visibility(false, true, false));
+        assert!(!can_set_visibility(true, false, false));
+        assert!(!can_set_visibility(true, true, true));
     }
 
     #[test]

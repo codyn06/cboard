@@ -9,9 +9,10 @@
 use crate::model::DesignPage;
 use crate::notes::NotesFilter;
 use crate::shell::{
-    api_message, cap, esc, fault_of, filter_commands, is_loopback_host, names_view, open_url,
-    parse_projects, parse_recent, push_recent, status_of, visible_projects, with_view, Command,
-    Fault, Group, ProjectEntry, Scope, Theme, View, RECENT_KEY, THEME_KEY,
+    api_message, can_set_visibility, cap, card_actions, delete_enabled, esc, fault_of,
+    filter_commands, is_loopback_host, names_view, open_url, parse_projects, parse_recent,
+    push_recent, status_of, step, visible_projects, with_view, Command, Fault, Group, ProjectEntry,
+    Scope, Theme, View, RECENT_KEY, THEME_KEY,
 };
 use crate::web::{create_page, fetch_json, switch_page, window, Ui};
 use leptos::prelude::*;
@@ -656,6 +657,16 @@ fn render_cards() {
     set_html("home-cards", &html);
 }
 
+fn action_label(act: &str) -> &'static str {
+    match act {
+        "rename" => "Rename…",
+        "archive" => "Archive",
+        "restore" => "Restore",
+        "delete" => "Delete…",
+        _ => "Open",
+    }
+}
+
 fn side_item(act: &str, extra: &str, icon: &str, label: &str, active: bool) -> String {
     format!(
         "<button class=\"side-item{}\" data-act=\"{act}\" {extra}><span class=\"ic\" aria-hidden=\"true\">{icon}</span>{label}</button>",
@@ -825,15 +836,10 @@ fn cards_html(h: &Hub) -> String {
                         esc(&p.id)
                     )
                 };
-                let mut m = item("open", "Open", false);
-                if owner {
-                    // The server refuses to rename an archived project.
-                    m += &if p.archived {
-                        item("restore", "Restore", false) + &item("delete", "Delete…", true)
-                    } else {
-                        item("rename", "Rename…", false) + &item("archive", "Archive", false)
-                    };
-                }
+                let m: String = card_actions(owner, p.archived)
+                    .into_iter()
+                    .map(|(act, danger)| item(act, action_label(act), danger))
+                    .collect();
                 format!("<div class=\"menu\" role=\"menu\">{m}</div>")
             } else {
                 String::new()
@@ -1122,9 +1128,7 @@ fn sync_modal_ok() {
     let off = hub(|h| {
         h.modal_busy
             || match &h.modal {
-                Some(Modal::Delete(id)) => {
-                    !h.projects.iter().any(|p| &p.id == id && p.title == value)
-                }
+                Some(Modal::Delete(id)) => !delete_enabled(&h.projects, id, &value),
                 _ => false,
             }
     });
@@ -1147,6 +1151,9 @@ fn on_key(ev: &KeyboardEvent) {
         if in_text && hub(|h| h.pal.is_none()) {
             return;
         }
+        if hub(|h| h.menu.take()).is_some() {
+            render_cards();
+        }
         // The browsers would send this to the address bar or a search box.
         ev.prevent_default();
         ev.stop_propagation();
@@ -1157,7 +1164,8 @@ fn on_key(ev: &KeyboardEvent) {
         }
         return;
     }
-    if ev.key() == "Escape" {
+    // A card menu closes on Escape unless a layer sits above it (that closes first).
+    if ev.key() == "Escape" && !hub(|h| h.pal.is_some() || h.modal.is_some() || h.share.is_some()) {
         if let Some(id) = hub(|h| h.menu.take()) {
             render_cards();
             if let Ok(Some(b)) =
@@ -1188,14 +1196,7 @@ fn on_key(ev: &KeyboardEvent) {
             let down = ev.key() == "ArrowDown";
             hub(|h| {
                 if let Some(p) = &mut h.pal {
-                    let n = p.shown.len();
-                    if n > 0 {
-                        p.sel = if down {
-                            (p.sel + 1) % n
-                        } else {
-                            (p.sel + n - 1) % n
-                        };
-                    }
+                    p.sel = step(p.sel, p.shown.len(), down);
                 }
             });
             render_palette_list();
@@ -1261,7 +1262,23 @@ pub(crate) fn on_click(ev: &MouseEvent) {
             ) {
                 return None;
             }
-            let mut sel = format!("[data-act=\"{act}\"]");
+            // Cancel and Retry leave only Change behind; the sidebar item and the chip share a scope.
+            let twin = if act == "ws-cancel" || act == "ws-retry" {
+                "ws-change"
+            } else {
+                act.as_str()
+            };
+            let list = e.class_list();
+            let mut sel = format!(
+                "{}[data-act=\"{twin}\"]",
+                if list.contains("chip-btn") {
+                    ".chip-btn"
+                } else if list.contains("side-item") {
+                    ".side-item"
+                } else {
+                    ""
+                }
+            );
             for k in ["data-id", "data-scope", "data-grid", "data-mode"] {
                 if let Some(v) = e.get_attribute(k) {
                     sel += &format!("[{k}=\"{v}\"]");
@@ -1652,9 +1669,14 @@ fn save_workspace() {
             Err(e) => hub(|h| h.ws_err = Some(api_message(&e))),
         }
         set_html("ws-box", &workspace_html());
-        // A refused save keeps what was typed.
+        // A refused save keeps what was typed, and focus.
         if let Some(i) = by_id("ws-in").and_then(|e| e.dyn_into::<HtmlInputElement>().ok()) {
             i.set_value(&root);
+            let _ = i.focus();
+        } else if let Some(b) = by_id("sec-workspace")
+            .and_then(|s| s.query_selector("[data-act=\"ws-change\"]").ok().flatten())
+        {
+            let _ = b.unchecked_into::<HtmlElement>().focus();
         }
     });
 }
@@ -2014,7 +2036,7 @@ fn render_share() {
         let vis = |v: &str, label: &str, on: bool| {
             format!(
                 "<button class=\"radio\" role=\"radio\" aria-checked=\"{on}\" data-act=\"vis\" data-v=\"{v}\" {}><span class=\"rd\" aria-hidden=\"true\"></span>{label}</button>",
-                if owner && known && !archived { "" } else { "disabled" }
+                if can_set_visibility(owner, known, archived) { "" } else { "disabled" }
             )
         };
         let origin = window().location().origin().unwrap_or_default();
