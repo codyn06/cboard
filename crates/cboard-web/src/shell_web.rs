@@ -31,12 +31,16 @@ pub(crate) struct Nav {
     pub ui: Ui,
     pub notes_started: RwSignal<bool>,
     pub notes_filter: RwSignal<NotesFilter>,
+    pub graph_started: RwSignal<bool>,
 }
 
 impl Nav {
     /// Shows `v`. Only the two notes views set the notes filter, so visiting Canvas never
     /// re-filters the open notebook.
     pub fn go(self, v: View) {
+        if v == View::Graph {
+            self.graph_started.set(true);
+        }
         if v.is_notes() {
             self.notes_started.set(true);
             self.notes_filter.set(if v == View::Documents {
@@ -151,6 +155,7 @@ impl Hub {
                 notebooks_left: false,
                 documents_left: false,
                 documents_right: false,
+                graph_right: false,
             },
         }
     }
@@ -240,7 +245,7 @@ fn after(ms: i32, f: impl FnOnce() + 'static) {
 }
 
 /// Copies `text` to the clipboard (needs a secure context; 127.0.0.1 is one).
-fn copy_text(text: &str) {
+pub(crate) fn copy_text(text: &str) {
     let promise = js_sys::Reflect::get(&window().navigator(), &JsValue::from_str("clipboard"))
         .ok()
         .filter(|c| !c.is_undefined())
@@ -771,11 +776,13 @@ fn home_html(h: &Hub) -> String {
              <button type=\"button\" class=\"link-row\" data-act=\"view\" data-s=\"canvas\"><span class=\"ic\" aria-hidden=\"true\">{}</span>Canvas</button>{pages}\
              <button type=\"button\" class=\"link-row\" data-act=\"view\" data-s=\"notebooks\"><span class=\"ic\" aria-hidden=\"true\">{}</span>Notebooks</button>\
              <button type=\"button\" class=\"link-row\" data-act=\"view\" data-s=\"documents\"><span class=\"ic\" aria-hidden=\"true\">{}</span>Documents</button>\
+             <button type=\"button\" class=\"link-row\" data-act=\"view\" data-s=\"graph\"><span class=\"ic\" aria-hidden=\"true\">{}</span>Graph (Read-only)</button>\
              </div></section>",
             esc(current.as_deref().unwrap_or("Open project")),
             Icon::Canvas.svg(16),
             Icon::Notebooks.svg(16),
             Icon::Documents.svg(16),
+            Icon::Graph.svg(16),
         )
     } else {
         "<section class=\"rail-card\"><h2>No project open</h2><p class=\"muted\">Open or create a project to reach its canvas, notebooks and documents.</p></section>".to_owned()
@@ -1248,6 +1255,8 @@ fn on_key(ev: &KeyboardEvent) {
     // A card menu or mobile/tablet sheet closes on Escape unless a layer sits above it.
     if ev.key() == "Escape" && !hub(|h| h.pal.is_some() || h.modal.is_some() || h.share.is_some()) {
         if let Some(id) = hub(|h| h.menu.take()) {
+            ev.prevent_default();
+            ev.stop_propagation();
             render_cards();
             if let Ok(Some(b)) =
                 doc().query_selector(&format!("[data-act=\"menu\"][data-id=\"{id}\"]"))
@@ -1258,6 +1267,7 @@ fn on_key(ev: &KeyboardEvent) {
         }
         if close_sheets() {
             ev.prevent_default();
+            ev.stop_propagation();
             return;
         }
     }
@@ -1431,6 +1441,7 @@ fn handle_click(ev: &MouseEvent) {
         "view" => nav.go(match attr("data-s").as_str() {
             "notebooks" => View::Notebooks,
             "documents" => View::Documents,
+            "graph" => View::Graph,
             _ => View::Canvas,
         }),
         "page" => {
@@ -1543,9 +1554,11 @@ fn viewport_width() -> f64 {
 fn relayout_surfaces() {
     crate::web::redraw();
     crate::notes_web::relayout_open();
+    crate::graph_web::redraw();
     after(200, || {
         crate::web::redraw();
         crate::notes_web::relayout_open();
+        crate::graph_web::redraw();
     });
 }
 
@@ -1575,7 +1588,7 @@ fn toggle_sheet(class: &str) {
 }
 
 fn left_is_sheet(w: f64, view: View) -> bool {
-    w < 768.0 || (w < 1200.0 && view == View::Canvas)
+    view.has_left_panel() && (w < 768.0 || (w < 1200.0 && view == View::Canvas))
 }
 
 fn right_is_sheet(w: f64) -> bool {
@@ -1615,9 +1628,14 @@ fn toggle_all_panels(view: View) {
             toggle_sheet("show-left");
         }
     } else if right_is_sheet(w) {
-        // Tablet Notebooks/Documents: right outline is a sheet, left sidebar is inline-collapsible.
         if !close_sheets() {
-            update_panels(view, |p| p.toggle_left(view));
+            if view.has_left_panel() {
+                // Tablet Notebooks/Documents: right outline is a sheet, left sidebar is inline.
+                update_panels(view, |p| p.toggle_left(view));
+            } else if view.has_right_panel() {
+                // Tablet Graph: no left sidebar, right inspector is a slide-over sheet.
+                toggle_sheet("show-insp");
+            }
         }
     } else {
         update_panels(view, |p| p.toggle_both(view));
@@ -1647,6 +1665,7 @@ pub(crate) fn sync_panels(view: View) {
         View::Canvas => ("Pages and layers", "Inspector"),
         View::Notebooks => ("Notebooks", "Pages"),
         View::Documents => ("Documents", "Outline and margin ink"),
+        View::Graph => ("Sidebar", "Node inspector"),
         View::Home | View::Settings => ("Sidebar", "Panel"),
     };
     if let Ok(Some(btn)) = doc().query_selector(".topbar [data-act=\"panel\"]") {
@@ -1939,6 +1958,7 @@ fn save_workspace() {
                     h.ws_edit = false;
                     h.ws_err = None;
                 });
+                crate::notes_web::refresh_workspace_docs();
                 toast("ok", "Workspace bound");
             }
             Err(e) => hub(|h| h.ws_err = Some(api_message(&e))),
@@ -2028,7 +2048,7 @@ fn palette_commands() -> Vec<Command> {
         // The notes views list their own notebooks or documents; only the open tab's list exists.
         if nav.view.get_untracked().is_notes() {
             let docs = nav.view.get_untracked() == View::Documents;
-            if let Ok(list) = doc().query_selector_all(".nblist button.nb") {
+            if let Ok(list) = doc().query_selector_all(".nblist .nbs button.nb") {
                 for i in 0..list.length() {
                     if let Some(e) = list.item(i) {
                         let name = e.text_content().unwrap_or_default();
@@ -2042,6 +2062,21 @@ fn palette_commands() -> Vec<Command> {
                                 Icon::Notebooks
                             },
                         ));
+                    }
+                }
+            }
+            if docs {
+                if let Ok(list) = doc().query_selector_all(".nblist .ws-sections button.nb") {
+                    for i in 0..list.length() {
+                        if let Some(e) = list.item(i) {
+                            let name = e.text_content().unwrap_or_default();
+                            v.push(cmd(
+                                format!("ws:{i}"),
+                                format!("Workspace · {name}"),
+                                Group::GoTo,
+                                Icon::Documents,
+                            ));
+                        }
                     }
                 }
             }
@@ -2183,18 +2218,21 @@ fn run_palette(pos: usize) {
         ("go", "canvas") => nav.go(View::Canvas),
         ("go", "notebooks") => nav.go(View::Notebooks),
         ("go", "documents") => nav.go(View::Documents),
-        ("go", "graph") => {
-            let _ = window().location().assign(&format!(
-                "/projects/{}/graph",
-                nav.ui.project.get_untracked()
-            ));
-        }
+        ("go", "graph") => nav.go(View::Graph),
         ("page", id) => {
             nav.go(View::Canvas);
             switch_page(id.to_owned());
         }
         ("nb", i) => {
-            if let Ok(list) = doc().query_selector_all(".nblist button.nb") {
+            if let Ok(list) = doc().query_selector_all(".nblist .nbs button.nb") {
+                if let Some(b) = i.parse::<u32>().ok().and_then(|i| list.item(i)) {
+                    b.unchecked_into::<HtmlElement>().click();
+                }
+            }
+        }
+        ("ws", i) => {
+            nav.go(View::Documents);
+            if let Ok(list) = doc().query_selector_all(".nblist .ws-sections button.nb") {
                 if let Some(b) = i.parse::<u32>().ok().and_then(|i| list.item(i)) {
                     b.unchecked_into::<HtmlElement>().click();
                 }
@@ -2405,4 +2443,20 @@ fn set_visibility(v: &str) {
             render_share();
         }
     });
+}
+
+/// Navigates to Settings and scrolls directly to the Workspace repo path card.
+pub(crate) fn open_workspace_settings() {
+    nav().go(View::Settings);
+    after(40, || {
+        if let Some(s) = by_id("sec-workspace") {
+            s.scroll_into_view();
+        }
+    });
+}
+
+/// Navigates to Documents and opens a repo-backed workspace `.md` file read-only.
+pub(crate) fn open_workspace_doc(path: String) {
+    nav().go(View::Documents);
+    crate::notes_web::open_workspace_doc(path);
 }

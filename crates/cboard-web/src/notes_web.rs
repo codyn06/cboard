@@ -17,6 +17,10 @@ use crate::notes::{
 };
 use crate::shell::{api_message, esc};
 use crate::web::{fetch_body, fetch_json, window};
+use crate::workspace_docs::{
+    classify_workspace_error, display_rel_path, filter_entries, parse_workspace_docs,
+    render_markdown, MdHeading, WorkspaceDocEntry, WorkspaceDocsState,
+};
 #[path = "ink_web.rs"]
 mod ink_web;
 use cboard_canvas::{layout_pages, template_lines, Aabb};
@@ -140,6 +144,12 @@ pub(crate) struct State {
     remotes: HashMap<u64, Remote>,
     picker: Option<Picker>,
     ws: Option<WebSocket>,
+    ws_state: WorkspaceDocsState,
+    ws_query: String,
+    ws_open_path: Option<String>,
+    ws_open_headings: Vec<MdHeading>,
+    ws_load_gen: u64,
+    ws_file_gen: u64,
 }
 
 #[derive(Clone)]
@@ -147,6 +157,7 @@ pub(crate) struct Notes(Rc<RefCell<State>>);
 
 thread_local! {
     static ACTIVE_NOTES: RefCell<Option<Notes>> = const { RefCell::new(None) };
+    static PENDING_WS_DOC: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Re-centres open Notebook/Document pages after a sidebar collapse or expand.
@@ -154,6 +165,22 @@ pub(crate) fn relayout_open() {
     if let Some(n) = ACTIVE_NOTES.with(|c| c.borrow().clone()) {
         n.relayout();
         n.redraw_ink();
+    }
+}
+
+/// Reloads Workspace Docs and Active Runs after Settings binds a repo root.
+pub(crate) fn refresh_workspace_docs() {
+    if let Some(n) = ACTIVE_NOTES.with(|c| c.borrow().clone()) {
+        n.load_workspace_docs();
+    }
+}
+
+/// Opens a repo-backed workspace `.md` file in the Documents read-only viewer.
+pub(crate) fn open_workspace_doc(path: String) {
+    if let Some(n) = ACTIVE_NOTES.with(|c| c.borrow().clone()) {
+        n.open_workspace_doc_by_path(path);
+    } else {
+        PENDING_WS_DOC.with(|c| *c.borrow_mut() = Some(path));
     }
 }
 
@@ -320,11 +347,23 @@ impl Notes {
             remotes: HashMap::new(),
             picker: None,
             ws: None,
+            ws_state: WorkspaceDocsState::Loading,
+            ws_query: String::new(),
+            ws_open_path: None,
+            ws_open_headings: Vec::new(),
+            ws_load_gen: 0,
+            ws_file_gen: 0,
         })));
         ACTIVE_NOTES.with(|c| *c.borrow_mut() = Some(me.clone()));
         me.listen();
         me.connect();
         me.load_list();
+        me.load_workspace_docs();
+        if me.0.borrow().filter.get_untracked() == NotesFilter::Documents {
+            if let Some(path) = PENDING_WS_DOC.with(|c| c.borrow_mut().take()) {
+                me.open_workspace_doc_by_path(path);
+            }
+        }
         let tick = me.clone();
         let fade = Closure::<dyn FnMut()>::new(move || tick.fade_carets());
         let _ = window().set_interval_with_callback_and_timeout_and_arguments_0(
@@ -412,12 +451,13 @@ impl Notes {
 
     /// The notebook buttons (plain DOM: a Leptos `<For>` costs more wasm than this list is worth).
     fn render_list(&self, nbs: &[Notebook]) {
-        let (lel, current, filter) = {
+        let (lel, current, filter, query) = {
             let s = self.0.borrow();
             (
                 s.list_el.clone(),
                 s.current.clone(),
                 s.filter.get_untracked(),
+                s.ws_query.trim().to_ascii_lowercase(),
             )
         };
         lel.set_inner_html("");
@@ -429,10 +469,13 @@ impl Notes {
         // The open notebook stays listed even when it no longer matches (a remote edit changed its
         // first page), so it never loses its entry.
         let mut shown = 0usize;
-        for nb in nbs
-            .iter()
-            .filter(|nb| filter.shows(nb) || current.as_deref() == Some(nb.id.as_str()))
-        {
+        for nb in nbs.iter().filter(|nb| {
+            let matches_tab = filter.shows(nb) || current.as_deref() == Some(nb.id.as_str());
+            let matches_q = filter != NotesFilter::Documents
+                || query.is_empty()
+                || nb.title.to_ascii_lowercase().contains(&query);
+            matches_tab && matches_q
+        }) {
             shown += 1;
             let b = el(
                 "button",
@@ -459,12 +502,260 @@ impl Notes {
         if shown == 0 {
             let empty = el("div", "nb-empty");
             empty.set_text_content(Some(if filter == NotesFilter::Documents {
-                "No documents yet"
+                if query.is_empty() {
+                    "No documents yet"
+                } else {
+                    "No matching documents"
+                }
             } else {
                 "No notebooks yet"
             }));
             let _ = lel.append_child(&empty);
         }
+    }
+
+    pub(crate) fn load_workspace_docs(&self) {
+        let (project, gen) = {
+            let mut s = self.0.borrow_mut();
+            s.ws_load_gen += 1;
+            s.ws_state = WorkspaceDocsState::Loading;
+            (s.project.clone(), s.ws_load_gen)
+        };
+        self.render_ws_sections();
+        let me = self.clone();
+        spawn_local(async move {
+            let root_url = format!("/v1/projects/{project}/workspace");
+            let state = match fetch_json("GET", &root_url, None, None).await {
+                Ok(v) if v["root"].is_null() => WorkspaceDocsState::Unbound,
+                Ok(_) => {
+                    let url = format!("/v1/projects/{project}/workspace/docs");
+                    match fetch_json("GET", &url, None, None).await {
+                        Ok(v) => {
+                            let (entries, truncated) = parse_workspace_docs(&v);
+                            WorkspaceDocsState::Loaded { entries, truncated }
+                        }
+                        Err(e) => classify_workspace_error(&e),
+                    }
+                }
+                Err(e) => classify_workspace_error(&e),
+            };
+            {
+                let mut s = me.0.borrow_mut();
+                if s.ws_load_gen != gen {
+                    return;
+                }
+                s.ws_state = state;
+            }
+            me.render_ws_sections();
+        });
+    }
+
+    fn render_ws_sections(&self) {
+        let (root, state, query, open_path) = {
+            let s = self.0.borrow();
+            (
+                s.root.clone(),
+                s.ws_state.clone(),
+                s.ws_query.clone(),
+                s.ws_open_path.clone(),
+            )
+        };
+        let Some(host) = root.closest(".notes").ok().flatten() else {
+            return;
+        };
+        let Some(box_el) = host.query_selector(".ws-sections").ok().flatten() else {
+            return;
+        };
+        let doc_icon = Icon::Documents.svg(16);
+        let refresh_icon = Icon::Refresh.svg(14);
+        let html = match &state {
+            WorkspaceDocsState::Loading => format!(
+                "<div class=\"ws-sep\"></div>\
+                 <div class=\"ws-head\"><span>WORKSPACE DOCS</span><span class=\"ws-pill\">docs/</span>\
+                 <button type=\"button\" class=\"icon-btn\" data-act=\"ws-refresh\" title=\"Refresh workspace docs\" aria-label=\"Refresh workspace docs\">{refresh_icon}</button></div>\
+                 <div class=\"ws-empty\">Reading workspace…</div>"
+            ),
+            WorkspaceDocsState::Unbound => format!(
+                "<div class=\"ws-sep\"></div>\
+                 <div class=\"ws-head\"><span>WORKSPACE DOCS</span><span class=\"ws-pill\">docs/</span></div>\
+                 <div class=\"ws-empty-card\">\
+                 <div class=\"ws-empty-ic\" aria-hidden=\"true\">{}</div>\
+                 <div class=\"ws-empty-title\">No workspace bound</div>\
+                 <p>Bind a local git checkout to browse <code>docs/</code> and <code>.cboard/runs/</code>.</p>\
+                 <button type=\"button\" class=\"ws-bind-btn\" data-act=\"open-ws-settings\">Bind workspace in Settings</button></div>",
+                Icon::Folder.svg(18)
+            ),
+            WorkspaceDocsState::MissingRoot => format!(
+                "<div class=\"ws-sep\"></div>\
+                 <div class=\"ws-head\"><span>WORKSPACE DOCS</span><span class=\"ws-pill\">docs/</span></div>\
+                 <div class=\"ws-empty-card\">\
+                 <div class=\"ws-empty-ic\" aria-hidden=\"true\">{}</div>\
+                 <div class=\"ws-empty-title\">Workspace folder missing</div>\
+                 <p>The bound repository path no longer exists on disk.</p>\
+                 <button type=\"button\" class=\"ws-bind-btn\" data-act=\"open-ws-settings\">Update path in Settings</button></div>",
+                Icon::AlertTriangle.svg(18)
+            ),
+            WorkspaceDocsState::Error(msg) => format!(
+                "<div class=\"ws-sep\"></div>\
+                 <div class=\"ws-head\"><span>WORKSPACE DOCS</span><span class=\"ws-pill\">docs/</span></div>\
+                 <div class=\"ws-empty-card\">\
+                 <div class=\"ws-empty-title\">Could not load workspace docs</div>\
+                 <p>{}</p>\
+                 <button type=\"button\" class=\"ws-bind-btn\" data-act=\"ws-refresh\">Try again</button></div>",
+                esc(msg)
+            ),
+            WorkspaceDocsState::Loaded { entries, truncated } => {
+                let (docs, runs) = filter_entries(entries, &query);
+                let row = |e: &WorkspaceDocEntry, run: bool| {
+                    let active = open_path.as_deref() == Some(e.path.as_str());
+                    let lead = if run {
+                        "<span class=\"run-dot\" aria-hidden=\"true\"></span>".to_owned()
+                    } else {
+                        format!("<span class=\"icon\" aria-hidden=\"true\">{doc_icon}</span>")
+                    };
+                    format!(
+                        "<button type=\"button\" class=\"nb{}\" data-ws-doc=\"{}\" title=\"{}\">{lead}<span class=\"name\">{}</span></button>",
+                        if active { " active" } else { "" },
+                        esc(&e.path),
+                        esc(&e.title),
+                        esc(display_rel_path(e)),
+                    )
+                };
+                let docs_rows: String = if docs.is_empty() {
+                    "<div class=\"ws-empty\">No markdown files under docs/</div>".to_owned()
+                } else {
+                    docs.iter().map(|e| row(e, false)).collect()
+                };
+                let runs_rows: String = if runs.is_empty() {
+                    "<div class=\"ws-empty\">No active runs</div>".to_owned()
+                } else {
+                    runs.iter().map(|e| row(e, true)).collect()
+                };
+                let cap = if *truncated {
+                    "<div class=\"ws-note\">Listing capped at 5,000 files</div>"
+                } else {
+                    ""
+                };
+                format!(
+                    "<div class=\"ws-sep\"></div>\
+                     <div class=\"ws-head\"><span>WORKSPACE DOCS</span><span class=\"ws-pill\">docs/</span>\
+                     <button type=\"button\" class=\"icon-btn\" data-act=\"ws-refresh\" title=\"Refresh workspace docs\" aria-label=\"Refresh workspace docs\">{refresh_icon}</button></div>\
+                     <div class=\"ws-list\">{docs_rows}</div>\
+                     <div class=\"ws-sep\"></div>\
+                     <div class=\"ws-head\"><span>ACTIVE RUNS</span><span class=\"ws-pill\">.cboard/runs</span></div>\
+                     <div class=\"ws-list\">{runs_rows}</div>\
+                     <div class=\"ws-note\">Live · not in git status</div>{cap}"
+                )
+            }
+        };
+        box_el.set_inner_html(&html);
+    }
+
+    pub(crate) fn open_workspace_doc_by_path(&self, path: String) {
+        if self.0.borrow().filter.get_untracked() != NotesFilter::Documents {
+            return;
+        }
+        self.close();
+        let (project, gen, root) = {
+            let mut s = self.0.borrow_mut();
+            s.ws_open_path = Some(path.clone());
+            s.ws_open_headings.clear();
+            s.ws_file_gen += 1;
+            (s.project.clone(), s.ws_file_gen, s.root.clone())
+        };
+        if let Some(host) = root.closest(".notes").ok().flatten() {
+            let _ = host.class_list().add_1("ws-mode");
+            if let Some(viewer) = host.query_selector(".ws-viewer").ok().flatten() {
+                let _ = viewer.class_list().remove_1("hidden");
+                viewer.set_inner_html("<div class=\"ws-loading\">Loading document…</div>");
+            }
+        }
+        self.render_ws_sections();
+        self.refresh_chrome();
+
+        let encoded: String = js_sys::encode_uri_component(&path)
+            .as_string()
+            .unwrap_or_else(|| path.clone());
+        let url = format!("/v1/projects/{project}/workspace/file?path={encoded}");
+        let me = self.clone();
+        spawn_local(async move {
+            let res = fetch_json("GET", &url, None, None).await;
+            let still_open = {
+                let s = me.0.borrow();
+                s.ws_file_gen == gen && s.ws_open_path.as_deref() == Some(path.as_str())
+            };
+            if !still_open {
+                return;
+            }
+            let root = me.0.borrow().root.clone();
+            let Some(host) = root.closest(".notes").ok().flatten() else {
+                return;
+            };
+            let Some(viewer) = host.query_selector(".ws-viewer").ok().flatten() else {
+                return;
+            };
+            match res {
+                Ok(v) => {
+                    let text = v["text"].as_str().unwrap_or_default();
+                    let sha = v["sha256"].as_str().unwrap_or_default();
+                    let short_sha: String = sha.chars().take(7).collect();
+                    let (body_html, headings) = render_markdown(text);
+                    me.0.borrow_mut().ws_open_headings = headings;
+                    viewer.set_inner_html(&format!(
+                        "<div class=\"ws-bar\">\
+                         <span class=\"ws-path-label\">{}</span>\
+                         <span class=\"ws-ro-chip\">{}<span>repo-backed · Read-only</span></span>\
+                         <code class=\"ws-sha-chip\" title=\"SHA-256 {}\">{}</code>\
+                         <div class=\"ws-bar-acts\">\
+                         <button type=\"button\" class=\"ws-bar-btn\" data-act=\"ws-copy-path\" data-path=\"{}\">{}<span>Copy path</span></button>\
+                         <button type=\"button\" class=\"ws-bar-btn\" data-act=\"ws-reload-file\">{}<span>Refresh</span></button>\
+                         </div></div>\
+                         <article class=\"ws-sheet\">{body_html}</article>",
+                        esc(&path),
+                        Icon::Lock.svg(13),
+                        esc(sha),
+                        esc(&short_sha),
+                        esc(&path),
+                        Icon::Copy.svg(14),
+                        Icon::Refresh.svg(14),
+                    ));
+                    viewer.set_scroll_top(0);
+                    me.refresh_chrome();
+                }
+                Err(e) => {
+                    me.0.borrow_mut().ws_open_headings.clear();
+                    viewer.set_inner_html(&format!(
+                        "<div class=\"ws-loading\">\
+                         <div class=\"ws-empty-title\">Could not read workspace file</div>\
+                         <p>{}</p>\
+                         <button type=\"button\" class=\"ws-bind-btn\" data-act=\"ws-reload-file\">Try again</button></div>",
+                        esc(&api_message(&e))
+                    ));
+                    me.refresh_chrome();
+                }
+            }
+        });
+    }
+
+    fn close_workspace_doc(&self) {
+        let (had, root) = {
+            let mut s = self.0.borrow_mut();
+            let had = s.ws_open_path.take().is_some();
+            s.ws_open_headings.clear();
+            (had, s.root.clone())
+        };
+        if !had {
+            return;
+        }
+        if let Some(host) = root.closest(".notes").ok().flatten() {
+            let _ = host.class_list().remove_1("ws-mode");
+            if let Some(viewer) = host.query_selector(".ws-viewer").ok().flatten() {
+                let _ = viewer.class_list().add_1("hidden");
+                viewer.set_inner_html("");
+            }
+        }
+        self.render_ws_sections();
+        self.refresh_chrome();
     }
 
     /// "New document" (`doc`) or "New notebook" (`ruled`). One counter numbers both, so titles
@@ -605,7 +896,7 @@ impl Notes {
     pub(crate) fn refresh_chrome(&self) {
         // What the lists are built from: read under the borrow without cloning the pages, and
         // compared with the last build so a keystroke that changes none of it rebuilds nothing.
-        let (root, filter, hidden, outline, dims, has_any) = {
+        let (root, filter, hidden, outline, dims, has_any, ws_open, ws_headings) = {
             let s = self.0.borrow();
             let filter = s.filter.get_untracked();
             let docs = filter == NotesFilter::Documents;
@@ -622,10 +913,15 @@ impl Notes {
                         .collect::<Vec<_>>()
                 }),
                 has_any,
+                s.ws_open_path.clone(),
+                s.ws_open_headings.clone(),
             )
         };
         let open = self.0.borrow().current.is_some();
-        let key = format!("{filter:?}{hidden}{open}{has_any}{outline:?}{dims:?}");
+        let ws_is_open = ws_open.is_some();
+        let key = format!(
+            "{filter:?}{hidden}{open}{has_any}{outline:?}{dims:?}{ws_open:?}{ws_headings:?}"
+        );
         let unchanged = std::mem::replace(&mut self.0.borrow_mut().chrome_key, key.clone()) == key;
         let Some(host) = root.closest(".notes").ok().flatten() else {
             return;
@@ -644,8 +940,10 @@ impl Notes {
             }));
         }
         if let Some(empty) = find(".notes-empty") {
-            let _ = empty.class_list().toggle_with_force("hidden", open);
-            if !open && !unchanged {
+            let _ = empty
+                .class_list()
+                .toggle_with_force("hidden", open || ws_is_open);
+            if !open && !ws_is_open && !unchanged {
                 let html = if filter == NotesFilter::Documents {
                     let (t, sub) = if has_any {
                         (
@@ -691,45 +989,65 @@ impl Notes {
             let o = outline.unwrap_or_default();
             if let (false, Some(list)) = (unchanged, find(".olist")) {
                 list.set_inner_html("");
-                for h in &o.headings {
-                    let b = el("button", &format!("o l{}", h.level));
-                    b.set_text_content(Some(&h.title));
-                    let _ = b.set_attribute("data-goto", &h.block);
-                    let _ = list.append_child(&b);
-                }
-                if o.headings.is_empty() {
-                    let e = el("div", "empty");
-                    e.set_text_content(Some(if open {
-                        "No headings yet"
-                    } else {
-                        "Open a document to see its outline."
-                    }));
-                    let _ = list.append_child(&e);
+                if ws_is_open {
+                    for h in &ws_headings {
+                        let b = el("button", &format!("o l{}", h.level));
+                        b.set_text_content(Some(&h.text));
+                        let _ = b.set_attribute("data-md-goto", &h.id);
+                        let _ = list.append_child(&b);
+                    }
+                    if ws_headings.is_empty() {
+                        let e = el("div", "empty");
+                        e.set_text_content(Some("No headings yet"));
+                        let _ = list.append_child(&e);
+                    }
+                } else {
+                    for h in &o.headings {
+                        let b = el("button", &format!("o l{}", h.level));
+                        b.set_text_content(Some(&h.title));
+                        let _ = b.set_attribute("data-goto", &h.block);
+                        let _ = list.append_child(&b);
+                    }
+                    if o.headings.is_empty() {
+                        let e = el("div", "empty");
+                        e.set_text_content(Some(if open {
+                            "No headings yet"
+                        } else {
+                            "Open a document to see its outline."
+                        }));
+                        let _ = list.append_child(&e);
+                    }
                 }
             }
             if let (false, Some(list)) = (unchanged, find(".mlist")) {
                 list.set_inner_html("");
-                let marks = |n: usize| format!("{n} mark{}", if n == 1 { "" } else { "s" });
-                let row = |title: &str, n: usize| {
-                    let r = el("div", if n == 0 { "m none" } else { "m" });
-                    let t = el("span", "t");
-                    t.set_text_content(Some(title));
-                    let c = el("span", "c");
-                    c.set_text_content(Some(&marks(n)));
-                    let _ = r.append_child(&t);
-                    let _ = r.append_child(&c);
-                    let _ = list.append_child(&r);
-                };
-                if o.intro_marks > 0 {
-                    row("Before the first heading", o.intro_marks);
-                }
-                for h in &o.headings {
-                    row(&h.title, h.marks);
-                }
-                if o.intro_marks == 0 && o.headings.is_empty() && open {
+                if ws_is_open {
                     let e = el("div", "empty");
-                    e.set_text_content(Some("No margin marks yet."));
+                    e.set_text_content(Some("Read-only workspace file"));
                     let _ = list.append_child(&e);
+                } else {
+                    let marks = |n: usize| format!("{n} mark{}", if n == 1 { "" } else { "s" });
+                    let row = |title: &str, n: usize| {
+                        let r = el("div", if n == 0 { "m none" } else { "m" });
+                        let t = el("span", "t");
+                        t.set_text_content(Some(title));
+                        let c = el("span", "c");
+                        c.set_text_content(Some(&marks(n)));
+                        let _ = r.append_child(&t);
+                        let _ = r.append_child(&c);
+                        let _ = list.append_child(&r);
+                    };
+                    if o.intro_marks > 0 {
+                        row("Before the first heading", o.intro_marks);
+                    }
+                    for h in &o.headings {
+                        row(&h.title, h.marks);
+                    }
+                    if o.intro_marks == 0 && o.headings.is_empty() && open {
+                        let e = el("div", "empty");
+                        e.set_text_content(Some("No margin marks yet."));
+                        let _ = list.append_child(&e);
+                    }
                 }
             }
             if let Some(t) = find("[data-act=\"margin-toggle\"]") {
@@ -799,6 +1117,7 @@ impl Notes {
     }
 
     pub(crate) fn open(&self, id: String) {
+        self.close_workspace_doc();
         self.blur_editor();
         {
             let mut s = self.0.borrow_mut();
@@ -826,8 +1145,12 @@ impl Notes {
     /// Re-renders the list for the tab now showing and clears the page area when the open notebook
     /// is not one of its notebooks. Only tab changes call this; list reloads never close a notebook.
     pub(crate) fn apply_filter(&self) {
+        if self.0.borrow().filter.get_untracked() != NotesFilter::Documents {
+            self.close_workspace_doc();
+        }
         let nbs = self.0.borrow().list.clone();
         self.render_list(&nbs);
+        self.render_ws_sections();
         // The sidebar heading and surface parts follow the tab even with nothing open.
         self.refresh_chrome();
         let close = {
@@ -2384,6 +2707,7 @@ impl Notes {
 /// list element. Each surface shows its own parts (`.only-doc`/`.only-nb`, see `index.html`).
 fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement, HtmlElement) {
     let shell2 = Rc::clone(&shell);
+    let search_shell = Rc::clone(&shell);
     let swatches: String = ink_web::INK_COLORS
         .iter()
         .map(|c| format!("<button data-color=\"{c}\" class=\"sw\" style=\"background:{c}\" title=\"{c}\"></button>"))
@@ -2393,14 +2717,18 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
         .map(|w| format!("<button data-width=\"{w}\" class=\"wd\" title=\"{w} px\"><i style=\"width:{}px;height:{}px\"></i></button>", w + 2.0, w + 2.0))
         .collect();
     host.set_inner_html(&format!(
-        "<aside class=\"nblist\"><div class=\"nbhead\"><span class=\"nbtitle\"></span>\
+        "<aside class=\"nblist\">\
+         <div class=\"doc-search-wrap only-doc\"><span class=\"ic\" aria-hidden=\"true\">{}</span>\
+         <input type=\"search\" class=\"doc-search\" placeholder=\"Search documents\" aria-label=\"Search documents\"></div>\
+         <div class=\"nbhead\"><span class=\"nbtitle\"></span>\
          <span class=\"nbactions\">\
          <button type=\"button\" class=\"icon-btn\" data-act=\"import-pdf\" data-write title=\"Import PDF\" aria-label=\"Import PDF\">{}</button>\
          <button type=\"button\" class=\"icon-btn\" data-act=\"new-notebook\" data-write title=\"New notebook\" aria-label=\"New notebook\">{}</button>\
          <button type=\"button\" class=\"icon-btn\" data-act=\"new-doc\" data-write title=\"New document\" aria-label=\"New document\">{}</button>\
          </span></div>\
          <input type=\"file\" accept=\"application/pdf\" class=\"pdf-file\" hidden>\
-         <div class=\"nbs\"></div></aside>\
+         <div class=\"nbs\"></div>\
+         <div class=\"ws-sections only-doc\"></div></aside>\
          <div class=\"notes-main\"><div class=\"bar\">\
          <span class=\"grp only-doc\">\
          <button type=\"button\" data-style=\"h1\" data-write title=\"Heading 1\">H1</button>\
@@ -2437,12 +2765,13 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
          <aside class=\"thumbs only-nb\"><div class=\"thead\"><span>PAGES</span>\
          <button type=\"button\" class=\"icon-btn\" data-act=\"toggle-thumbs\" title=\"Collapse page strip\" aria-label=\"Toggle page strip\">{}</button></div>\
          <div class=\"tlist\"></div><button type=\"button\" class=\"add-page-btn\" data-act=\"add-page\" data-write>{}<span>Page</span></button></aside>\
-         <div class=\"notes-stage\"><div class=\"pages\"></div><div class=\"notes-empty hidden\"></div></div>\
+         <div class=\"notes-stage\"><div class=\"pages\"></div><div class=\"ws-viewer hidden\" tabindex=\"-1\"></div><div class=\"notes-empty hidden\"></div></div>\
          <aside class=\"outline only-doc\"><h4>OUTLINE</h4><div class=\"olist\"></div>\
          <h4>MARGIN INK</h4><div class=\"mlist\"></div></aside></div>\
          <div class=\"zoombar only-nb\"><button type=\"button\" class=\"icon-btn\" data-act=\"zoom-out\" title=\"Zoom out\" aria-label=\"Zoom out\">{}</button>\
          <button type=\"button\" data-act=\"fit\">Fit width</button><button type=\"button\" class=\"icon-btn\" data-act=\"zoom-in\" title=\"Zoom in\" aria-label=\"Zoom in\">{}</button>\
          <span class=\"zlabel\"></span><span class=\"pageof\"></span></div></div>",
+        Icon::Search.svg(15),
         Icon::Upload.svg(16),
         Icon::Plus.svg(16),
         Icon::Plus.svg(16),
@@ -2520,8 +2849,35 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
             s.scroll_to_page(i);
         } else if let Some(id) = attr("data-goto") {
             s.scroll_to_block(&id);
+        } else if let Some(path) = attr("data-ws-doc") {
+            crate::shell_web::close_sheets();
+            s.open_workspace_doc_by_path(path);
+        } else if let Some(hid) = attr("data-md-goto") {
+            crate::shell_web::close_sheets();
+            if let Some(el) = host2
+                .query_selector(&format!(".ws-viewer #{hid}"))
+                .ok()
+                .flatten()
+            {
+                el.scroll_into_view();
+            }
         } else {
             match attr("data-act").as_deref() {
+                Some("ws-refresh") => s.load_workspace_docs(),
+                Some("ws-reload-file") => {
+                    if let Some(p) = s.0.borrow().ws_open_path.clone() {
+                        s.open_workspace_doc_by_path(p);
+                    }
+                }
+                Some("ws-copy-path") => {
+                    if let Some(p) = attr("data-path") {
+                        crate::shell_web::copy_text(&p);
+                    }
+                }
+                Some("open-ws-settings") => {
+                    crate::shell_web::close_sheets();
+                    crate::shell_web::open_workspace_settings();
+                }
                 Some("import-pdf") => {
                     if let Some(input) = host2.query_selector("input.pdf-file").ok().flatten() {
                         input.unchecked_into::<HtmlElement>().click();
@@ -2566,11 +2922,27 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
         ".outline",
         ".zoombar",
         ".notes-empty",
+        ".ws-viewer",
     ] {
         let target = q(sel);
         let _ = target.add_event_listener_with_callback("mousedown", down.as_ref().unchecked_ref());
         let _ = target.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
     }
+    let search_input: HtmlInputElement = q("input.doc-search").unchecked_into();
+    let search_ref = search_input.clone();
+    let on_search = Closure::<dyn FnMut()>::new(move || {
+        if let Some(s) = search_shell.borrow().clone() {
+            let nbs = {
+                let mut st = s.0.borrow_mut();
+                st.ws_query = search_ref.value();
+                st.list.clone()
+            };
+            s.render_list(&nbs);
+            s.render_ws_sections();
+        }
+    });
+    search_input.set_oninput(Some(on_search.as_ref().unchecked_ref()));
+    on_search.forget();
     let stage = q(".notes-stage");
     let dismiss = Closure::<dyn FnMut(MouseEvent)>::new(|_: MouseEvent| {
         crate::shell_web::close_sheets();

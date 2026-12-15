@@ -15,13 +15,14 @@ pub const RECENT_KEY: &str = "cboard.recent-projects";
 pub const PANELS_KEY: &str = "cboard.panels";
 const RECENT_CAP: usize = 8;
 
-/// What the main area shows (design Frames 2, 3, 4, 6, 8). Graph is a link out until Phase 5.
+/// What the main area shows (design Frames 2, 3, 4, 6, 8, 11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Home,
     Canvas,
     Notebooks,
     Documents,
+    Graph,
     Settings,
 }
 
@@ -32,6 +33,7 @@ impl View {
             View::Canvas => "canvas",
             View::Notebooks => "notebooks",
             View::Documents => "documents",
+            View::Graph => "graph",
             View::Settings => "settings",
         }
     }
@@ -42,6 +44,7 @@ impl View {
             View::Canvas,
             View::Notebooks,
             View::Documents,
+            View::Graph,
             View::Settings,
         ]
         .into_iter()
@@ -71,9 +74,9 @@ impl View {
         matches!(self, View::Canvas | View::Notebooks | View::Documents)
     }
 
-    /// Surfaces with a collapsible right sidebar (Inspector on Canvas, Outline on Documents).
+    /// Surfaces with a collapsible right sidebar (Inspector on Canvas, Outline on Documents, Node Inspector on Graph).
     pub fn has_right_panel(self) -> bool {
-        matches!(self, View::Canvas | View::Documents)
+        matches!(self, View::Canvas | View::Documents | View::Graph)
     }
 }
 
@@ -90,6 +93,8 @@ pub struct PanelPrefs {
     pub documents_left: bool,
     #[serde(default)]
     pub documents_right: bool,
+    #[serde(default)]
+    pub graph_right: bool,
 }
 
 impl PanelPrefs {
@@ -107,7 +112,7 @@ impl PanelPrefs {
             View::Canvas => self.canvas_left,
             View::Notebooks => self.notebooks_left,
             View::Documents => self.documents_left,
-            View::Home | View::Settings => false,
+            View::Graph | View::Home | View::Settings => false,
         }
     }
 
@@ -115,6 +120,7 @@ impl PanelPrefs {
         match v {
             View::Canvas => self.canvas_right,
             View::Documents => self.documents_right,
+            View::Graph => self.graph_right,
             View::Notebooks | View::Home | View::Settings => false,
         }
     }
@@ -124,7 +130,7 @@ impl PanelPrefs {
             View::Canvas => self.canvas_left = !self.canvas_left,
             View::Notebooks => self.notebooks_left = !self.notebooks_left,
             View::Documents => self.documents_left = !self.documents_left,
-            View::Home | View::Settings => {}
+            View::Graph | View::Home | View::Settings => {}
         }
     }
 
@@ -132,6 +138,7 @@ impl PanelPrefs {
         match v {
             View::Canvas => self.canvas_right = !self.canvas_right,
             View::Documents => self.documents_right = !self.documents_right,
+            View::Graph => self.graph_right = !self.graph_right,
             View::Notebooks | View::Home | View::Settings => {}
         }
     }
@@ -152,6 +159,9 @@ impl PanelPrefs {
             View::Documents => {
                 self.documents_left = collapse;
                 self.documents_right = collapse;
+            }
+            View::Graph => {
+                self.graph_right = collapse;
             }
             View::Home | View::Settings => {}
         }
@@ -999,9 +1009,22 @@ mod tests {
         assert!(!p.left_collapsed(View::Canvas) && !p.right_collapsed(View::Canvas));
         p.toggle_right(View::Documents);
         p.toggle_left(View::Notebooks);
+        p.toggle_right(View::Graph);
         let parsed = PanelPrefs::parse(Some(&p.to_json()));
         assert_eq!(parsed, p);
+        assert!(parsed.right_collapsed(View::Graph));
+        p.toggle_both(View::Graph);
+        assert!(!p.right_collapsed(View::Graph));
+        p.toggle_both(View::Graph);
+        assert!(p.right_collapsed(View::Graph));
         assert_eq!(PanelPrefs::parse(Some("{bad")), PanelPrefs::default());
+        assert_eq!(View::from_search("?project=x&view=graph"), View::Graph);
+        assert_eq!(
+            with_view("?project=x", View::Graph),
+            "?project=x&view=graph"
+        );
+        assert!(View::Graph.has_right_panel());
+        assert!(!View::Graph.has_left_panel());
     }
 
     #[test]
