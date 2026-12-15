@@ -96,11 +96,14 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
                 args.push(SqlValue::Text(root.clone()));
                 sql.push_str(
                     // UNION (not UNION ALL) stops at revisited ids, so a parent cycle cannot recurse forever.
+                    // CROSS JOIN pins `sub` as the outer loop (#332): with a plain JOIN the planner
+                    // probes scene_nodes_kind by project_id alone, rescanning the whole project per step
+                    // (~690 ms for a 2.5k-row subtree, ~10 ms with scene_nodes_children on parent_id).
                     "WITH RECURSIVE sub(id) AS (
                        SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND parent_id = ?2
                        UNION
-                       SELECT n.node_id FROM scene_nodes n JOIN sub ON n.parent_id = sub.id
-                        WHERE n.project_id = ?1) ",
+                       SELECT n.node_id FROM sub CROSS JOIN scene_nodes n
+                         ON n.project_id = ?1 AND n.parent_id = sub.id) ",
                 );
             }
             sql.push_str(&format!(

@@ -8,6 +8,7 @@ use cboard_sync::scene::{node_json, prepare_doc, project};
 use cboard_sync::scene_store::{migrate_all, migrate_project_legacy, Fault, Origin, SceneStore};
 use loro::{ExportMode, LoroDoc};
 use rusqlite::params;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const P: &str = "019a4000-0000-7000-8000-0000000000aa";
@@ -724,4 +725,457 @@ async fn malformed_peer_repo_docs_never_win_or_project() {
         store.ensure_repo_doc(P, "docs/a.md").await.unwrap(),
         (root, false)
     );
+}
+
+// --- #332: differential write_projection -----------------------------------------------------
+
+type Stored = (
+    String,
+    Option<String>,
+    String,
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    Option<String>,
+    i64,
+);
+
+fn stored_rows(db: &Db) -> Vec<Stored> {
+    let conn = db.writer();
+    let mut st = conn
+        .prepare(
+            "SELECT node_id, parent_id, kind, position, depth, title, text, meta, legacy_id, valid
+               FROM scene_nodes WHERE project_id = ?1 ORDER BY node_id",
+        )
+        .unwrap();
+    st.query_map([P], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+            r.get(7)?,
+            r.get(8)?,
+            r.get(9)?,
+        ))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+fn rowids(db: &Db) -> HashMap<String, i64> {
+    let conn = db.writer();
+    let mut st = conn
+        .prepare("SELECT node_id, rowid FROM scene_nodes WHERE project_id = ?1")
+        .unwrap();
+    st.query_map([P], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn fts_matches(db: &Db, term: &str) -> Vec<String> {
+    let conn = db.writer();
+    let mut st = conn
+        .prepare(
+            "SELECT n.node_id FROM scene_nodes_fts f JOIN scene_nodes n ON n.rowid = f.rowid
+              WHERE scene_nodes_fts MATCH ?1 ORDER BY n.node_id",
+        )
+        .unwrap();
+    st.query_map([format!("\"{term}\"")], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// The stored projection equals a from-scratch projection of the document, and the FTS index
+/// holds exactly the valid rows.
+async fn assert_projection_is_exact(db: &Db, store: &SceneStore) {
+    let mut want: Vec<Stored> = scene_rows(store)
+        .await
+        .into_iter()
+        .map(|r| {
+            (
+                r.node_id,
+                r.parent_id,
+                r.kind,
+                r.position,
+                r.depth,
+                r.title,
+                r.text,
+                r.meta.to_string(),
+                r.legacy_id,
+                r.valid as i64,
+            )
+        })
+        .collect();
+    want.sort();
+    assert_eq!(stored_rows(db), want);
+    let valid = want.iter().filter(|r| r.9 == 1).count() as i64;
+    assert_eq!(count(db, "SELECT count(*) FROM scene_nodes_fts"), valid);
+    for r in want.iter().filter(|r| r.9 == 1 && r.5.chars().count() >= 3) {
+        assert!(
+            fts_matches(db, &r.5).contains(&r.0),
+            "title {:?} of {} is searchable",
+            r.5,
+            r.0
+        );
+    }
+}
+
+#[tokio::test]
+async fn projection_writes_touch_only_changed_rows_and_match_a_full_rebuild() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let out = store
+        .write_ops(
+            P,
+            &ops(
+                r#"[{"op":"create","kind":"NotebookDoc","client_id":"n","meta":{"title":"Alpha"}},
+                {"op":"create","kind":"SpatialCanvas","client_id":"p1","parent":"$n","meta":{"title":"PageOne"}},
+                {"op":"create","kind":"SpatialCanvas","client_id":"p2","parent":"$n","meta":{"title":"PageTwo"}},
+                {"op":"create","kind":"RichBlock","client_id":"b","parent":"$p1","text":"hello wiki [[wikilink:x-1]]"},
+                {"op":"create","kind":"RichBlock","client_id":"c","parent":"$p2","text":"second block"}]"#,
+            ),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    let id = |i: usize| out.created[i].node_id.clone();
+    let (nb, p1, p2, b, c) = (id(0), id(1), id(2), id(3), id(4));
+    assert_projection_is_exact(&db, &store).await;
+    assert_eq!(fts_matches(&db, "Alpha"), std::slice::from_ref(&nb));
+
+    // Every later write keeps the rowid of each row that survives it (no delete + re-insert),
+    // and the table still equals a from-scratch projection.
+    let mut prev = rowids(&db);
+    let steps: Vec<(&str, String)> = vec![
+        (
+            "insert a page",
+            format!(
+                r#"[{{"op":"create","kind":"SpatialCanvas","parent":"{nb}","meta":{{"title":"PageThree"}}}}]"#
+            ),
+        ),
+        (
+            "edit text",
+            format!(r#"[{{"op":"edit_text","node":"{b}","pos":0,"delete":5,"insert":"howdy"}}]"#),
+        ),
+        (
+            "rename (title)",
+            format!(r#"[{{"op":"set_meta","node":"{nb}","key":"title","value":"Gamma"}}]"#),
+        ),
+        (
+            "move a block to another page (depth and parent change)",
+            format!(r#"[{{"op":"move","node":"{c}","parent":"{p1}","index":0}}]"#),
+        ),
+        (
+            "reorder siblings (position changes)",
+            format!(r#"[{{"op":"move","node":"{p2}","parent":"{nb}","index":0}}]"#),
+        ),
+        (
+            "delete a subtree",
+            format!(r#"[{{"op":"delete","node":"{p1}"}}]"#),
+        ),
+    ];
+    for (name, json) in steps {
+        store
+            .write_ops(P, &ops(&json), Origin::Local)
+            .await
+            .unwrap();
+        assert_projection_is_exact(&db, &store).await;
+        let now = rowids(&db);
+        for (node, rowid) in &now {
+            if let Some(old) = prev.get(node) {
+                assert_eq!(old, rowid, "{name}: row {node} was rewritten");
+            }
+        }
+        prev = now;
+    }
+    // FTS follows the edits: the old title and the deleted rows no longer match.
+    assert!(fts_matches(&db, "Alpha").is_empty());
+    assert_eq!(fts_matches(&db, "Gamma"), std::slice::from_ref(&nb));
+    assert!(fts_matches(&db, "PageOne").is_empty());
+    assert_eq!(fts_matches(&db, "PageThree").len(), 1);
+    // The links of the deleted page's block went with it.
+    assert_eq!(count(&db, "SELECT count(*) FROM scene_links"), 0);
+}
+
+#[tokio::test]
+async fn projection_follows_scene_links_and_survives_a_reload() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let out = store
+        .write_ops(
+            P,
+            &ops(
+                r#"[{"op":"create","kind":"NotebookDoc","client_id":"n","meta":{"title":"Notes"}},
+                {"op":"create","kind":"RichBlock","client_id":"b","parent":"$n","text":"see [[wikilink:x-1]] and [[cite:x-2]]"}]"#,
+            ),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    let block = out.created[1].node_id.clone();
+    assert_eq!(count(&db, "SELECT count(*) FROM scene_links"), 2);
+    // Dropping one link removes only that link row.
+    store
+        .write_ops(
+            P,
+            &[SceneOp::EditText {
+                node: block.clone(),
+                pos: 20,
+                delete: 17,
+                insert: String::new(),
+            }],
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM scene_links"), 1);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM scene_links WHERE target = 'x-1'"),
+        1
+    );
+    assert_projection_is_exact(&db, &store).await;
+    let reopened = SceneStore::new(db.clone());
+    reopened
+        .write_ops(
+            P,
+            &ops(&format!(
+                r#"[{{"op":"set_meta","node":"{block}","key":"block","value":"paragraph"}}]"#
+            )),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    assert_projection_is_exact(&db, &reopened).await;
+}
+
+#[tokio::test]
+async fn a_remote_import_flipping_validity_updates_rows_and_fts_in_place() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let (local, _) = store.ensure_repo_doc(P, "docs/a.md").await.unwrap();
+    store
+        .write_ops(
+            P,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"Beta notes"}}]"#),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fts_matches(&db, "docs/a.md"), std::slice::from_ref(&local));
+    let before = rowids(&db);
+    // A lower peer's RepoDoc for the same path wins, so the local one becomes invalid in place.
+    let update = remote_update(1, |t| {
+        raw_node(
+            t,
+            loro::TreeParentId::Root,
+            &[("kind", "RepoDoc"), ("path", "docs/a.md")],
+        );
+    });
+    store.import_remote(P, &update).await.unwrap();
+    assert_projection_is_exact(&db, &store).await;
+    let after = rowids(&db);
+    for (node, rowid) in &before {
+        assert_eq!(after.get(node), Some(rowid), "row {node} kept its rowid");
+    }
+    let winners = fts_matches(&db, "docs/a.md");
+    assert_eq!(winners.len(), 1);
+    assert_ne!(winners[0], local, "the invalidated row left the FTS index");
+    assert_eq!(fts_matches(&db, "Beta notes").len(), 1);
+}
+
+/// Logs every row write to `scene_nodes` (writer connection only) into a temp table.
+fn log_row_writes(db: &Db) {
+    db.writer()
+        .execute_batch(
+            "CREATE TEMP TABLE row_log(op TEXT, node TEXT);
+             CREATE TEMP TRIGGER log_ins AFTER INSERT ON main.scene_nodes
+               BEGIN INSERT INTO row_log VALUES ('insert', NEW.node_id); END;
+             CREATE TEMP TRIGGER log_upd AFTER UPDATE ON main.scene_nodes
+               BEGIN INSERT INTO row_log VALUES ('update', NEW.node_id); END;
+             CREATE TEMP TRIGGER log_del AFTER DELETE ON main.scene_nodes
+               BEGIN INSERT INTO row_log VALUES ('delete', OLD.node_id); END;",
+        )
+        .unwrap();
+}
+
+/// The logged row writes since the last call, as sorted (op, node) pairs.
+fn take_row_writes(db: &Db) -> Vec<(String, String)> {
+    let conn = db.writer();
+    let mut st = conn
+        .prepare("SELECT op, node FROM row_log ORDER BY op, node")
+        .unwrap();
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    conn.execute("DELETE FROM row_log", []).unwrap();
+    rows
+}
+
+#[tokio::test]
+async fn a_one_row_change_writes_exactly_that_row() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let out = store
+        .write_ops(
+            P,
+            &ops(
+                r#"[{"op":"create","kind":"NotebookDoc","client_id":"n","meta":{"title":"Alpha"}},
+                {"op":"create","kind":"SpatialCanvas","client_id":"p","parent":"$n"},
+                {"op":"create","kind":"RichBlock","client_id":"a","parent":"$p","text":"first"},
+                {"op":"create","kind":"RichBlock","client_id":"b","parent":"$p","text":"second"}]"#,
+            ),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    let id = |i: usize| out.created[i].node_id.clone();
+    let (nb, page, a) = (id(0), id(1), id(2));
+    log_row_writes(&db);
+    let one = |op: &str, node: &str| vec![(op.to_owned(), node.to_owned())];
+
+    // Appending a page inserts that one row; nothing else is touched.
+    let added = store
+        .write_ops(
+            P,
+            &ops(&format!(
+                r#"[{{"op":"create","kind":"SpatialCanvas","parent":"{nb}"}}]"#
+            )),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        take_row_writes(&db),
+        one("insert", &added.created[0].node_id)
+    );
+    // An edit and a rename each update their own row.
+    store
+        .write_ops(
+            P,
+            &[SceneOp::EditText {
+                node: a.clone(),
+                pos: 0,
+                delete: 5,
+                insert: "1st".into(),
+            }],
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    assert_eq!(take_row_writes(&db), one("update", &a));
+    let rename = ops(&format!(
+        r#"[{{"op":"set_meta","node":"{nb}","key":"title","value":"Beta"}}]"#
+    ));
+    store.write_ops(P, &rename, Origin::Local).await.unwrap();
+    assert_eq!(take_row_writes(&db), one("update", &nb));
+    // The same value again changes the document but no projected row.
+    let same = ops(&format!(
+        r#"[{{"op":"set_meta","node":"{nb}","key":"title","value":"Beta"}}]"#
+    ));
+    store.write_ops(P, &same, Origin::Local).await.unwrap();
+    assert_eq!(take_row_writes(&db), vec![]);
+    // Deleting a leaf deletes its row and nothing else (its siblings keep their positions).
+    store
+        .write_ops(
+            P,
+            &ops(&format!(r#"[{{"op":"delete","node":"{a}"}}]"#)),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    let writes = take_row_writes(&db);
+    assert!(writes.contains(&("delete".into(), a.clone())));
+    assert!(
+        writes
+            .iter()
+            .all(|(op, node)| (op == "delete" && *node == a)
+                || (op == "update" && !node.is_empty() && *node != page && *node != nb)),
+        "only the deleted row and the siblings it shifts: {writes:?}"
+    );
+    assert_projection_is_exact(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_failure_midway_through_the_row_writes_rolls_everything_back() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let out = store
+        .write_ops(
+            P,
+            &ops(
+                r#"[{"op":"create","kind":"NotebookDoc","client_id":"n","meta":{"title":"Keep"}}]"#,
+            ),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    let nb = out.created[0].node_id.clone();
+    let (rows, ids) = (stored_rows(&db), rowids(&db));
+    let before = scene_rows(&store).await;
+    // The update of "Keep" runs first, then the insert of "Boom" aborts the transaction.
+    db.writer()
+        .execute_batch(
+            "CREATE TEMP TRIGGER boom BEFORE INSERT ON main.scene_nodes WHEN NEW.title = 'Boom'
+               BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+    let doomed = ops(&format!(
+        r#"[{{"op":"set_meta","node":"{nb}","key":"title","value":"Changed"}},
+            {{"op":"create","kind":"NotebookDoc","meta":{{"title":"Boom"}}}}]"#
+    ));
+    assert!(store.write_ops(P, &doomed, Origin::Local).await.is_err());
+    assert_eq!(stored_rows(&db), rows, "the earlier update rolled back");
+    assert_eq!(rowids(&db), ids);
+    assert!(fts_matches(&db, "Changed").is_empty());
+    assert_eq!(fts_matches(&db, "Keep"), std::slice::from_ref(&nb));
+    assert_eq!(
+        scene_rows(&store).await,
+        before,
+        "memory did not move either"
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM project_crdt_oplog"), 0);
+    // The store still works once the fault is gone.
+    db.writer().execute_batch("DROP TRIGGER boom").unwrap();
+    store.write_ops(P, &doomed, Origin::Local).await.unwrap();
+    assert_projection_is_exact(&db, &store).await;
+    assert_eq!(fts_matches(&db, "Changed"), std::slice::from_ref(&nb));
+}
+
+#[tokio::test]
+async fn a_failed_write_leaves_the_differential_projection_untouched() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    store
+        .write_ops(
+            P,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"Keep"}}]"#),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    let (rows, ids) = (stored_rows(&db), rowids(&db));
+    store.inject_fault(Some(Fault::AfterOplog));
+    assert!(store
+        .write_ops(
+            P,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"Lost"}}]"#),
+            Origin::Local,
+        )
+        .await
+        .is_err());
+    store.inject_fault(None);
+    assert_eq!(stored_rows(&db), rows);
+    assert_eq!(rowids(&db), ids);
+    assert!(fts_matches(&db, "Lost").is_empty());
 }

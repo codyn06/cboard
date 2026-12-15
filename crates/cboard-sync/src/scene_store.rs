@@ -7,8 +7,9 @@
 //! drops the fork, so memory and SQLite never diverge.
 
 use crate::scene::{
-    add_legacy, apply_ops, ensure_repo_doc, only_scene_roots, prepare_doc, project as project_rows,
-    update_backlinks, Created, LegacyBoard, LegacyElement, LegacyJournalEntry,
+    add_legacy, apply_ops_projected, ensure_repo_doc, only_scene_roots, prepare_doc,
+    project as project_rows, sync_backlinks, Created, LegacyBoard, LegacyElement,
+    LegacyJournalEntry, LinkRow, Projected, SceneRow,
 };
 use cboard_core::scene::{SceneError, SceneOp};
 use cboard_storage::{Db, DbError};
@@ -156,21 +157,92 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
     })
 }
 
-/// Rewrites the project's projection rows from `doc`.
+/// One stored `scene_nodes` row, for diffing against the projection.
+struct Stored {
+    parent_id: Option<String>,
+    kind: String,
+    position: i64,
+    depth: i64,
+    title: String,
+    text: String,
+    meta: String,
+    legacy_id: Option<String>,
+    valid: i64,
+}
+
+impl Stored {
+    fn matches(&self, r: &SceneRow, meta: &str) -> bool {
+        self.parent_id == r.parent_id
+            && self.kind == r.kind
+            && self.position == r.position
+            && self.depth == r.depth
+            && self.title == r.title
+            && self.text == r.text
+            && self.meta == meta
+            && self.legacy_id == r.legacy_id
+            && self.valid == r.valid as i64
+    }
+}
+
+/// Brings the project's projection rows in line with `doc`, writing only the rows that differ
+/// (#332). Rewriting every row fired the `scene_nodes_fts_*` triggers per row and cost ~160 ms
+/// on a 3k-row project; an unchanged row now costs one map lookup. `scene_links` stays a full
+/// rebuild: its `target_layer` is resolved in SQL against the rows written above, and it has no
+/// triggers. Rows keep their rowids across writes (the FTS index is keyed by rowid), so a manual
+/// `VACUUM` that renumbers them would need an FTS rebuild; nothing here runs one.
 pub fn write_projection(conn: &Connection, project: &str, doc: &LoroDoc) -> Result<(), SceneError> {
     let (rows, links) = project_rows(doc);
-    conn.execute("DELETE FROM scene_links WHERE project_id = ?1", [project])
-        .map_err(storage)?;
-    conn.execute("DELETE FROM scene_nodes WHERE project_id = ?1", [project])
-        .map_err(storage)?;
+    write_rows(conn, project, &rows, &links)
+}
+
+fn write_rows(
+    conn: &Connection,
+    project: &str,
+    rows: &[SceneRow],
+    links: &[LinkRow],
+) -> Result<(), SceneError> {
+    let mut old: HashMap<String, Stored> = HashMap::with_capacity(rows.len());
+    {
+        let mut st = conn
+            .prepare(
+                "SELECT node_id, parent_id, kind, position, depth, title, text, meta, legacy_id, valid
+                   FROM scene_nodes WHERE project_id = ?1",
+            )
+            .map_err(storage)?;
+        let mut cur = st.query([project]).map_err(storage)?;
+        while let Some(r) = cur.next().map_err(storage)? {
+            old.insert(
+                r.get(0).map_err(storage)?,
+                Stored {
+                    parent_id: r.get(1).map_err(storage)?,
+                    kind: r.get(2).map_err(storage)?,
+                    position: r.get(3).map_err(storage)?,
+                    depth: r.get(4).map_err(storage)?,
+                    title: r.get(5).map_err(storage)?,
+                    text: r.get(6).map_err(storage)?,
+                    meta: r.get(7).map_err(storage)?,
+                    legacy_id: r.get(8).map_err(storage)?,
+                    valid: r.get(9).map_err(storage)?,
+                },
+            );
+        }
+    }
     let mut ins = conn
-        .prepare(
+        .prepare_cached(
             "INSERT INTO scene_nodes(project_id, node_id, parent_id, kind, position, depth, title, text, meta, legacy_id, valid)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )
         .map_err(storage)?;
-    for r in &rows {
-        ins.execute(params![
+    let mut upd = conn
+        .prepare_cached(
+            "UPDATE scene_nodes SET parent_id = ?3, kind = ?4, position = ?5, depth = ?6, title = ?7,
+                    text = ?8, meta = ?9, legacy_id = ?10, valid = ?11
+              WHERE project_id = ?1 AND node_id = ?2",
+        )
+        .map_err(storage)?;
+    for r in rows {
+        let meta = r.meta.to_string();
+        let args = params![
             project,
             r.node_id,
             r.parent_id,
@@ -179,14 +251,30 @@ pub fn write_projection(conn: &Connection, project: &str, doc: &LoroDoc) -> Resu
             r.depth,
             r.title,
             r.text,
-            r.meta.to_string(),
+            meta,
             r.legacy_id,
             r.valid as i64
-        ])
-        .map_err(storage)?;
+        ];
+        match old.remove(&r.node_id) {
+            None => {
+                ins.execute(args).map_err(storage)?;
+            }
+            Some(s) if !s.matches(r, &meta) => {
+                upd.execute(args).map_err(storage)?;
+            }
+            Some(_) => {}
+        }
     }
+    let mut del = conn
+        .prepare_cached("DELETE FROM scene_nodes WHERE project_id = ?1 AND node_id = ?2")
+        .map_err(storage)?;
+    for gone in old.keys() {
+        del.execute(params![project, gone]).map_err(storage)?;
+    }
+    conn.execute("DELETE FROM scene_links WHERE project_id = ?1", [project])
+        .map_err(storage)?;
     let mut link = conn
-        .prepare(
+        .prepare_cached(
             "INSERT OR IGNORE INTO scene_links(project_id, source_node_id, link_kind, target, target_layer)
              VALUES (?1, ?2, ?3, ?4,
                CASE WHEN EXISTS (SELECT 1 FROM graph_node_heads WHERE project_id = ?1 AND id = ?4) THEN 'graph'
@@ -194,7 +282,7 @@ pub fn write_projection(conn: &Connection, project: &str, doc: &LoroDoc) -> Resu
                     ELSE 'unknown' END)",
         )
         .map_err(storage)?;
-    for l in &links {
+    for l in links {
         link.execute(params![project, l.source, l.kind.as_str(), l.target])
             .map_err(storage)?;
     }
@@ -260,8 +348,10 @@ impl SceneStore {
         ops: &[SceneOp],
         origin: Origin,
     ) -> Result<WriteOutcome, SceneError> {
-        self.mutate(project, origin, |doc| apply_ops(doc, ops))
-            .await
+        self.mutate(project, origin, |doc| {
+            apply_ops_projected(doc, ops).map(|(created, p)| (created, Some(p)))
+        })
+        .await
     }
 
     /// The valid `RepoDoc` for a canonical repo doc `path`, created under the project lock when
@@ -275,7 +365,7 @@ impl SceneStore {
         let mut found = None;
         self.mutate(project, Origin::Local, |doc| {
             found = Some(ensure_repo_doc(doc, path)?);
-            Ok(Vec::new())
+            Ok((Vec::new(), None))
         })
         .await?;
         Ok(found.expect("set by the successful change"))
@@ -293,9 +383,9 @@ impl SceneStore {
                 if !only_scene_roots(doc) {
                     return Err(storage("remote update is not a scene document"));
                 }
-                update_backlinks(doc)?;
+                let projected = sync_backlinks(doc)?;
                 doc.commit();
-                Ok(Vec::new())
+                Ok((Vec::new(), Some(projected)))
             })
             .await;
         if out.is_err() {
@@ -318,7 +408,7 @@ impl SceneStore {
         let mut added = 0;
         self.mutate(project, Origin::Migration, |doc| {
             added = add_legacy(doc, &boards, &journal)?;
-            Ok(Vec::new())
+            Ok((Vec::new(), None))
         })
         .await?;
         Ok(added)
@@ -328,7 +418,8 @@ impl SceneStore {
         &self,
         project: &str,
         origin: Origin,
-        change: impl FnOnce(&LoroDoc) -> Result<Vec<Created>, SceneError>,
+        // The projection of the changed document when `change` already computed it.
+        change: impl FnOnce(&LoroDoc) -> Result<(Vec<Created>, Option<Projected>), SceneError>,
     ) -> Result<WriteOutcome, SceneError> {
         let slot = self.slot(project);
         let mut guard = slot.lock().await;
@@ -337,7 +428,7 @@ impl SceneStore {
         fork.set_peer_id(loaded.peer)
             .map_err(|e| storage(format!("{e:?}")))?;
         prepare_doc(&fork);
-        let created = change(&fork)?;
+        let (created, projected) = change(&fork)?;
         let update = fork
             .export(ExportMode::updates(&loaded.doc.oplog_vv()))
             .map_err(|e| storage(format!("{e:?}")))?;
@@ -348,6 +439,7 @@ impl SceneStore {
                 update: Vec::new(),
             });
         }
+        let (rows, links) = projected.unwrap_or_else(|| project_rows(&fork));
         let fault = *self.fault.lock().unwrap_or_else(|p| p.into_inner());
         let compact_after = self.compact_after;
         let (persisted, seq) = (loaded.persisted, loaded.last_seq + 1);
@@ -392,7 +484,7 @@ impl SceneStore {
                     next = 0;
                 }
             }
-            write_projection(conn, project, &fork)?;
+            write_rows(conn, project, &rows, &links)?;
             Ok(next)
         })
             .map_err(|e| e.0)?;

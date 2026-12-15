@@ -270,6 +270,15 @@ fn create_node(
 /// Applies a batch of operations to `doc` and commits. On error the doc may hold part of the
 /// batch: callers apply to a fork and drop it on error (see `scene_store`).
 pub fn apply_ops(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneError> {
+    apply_ops_projected(doc, ops).map(|(created, _)| created)
+}
+
+/// [`apply_ops`] that also returns the projection it computed for the backlinks, so the store
+/// writes it to SQLite without walking the tree a second time (#332).
+pub fn apply_ops_projected(
+    doc: &LoroDoc,
+    ops: &[SceneOp],
+) -> Result<(Vec<Created>, Projected), SceneError> {
     if ops.len() > MAX_OPS_PER_CALL {
         return Err(SceneError::TooManyOps(ops.len()));
     }
@@ -425,9 +434,9 @@ pub fn apply_ops(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneEr
             }
         }
     }
-    update_backlinks(doc)?;
+    let projected = sync_backlinks(doc)?;
     doc.commit();
-    Ok(created)
+    Ok((created, projected))
 }
 
 /// One row of the `scene_nodes` projection.
@@ -615,10 +624,19 @@ pub fn project(doc: &LoroDoc) -> (Vec<SceneRow>, Vec<LinkRow>) {
 /// Rewrites the `backlinks` map from the links of valid nodes: key = link target, value = JSON
 /// array of `{source, kind}` sorted. Never edited directly; recomputed on every write/import.
 pub fn update_backlinks(doc: &LoroDoc) -> Result<(), SceneError> {
-    let (_, links) = project(doc);
+    sync_backlinks(doc).map(|_| ())
+}
+
+/// The scene projection: rows plus the links of valid nodes.
+pub type Projected = (Vec<SceneRow>, Vec<LinkRow>);
+
+/// [`update_backlinks`] returning the [`project`] result it used. The `backlinks` map is not
+/// part of the projection, so the result stays valid after the map is rewritten.
+pub fn sync_backlinks(doc: &LoroDoc) -> Result<Projected, SceneError> {
+    let projected = project(doc);
     let mut want: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for l in links {
-        want.entry(l.target)
+    for l in &projected.1 {
+        want.entry(l.target.clone())
             .or_default()
             .push(json!({"source": l.source, "kind": l.kind.as_str()}));
     }
@@ -638,7 +656,7 @@ pub fn update_backlinks(doc: &LoroDoc) -> Result<(), SceneError> {
             map.insert(&target, encoded).map_err(storage)?;
         }
     }
-    Ok(())
+    Ok(projected)
 }
 
 /// Backlinks of one target as stored in the `backlinks` map.

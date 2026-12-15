@@ -1148,6 +1148,47 @@ pub fn merge_ops(prev: &Block, cur: &Block) -> Vec<SceneOp> {
     merge_block_ops(&prev.id, &prev.spans, &cur.id, &cur.spans)
 }
 
+/// How long a notebook-list reload waits for more requests before it reads (#332).
+pub const LIST_DEBOUNCE_MS: i32 = 150;
+
+/// Coalesces notebook-list reloads. A request arms one [`LIST_DEBOUNCE_MS`] timer that later
+/// requests join, so a write's `changed` push and the writer's own request become one read; one
+/// read runs at a time, and a request during it re-reads once after it.
+#[derive(Debug, Default)]
+pub struct ListGate {
+    waiting: bool,
+    in_flight: bool,
+    again: bool,
+}
+
+impl ListGate {
+    /// A reload was asked: whether the caller arms the timer (otherwise one is already due).
+    pub fn request(&mut self) -> bool {
+        if self.waiting {
+            return false;
+        }
+        if self.in_flight {
+            self.again = true;
+            return false;
+        }
+        self.waiting = true;
+        true
+    }
+
+    /// The timer fired: the read starts.
+    pub fn fire(&mut self) {
+        self.waiting = false;
+        self.in_flight = true;
+    }
+
+    /// The read ended (any outcome): whether the caller arms the timer for a request made meanwhile.
+    pub fn done(&mut self) -> bool {
+        self.in_flight = false;
+        self.waiting = std::mem::take(&mut self.again);
+        self.waiting
+    }
+}
+
 /// One line break or join in flight at a time (#298 P1). Holding Enter or Backspace fires
 /// `Split`/`MergeBack` faster than a round trip; each one built from the pre-op block made
 /// concurrent ops on the same block, refused with `INVALID_RANGE` (splits) or `NODE_NOT_FOUND`
@@ -2005,6 +2046,33 @@ mod tests {
             merge_ops(&prev, &b).last(),
             Some(&SceneOp::Delete { node: "4@1".into() })
         );
+    }
+
+    #[test]
+    fn list_gate_turns_a_burst_into_one_read() {
+        let mut g = ListGate::default();
+        assert!(g.request(), "the first request arms the timer");
+        assert!(
+            !g.request(),
+            "the socket push and the writer's own request join it"
+        );
+        assert!(!g.request());
+        g.fire();
+        assert!(!g.done(), "nothing was asked during the read");
+        assert!(g.request(), "a later burst arms again");
+    }
+
+    #[test]
+    fn list_gate_rereads_once_for_a_request_during_a_read() {
+        let mut g = ListGate::default();
+        assert!(g.request());
+        g.fire();
+        assert!(!g.request(), "a read is out: no timer, no second read yet");
+        assert!(!g.request());
+        assert!(g.done(), "one more read for everything asked meanwhile");
+        assert!(!g.request(), "the re-read's timer is already armed");
+        g.fire();
+        assert!(!g.done());
     }
 
     #[test]

@@ -167,6 +167,84 @@ async fn scene_get_reads_past_2000_rows_and_caps_at_max_read_rows() {
     let r = app.get(&format!("/v1/projects/{p}/scene")).await.json();
     assert_eq!(r["nodes"].as_array().unwrap().len(), MAX_READ_ROWS);
     assert_eq!(r["truncated"], true);
+    // #332: the rooted read truncates the same way (the canvas holds 20,000 rows so far).
+    app.db
+        .write(|c| {
+            let mut ins = c.prepare(
+                "INSERT INTO scene_nodes(project_id, node_id, parent_id, kind, position, depth, meta, valid)
+                 VALUES (?1, ?2, ?3, 'Frame', ?4, 1, '{}', 1)",
+            )?;
+            for i in 0..=2000 {
+                ins.execute((&p, format!("x{i}@1"), &canvas, 30_000 + i as i64))?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+    let rooted = app
+        .get(&format!("/v1/projects/{p}/scene?root={canvas}"))
+        .await
+        .json();
+    assert_eq!(rooted["nodes"].as_array().unwrap().len(), MAX_READ_ROWS);
+    assert_eq!(rooted["truncated"], true);
+}
+
+/// #332: a rooted read returns exactly the valid descendants (not the root, siblings or their
+/// subtrees) in depth then sibling order, and a parent cycle still terminates.
+#[tokio::test]
+async fn scene_get_rooted_returns_the_valid_subtree_in_order() {
+    let (mut app, p) = owner_app().await;
+    let r = app
+        .post(
+            &format!("/v1/projects/{p}/scene/ops"),
+            json!([
+                {"op": "create", "kind": "SpatialCanvas", "client_id": "c"},
+                {"op": "create", "kind": "Frame", "parent": "$c", "client_id": "a"},
+                {"op": "create", "kind": "Frame", "parent": "$c", "client_id": "b"},
+                {"op": "create", "kind": "Group", "parent": "$a", "client_id": "a1"},
+                {"op": "create", "kind": "Frame", "parent": "$a1", "client_id": "a11"},
+                {"op": "create", "kind": "Frame", "parent": "$b", "client_id": "b1"},
+                {"op": "create", "kind": "SpatialCanvas", "client_id": "other"},
+                {"op": "create", "kind": "Frame", "parent": "$other", "client_id": "o1"}
+            ]),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let id = |c: &str| created(&r, c);
+    let url = |root: &str| format!("/v1/projects/{p}/scene?root={root}");
+
+    let sub = app.get(&url(&id("c"))).await.json();
+    assert_eq!(
+        ids(&sub),
+        [id("a"), id("b"), id("a1"), id("b1"), id("a11")],
+        "depth, then parent and position"
+    );
+    assert_eq!(sub["truncated"], false);
+    let leaf = app.get(&url(&id("a11"))).await.json();
+    assert!(ids(&leaf).is_empty());
+    let b = app.get(&url(&id("b"))).await.json();
+    assert_eq!(ids(&b), [id("b1")]);
+
+    // An invalid row is skipped, but its valid children are still reached through it.
+    app.db
+        .writer()
+        .execute(
+            "UPDATE scene_nodes SET valid = 0 WHERE project_id = ?1 AND node_id = ?2",
+            (&p, id("a")),
+        )
+        .unwrap();
+    let sub = app.get(&url(&id("c"))).await.json();
+    assert_eq!(ids(&sub), [id("b"), id("a1"), id("b1"), id("a11")]);
+
+    // A corrupt parent cycle (a <-> a1) cannot loop the CTE; the cycle puts the root in its own subtree.
+    app.db
+        .writer()
+        .execute(
+            "UPDATE scene_nodes SET parent_id = ?3 WHERE project_id = ?1 AND node_id = ?2",
+            (&p, id("a"), id("a1")),
+        )
+        .unwrap();
+    let cyc = app.get(&url(&id("a1"))).await.json();
+    assert_eq!(ids(&cyc), [id("a1"), id("a11")]);
 }
 
 #[tokio::test]

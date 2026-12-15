@@ -11,8 +11,8 @@ use crate::notes::{
     on_changed_hint, op_block, page_templates, pages_near_view, pages_of, pdf_import_url,
     pdf_page_url, picker_rows, picker_trigger, picker_url, render_html, replay_fetch_applies,
     replay_plan, split_ops, step_zoom, structural_after_flush, text_of, toggle_mark_ops, Batch,
-    BlockStyle, HintStep, InputAction, Notebook, NotesFilter, Page, SplitGate, BATCH_MS,
-    NEAR_BLOCK_PX,
+    BlockStyle, HintStep, InputAction, ListGate, Notebook, NotesFilter, Page, SplitGate, BATCH_MS,
+    LIST_DEBOUNCE_MS, NEAR_BLOCK_PX,
 };
 use crate::web::{fetch_body, fetch_json, window};
 #[path = "ink_web.rs"]
@@ -78,6 +78,8 @@ pub(crate) struct State {
     /// `current` was opened before it was in `list` (a create or import reply): the first list
     /// that holds it decides whether it matches the tab.
     pending_classify: bool,
+    /// Coalesces list reloads (#332).
+    list_gate: ListGate,
     project: String,
     csrf: String,
     editable: bool,
@@ -266,6 +268,7 @@ impl Notes {
             current: None,
             filter,
             pending_classify: false,
+            list_gate: ListGate::default(),
             project,
             csrf,
             editable: false,
@@ -338,7 +341,26 @@ impl Notes {
     }
 
     /// The notebook list (all rows: notebooks are roots, so they come first in depth order).
+    /// Debounced: every caller within [`LIST_DEBOUNCE_MS`] shares one read (#332).
     pub(crate) fn load_list(&self) {
+        if self.0.borrow_mut().list_gate.request() {
+            self.arm_list_read();
+        }
+    }
+
+    fn arm_list_read(&self) {
+        let me = self.clone();
+        let cb = Closure::once_into_js(move || {
+            me.0.borrow_mut().list_gate.fire();
+            me.read_list();
+        });
+        let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(
+            cb.unchecked_ref(),
+            LIST_DEBOUNCE_MS,
+        );
+    }
+
+    fn read_list(&self) {
         let url = format!("/v1/projects/{}/scene", self.0.borrow().project);
         let me = self.clone();
         spawn_local(async move {
@@ -366,6 +388,9 @@ impl Notes {
                     }
                 }
                 Err(e) => me.status(format!("Could not list notebooks: {e}")),
+            }
+            if me.0.borrow_mut().list_gate.done() {
+                me.arm_list_read();
             }
         });
     }
@@ -422,6 +447,8 @@ impl Notes {
             match fetch_json("POST", &url, Some(&ops), Some(&csrf)).await {
                 Ok(r) => {
                     let id = r["created"][0]["node_id"].as_str().map(str::to_owned);
+                    // The socket's `changed` also reloads the list; the debounce (#332) joins the two
+                    // into one read, and this call still lists the notebook while the socket is down.
                     me.load_list();
                     // The tab changed while the create was in flight: list it, do not open it there.
                     if filter.get_untracked() != tab {

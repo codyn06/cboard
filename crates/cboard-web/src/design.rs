@@ -650,10 +650,64 @@ pub fn text_ops(id: &str, old: &str, new: &str) -> Option<Value> {
     Some(json!([{"op": "edit_text", "node": id, "pos": pos, "delete": delete, "insert": insert}]))
 }
 
+/// Holds the Canvas scene reads while its tab is hidden (#332): the Notebooks and Documents tabs
+/// draw nothing here, yet every `changed` of the shared scene socket used to re-read the whole
+/// design canvas. A read asked meanwhile is owed once, and runs when the tab is shown again.
+#[derive(Debug)]
+pub struct HiddenGate {
+    shown: bool,
+    owed: bool,
+}
+
+impl HiddenGate {
+    pub fn new(shown: bool) -> Self {
+        Self { shown, owed: false }
+    }
+
+    /// A read was asked: whether to run it now (otherwise it is owed until the tab shows).
+    pub fn request(&mut self) -> bool {
+        self.owed |= !self.shown;
+        self.shown
+    }
+
+    /// The tab was shown or hidden: whether a read owed from while hidden runs now.
+    pub fn set_shown(&mut self, shown: bool) -> bool {
+        self.shown = shown;
+        shown && std::mem::take(&mut self.owed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use cboard_core::scene::SceneOp;
+
+    #[test]
+    fn hidden_gate_defers_reads_and_owes_one_on_show() {
+        let mut g = HiddenGate::new(false);
+        assert!(!g.request(), "no read while the Canvas tab is hidden");
+        assert!(!g.request());
+        assert!(!g.set_shown(false), "still hidden: nothing to run");
+        assert!(g.set_shown(true), "shown: the owed read runs, once");
+        assert!(!g.set_shown(true));
+        assert!(g.request(), "shown: reads run at once");
+        assert!(
+            !g.set_shown(false) && !g.set_shown(true),
+            "nothing owed after a served read"
+        );
+    }
+
+    #[test]
+    fn hidden_gate_with_nothing_asked_owes_nothing() {
+        let mut g = HiddenGate::new(true);
+        assert!(!g.set_shown(false));
+        assert!(!g.set_shown(true), "no read was asked while hidden");
+        let mut g = HiddenGate::new(false);
+        assert!(
+            !g.set_shown(true),
+            "a Canvas that never asked is not refetched"
+        );
+    }
 
     fn resp(nodes: Value, truncated: bool) -> SceneResponse {
         serde_json::from_value(json!({"nodes": nodes, "truncated": truncated, "designs": ["c"]}))
