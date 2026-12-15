@@ -6,10 +6,13 @@
 pub mod design;
 pub mod model;
 pub mod notes;
+pub mod shell;
 
 #[cfg(target_arch = "wasm32")]
 mod design_web;
 #[cfg(target_arch = "wasm32")]
 mod notes_web;
+#[cfg(target_arch = "wasm32")]
+mod shell_web;
 #[cfg(target_arch = "wasm32")]
 mod web;

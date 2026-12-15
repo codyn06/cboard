@@ -12,6 +12,8 @@ use crate::model::{
     CLICK_SLOP,
 };
 use crate::notes::NotesFilter;
+use crate::shell::{fault_of, is_uuid, status_of, Fault, View};
+use crate::shell_web::{self, Nav};
 use cboard_canvas::design::{handle_at, handle_point, resize, to_local, Handle, HANDLES};
 use cboard_canvas::{Aabb, Camera, Point};
 use leptos::prelude::*;
@@ -24,14 +26,6 @@ use web_sys::{
     KeyboardEvent, MessageEvent, PointerEvent, Request, RequestCredentials, RequestInit, Response,
     WebSocket, WheelEvent,
 };
-
-/// The mode the top bar's switcher shows (#311). Graph is a link out until Phase 5, never a mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Surface {
-    Canvas,
-    Notebooks,
-    Documents,
-}
 
 /// Half the side of a resize handle, in screen px.
 const HANDLE_PX: f64 = 5.0;
@@ -64,6 +58,8 @@ pub(crate) struct Ui {
     pub frames_only: RwSignal<bool>,
     /// The Canvas tab is showing; its scene reads wait while it is not (#332).
     pub shown: RwSignal<bool>,
+    /// Why the project cannot be shown, for the error and pairing screens (#317).
+    pub fault: RwSignal<Option<Fault>>,
 }
 
 impl Ui {
@@ -80,11 +76,8 @@ pub fn start() {
 
 #[component]
 fn App() -> impl IntoView {
-    // `?notes` in the URL opens the notes view first.
-    let start_notes = window()
-        .location()
-        .search()
-        .is_ok_and(|s| web_sys::UrlSearchParams::new_with_str(&s).is_ok_and(|q| q.has("notes")));
+    // `?view=` (or the older `?notes`) in the URL picks the first view.
+    let start = View::from_search(&window().location().search().unwrap_or_default());
     let ui = Ui {
         status: RwSignal::new(String::from("Loading…")),
         tool: RwSignal::new(Tool::Select),
@@ -98,20 +91,27 @@ fn App() -> impl IntoView {
         pages: RwSignal::new(Vec::new()),
         page: RwSignal::new(None),
         frames_only: RwSignal::new(false),
-        shown: RwSignal::new(!start_notes),
+        shown: RwSignal::new(start == View::Canvas),
+        fault: RwSignal::new(None),
     };
     let notes_status = RwSignal::new(String::new());
-    let surface = RwSignal::new(if start_notes {
-        Surface::Notebooks
-    } else {
-        Surface::Canvas
-    });
+    let view = RwSignal::new(start);
     // Set only by the two notes tabs, so visiting Canvas never re-filters the open notebook.
-    let notes_filter = RwSignal::new(NotesFilter::Notebooks);
-    let notes_started = RwSignal::new(start_notes);
+    let notes_filter = RwSignal::new(if start == View::Documents {
+        NotesFilter::Documents
+    } else {
+        NotesFilter::Notebooks
+    });
+    let notes_started = RwSignal::new(start.is_notes());
+    let nav = Nav {
+        view,
+        ui,
+        notes_started,
+        notes_filter,
+    };
     // The shell keeps its socket while hidden but reads the scene only when shown (#332).
     Effect::new(move |_| {
-        let shown = surface.get() == Surface::Canvas;
+        let shown = view.get() == View::Canvas;
         ui.shown.set(shown);
         with_shell(|s| s.set_shown(shown));
     });
@@ -146,12 +146,7 @@ fn App() -> impl IntoView {
     });
     let empty = move || ui.scene.get().is_some_and(|s| s.is_empty());
     let top = NodeRef::<leptos::html::Header>::new();
-    let bar = TopBar {
-        top,
-        surface,
-        notes_filter,
-        notes_started,
-    };
+    let bar = TopBar { top, nav };
     // One Effect per signal on plain DOM (as `chrome()` in notes_web): Leptos views cost more wasm.
     Effect::new(move |_| {
         if let Some(t) = bar.part(".title") {
@@ -159,14 +154,15 @@ fn App() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        let now = surface.get();
-        for (sel, s) in [
-            ("[data-s=canvas]", Surface::Canvas),
-            ("[data-s=notebooks]", Surface::Notebooks),
-            ("[data-s=documents]", Surface::Documents),
+        let now = view.get();
+        for (sel, v) in [
+            ("[data-s=canvas]", View::Canvas),
+            ("[data-s=notebooks]", View::Notebooks),
+            ("[data-s=documents]", View::Documents),
+            ("[data-s=settings]", View::Settings),
         ] {
             if let Some(b) = bar.part(sel) {
-                b.set_class_name(if now == s { "active" } else { "" });
+                let _ = b.class_list().toggle_with_force("active", now == v);
             }
         }
     });
@@ -199,6 +195,20 @@ fn App() -> impl IntoView {
             p.set_text_content(Some(c.label()));
         }
     });
+    // Home, Settings, the palette and the error screens live in shell_web (#317).
+    let hub_ref = NodeRef::<leptos::html::Main>::new();
+    let fault_ref = NodeRef::<leptos::html::Div>::new();
+    let mounted = std::cell::Cell::new(false);
+    Effect::new(move |_| {
+        if let (Some(h), Some(f)) = (hub_ref.get(), fault_ref.get()) {
+            if !mounted.replace(true) {
+                shell_web::mount(h.unchecked_into(), f.unchecked_into(), nav);
+            }
+        }
+    });
+    Effect::new(move |_| shell_web::on_view(view.get()));
+    Effect::new(move |_| shell_web::on_project(ui.project.get()));
+    Effect::new(move |_| shell_web::on_fault(ui.fault.get(), view.get()));
     let on_notes = move || bar.on_notes();
     view! {
         <header class="topbar" node_ref=top></header>
@@ -206,7 +216,7 @@ fn App() -> impl IntoView {
             "View only: you can look around but not edit this project."
         </div>
         // Both views stay mounted once started (their shells hold DOM references); CSS hides one.
-        <div class="design-wrap" class:hidden=move || surface.get() != Surface::Canvas>
+        <div class="design-wrap" class:hidden=move || view.get() != View::Canvas>
             <crate::design_web::PagesPanel ui=ui />
             <div class="stage" class:hand=move || ui.tool.get() == Tool::Hand>
                 <canvas node_ref=canvas></canvas>
@@ -248,22 +258,23 @@ fn App() -> impl IntoView {
         <div class="notes-wrap" class:hidden=move || !on_notes()>
             <crate::notes_web::NotesView status=notes_status active=notes_started filter=notes_filter />
         </div>
+        <main class="hub-wrap" class:hidden=move || !view.get().is_hub() node_ref=hub_ref></main>
+        <div class="fault-wrap hidden" node_ref=fault_ref></div>
     }
 }
 
 /// The top bar (#311): logo, project title, mode switcher with the Graph link, status and the
-/// connection pill. Built once on first use; `App`'s Effects keep each part current.
+/// connection pill, then Share, the palette and Settings (#317). Built once on first use; `App`'s
+/// Effects keep each part current.
 #[derive(Clone, Copy)]
 struct TopBar {
     top: NodeRef<leptos::html::Header>,
-    surface: RwSignal<Surface>,
-    notes_filter: RwSignal<NotesFilter>,
-    notes_started: RwSignal<bool>,
+    nav: Nav,
 }
 
 impl TopBar {
     fn on_notes(self) -> bool {
-        matches!(self.surface.get(), Surface::Notebooks | Surface::Documents)
+        self.nav.view.get().is_notes()
     }
 
     /// The part matching `sel`, building the bar first if needed (tracks the header's NodeRef).
@@ -280,36 +291,37 @@ impl TopBar {
 
     fn build(self, h: &web_sys::HtmlElement) {
         h.set_inner_html(
-            "<span class=\"logo\">cboard</span><span class=\"title\"></span>\
+            "<button class=\"logo\" data-s=\"home\" title=\"Home\">cboard</button>\
+             <span class=\"crumb\" aria-hidden=\"true\">/</span>\
+             <button class=\"title\" data-s=\"home\" title=\"All projects\"></button>\
              <nav class=\"switcher\" aria-label=\"Mode\">\
-             <button data-s=\"canvas\">Canvas</button>\
-             <button data-s=\"notebooks\">Notebooks</button>\
-             <button data-s=\"documents\">Documents</button>\
-             <a class=\"graph disabled\">Graph <span class=\"ro\">Read-only</span></a></nav>\
-             <span class=\"status\"></span><span class=\"pill connecting\">Connecting</span>",
+             <button data-s=\"canvas\" title=\"Canvas\"><span class=\"ic\" aria-hidden=\"true\">▣</span><span class=\"lbl\">Canvas</span></button>\
+             <button data-s=\"notebooks\" title=\"Notebooks\"><span class=\"ic\" aria-hidden=\"true\">▥</span><span class=\"lbl\">Notebooks</span></button>\
+             <button data-s=\"documents\" title=\"Documents\"><span class=\"ic\" aria-hidden=\"true\">▤</span><span class=\"lbl\">Documents</span></button>\
+             <a class=\"graph disabled\" title=\"Graph (read-only)\"><span class=\"ic\" aria-hidden=\"true\">◆</span><span class=\"lbl\">Graph</span> <span class=\"ro\">Read-only</span></a></nav>\
+             <span class=\"status\"></span><span class=\"pill connecting\">Connecting</span>\
+             <button class=\"tb-btn only-canvas\" data-act=\"panel\" aria-label=\"Pages and layers\" title=\"Pages and layers\">☰</button>\
+             <button class=\"tb-btn only-canvas\" data-act=\"inspector\" aria-label=\"Inspector\" title=\"Inspector\">◧</button>\
+             <button class=\"tb-btn share\" data-act=\"share\" title=\"Share this project\">Share</button>\
+             <button class=\"tb-btn\" data-act=\"palette\" aria-label=\"Command palette\" title=\"Command palette (Ctrl+K)\">⌕</button>\
+             <button class=\"tb-btn\" data-s=\"settings\" aria-label=\"Settings\" title=\"Settings\">⚙</button>",
         );
         // Until Phase 5 the graph lives in the main app (the link); people never write it.
+        let nav = self.nav;
         let click =
             Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |ev: web_sys::MouseEvent| {
-                let Some(b) = ev
-                    .target()
-                    .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-                    .and_then(|e| e.closest("[data-s]").ok().flatten())
-                else {
-                    return;
+                let from = |sel: &str| {
+                    ev.target()
+                        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                        .and_then(|e| e.closest(sel).ok().flatten())
                 };
-                let (to, filter) = match b.get_attribute("data-s").as_deref() {
-                    Some("notebooks") => (Surface::Notebooks, Some(NotesFilter::Notebooks)),
-                    Some("documents") => (Surface::Documents, Some(NotesFilter::Documents)),
-                    _ => (Surface::Canvas, None),
-                };
-                // Only the two notes tabs set the filter, so visiting Canvas never re-filters the
-                // open notebook.
-                if let Some(f) = filter {
-                    self.notes_started.set(true);
-                    self.notes_filter.set(f);
+                if let Some(b) = from("[data-s]") {
+                    if let Some(v) = b.get_attribute("data-s").as_deref().and_then(View::parse) {
+                        nav.go(v);
+                    }
+                } else if from("[data-act]").is_some() {
+                    shell_web::on_click(&ev);
                 }
-                self.surface.set(to);
             });
         let _ = h.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
         click.forget();
@@ -470,6 +482,20 @@ pub(crate) fn window() -> web_sys::Window {
     web_sys::window().expect("a browser window")
 }
 
+/// Whether the page shows the dark theme (the canvas draws its pasteboard and labels to match).
+fn dark_theme() -> bool {
+    window()
+        .document()
+        .and_then(|d| d.document_element())
+        .and_then(|e| e.get_attribute("data-theme"))
+        .is_some_and(|t| t == "dark")
+}
+
+/// Draws the canvas again, after the theme changed.
+pub(crate) fn redraw() {
+    with_shell(Shell::request_frame);
+}
+
 pub(crate) fn js_err(e: JsValue) -> String {
     e.as_string()
         .or_else(|| js_sys::JSON::stringify(&e).ok().and_then(|s| s.as_string()))
@@ -604,6 +630,7 @@ impl Shell {
             if let Err(e) = shell.init().await {
                 shell.status(format!("Could not load: {e}"));
                 shell.conn(ConnEvent::InitFailed);
+                shell.fault(fault_of(&e));
             }
         });
     }
@@ -625,6 +652,11 @@ impl Shell {
         ui.conn.update(|c| *c = c.next(ev));
     }
 
+    /// Names why the project cannot be shown; the error or pairing screen follows (#317).
+    fn fault(&self, f: Fault) {
+        self.0.borrow().ui.fault.set(Some(f));
+    }
+
     fn set_editable(&self, e: Option<bool>) {
         let mut s = self.0.borrow_mut();
         s.editable = e;
@@ -641,8 +673,16 @@ impl Shell {
         let Some(project) = resolve_project().await? else {
             self.status("No project is open. Open one in the main app or add ?project=<id>.");
             self.conn(ConnEvent::NoProject);
+            self.fault(Fault::NoProject);
             return Ok(());
         };
+        // A link with a malformed id can never name a project: say so instead of retrying the socket.
+        if !is_uuid(&project) {
+            self.status("There is no project at this link.");
+            self.conn(ConnEvent::Refused);
+            self.fault(Fault::NotFound);
+            return Ok(());
+        }
         let ui = self.0.borrow().ui;
         ui.project.set(project.clone());
         load_title(ui, project.clone());
@@ -684,6 +724,11 @@ impl Shell {
             match msg["type"].as_str() {
                 Some("ready" | "perm") => {
                     let edit = msg["mode"] == "edit";
+                    // A refusal that went away (a session minted again) clears its screen.
+                    let ui = me.0.borrow().ui;
+                    if ui.fault.get_untracked() == Some(Fault::Unauthenticated) {
+                        ui.fault.set(None);
+                    }
                     me.set_editable(Some(edit));
                     me.conn(ConnEvent::Ready { edit });
                     me.status(if edit { "Ready" } else { "Read only" });
@@ -701,6 +746,15 @@ impl Shell {
         let on_close =
             Closure::<dyn FnMut(web_sys::CloseEvent)>::new(move |ev: web_sys::CloseEvent| {
                 me.set_editable(Some(false));
+                // 4404 (no such project), 4403 (refused) and 4401 (signed out) are answers, not drops.
+                if let Some(f) = Fault::from_close(ev.code()) {
+                    me.fault(f);
+                    if f.stops_retry() {
+                        me.conn(ConnEvent::Refused);
+                        me.status(format!("The server closed the connection ({}).", ev.code()));
+                        return;
+                    }
+                }
                 me.conn(ConnEvent::Closed);
                 me.status(format!("Disconnected ({}). Reconnecting…", ev.code()));
                 let again = me.clone();
@@ -764,7 +818,13 @@ impl Shell {
             }
             match (got, root) {
                 _ if stale => {}
-                (Err(e), _) => me.status(format!("Could not load the scene: {e}")),
+                (Err(e), _) => {
+                    // A refusal is an answer: show its screen. Other failures keep retrying on `changed`.
+                    if status_of(&e).is_some() && fault_of(&e) != Fault::Failed {
+                        me.fault(fault_of(&e));
+                    }
+                    me.status(format!("Could not load the scene: {e}"));
+                }
                 (Ok(resp), None) => me.boot(&resp.designs),
                 (Ok(resp), Some(root)) => me.apply(&resp, &root),
             }
@@ -1058,7 +1118,7 @@ impl Shell {
         let ctx = &s.ctx;
         let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
         ctx.clear_rect(0.0, 0.0, f64::from(w), f64::from(h));
-        ctx.set_fill_style_str("#f1f5f9");
+        ctx.set_fill_style_str(if dark_theme() { "#0b1220" } else { "#f1f5f9" });
         ctx.fill_rect(0.0, 0.0, f64::from(w), f64::from(h));
         let cam = s.camera;
         if s.ui.zoom.get_untracked() != cam.zoom() {
@@ -1464,13 +1524,13 @@ fn draw_node(
     if shape == Shape::Frame {
         if let Some(title) = meta["title"].as_str().filter(|t| !t.is_empty()) {
             ctx.set_global_alpha(1.0);
-            ctx.set_fill_style_str("#475569");
+            ctx.set_fill_style_str(if dark_theme() { "#a8b3c7" } else { "#475569" });
             ctx.set_font("12px system-ui, sans-serif");
             let _ = ctx.fill_text(title, p.x, p.y - 4.0);
         }
     }
     if shape == Shape::Text {
-        ctx.set_fill_style_str(fill.unwrap_or("#0f172a"));
+        ctx.set_fill_style_str(fill.unwrap_or(if dark_theme() { "#e5e7eb" } else { "#0f172a" }));
         ctx.set_font(&format!("{}px system-ui, sans-serif", (16.0 * z).max(1.0)));
         let _ = ctx.fill_text_with_max_width(text, p.x, p.y + 16.0 * z, w.max(1.0));
     }
