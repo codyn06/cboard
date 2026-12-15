@@ -2,6 +2,7 @@
 //! world boxes for frame-local children, and the ops every tool and inspector field sends.
 //! Tested natively; [`crate::web`] only wires these to pointer events and inputs.
 
+use crate::icons::Icon;
 use crate::model::{DesignPage, SceneNode, SceneResponse};
 use cboard_canvas::design::{world_boxes, LocalNode};
 use cboard_canvas::{bounds_from_meta, Aabb, Camera, Item, Point, SceneIndex};
@@ -29,13 +30,13 @@ pub enum Tool {
 
 impl Tool {
     /// The dock's tools in order, with their keyboard shortcut and icon (design Frame 2).
-    pub const DOCK: [(Tool, &'static str, &'static str, &'static str); 6] = [
-        (Tool::Select, "V", "↖", "Select"),
-        (Tool::Hand, "H", "✋", "Hand"),
-        (Tool::Frame, "F", "▣", "Frame"),
-        (Tool::Rect, "R", "▭", "Rectangle"),
-        (Tool::Ellipse, "O", "○", "Ellipse"),
-        (Tool::Text, "T", "T", "Text"),
+    pub const DOCK: [(Tool, &'static str, Icon, &'static str); 6] = [
+        (Tool::Select, "V", Icon::Select, "Select"),
+        (Tool::Hand, "H", Icon::Hand, "Hand"),
+        (Tool::Frame, "F", Icon::Frame, "Frame"),
+        (Tool::Rect, "R", Icon::Rect, "Rectangle"),
+        (Tool::Ellipse, "O", Icon::Ellipse, "Ellipse"),
+        (Tool::Text, "T", Icon::Type, "Text"),
     ];
 
     /// Whether the tool writes (creates a node); such tools need edit rights.
@@ -136,13 +137,13 @@ impl Layer {
     }
 
     /// The layers list icon (design Frame 2).
-    pub fn icon(&self) -> &'static str {
+    pub fn icon(&self) -> Icon {
         match self.shape {
-            Shape::Frame => "▣",
-            Shape::Rect => "▭",
-            Shape::Ellipse => "○",
-            Shape::Text => "T",
-            Shape::Other => "·",
+            Shape::Frame => Icon::Frame,
+            Shape::Rect => Icon::Rect,
+            Shape::Ellipse => Icon::Ellipse,
+            Shape::Text => Icon::Type,
+            Shape::Other => Icon::NodeDot,
         }
     }
 }
@@ -438,6 +439,38 @@ pub fn created_page(ops: &Value, reply: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Coordinates canvas page creation with initial page-list loading so quick-creating a page
+/// from Home before Canvas has ever loaded does not number `"Page 1"` twice.
+#[derive(Debug, Default)]
+pub struct PageCreateGate {
+    loaded: bool,
+    pending: bool,
+}
+
+impl PageCreateGate {
+    /// Requests a new page: returns `true` if pages are loaded and creation can run immediately,
+    /// otherwise records a pending create to run once the initial page list arrives.
+    pub fn request(&mut self) -> bool {
+        if self.loaded {
+            true
+        } else {
+            self.pending = true;
+            false
+        }
+    }
+
+    /// Marks the page list as loaded and returns `true` if a deferred page creation should run.
+    pub fn on_pages_loaded(&mut self) -> bool {
+        self.loaded = true;
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Whether a page creation is queued to run once pages finish loading.
+    pub fn is_pending(&self) -> bool {
+        self.pending
+    }
+}
+
 /// The first "Page N" title not already taken.
 pub fn next_page_title(pages: &[DesignPage]) -> String {
     (pages.len() + 1..)
@@ -498,13 +531,23 @@ pub enum Align {
 
 impl Align {
     /// `(value of data-align, icon, label)` for each button.
-    pub const ALL: [(Align, &'static str, &'static str, &'static str); 6] = [
-        (Align::Left, "left", "⇤", "Align left"),
-        (Align::HCenter, "hcenter", "⇔", "Align horizontal centres"),
-        (Align::Right, "right", "⇥", "Align right"),
-        (Align::Top, "top", "⤒", "Align top"),
-        (Align::VCenter, "vcenter", "⇕", "Align vertical centres"),
-        (Align::Bottom, "bottom", "⤓", "Align bottom"),
+    pub const ALL: [(Align, &'static str, Icon, &'static str); 6] = [
+        (Align::Left, "left", Icon::AlignLeft, "Align left"),
+        (
+            Align::HCenter,
+            "hcenter",
+            Icon::AlignHCenter,
+            "Align horizontal centres",
+        ),
+        (Align::Right, "right", Icon::AlignRight, "Align right"),
+        (Align::Top, "top", Icon::AlignTop, "Align top"),
+        (
+            Align::VCenter,
+            "vcenter",
+            Icon::AlignVCenter,
+            "Align vertical centres",
+        ),
+        (Align::Bottom, "bottom", Icon::AlignBottom, "Align bottom"),
     ];
 
     pub fn parse(s: &str) -> Option<Align> {
@@ -1091,14 +1134,25 @@ mod tests {
         let f1 = s.get("f1").unwrap();
         assert_eq!(
             (f1.name(), f1.label(), f1.icon()),
-            ("Frame".into(), "Frame".into(), "▣")
+            ("Frame".into(), "Frame".into(), Icon::Frame)
         );
         let t = s.get("t").unwrap();
         assert_eq!(
             (t.name(), t.label(), t.icon()),
-            ("Hello".into(), "Text · Hello".into(), "T")
+            ("Hello".into(), "Text · Hello".into(), Icon::Type)
         );
-        assert_eq!(s.get("e").unwrap().icon(), "○");
+        assert_eq!(s.get("e").unwrap().icon(), Icon::Ellipse);
+    }
+
+    #[test]
+    fn page_create_gate_defers_until_pages_load() {
+        let mut g = PageCreateGate::default();
+        assert!(!g.request(), "defers before pages load");
+        assert!(g.is_pending());
+        assert!(g.on_pages_loaded(), "runs deferred create once loaded");
+        assert!(!g.is_pending());
+        assert!(!g.on_pages_loaded(), "does not fire twice");
+        assert!(g.request(), "subsequent creates run immediately");
     }
 
     #[test]

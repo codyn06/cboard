@@ -4,6 +4,7 @@
 //! [`model`] is plain Rust and tested natively; the browser code is wasm32-only.
 
 pub mod design;
+pub mod icons;
 pub mod model;
 pub mod notes;
 pub mod shell;

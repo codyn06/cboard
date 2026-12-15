@@ -4,15 +4,19 @@
 
 use crate::design::{
     boot, create_design_canvas_ops, create_ops, create_page_ops, created_page, fit_camera,
-    is_resize, next_page_title, pages_of, press_action, Boot, DesignScene, HiddenGate, Press,
-    Shape, Tool, DEFAULT_SIZE, MIN_SIZE,
+    is_resize, next_page_title, pages_of, press_action, Boot, DesignScene, HiddenGate,
+    PageCreateGate, Press, Shape, Tool, DEFAULT_SIZE, MIN_SIZE,
 };
+use crate::icons::{brand_svg, Icon};
 use crate::model::{
     settle_after_write, Conn, ConnEvent, DesignPage, SceneResponse, Settling, WriteQueue,
     CLICK_SLOP,
 };
 use crate::notes::NotesFilter;
-use crate::shell::{fault_of, is_uuid, status_of, Fault, View};
+use crate::shell::{
+    api_message, fault_of, is_uuid, show_breadcrumb, show_share, status_of, status_pill_text,
+    Fault, View,
+};
 use crate::shell_web::{self, Nav};
 use cboard_canvas::design::{handle_at, handle_point, resize, to_local, Handle, HANDLES};
 use cboard_canvas::{Aabb, Camera, Point};
@@ -124,20 +128,19 @@ fn App() -> impl IntoView {
             }
         }
     });
-    let tool_button =
-        move |(t, key, icon, name): (Tool, &'static str, &'static str, &'static str)| {
-            view! {
-                <button class:active=move || ui.tool.get() == t
-                    title=format!("{name} ({key})")
-                    aria-label=name
-                    aria-pressed=move || (ui.tool.get() == t).to_string()
-                    prop:disabled=move || t.creates() && !ui.can_add()
-                    on:click=move |_| ui.tool.set(t)>
-                    <span class="icon" aria-hidden="true">{icon}</span>
-                    <kbd aria-hidden="true">{key}</kbd>
-                </button>
-            }
-        };
+    let tool_button = move |(t, key, icon, name): (Tool, &'static str, Icon, &'static str)| {
+        view! {
+            <button type="button" class:active=move || ui.tool.get() == t
+                title=format!("{name} ({key})")
+                aria-label=name
+                aria-pressed=move || (ui.tool.get() == t).to_string()
+                prop:disabled=move || t.creates() && !ui.can_add()
+                on:click=move |_| ui.tool.set(t)>
+                <span class="icon" aria-hidden="true" inner_html=icon.svg(18)></span>
+                <kbd aria-hidden="true">{key}</kbd>
+            </button>
+        }
+    };
     // Edit rights lost (or a truncated read): a create tool falls back to Select.
     Effect::new(move |_| {
         if !ui.can_add() && ui.tool.get_untracked().creates() {
@@ -149,8 +152,16 @@ fn App() -> impl IntoView {
     let bar = TopBar { top, nav };
     // One Effect per signal on plain DOM (as `chrome()` in notes_web): Leptos views cost more wasm.
     Effect::new(move |_| {
+        let title = ui.title.get();
+        let fault_active =
+            ui.fault.get().is_some_and(|f| f != Fault::NoProject) && !view.get().is_hub();
+        let show = show_breadcrumb(&title, fault_active);
         if let Some(t) = bar.part(".title") {
-            t.set_text_content(Some(&ui.title.get()));
+            t.set_text_content(Some(&title));
+            let _ = t.class_list().toggle_with_force("hidden", !show);
+        }
+        if let Some(c) = bar.part(".crumb") {
+            let _ = c.class_list().toggle_with_force("hidden", !show);
         }
     });
     Effect::new(move |_| {
@@ -173,8 +184,10 @@ fn App() -> impl IntoView {
     });
     Effect::new(move |_| {
         let p = ui.project.get();
+        let fault = ui.fault.get();
+        let can = show_share(&p, fault.is_some());
         if let Some(a) = bar.part("a.graph") {
-            if p.is_empty() {
+            if p.is_empty() || fault.is_some() {
                 let _ = a.remove_attribute("href");
                 a.set_class_name("graph disabled");
             } else {
@@ -182,22 +195,35 @@ fn App() -> impl IntoView {
                 a.set_class_name("graph");
             }
         }
-    });
-    Effect::new(move |_| {
-        let text = if bar.on_notes() {
-            notes_status.get()
-        } else {
-            ui.status.get()
-        };
-        if let Some(st) = bar.part(".status") {
-            st.set_text_content(Some(&text));
+        if let Some(sh) = bar.part(".tb-btn.share") {
+            let _ = sh.class_list().toggle_with_force("hidden", !can);
+            let _ = if can {
+                sh.remove_attribute("disabled")
+            } else {
+                sh.set_attribute("disabled", "")
+            };
         }
     });
     Effect::new(move |_| {
         let c = ui.conn.get();
+        let fault = ui.fault.get();
+        let fault_active = fault.is_some_and(|f| f != Fault::NoProject) && !view.get().is_hub();
+        let raw = if bar.on_notes() {
+            notes_status.get()
+        } else {
+            ui.status.get()
+        };
+        let label = status_pill_text(c.label(), &raw, fault.is_some());
+        let hide_pill = fault_active && matches!(fault, Some(Fault::NotFound | Fault::Forbidden));
         if let Some(p) = bar.part(".pill") {
-            p.set_class_name(&format!("pill {}", c.class()));
-            p.set_text_content(Some(c.label()));
+            let mut cls = format!("pill {}", c.class());
+            if hide_pill {
+                cls.push_str(" hidden");
+            }
+            p.set_class_name(&cls);
+            p.set_text_content(Some(label));
+            let _ = p.set_attribute("title", label);
+            let _ = p.set_attribute("aria-label", label);
         }
     });
     // Home, Settings, the palette and the error screens live in shell_web (#317).
@@ -226,6 +252,7 @@ fn App() -> impl IntoView {
             <div class="stage" class:hand=move || ui.tool.get() == Tool::Hand>
                 <canvas node_ref=canvas></canvas>
                 <div class="empty-state" class:hidden=move || !empty()>
+                    <div class="empty-icon" aria-hidden="true" inner_html=Icon::Frame.svg(22)></div>
                     <div class="empty-title">
                         {move || if ui.editable.get() { "Start with a frame" } else { "This page is empty" }}
                     </div>
@@ -236,7 +263,7 @@ fn App() -> impl IntoView {
                             "Nothing has been added to this page yet."
                         }}
                     </p>
-                    <button class="primary" class:hidden=move || !ui.can_add()
+                    <button type="button" class="primary" class:hidden=move || !ui.can_add()
                         on:click=|_| add_frame()>
                         "Add frame"
                     </button>
@@ -245,15 +272,17 @@ fn App() -> impl IntoView {
                     {Tool::DOCK.into_iter().map(tool_button).collect::<Vec<_>>()}
                 </div>
                 <div class="zoom-ctl" role="group" aria-label="Zoom">
-                    <button title="Zoom out" aria-label="Zoom out"
-                        on:click=|_| zoom_by(1.0 / ZOOM_STEP)>"−"</button>
-                    <button class="pct" title="Reset to 100%" aria-label="Reset zoom to 100%"
+                    <button type="button" title="Zoom out" aria-label="Zoom out"
+                        inner_html=Icon::Minus.svg(16)
+                        on:click=|_| zoom_by(1.0 / ZOOM_STEP)></button>
+                    <button type="button" class="pct" title="Reset to 100%" aria-label="Reset zoom to 100%"
                         on:click=|_| zoom_reset()>
                         {move || format!("{}%", (ui.zoom.get() * 100.0).round())}
                     </button>
-                    <button title="Zoom in" aria-label="Zoom in"
-                        on:click=|_| zoom_by(ZOOM_STEP)>"+"</button>
-                    <button class="fit" title="Zoom to fit (Shift+1)" on:click=|_| fit_view()>
+                    <button type="button" title="Zoom in" aria-label="Zoom in"
+                        inner_html=Icon::Plus.svg(16)
+                        on:click=|_| zoom_by(ZOOM_STEP)></button>
+                    <button type="button" class="fit" title="Zoom to fit (Shift+1)" on:click=|_| fit_view()>
                         "Fit"
                     </button>
                 </div>
@@ -295,22 +324,33 @@ impl TopBar {
     }
 
     fn build(self, h: &web_sys::HtmlElement) {
-        h.set_inner_html(
-            "<button class=\"logo\" data-s=\"home\" title=\"Home\">cboard</button>\
-             <span class=\"crumb\" aria-hidden=\"true\">/</span>\
-             <button class=\"title\" data-s=\"home\" title=\"All projects\"></button>\
+        h.set_inner_html(&format!(
+            "<button type=\"button\" class=\"logo\" data-s=\"home\" title=\"Home\" aria-label=\"cboard Home\">{}<span class=\"logo-text\">cboard</span></button>\
+             <span class=\"crumb hidden\" aria-hidden=\"true\">{}</span>\
+             <button type=\"button\" class=\"title hidden\" data-s=\"home\" title=\"All projects\"></button>\
+             <button type=\"button\" class=\"tb-btn icon-only only-left-panel\" data-act=\"panel\" aria-label=\"Toggle left sidebar\" aria-expanded=\"true\" title=\"Toggle left sidebar (Ctrl+\\)\">{}</button>\
              <nav class=\"switcher\" aria-label=\"Mode\">\
-             <button data-s=\"canvas\" title=\"Canvas\"><span class=\"ic\" aria-hidden=\"true\">▣</span><span class=\"lbl\">Canvas</span></button>\
-             <button data-s=\"notebooks\" title=\"Notebooks\"><span class=\"ic\" aria-hidden=\"true\">▥</span><span class=\"lbl\">Notebooks</span></button>\
-             <button data-s=\"documents\" title=\"Documents\"><span class=\"ic\" aria-hidden=\"true\">▤</span><span class=\"lbl\">Documents</span></button>\
-             <a class=\"graph disabled\" title=\"Graph (read-only)\"><span class=\"ic\" aria-hidden=\"true\">◆</span><span class=\"lbl\">Graph</span> <span class=\"ro\">Read-only</span></a></nav>\
-             <span class=\"status\"></span><span class=\"pill connecting\">Connecting</span>\
-             <button class=\"tb-btn only-canvas\" data-act=\"panel\" aria-label=\"Pages and layers\" title=\"Pages and layers\">☰</button>\
-             <button class=\"tb-btn only-canvas\" data-act=\"inspector\" aria-label=\"Inspector\" title=\"Inspector\">◧</button>\
-             <button class=\"tb-btn share\" data-act=\"share\" title=\"Share this project\">Share</button>\
-             <button class=\"tb-btn\" data-act=\"palette\" aria-label=\"Command palette\" title=\"Command palette (Ctrl+K)\">⌕</button>\
-             <button class=\"tb-btn\" data-s=\"settings\" aria-label=\"Settings\" title=\"Settings\">⚙</button>",
-        );
+             <button type=\"button\" data-s=\"canvas\" aria-label=\"Canvas\" title=\"Canvas\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Canvas</span></button>\
+             <button type=\"button\" data-s=\"notebooks\" aria-label=\"Notebooks\" title=\"Notebooks\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Notebooks</span></button>\
+             <button type=\"button\" data-s=\"documents\" aria-label=\"Documents\" title=\"Documents\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Documents</span></button>\
+             <a class=\"graph disabled\" aria-label=\"Graph (read-only)\" title=\"Graph (read-only)\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Graph</span> <span class=\"ro\">Read-only</span></a></nav>\
+             <span class=\"pill connecting\" title=\"Connecting\" aria-label=\"Connecting\">Connecting</span>\
+             <button type=\"button\" class=\"tb-btn icon-only only-right-panel\" data-act=\"inspector\" aria-label=\"Toggle right sidebar\" aria-expanded=\"true\" title=\"Toggle right sidebar (Ctrl+\\)\">{}</button>\
+             <button type=\"button\" class=\"tb-btn share\" data-act=\"share\" aria-label=\"Share this project\" title=\"Share this project\">{}<span class=\"lbl\">Share</span></button>\
+             <button type=\"button\" class=\"tb-btn icon-only\" data-act=\"palette\" aria-label=\"Command palette\" title=\"Command palette (Ctrl+K)\">{}</button>\
+             <button type=\"button\" class=\"tb-btn icon-only\" data-s=\"settings\" aria-label=\"Settings\" title=\"Settings\">{}</button>",
+            brand_svg(20),
+            Icon::ChevronRight.svg(14),
+            Icon::PanelLeft.svg(16),
+            Icon::Canvas.svg(16),
+            Icon::Notebooks.svg(16),
+            Icon::Documents.svg(16),
+            Icon::Graph.svg(16),
+            Icon::PanelRight.svg(16),
+            Icon::Share.svg(15),
+            Icon::Search.svg(16),
+            Icon::Settings.svg(16),
+        ));
         // Until Phase 5 the graph lives in the main app (the link); people never write it.
         let nav = self.nav;
         let click =
@@ -376,6 +416,8 @@ struct State {
     refetch_again: bool,
     /// Holds reads while the Canvas tab is hidden (#332).
     gate: HiddenGate,
+    /// Defers Home quick-create until the project's page list is loaded (no duplicate "Page 1").
+    page_gate: PageCreateGate,
     /// Numbers fetches as they start.
     fetch_seq: u64,
     settling: Option<Settling>,
@@ -635,6 +677,7 @@ impl Shell {
             fetching: false,
             refetch_again: false,
             gate: HiddenGate::new(ui.shown.get_untracked()),
+            page_gate: PageCreateGate::default(),
             fetch_seq: 0,
             settling: None,
             drag: Drag::None,
@@ -646,9 +689,10 @@ impl Shell {
         shell.listen();
         spawn_local(async move {
             if let Err(e) = shell.init().await {
-                shell.status(format!("Could not load: {e}"));
+                let f = fault_of(&e);
                 shell.conn(ConnEvent::InitFailed);
-                shell.fault(fault_of(&e));
+                shell.fault(f);
+                shell.status(api_message(&e));
             }
         });
     }
@@ -689,14 +733,14 @@ impl Shell {
             .unwrap_or_default()
             .to_owned();
         let Some(project) = resolve_project().await? else {
-            self.status("No project is open. Open one in the main app or add ?project=<id>.");
+            self.status("");
             self.conn(ConnEvent::NoProject);
             self.fault(Fault::NoProject);
             return Ok(());
         };
         // A link with a malformed id can never name a project: say so instead of retrying the socket.
         if !is_uuid(&project) {
-            self.status("There is no project at this link.");
+            self.status("");
             self.conn(ConnEvent::Refused);
             self.fault(Fault::NotFound);
             return Ok(());
@@ -827,11 +871,19 @@ impl Shell {
                 let stale = s.design != root;
                 (std::mem::take(&mut s.refetch_again) || stale, stale)
             };
+            let mut deferred_create: Option<String> = None;
             if let Ok(resp) = &got {
                 let pages = pages_of(resp);
-                let ui = me.0.borrow().ui;
+                let (ui, run_create) = {
+                    let mut s = me.0.borrow_mut();
+                    let run = s.page_gate.on_pages_loaded() && s.editable == Some(true);
+                    (s.ui, run)
+                };
                 if ui.pages.with_untracked(|p| *p != pages) {
-                    ui.pages.set(pages);
+                    ui.pages.set(pages.clone());
+                }
+                if run_create {
+                    deferred_create = Some(next_page_title(&pages));
                 }
             }
             match (got, root) {
@@ -840,11 +892,22 @@ impl Shell {
                     // A refusal is an answer: show its screen. Other failures keep retrying on `changed`.
                     if status_of(&e).is_some() && fault_of(&e) != Fault::Failed {
                         me.fault(fault_of(&e));
+                        me.status("");
+                    } else {
+                        me.status(format!("Could not load the scene: {}", api_message(&e)));
                     }
-                    me.status(format!("Could not load the scene: {e}"));
                 }
-                (Ok(resp), None) => me.boot(&resp.designs),
+                (Ok(resp), None) => {
+                    // If a deferred Home quick-create is already creating the first page on an
+                    // empty project, skip boot's default "Design" create to avoid creating two pages.
+                    if !(deferred_create.is_some() && resp.designs.is_empty()) {
+                        me.boot(&resp.designs);
+                    }
+                }
                 (Ok(resp), Some(root)) => me.apply(&resp, &root),
+            }
+            if let Some(title) = deferred_create {
+                me.send_ops(create_page_ops(&title));
             }
             me.request_frame();
             if again {
@@ -962,11 +1025,14 @@ impl Shell {
             }
             let new_page = match &res {
                 Err(e) if create => {
-                    me.status(format!("Could not create the design canvas: {e}"));
+                    me.status(format!(
+                        "Could not create the design canvas: {}",
+                        api_message(e)
+                    ));
                     None
                 }
                 Err(e) => {
-                    me.status(format!("Edit refused: {e}"));
+                    me.status(format!("Edit refused: {}", api_message(e)));
                     None
                 }
                 Ok(reply) => created_page(&ops, reply),
@@ -1008,8 +1074,14 @@ impl Shell {
 
     fn create_page(&self) {
         let ops = {
-            let s = self.0.borrow();
+            let mut s = self.0.borrow_mut();
             if s.editable != Some(true) {
+                return;
+            }
+            if !s.page_gate.request() {
+                s.gate.set_shown(true);
+                drop(s);
+                self.refetch();
                 return;
             }
             create_page_ops(&s.ui.pages.with_untracked(|p| next_page_title(p)))
@@ -1170,6 +1242,7 @@ impl Shell {
                 ctx,
                 &cam,
                 layer.shape,
+                layer.parent() != s.scene.root,
                 &layer.node.meta,
                 &layer.node.text,
                 &b,
@@ -1263,6 +1336,7 @@ impl Shell {
     }
 
     fn pointer_down(&self, ev: &PointerEvent) {
+        shell_web::close_sheets();
         let p = offset(ev);
         let mut s = self.0.borrow_mut();
         let tool = s.ui.tool.get_untracked();
@@ -1493,6 +1567,7 @@ fn draw_node(
     ctx: &CanvasRenderingContext2d,
     cam: &Camera,
     shape: Shape,
+    in_frame: bool,
     meta: &Value,
     text: &str,
     b: &Aabb,
@@ -1548,7 +1623,12 @@ fn draw_node(
         }
     }
     if shape == Shape::Text {
-        ctx.set_fill_style_str(fill.unwrap_or(if dark_theme() { "#e5e7eb" } else { "#0f172a" }));
+        let default_ink = if dark_theme() && !in_frame {
+            "#e5e7eb"
+        } else {
+            "#0f172a"
+        };
+        ctx.set_fill_style_str(fill.unwrap_or(default_ink));
         ctx.set_font(&format!("{}px system-ui, sans-serif", (16.0 * z).max(1.0)));
         let _ = ctx.fill_text_with_max_width(text, p.x, p.y + 16.0 * z, w.max(1.0));
     }

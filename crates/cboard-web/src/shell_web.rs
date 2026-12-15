@@ -6,15 +6,17 @@
 //! Local-first: a loopback visit is signed in automatically as the owner and never sees the
 //! pairing screen. LAN pairing and the relay connection are drawn as `Planned` and call nothing.
 
+use crate::design::rename_page_ops;
+use crate::icons::{brand_svg, Icon};
 use crate::model::DesignPage;
 use crate::notes::NotesFilter;
 use crate::shell::{
     api_message, can_set_visibility, cap, card_actions, delete_enabled, esc, fault_of,
     filter_commands, is_loopback_host, names_view, open_url, parse_projects, parse_recent,
-    push_recent, status_of, step, visible_projects, with_view, Command, Fault, Group, ProjectEntry,
-    Scope, Theme, View, RECENT_KEY, THEME_KEY,
+    push_recent, status_of, step, visible_projects, with_view, Command, Fault, Group, PanelPrefs,
+    ProjectEntry, Scope, Theme, View, PANELS_KEY, RECENT_KEY, THEME_KEY,
 };
-use crate::web::{create_page, fetch_json, switch_page, window, Ui};
+use crate::web::{create_page, fetch_json, send_design_ops, switch_page, window, Ui};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -61,6 +63,8 @@ enum Modal {
     NewProject,
     Rename(String),
     Delete(String),
+    RenamePage(DesignPage),
+    LinkUrl(Option<Box<dyn FnOnce(String)>>),
 }
 
 struct Pal {
@@ -106,6 +110,8 @@ struct Hub {
     opener: Option<HtmlElement>,
     /// Why the workspace path could not be read (a failed read is not "Not bound").
     root_err: Option<String>,
+    /// Per-surface collapsed state of left/right sidebars (persisted in localStorage).
+    panels: PanelPrefs,
 }
 
 thread_local! {
@@ -139,6 +145,13 @@ impl Hub {
             opener: None,
             modal_busy: false,
             root_err: None,
+            panels: PanelPrefs {
+                canvas_left: false,
+                canvas_right: false,
+                notebooks_left: false,
+                documents_left: false,
+                documents_right: false,
+            },
         }
     }
 }
@@ -329,9 +342,9 @@ pub(crate) fn toast(kind: &str, msg: &str) {
     t.set_class_name(&format!("toast {kind}"));
     let _ = t.set_attribute("role", if kind == "warn" { "alert" } else { "status" });
     let icon = match kind {
-        "ok" => "✓",
-        "warn" => "!",
-        _ => "i",
+        "ok" => Icon::Check.svg(14),
+        "warn" => Icon::AlertTriangle.svg(14),
+        _ => Icon::Info.svg(14),
     };
     t.set_inner_html(&format!(
         "<span class=\"ti\" aria-hidden=\"true\">{icon}</span><span>{}</span>",
@@ -360,6 +373,7 @@ pub(crate) fn mount(host: HtmlElement, fault_host: HtmlElement, nav: Nav) {
         h.host = Some(host.clone());
         h.fault_host = Some(fault_host.clone());
         h.recent = parse_recent(storage_get(RECENT_KEY).as_deref());
+        h.panels = PanelPrefs::parse(storage_get(PANELS_KEY).as_deref());
     });
     set_theme(theme(), false);
     for t in [&host, &fault_host, &overlay] {
@@ -367,6 +381,9 @@ pub(crate) fn mount(host: HtmlElement, fault_host: HtmlElement, nav: Nav) {
         listen(t, "input", false, |ev: web_sys::Event| on_input(&ev));
     }
     listen(&window(), "keydown", true, |ev: KeyboardEvent| on_key(&ev));
+    listen(&window(), "resize", false, move |_: web_sys::Event| {
+        sync_panels(nav.view.get_untracked());
+    });
     listen(&window(), "popstate", false, move |_: web_sys::Event| {
         let v = View::from_search(&window().location().search().unwrap_or_default());
         if nav.view.get_untracked() != v {
@@ -412,6 +429,7 @@ pub(crate) fn on_view(v: View) {
         let _ = b.set_attribute("data-view", v.as_str());
         let _ = b.class_list().remove_2("show-left", "show-insp");
     }
+    sync_panels(v);
     sync_url(v);
     close_layers();
     match v {
@@ -692,10 +710,11 @@ fn action_label(act: &str) -> &'static str {
     }
 }
 
-fn side_item(act: &str, extra: &str, icon: &str, label: &str, active: bool) -> String {
+fn side_item(act: &str, extra: &str, icon: Icon, label: &str, active: bool) -> String {
     format!(
-        "<button class=\"side-item{}\" data-act=\"{act}\" {extra}><span class=\"ic\" aria-hidden=\"true\">{icon}</span>{label}</button>",
-        if active { " active" } else { "" }
+        "<button type=\"button\" class=\"side-item{}\" data-act=\"{act}\" {extra}><span class=\"ic\" aria-hidden=\"true\">{}</span>{label}</button>",
+        if active { " active" } else { "" },
+        icon.svg(16)
     )
 }
 
@@ -719,10 +738,11 @@ fn home_html(h: &Hub) -> String {
             )
         })
         .collect();
-    let qc = |kind: &str, icon: &str, label: &str| {
+    let qc = |kind: &str, icon: Icon, label: &str| {
         format!(
-            "<button class=\"side-item\" data-act=\"qc\" data-kind=\"{kind}\" {}><span class=\"ic\" aria-hidden=\"true\">{icon}</span>{label}</button>",
-            if ready { "" } else { "disabled title=\"Open a project first\"" }
+            "<button type=\"button\" class=\"side-item\" data-act=\"qc\" data-kind=\"{kind}\" {}><span class=\"ic\" aria-hidden=\"true\">{}</span>{label}</button>",
+            if ready { "" } else { "disabled title=\"Open a project first\"" },
+            icon.svg(16)
         )
     };
     let current = h
@@ -739,19 +759,23 @@ fn home_html(h: &Hub) -> String {
             .take(4)
             .map(|DesignPage { id, title }| {
                 format!(
-                    "<button class=\"link-row\" data-act=\"page\" data-id=\"{}\"><span class=\"ic\" aria-hidden=\"true\">▣</span>{}</button>",
+                    "<button type=\"button\" class=\"link-row\" data-act=\"page\" data-id=\"{}\"><span class=\"ic\" aria-hidden=\"true\">{}</span>{}</button>",
                     esc(id),
+                    Icon::Page.svg(16),
                     esc(if title.is_empty() { "Untitled page" } else { title })
                 )
             })
             .collect();
         format!(
             "<section class=\"rail-card\"><h2>{}</h2><div class=\"entry\">\
-             <button class=\"link-row\" data-act=\"view\" data-s=\"canvas\"><span class=\"ic\" aria-hidden=\"true\">▣</span>Canvas</button>{pages}\
-             <button class=\"link-row\" data-act=\"view\" data-s=\"notebooks\"><span class=\"ic\" aria-hidden=\"true\">▥</span>Notebooks</button>\
-             <button class=\"link-row\" data-act=\"view\" data-s=\"documents\"><span class=\"ic\" aria-hidden=\"true\">▤</span>Documents</button>\
+             <button type=\"button\" class=\"link-row\" data-act=\"view\" data-s=\"canvas\"><span class=\"ic\" aria-hidden=\"true\">{}</span>Canvas</button>{pages}\
+             <button type=\"button\" class=\"link-row\" data-act=\"view\" data-s=\"notebooks\"><span class=\"ic\" aria-hidden=\"true\">{}</span>Notebooks</button>\
+             <button type=\"button\" class=\"link-row\" data-act=\"view\" data-s=\"documents\"><span class=\"ic\" aria-hidden=\"true\">{}</span>Documents</button>\
              </div></section>",
-            esc(current.as_deref().unwrap_or("Open project"))
+            esc(current.as_deref().unwrap_or("Open project")),
+            Icon::Canvas.svg(16),
+            Icon::Notebooks.svg(16),
+            Icon::Documents.svg(16),
         )
     } else {
         "<section class=\"rail-card\"><h2>No project open</h2><p class=\"muted\">Open or create a project to reach its canvas, notebooks and documents.</p></section>".to_owned()
@@ -765,22 +789,22 @@ fn home_html(h: &Hub) -> String {
          <div class=\"head-tools\"><input id=\"home-q\" type=\"search\" placeholder=\"Search projects\" aria-label=\"Search projects\" value=\"{}\">\
          <div class=\"chips\" role=\"group\" aria-label=\"Filter\">{chips}</div>\
          <div class=\"seg\" role=\"group\" aria-label=\"Layout\">\
-         <button data-act=\"layout\" data-grid=\"1\" aria-pressed=\"{}\" title=\"Grid\">▦</button>\
-         <button data-act=\"layout\" data-grid=\"0\" aria-pressed=\"{}\" title=\"List\">☰</button></div>\
-         <button class=\"primary\" data-act=\"new-project\">+ New project</button></div></header>\
+         <button type=\"button\" data-act=\"layout\" data-grid=\"1\" aria-pressed=\"{}\" title=\"Grid view\" aria-label=\"Grid view\">{}</button>\
+         <button type=\"button\" data-act=\"layout\" data-grid=\"0\" aria-pressed=\"{}\" title=\"List view\" aria-label=\"List view\">{}</button></div>\
+         <button type=\"button\" class=\"primary\" data-act=\"new-project\">{}<span>New project</span></button></div></header>\
          <div id=\"home-cards\">{}</div></section>\
          <aside class=\"home-rail\">\
          <section class=\"rail-card\"><h2>Local server</h2><div id=\"health\">{}</div>\
          <div class=\"mono\">{}</div>\
          <h3>MCP</h3><div class=\"mono\">{}/mcp</div>\
          <button data-act=\"copy\" data-text=\"{}/mcp\">Copy URL</button></section>{rail_project}</aside></div>",
-        side_item("scope", "data-scope=\"all\"", "⌂", "Home", list),
-        side_item("scope", "data-scope=\"recent\"", "◷", "Recent", h.scope == Scope::Recent),
-        side_item("scope", "data-scope=\"archived\"", "⛁", "Archived", h.scope == Scope::Archived),
-        side_item("settings", "", "⚙", "Settings", false),
-        qc("canvas", "▣", "New canvas"),
-        qc("notebook", "▥", "New notebook"),
-        qc("doc", "▤", "New document"),
+        side_item("scope", "data-scope=\"all\"", Icon::Home, "Home", list),
+        side_item("scope", "data-scope=\"recent\"", Icon::Clock, "Recent", h.scope == Scope::Recent),
+        side_item("scope", "data-scope=\"archived\"", Icon::Archive, "Archived", h.scope == Scope::Archived),
+        side_item("settings", "", Icon::Settings, "Settings", false),
+        qc("canvas", Icon::Canvas, "New canvas"),
+        qc("notebook", Icon::Notebooks, "New notebook"),
+        qc("doc", Icon::Documents, "New document"),
         match h.scope {
             Scope::Recent => "Recent projects",
             Scope::Archived => "Archived projects",
@@ -788,7 +812,10 @@ fn home_html(h: &Hub) -> String {
         },
         esc(&h.query),
         h.grid,
+        Icon::LayoutGrid.svg(16),
         !h.grid,
+        Icon::LayoutList.svg(16),
+        Icon::Plus.svg(15),
         cards_html(h),
         health_html(h.healthy),
         esc(&host_name()),
@@ -872,7 +899,7 @@ fn cards_html(h: &Hub) -> String {
             format!(
                 "<article class=\"card{}\"><button class=\"card-open\" data-act=\"open\" data-id=\"{id}\">\
                  <span class=\"card-title\">{}</span><span class=\"card-meta\">{}{}{}{}</span></button>\
-                 <button class=\"card-menu\" data-act=\"menu\" data-id=\"{id}\" aria-haspopup=\"menu\" aria-expanded=\"{expanded}\" aria-label=\"Actions for {}\">⋯</button>{menu}</article>",
+                 <button type=\"button\" class=\"card-menu\" data-act=\"menu\" data-id=\"{id}\" aria-haspopup=\"menu\" aria-expanded=\"{expanded}\" title=\"Project actions\" aria-label=\"Actions for {}\">{}</button>{menu}</article>",
                 if p.id == open { " current" } else { "" },
                 esc(p.name()),
                 if p.id == open { "<span class=\"tag live\">Open</span>" } else { "" },
@@ -880,6 +907,7 @@ fn cards_html(h: &Hub) -> String {
                 format_args!("<span class=\"tag\">{}</span>", if p.is_public() { "Public" } else { "Private" }),
                 format_args!("<span class=\"tag\">{}</span>", if owner { "Owner" } else { "Shared" }),
                 esc(p.name()),
+                Icon::MoreHorizontal.svg(16),
                 id = esc(&p.id),
             )
         })
@@ -1012,6 +1040,7 @@ fn settings_html() -> String {
          <button disabled>Connect…</button></details></section>\
          <section id=\"sec-keys\" class=\"set-card\"><h2>Keyboard shortcuts</h2><ul class=\"keys\">\
          <li><kbd>Ctrl</kbd>+<kbd>K</kbd><span>Command palette (<kbd>⌘</kbd>+<kbd>K</kbd> on a Mac; in a text block it inserts a link)</span></li>\
+         <li><kbd>Ctrl</kbd>+<kbd>\\</kbd><span>Toggle sidebars (<kbd>⌘</kbd>+<kbd>\\</kbd> on a Mac)</span></li>\
          <li><kbd>Esc</kbd><span>Close a dialog, or cancel a canvas gesture</span></li>{keys}\
          <li><kbd>Shift</kbd>+<kbd>1</kbd><span>Zoom the canvas to fit</span></li></ul></section>\
          <section id=\"sec-server\" class=\"set-card\"><h2>Server &amp; MCP</h2>\
@@ -1063,59 +1092,74 @@ pub(crate) fn on_fault(f: Option<Fault>, view: View) {
     };
     host.set_class_name(class);
     host.set_inner_html(&html);
+    if let Some(b) = doc().body() {
+        let _ = b
+            .class_list()
+            .toggle_with_force("fault-active", !html.is_empty());
+    }
 }
 
 fn fault_html(f: Fault) -> String {
-    let (icon, title, text, retry) = match f {
+    let (icon, code, title, text, retry) = match f {
         Fault::NotFound => (
-            "404",
+            Icon::FileQuestion.svg(26),
+            Some("404"),
             "Project not found",
             "There is no project at this link, or this session cannot see it. Check the link, or pick another project.",
             None,
         ),
         Fault::Forbidden => (
-            "!",
+            Icon::Lock.svg(26),
+            Some("403"),
             "No access",
             "You do not have access to this project.",
             None,
         ),
         Fault::Unauthenticated => (
-            "!",
+            Icon::Lock.svg(26),
+            Some("401"),
             "Session ended",
             "This session is no longer signed in. Reload to start a new one.",
             Some("Reload"),
         ),
         Fault::Offline => (
-            "⚡",
+            Icon::WifiOff.svg(26),
+            None,
             "You are offline",
             "cboard cannot reach its server. Check that it is running, then try again.",
             Some("Retry now"),
         ),
         Fault::NoProject | Fault::Failed => (
-            "⚠",
+            Icon::AlertTriangle.svg(26),
+            None,
             "Something went wrong",
             "cboard could not load this project. Reload the page, or go back to Home.",
             Some("Reload"),
         ),
     };
+    let eyebrow = code
+        .map(|c| format!("<div class=\"fault-code\">{c}</div>"))
+        .unwrap_or_default();
     format!(
-        "<div class=\"fault\" role=\"alert\"><div class=\"fault-icon\" aria-hidden=\"true\">{icon}</div><h1>{title}</h1><p>{text}</p>\
-         <div class=\"row center\">{}<button class=\"primary\" data-act=\"home\">Back to Home</button></div></div>",
-        retry.map(|r| format!("<button data-act=\"reload\">{r}</button>")).unwrap_or_default()
+        "<div class=\"fault\" role=\"alert\"><div class=\"fault-icon\" aria-hidden=\"true\">{icon}</div>{eyebrow}<h1>{title}</h1><p>{text}</p>\
+         <div class=\"row center\">{}<button type=\"button\" class=\"primary\" data-act=\"home\">Back to Home</button></div></div>",
+        retry.map(|r| format!("<button type=\"button\" data-act=\"reload\">{r}</button>")).unwrap_or_default()
     )
 }
 
 /// Frame 8's edge-case state. The server has no pairing endpoint yet, so the form is inert.
 fn pairing_html() -> String {
-    "<div class=\"pair-card\"><div class=\"edge\">EDGE CASE · AUTH STATE</div>\
-     <div class=\"logo-badge\" aria-hidden=\"true\">c</div><h1>Connect to cboard</h1>\
-     <p>This device isn't paired yet.</p>\
-     <label class=\"field-label\" for=\"pair-token\">PAIRING TOKEN</label>\
-     <input id=\"pair-token\" type=\"text\" placeholder=\"XXX-XXX\" disabled>\
-     <button class=\"primary wide\" disabled>Pair device</button>\
-     <p class=\"muted\"><span class=\"badge\">Planned</span> Pairing is not built yet. Open cboard on the computer that runs the server (127.0.0.1 skips this screen), or reload once the server lets this device in.</p>\
-     <div class=\"row center\"><button data-act=\"reload\">Reload</button></div></div>"
-        .to_owned()
+    format!(
+        "<div class=\"pair-card\"><div class=\"edge\">EDGE CASE · AUTH STATE</div>\
+         <div class=\"logo-badge\" aria-hidden=\"true\">{}</div><h1>Connect to cboard</h1>\
+         <p>This device isn't paired yet.</p>\
+         <label class=\"field-label\" for=\"pair-token\">PAIRING TOKEN</label>\
+         <input id=\"pair-token\" type=\"text\" placeholder=\"XXX-XXX\" disabled>\
+         <button class=\"primary wide\" disabled>Pair device</button>\
+         <p class=\"muted\"><span class=\"badge\">Planned</span> Pairing is not built yet. Open cboard on the computer that runs the server (127.0.0.1 skips this screen), or reload once the server lets this device in.</p>\
+         <div class=\"row center\"><button data-act=\"reload\">Reload</button></div></div>",
+        brand_svg(40)
+    )
 }
 
 // ---- Events -----------------------------------------------------------------------------------
@@ -1189,7 +1233,19 @@ fn on_key(ev: &KeyboardEvent) {
         }
         return;
     }
-    // A card menu closes on Escape unless a layer sits above it (that closes first).
+    if (ev.ctrl_key() || ev.meta_key()) && ev.key() == "\\" {
+        let layer = hub(|h| h.pal.is_some() || h.modal.is_some() || h.share.is_some());
+        let nav = nav();
+        let view = nav.view.get_untracked();
+        let fault = nav.ui.fault.get_untracked().is_some();
+        if !layer && !view.is_hub() && !fault {
+            ev.prevent_default();
+            ev.stop_propagation();
+            toggle_all_panels(view);
+            return;
+        }
+    }
+    // A card menu or mobile/tablet sheet closes on Escape unless a layer sits above it.
     if ev.key() == "Escape" && !hub(|h| h.pal.is_some() || h.modal.is_some() || h.share.is_some()) {
         if let Some(id) = hub(|h| h.menu.take()) {
             render_cards();
@@ -1198,6 +1254,10 @@ fn on_key(ev: &KeyboardEvent) {
             {
                 let _ = b.unchecked_into::<HtmlElement>().focus();
             }
+            return;
+        }
+        if close_sheets() {
+            ev.prevent_default();
             return;
         }
     }
@@ -1463,8 +1523,8 @@ fn handle_click(ev: &MouseEvent) {
         }
         "share" => open_share(),
         "vis" => set_visibility(&attr("data-v")),
-        "panel" => toggle_sheet("show-left"),
-        "inspector" => toggle_sheet("show-insp"),
+        "panel" => toggle_panel(true),
+        "inspector" => toggle_panel(false),
         "reload" => {
             let _ = window().location().reload();
         }
@@ -1472,7 +1532,36 @@ fn handle_click(ev: &MouseEvent) {
     }
 }
 
-/// Phone and tablet widths show the Pages and Inspector panels as sheets; one at a time.
+fn viewport_width() -> f64 {
+    window()
+        .inner_width()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1440.0)
+}
+
+fn relayout_surfaces() {
+    crate::web::redraw();
+    crate::notes_web::relayout_open();
+    after(200, || {
+        crate::web::redraw();
+        crate::notes_web::relayout_open();
+    });
+}
+
+/// Closes any open slide-over sheet (phone/tablet) and returns whether one was open.
+pub(crate) fn close_sheets() -> bool {
+    let Some(b) = doc().body() else { return false };
+    let list = b.class_list();
+    let had = list.contains("show-left") || list.contains("show-insp");
+    if had {
+        let _ = list.remove_2("show-left", "show-insp");
+        sync_panels(nav().view.get_untracked());
+    }
+    had
+}
+
+/// Phone and tablet widths show sidebars as slide-over sheets; one at a time.
 fn toggle_sheet(class: &str) {
     if let Some(b) = doc().body() {
         let list = b.class_list();
@@ -1482,6 +1571,118 @@ fn toggle_sheet(class: &str) {
             let _ = list.add_1(class);
         }
     }
+    sync_panels(nav().view.get_untracked());
+}
+
+fn left_is_sheet(w: f64, view: View) -> bool {
+    w < 768.0 || (w < 1200.0 && view == View::Canvas)
+}
+
+fn right_is_sheet(w: f64) -> bool {
+    w < 1200.0
+}
+
+fn update_panels(view: View, f: impl FnOnce(&mut PanelPrefs)) {
+    let json = hub(|h| {
+        f(&mut h.panels);
+        h.panels.to_json()
+    });
+    storage_set(PANELS_KEY, &json);
+    sync_panels(view);
+    relayout_surfaces();
+}
+
+fn toggle_panel(left: bool) {
+    let view = nav().view.get_untracked();
+    let w = viewport_width();
+    if left {
+        if left_is_sheet(w, view) {
+            toggle_sheet("show-left");
+        } else {
+            update_panels(view, |p| p.toggle_left(view));
+        }
+    } else if right_is_sheet(w) {
+        toggle_sheet("show-insp");
+    } else {
+        update_panels(view, |p| p.toggle_right(view));
+    }
+}
+
+fn toggle_all_panels(view: View) {
+    let w = viewport_width();
+    if left_is_sheet(w, view) {
+        if !close_sheets() {
+            toggle_sheet("show-left");
+        }
+    } else if right_is_sheet(w) {
+        // Tablet Notebooks/Documents: right outline is a sheet, left sidebar is inline-collapsible.
+        if !close_sheets() {
+            update_panels(view, |p| p.toggle_left(view));
+        }
+    } else {
+        update_panels(view, |p| p.toggle_both(view));
+    }
+}
+
+/// Synchronizes body classes and top-bar toggle button labels/states with persisted sidebar state.
+pub(crate) fn sync_panels(view: View) {
+    let Some(b) = doc().body() else { return };
+    let (left_col, right_col) = hub(|h| {
+        (
+            h.panels.left_collapsed(view),
+            h.panels.right_collapsed(view),
+        )
+    });
+    let list = b.class_list();
+    let _ = list.toggle_with_force("collapse-left", left_col);
+    let _ = list.toggle_with_force("collapse-right", right_col);
+    let w = viewport_width();
+    let left_sheet = list.contains("show-left");
+    let right_sheet = list.contains("show-insp");
+    let l_sheet = left_is_sheet(w, view);
+    let r_sheet = right_is_sheet(w);
+    let left_open = if l_sheet { left_sheet } else { !left_col };
+    let right_open = if r_sheet { right_sheet } else { !right_col };
+    let (left_name, right_name) = match view {
+        View::Canvas => ("Pages and layers", "Inspector"),
+        View::Notebooks => ("Notebooks", "Pages"),
+        View::Documents => ("Documents", "Outline and margin ink"),
+        View::Home | View::Settings => ("Sidebar", "Panel"),
+    };
+    if let Ok(Some(btn)) = doc().query_selector(".topbar [data-act=\"panel\"]") {
+        let tip = format!(
+            "{} {left_name} (Ctrl+\\)",
+            if left_open { "Hide" } else { "Show" }
+        );
+        let _ = btn.set_attribute("title", &tip);
+        let _ = btn.set_attribute("aria-label", left_name);
+        let _ = btn.set_attribute("aria-expanded", if left_open { "true" } else { "false" });
+        let _ = btn
+            .class_list()
+            .toggle_with_force("active", l_sheet && left_sheet);
+    }
+    if let Ok(Some(btn)) = doc().query_selector(".topbar [data-act=\"inspector\"]") {
+        let tip = format!(
+            "{} {right_name} (Ctrl+\\)",
+            if right_open { "Hide" } else { "Show" }
+        );
+        let _ = btn.set_attribute("title", &tip);
+        let _ = btn.set_attribute("aria-label", right_name);
+        let _ = btn.set_attribute("aria-expanded", if right_open { "true" } else { "false" });
+        let _ = btn
+            .class_list()
+            .toggle_with_force("active", r_sheet && right_sheet);
+    }
+}
+
+/// Opens an in-app modal to rename a Canvas page (replaces native `window.prompt`).
+pub(crate) fn open_rename_page(page: DesignPage) {
+    open_modal(Modal::RenamePage(page));
+}
+
+/// Opens an in-app modal to insert a link URL in Notes/Documents (replaces native `window.prompt`).
+pub(crate) fn open_link_dialog(on_submit: Box<dyn FnOnce(String)>) {
+    open_modal(Modal::LinkUrl(Some(on_submit)));
 }
 
 /// Quick create: shows the surface, then presses the button the surface already has.
@@ -1544,6 +1745,22 @@ fn open_modal(m: Modal) {
                 true,
             )
         }
+        Modal::RenamePage(page) => (
+            "Rename page".to_owned(),
+            format!(
+                "<label class=\"field-label\" for=\"m-in\">Page name</label><input id=\"m-in\" type=\"text\" maxlength=\"200\" autocomplete=\"off\" value=\"{}\">",
+                esc(&page.title)
+            ),
+            "Rename",
+            false,
+        ),
+        Modal::LinkUrl(_) => (
+            "Insert link".to_owned(),
+            "<label class=\"field-label\" for=\"m-in\">URL</label><input id=\"m-in\" type=\"text\" autocomplete=\"off\" placeholder=\"https://example.com\">"
+                .to_owned(),
+            "Apply",
+            false,
+        ),
     }
     });
     remember_opener();
@@ -1578,20 +1795,52 @@ fn modal_error(msg: &str) {
 }
 
 fn submit_modal() {
-    let Some(kind) = hub(|h| {
-        h.modal.as_ref().map(|m| match m {
-            Modal::NewProject => (0, String::new()),
-            Modal::Rename(id) => (1, id.clone()),
-            Modal::Delete(id) => (2, id.clone()),
-        })
-    }) else {
-        return;
-    };
+    let text = input_value("m-in");
     // Enter bypasses the button: one request at a time, and Delete only with the name typed.
     if hub(|h| h.modal_busy) || by_id("m-ok").is_some_and(|b| b.has_attribute("disabled")) {
         return;
     }
-    let text = input_value("m-in");
+    let local = hub(|h| match h.modal.as_mut() {
+        Some(Modal::RenamePage(page)) => {
+            if text.trim().is_empty() {
+                return Some(Err("Enter a page name."));
+            }
+            let ops = rename_page_ops(page, &text);
+            Some(Ok((ops, None)))
+        }
+        Some(Modal::LinkUrl(cb)) => {
+            if text.trim().is_empty() {
+                return Some(Err("Enter a link URL."));
+            }
+            Some(Ok((None, cb.take().map(|f| (f, text.trim().to_owned())))))
+        }
+        _ => None,
+    });
+    if let Some(res) = local {
+        match res {
+            Err(msg) => modal_error(msg),
+            Ok((ops, link)) => {
+                close_layers();
+                if let Some(ops) = ops {
+                    send_design_ops(ops);
+                }
+                if let Some((f, url)) = link {
+                    f(url);
+                }
+            }
+        }
+        return;
+    }
+    let Some(kind) = hub(|h| {
+        h.modal.as_ref().and_then(|m| match m {
+            Modal::NewProject => Some((0, String::new())),
+            Modal::Rename(id) => Some((1, id.clone())),
+            Modal::Delete(id) => Some((2, id.clone())),
+            Modal::RenamePage(_) | Modal::LinkUrl(_) => None,
+        })
+    }) else {
+        return;
+    };
     let public = by_id("m-pub")
         .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
         .is_some_and(|c| c.checked());
@@ -1715,24 +1964,24 @@ fn palette_commands() -> Vec<Command> {
     } else {
         title
     };
-    let cmd = |id: String, label: String, group: Group, icon: &'static str| Command {
+    let cmd = |id: String, label: String, group: Group, icon: Icon| Command {
         id,
         label,
         group,
         icon,
     };
-    let act = |id: &str, label: &str, icon: &'static str| {
+    let act = |id: &str, label: &str, icon: Icon| {
         cmd(id.to_owned(), label.to_owned(), Group::Actions, icon)
     };
     let mut v = Vec::new();
     if ready {
-        v.push(act("act:canvas", "New canvas page", "▣"));
-        v.push(act("act:notebook", "New notebook", "▥"));
-        v.push(act("act:doc", "New document", "▤"));
-        v.push(act("act:import", "Import PDF…", "⇪"));
-        v.push(act("act:share", "Share this project…", "↗"));
+        v.push(act("act:canvas", "New canvas page", Icon::Canvas));
+        v.push(act("act:notebook", "New notebook", Icon::Notebooks));
+        v.push(act("act:doc", "New document", Icon::Documents));
+        v.push(act("act:import", "Import PDF…", Icon::Upload));
+        v.push(act("act:share", "Share this project…", Icon::Share));
     }
-    v.push(act("act:project", "New project…", "+"));
+    v.push(act("act:project", "New project…", Icon::Plus));
     v.push(act(
         "act:theme",
         if theme() == Theme::Dark {
@@ -1740,28 +1989,28 @@ fn palette_commands() -> Vec<Command> {
         } else {
             "Switch to dark theme"
         },
-        "◐",
+        Icon::Theme,
     ));
-    v.push(act("act:settings", "Open Settings", "⚙"));
-    v.push(act("act:home", "Go to Home", "⌂"));
+    v.push(act("act:settings", "Open Settings", Icon::Settings));
+    v.push(act("act:home", "Go to Home", Icon::Home));
     if ready {
         v.push(cmd(
             "go:canvas".into(),
             format!("Canvas · {title}"),
             Group::GoTo,
-            "▣",
+            Icon::Canvas,
         ));
         v.push(cmd(
             "go:notebooks".into(),
             format!("Notebooks · {title}"),
             Group::GoTo,
-            "▥",
+            Icon::Notebooks,
         ));
         v.push(cmd(
             "go:documents".into(),
             format!("Documents · {title}"),
             Group::GoTo,
-            "▤",
+            Icon::Documents,
         ));
         for DesignPage { id, title } in nav.ui.pages.get_untracked() {
             let name = if title.is_empty() {
@@ -1773,7 +2022,7 @@ fn palette_commands() -> Vec<Command> {
                 format!("page:{id}"),
                 format!("Canvas page · {name}"),
                 Group::GoTo,
-                "▣",
+                Icon::Page,
             ));
         }
         // The notes views list their own notebooks or documents; only the open tab's list exists.
@@ -1787,7 +2036,11 @@ fn palette_commands() -> Vec<Command> {
                             format!("nb:{i}"),
                             format!("{} · {name}", if docs { "Document" } else { "Notebook" }),
                             Group::GoTo,
-                            if docs { "▤" } else { "▥" },
+                            if docs {
+                                Icon::Documents
+                            } else {
+                                Icon::Notebooks
+                            },
                         ));
                     }
                 }
@@ -1797,7 +2050,7 @@ fn palette_commands() -> Vec<Command> {
             "go:graph".into(),
             "Graph · read-only".into(),
             Group::GoTo,
-            "◆",
+            Icon::Graph,
         ));
     }
     hub(|h| {
@@ -1806,7 +2059,7 @@ fn palette_commands() -> Vec<Command> {
                 format!("project:{}", p.id),
                 format!("Project · {}", p.name()),
                 Group::GoTo,
-                "⌂",
+                Icon::Home,
             ));
         }
     });
@@ -1824,11 +2077,14 @@ fn open_palette() {
     });
     set_html(
         "layer",
-        "<div class=\"backdrop top\" data-act=\"backdrop\"><div class=\"palette\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Command palette\">\
-         <div class=\"pal-in\"><span aria-hidden=\"true\">⌕</span>\
-         <input id=\"pal-q\" type=\"text\" placeholder=\"Type a command or search…\" autocomplete=\"off\" spellcheck=\"false\" role=\"combobox\" aria-expanded=\"true\" aria-controls=\"pal-list\">\
-         <kbd>Esc</kbd></div><div id=\"pal-list\" role=\"listbox\"></div>\
-         <div class=\"pal-foot\">↑↓ move · Enter open · Esc close</div></div></div>",
+        &format!(
+            "<div class=\"backdrop top\" data-act=\"backdrop\"><div class=\"palette\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Command palette\">\
+             <div class=\"pal-in\"><span class=\"ic\" aria-hidden=\"true\">{}</span>\
+             <input id=\"pal-q\" type=\"text\" placeholder=\"Type a command or search…\" autocomplete=\"off\" spellcheck=\"false\" role=\"combobox\" aria-expanded=\"true\" aria-controls=\"pal-list\">\
+             <kbd>Esc</kbd></div><div id=\"pal-list\" role=\"listbox\"></div>\
+             <div class=\"pal-foot\">↑↓ move · Enter open · Esc close</div></div></div>",
+            Icon::Search.svg(16)
+        ),
     );
     render_palette_list();
     if let Some(i) = by_id("pal-q") {
@@ -1863,7 +2119,7 @@ fn render_palette_list() {
                 "<div id=\"pal-opt-{pos}\" class=\"pal-item{}\" role=\"option\" aria-selected=\"{}\" data-act=\"cmd\" data-i=\"{pos}\"><span class=\"ic\" aria-hidden=\"true\">{}</span>{}</div>",
                 if pos == p.sel { " sel" } else { "" },
                 pos == p.sel,
-                c.icon,
+                c.icon.svg(16),
                 esc(&c.label)
             );
         }
@@ -1885,7 +2141,12 @@ fn render_palette_list() {
             }
         }
     }
-    if let Some(e) = doc().query_selector("#pal-list .sel").ok().flatten() {
+    let sel_idx = hub(|h| h.pal.as_ref().map_or(0, |p| p.sel));
+    if sel_idx == 0 {
+        if let Some(list) = by_id("pal-list") {
+            list.set_scroll_top(0);
+        }
+    } else if let Some(e) = doc().query_selector("#pal-list .sel").ok().flatten() {
         e.scroll_into_view();
     }
 }
@@ -2070,14 +2331,15 @@ fn render_share() {
         };
         format!(
             "<div class=\"backdrop pop\" data-act=\"backdrop\"><section class=\"share-pop\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Share project\">\
-             <header><h2>Share “{}”</h2><button data-act=\"close-layer\" aria-label=\"Close\">✕</button></header>\
-             <div class=\"row\"><select disabled aria-label=\"Role\"><option>Editor</option></select><input type=\"text\" disabled placeholder=\"Email address\" aria-label=\"Email address\" class=\"grow\"><button disabled>Invite</button><span class=\"badge\">Phase 7</span></div>\
+             <header><h2>Share “{}”</h2><button type=\"button\" class=\"icon-btn\" data-act=\"close-layer\" title=\"Close\" aria-label=\"Close\">{}</button></header>\
+             <div class=\"row\"><select disabled aria-label=\"Role\"><option>Editor</option></select><input type=\"text\" disabled placeholder=\"Email address\" aria-label=\"Email address\" class=\"grow\"><button disabled>Invite</button><span class=\"badge\">Planned</span></div>\
              <h3>PEOPLE WITH ACCESS</h3><ul class=\"people\">{people}</ul>\
              <h3>GENERAL ACCESS</h3><div role=\"radiogroup\" aria-label=\"General access\">{}{}</div>{}\
              <h3>LOCAL LINK</h3><div class=\"row\"><code class=\"path grow\">{}</code><button data-act=\"copy\" data-text=\"{}\">Copy link</button></div>\
              <p class=\"muted\">{} {relay}</p>\
-             <p class=\"muted\">Hosted invites and named presence arrive in Phase 7.</p></section></div>",
+             <p class=\"muted\">Hosted invites and named presence are planned.</p></section></div>",
             esc(&name),
+            Icon::Close.svg(16),
             vis("private", "Private: only the people above", known && !public),
             vis("public", "Public, read-only: anyone with the link", known && public),
             if !known {

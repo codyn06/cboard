@@ -3,6 +3,7 @@
 //! batched to `POST scene/ops`, the `[[` picker on the graph query route, and live carets over
 //! `/ws/scene/:id`. The logic lives in [`crate::notes`]; this file only touches the DOM.
 
+use crate::icons::Icon;
 use crate::model::SceneResponse;
 use crate::notes::{
     add_block_ops, add_page_ops, apply_local, block_style_ops, blocks_to_rerender,
@@ -14,6 +15,7 @@ use crate::notes::{
     BlockStyle, HintStep, InputAction, ListGate, Notebook, NotesFilter, Page, SplitGate, BATCH_MS,
     LIST_DEBOUNCE_MS, NEAR_BLOCK_PX,
 };
+use crate::shell::{api_message, esc};
 use crate::web::{fetch_body, fetch_json, window};
 #[path = "ink_web.rs"]
 mod ink_web;
@@ -143,6 +145,18 @@ pub(crate) struct State {
 
 #[derive(Clone)]
 pub(crate) struct Notes(Rc<RefCell<State>>);
+
+thread_local! {
+    static ACTIVE_NOTES: RefCell<Option<Notes>> = const { RefCell::new(None) };
+}
+
+/// Re-centres open Notebook/Document pages after a sidebar collapse or expand.
+pub(crate) fn relayout_open() {
+    if let Some(n) = ACTIVE_NOTES.with(|c| c.borrow().clone()) {
+        n.relayout();
+        n.redraw_ink();
+    }
+}
 
 fn doc() -> web_sys::Document {
     window().document().expect("a document")
@@ -308,6 +322,7 @@ impl Notes {
             picker: None,
             ws: None,
         })));
+        ACTIVE_NOTES.with(|c| *c.borrow_mut() = Some(me.clone()));
         me.listen();
         me.connect();
         me.load_list();
@@ -386,8 +401,9 @@ impl Notes {
                     if close {
                         me.close();
                     }
+                    me.refresh_chrome();
                 }
-                Err(e) => me.status(format!("Could not list notebooks: {e}")),
+                Err(e) => me.status(format!("Could not list notebooks: {}", api_message(&e))),
             }
             if me.0.borrow_mut().list_gate.done() {
                 me.arm_list_read();
@@ -406,12 +422,19 @@ impl Notes {
             )
         };
         lel.set_inner_html("");
+        let icon = if filter == NotesFilter::Documents {
+            Icon::Documents.svg(16)
+        } else {
+            Icon::Notebooks.svg(16)
+        };
         // The open notebook stays listed even when it no longer matches (a remote edit changed its
         // first page), so it never loses its entry.
+        let mut shown = 0usize;
         for nb in nbs
             .iter()
             .filter(|nb| filter.shows(nb) || current.as_deref() == Some(nb.id.as_str()))
         {
+            shown += 1;
             let b = el(
                 "button",
                 if current.as_deref() == Some(nb.id.as_str()) {
@@ -420,12 +443,28 @@ impl Notes {
                     "nb"
                 },
             );
-            b.set_text_content(Some(&nb.title));
+            let _ = b.set_attribute("type", "button");
+            b.set_inner_html(&format!(
+                "<span class=\"icon\" aria-hidden=\"true\">{icon}</span><span class=\"name\">{}</span>",
+                esc(&nb.title)
+            ));
             let (me, id) = (self.clone(), nb.id.clone());
-            let click = Closure::<dyn FnMut()>::new(move || me.open(id.clone()));
+            let click = Closure::<dyn FnMut()>::new(move || {
+                crate::shell_web::close_sheets();
+                me.open(id.clone());
+            });
             b.set_onclick(Some(click.as_ref().unchecked_ref()));
             click.forget();
             let _ = lel.append_child(&b);
+        }
+        if shown == 0 {
+            let empty = el("div", "nb-empty");
+            empty.set_text_content(Some(if filter == NotesFilter::Documents {
+                "No documents yet"
+            } else {
+                "No notebooks yet"
+            }));
+            let _ = lel.append_child(&empty);
         }
     }
 
@@ -458,7 +497,7 @@ impl Notes {
                         me.open(id);
                     }
                 }
-                Err(e) => me.status(format!("Could not create a notebook: {e}")),
+                Err(e) => me.status(format!("Could not create a notebook: {}", api_message(&e))),
             }
         });
     }
@@ -567,10 +606,11 @@ impl Notes {
     pub(crate) fn refresh_chrome(&self) {
         // What the lists are built from: read under the borrow without cloning the pages, and
         // compared with the last build so a keystroke that changes none of it rebuilds nothing.
-        let (root, filter, hidden, outline, dims) = {
+        let (root, filter, hidden, outline, dims, has_any) = {
             let s = self.0.borrow();
             let filter = s.filter.get_untracked();
             let docs = filter == NotesFilter::Documents;
+            let has_any = s.list.iter().any(|nb| filter.shows(nb));
             (
                 s.root.clone(),
                 filter,
@@ -582,9 +622,11 @@ impl Notes {
                         .map(|p| (p.w as i64, p.h as i64))
                         .collect::<Vec<_>>()
                 }),
+                has_any,
             )
         };
-        let key = format!("{filter:?}{hidden}{outline:?}{dims:?}");
+        let open = self.0.borrow().current.is_some();
+        let key = format!("{filter:?}{hidden}{open}{has_any}{outline:?}{dims:?}");
         let unchanged = std::mem::replace(&mut self.0.borrow_mut().chrome_key, key.clone()) == key;
         let Some(host) = root.closest(".notes").ok().flatten() else {
             return;
@@ -595,13 +637,56 @@ impl Notes {
                 .flatten()
                 .map(|e| e.unchecked_into())
         };
-        let open = self.0.borrow().current.is_some();
         if let Some(title) = find(".nbtitle") {
             title.set_text_content(Some(if filter == NotesFilter::Documents {
                 "DOCUMENTS"
             } else {
                 "NOTEBOOKS"
             }));
+        }
+        if let Some(empty) = find(".notes-empty") {
+            let _ = empty.class_list().toggle_with_force("hidden", open);
+            if !open && !unchanged {
+                let html = if filter == NotesFilter::Documents {
+                    let (t, sub) = if has_any {
+                        (
+                            "Select a document",
+                            "Pick a document from the sidebar, or create a new one.",
+                        )
+                    } else {
+                        (
+                            "Start a document",
+                            "Write structured notes with headings, graph links, and margin ink.",
+                        )
+                    };
+                    format!(
+                        "<div class=\"empty-card\"><div class=\"empty-icon\" aria-hidden=\"true\">{}</div>\
+                         <div class=\"empty-title\">{t}</div><p>{sub}</p>\
+                         <div class=\"empty-actions\"><button type=\"button\" class=\"primary\" data-act=\"new-doc\" data-write>New document</button></div></div>",
+                        Icon::Documents.svg(22)
+                    )
+                } else {
+                    let (t, sub) = if has_any {
+                        (
+                            "Select a notebook",
+                            "Pick a notebook from the sidebar, or start a new one.",
+                        )
+                    } else {
+                        (
+                            "Start a notebook",
+                            "Sketch, write, or import a PDF onto ruled, grid, or blank pages.",
+                        )
+                    };
+                    format!(
+                        "<div class=\"empty-card\"><div class=\"empty-icon\" aria-hidden=\"true\">{}</div>\
+                         <div class=\"empty-title\">{t}</div><p>{sub}</p>\
+                         <div class=\"empty-actions\"><button type=\"button\" class=\"primary\" data-act=\"new-notebook\" data-write>New notebook</button>\
+                         <button type=\"button\" data-act=\"import-pdf\" data-write>Import PDF…</button></div></div>",
+                        Icon::Notebooks.svg(22)
+                    )
+                };
+                empty.set_inner_html(&html);
+            }
         }
         if filter == NotesFilter::Documents {
             let o = outline.unwrap_or_default();
@@ -615,7 +700,11 @@ impl Notes {
                 }
                 if o.headings.is_empty() {
                     let e = el("div", "empty");
-                    e.set_text_content(Some(if open { "No headings yet" } else { "" }));
+                    e.set_text_content(Some(if open {
+                        "No headings yet"
+                    } else {
+                        "Open a document to see its outline."
+                    }));
                     let _ = list.append_child(&e);
                 }
             }
@@ -638,9 +727,19 @@ impl Notes {
                 for h in &o.headings {
                     row(&h.title, h.marks);
                 }
+                if o.intro_marks == 0 && o.headings.is_empty() && open {
+                    let e = el("div", "empty");
+                    e.set_text_content(Some("No margin marks yet."));
+                    let _ = list.append_child(&e);
+                }
             }
             if let Some(t) = find("[data-act=\"margin-toggle\"]") {
-                t.set_text_content(Some(&format!(
+                let icon = if hidden {
+                    Icon::EyeOff.svg(15)
+                } else {
+                    Icon::Eye.svg(15)
+                };
+                let label = format!(
                     "Margin ink: {} · {}",
                     if hidden { "Hidden" } else { "Shown" },
                     if o.total_marks() == 1 {
@@ -648,7 +747,8 @@ impl Notes {
                     } else {
                         format!("{} marks", o.total_marks())
                     }
-                )));
+                );
+                t.set_inner_html(&format!("{icon}<span>{label}</span>"));
             }
         } else if let (false, Some(list)) = (unchanged, find(".tlist")) {
             list.set_inner_html("");
@@ -804,7 +904,7 @@ impl Notes {
     fn post(&self, ops: Value, then: impl FnOnce(&Notes, Value) + 'static) {
         self.post_result(ops, move |me, r| match r {
             Ok(v) => then(me, v),
-            Err(e) => me.status(format!("Edit refused: {e}")),
+            Err(e) => me.status(format!("Edit refused: {}", api_message(&e))),
         });
     }
 
@@ -1137,7 +1237,9 @@ impl Notes {
                         me.drop_previews(Some(gen), new_stroke);
                         me.reconcile(pages, &hold);
                     }
-                    Err(e) => me.status(format!("Could not load the notebook: {e}")),
+                    Err(e) => {
+                        me.status(format!("Could not load the notebook: {}", api_message(&e)))
+                    }
                 }
                 for f in waiters {
                     f(&me, ok);
@@ -1504,7 +1606,7 @@ impl Notes {
                         _ => me.refetch(),
                     }
                 }
-                Err(e) => me.status(format!("Could not import the PDF: {e}")),
+                Err(e) => me.status(format!("Could not import the PDF: {}", api_message(&e))),
             }
         });
     }
@@ -1747,15 +1849,25 @@ impl Notes {
             utf16_to_scalar(&text, a.min(f)),
             utf16_to_scalar(&text, a.max(f)),
         );
-        let value = if key == "link" {
-            match window().prompt_with_message("Link URL (https://…)") {
-                Ok(Some(u)) if !u.trim().is_empty() => json!(u.trim()),
-                _ => return,
-            }
-        } else {
-            json!(true)
-        };
-        self.local_ops(&id, toggle_mark_ops(&id, &b.spans, s, e, key, value), e);
+        if key == "link" {
+            let me = self.clone();
+            let id_cl = id.clone();
+            crate::shell_web::open_link_dialog(Box::new(move |url| {
+                if let Some(b) = me.block(&id_cl) {
+                    me.local_ops(
+                        &id_cl,
+                        toggle_mark_ops(&id_cl, &b.spans, s, e, "link", json!(url)),
+                        e,
+                    );
+                }
+            }));
+            return;
+        }
+        self.local_ops(
+            &id,
+            toggle_mark_ops(&id, &b.spans, s, e, key, json!(true)),
+            e,
+        );
     }
 
     fn on_keydown(&self, ev: &KeyboardEvent) {
@@ -2260,44 +2372,82 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
         .map(|w| format!("<button data-width=\"{w}\" class=\"wd\" title=\"{w} px\"><i style=\"width:{}px;height:{}px\"></i></button>", w + 2.0, w + 2.0))
         .collect();
     host.set_inner_html(&format!(
-        "<aside class=\"nblist\"><div class=\"nbhead\"><span class=\"nbtitle\"></span></div>\
-         <button data-act=\"new-doc\" data-write>New document</button>\
-         <button data-act=\"new-notebook\" data-write>New notebook</button>\
-         <button data-act=\"import-pdf\" data-write>Import PDF…</button>\
+        "<aside class=\"nblist\"><div class=\"nbhead\"><span class=\"nbtitle\"></span>\
+         <span class=\"nbactions\">\
+         <button type=\"button\" class=\"icon-btn\" data-act=\"import-pdf\" data-write title=\"Import PDF\" aria-label=\"Import PDF\">{}</button>\
+         <button type=\"button\" class=\"icon-btn\" data-act=\"new-notebook\" data-write title=\"New notebook\" aria-label=\"New notebook\">{}</button>\
+         <button type=\"button\" class=\"icon-btn\" data-act=\"new-doc\" data-write title=\"New document\" aria-label=\"New document\">{}</button>\
+         </span></div>\
          <input type=\"file\" accept=\"application/pdf\" class=\"pdf-file\" hidden>\
          <div class=\"nbs\"></div></aside>\
          <div class=\"notes-main\"><div class=\"bar\">\
          <span class=\"grp only-doc\">\
-         <button data-style=\"h1\" data-write>H1</button><button data-style=\"h2\" data-write>H2</button>\
-         <button data-style=\"h3\" data-write>H3</button><span class=\"sep\"></span>\
-         <button data-mark=\"bold\" data-write><b>B</b></button><button data-mark=\"italic\" data-write><i>I</i></button>\
-         <button data-mark=\"underline\" data-write><u>U</u></button><button data-mark=\"strike\" data-write><s>S</s></button>\
-         <button data-mark=\"code\" data-write>&lt;/&gt;</button><button data-mark=\"link\" data-write>Link</button>\
-         <span class=\"sep\"></span><button data-style=\"list\" data-write>• List</button>\
-         <button data-style=\"quote\" data-write>❝ Quote</button><span class=\"sep\"></span>\
-         <button data-tool=\"text\" class=\"active\">Text</button><button data-tool=\"pen\">Margin pen</button>\
-         <button data-tool=\"eraser\">Eraser</button>\
-         <button data-act=\"margin-toggle\" class=\"margin-toggle\">Margin ink: Shown · 0 marks</button></span>\
+         <button type=\"button\" data-style=\"h1\" data-write title=\"Heading 1\">H1</button>\
+         <button type=\"button\" data-style=\"h2\" data-write title=\"Heading 2\">H2</button>\
+         <button type=\"button\" data-style=\"h3\" data-write title=\"Heading 3\">H3</button><span class=\"sep\" aria-hidden=\"true\"></span>\
+         <button type=\"button\" class=\"icon-btn\" data-mark=\"bold\" data-write title=\"Bold (Ctrl+B)\" aria-label=\"Bold\">{}</button>\
+         <button type=\"button\" class=\"icon-btn\" data-mark=\"italic\" data-write title=\"Italic (Ctrl+I)\" aria-label=\"Italic\">{}</button>\
+         <button type=\"button\" class=\"icon-btn\" data-mark=\"underline\" data-write title=\"Underline (Ctrl+U)\" aria-label=\"Underline\">{}</button>\
+         <button type=\"button\" class=\"icon-btn\" data-mark=\"strike\" data-write title=\"Strikethrough\" aria-label=\"Strikethrough\">{}</button>\
+         <button type=\"button\" class=\"icon-btn\" data-mark=\"code\" data-write title=\"Inline code\" aria-label=\"Inline code\">{}</button>\
+         <button type=\"button\" class=\"icon-btn\" data-mark=\"link\" data-write title=\"Insert link (Ctrl+K)\" aria-label=\"Insert link\">{}</button>\
+         <span class=\"sep\" aria-hidden=\"true\"></span>\
+         <button type=\"button\" class=\"icon-btn\" data-style=\"list\" data-write title=\"Bullet list\" aria-label=\"Bullet list\">{}</button>\
+         <button type=\"button\" class=\"icon-btn\" data-style=\"quote\" data-write title=\"Quote\" aria-label=\"Quote\">{}</button>\
+         <span class=\"sep\" aria-hidden=\"true\"></span>\
+         <button type=\"button\" data-tool=\"text\" class=\"active\" title=\"Text mode\" aria-label=\"Text mode\">{}<span class=\"tlbl\">Text</span></button>\
+         <button type=\"button\" data-tool=\"pen\" title=\"Margin pen\" aria-label=\"Margin pen\">{}<span class=\"tlbl\">Margin pen</span></button>\
+         <button type=\"button\" data-tool=\"eraser\" title=\"Eraser\" aria-label=\"Eraser\">{}<span class=\"tlbl\">Eraser</span></button>\
+         <button type=\"button\" data-act=\"margin-toggle\" class=\"margin-toggle\" title=\"Show or hide margin ink\">{}<span>Margin ink: Shown · 0 marks</span></button></span>\
          <span class=\"grp only-nb\">\
-         <button data-tool=\"pen\">✎ Pen</button><button data-tool=\"highlighter\">▬ Highlighter</button>\
-         <button data-tool=\"eraser\">⌫ Eraser</button><button data-tool=\"lasso\">⌁ Lasso</button>\
-         <button data-act=\"lasso-delete\" data-write hidden>Delete</button><span class=\"sep\"></span>\
-         {swatches}<span class=\"sep\"></span>{widths}<span class=\"sep\"></span>\
-         <button data-tool=\"text\" class=\"active\">Text</button>\
-         <span class=\"sep\"></span><button data-act=\"import-pdf\" data-write>PDF ⇪</button>\
-         <select class=\"tpl\" data-write title=\"Template of the next page\">\
+         <button type=\"button\" data-tool=\"pen\" title=\"Pen\" aria-label=\"Pen\">{}<span class=\"tlbl\">Pen</span></button>\
+         <button type=\"button\" data-tool=\"highlighter\" title=\"Highlighter\" aria-label=\"Highlighter\">{}<span class=\"tlbl\">Highlight</span></button>\
+         <button type=\"button\" data-tool=\"eraser\" title=\"Eraser\" aria-label=\"Eraser\">{}<span class=\"tlbl\">Eraser</span></button>\
+         <button type=\"button\" data-tool=\"lasso\" title=\"Lasso select\" aria-label=\"Lasso select\">{}<span class=\"tlbl\">Lasso</span></button>\
+         <button type=\"button\" data-act=\"lasso-delete\" data-write hidden title=\"Delete selection\" aria-label=\"Delete selection\">{}<span class=\"tlbl\">Delete</span></button><span class=\"sep\" aria-hidden=\"true\"></span>\
+         {swatches}<span class=\"sep\" aria-hidden=\"true\"></span>{widths}<span class=\"sep\" aria-hidden=\"true\"></span>\
+         <button type=\"button\" data-tool=\"text\" class=\"active\" title=\"Text mode\" aria-label=\"Text mode\">{}<span class=\"tlbl\">Text</span></button>\
+         <span class=\"sep\" aria-hidden=\"true\"></span>\
+         <button type=\"button\" data-act=\"import-pdf\" data-write title=\"Import PDF\" aria-label=\"Import PDF\">{}<span class=\"tlbl\">Import PDF</span></button>\
+         <select class=\"tpl\" data-write title=\"Template of the next page\" aria-label=\"Page template\">\
          <option value=\"ruled\">Ruled</option><option value=\"grid\">Grid</option>\
          <option value=\"blank\">Blank</option></select></span>\
          </div><div class=\"workarea\">\
-         <aside class=\"thumbs only-nb\"><div class=\"thead\"><span>Pages</span>\
-         <button data-act=\"toggle-thumbs\" title=\"Collapse the page strip\">«</button></div>\
-         <div class=\"tlist\"></div><button data-act=\"add-page\" data-write>+ Page</button></aside>\
-         <div class=\"pages\"></div>\
+         <aside class=\"thumbs only-nb\"><div class=\"thead\"><span>PAGES</span>\
+         <button type=\"button\" class=\"icon-btn\" data-act=\"toggle-thumbs\" title=\"Collapse page strip\" aria-label=\"Toggle page strip\">{}</button></div>\
+         <div class=\"tlist\"></div><button type=\"button\" class=\"add-page-btn\" data-act=\"add-page\" data-write>{}<span>Page</span></button></aside>\
+         <div class=\"notes-stage\"><div class=\"pages\"></div><div class=\"notes-empty hidden\"></div></div>\
          <aside class=\"outline only-doc\"><h4>OUTLINE</h4><div class=\"olist\"></div>\
          <h4>MARGIN INK</h4><div class=\"mlist\"></div></aside></div>\
-         <div class=\"zoombar only-nb\"><button data-act=\"zoom-out\" title=\"Zoom out\">−</button>\
-         <button data-act=\"fit\">Fit width</button><button data-act=\"zoom-in\" title=\"Zoom in\">+</button>\
-         <span class=\"zlabel\"></span><span class=\"pageof\"></span></div></div>"
+         <div class=\"zoombar only-nb\"><button type=\"button\" class=\"icon-btn\" data-act=\"zoom-out\" title=\"Zoom out\" aria-label=\"Zoom out\">{}</button>\
+         <button type=\"button\" data-act=\"fit\">Fit width</button><button type=\"button\" class=\"icon-btn\" data-act=\"zoom-in\" title=\"Zoom in\" aria-label=\"Zoom in\">{}</button>\
+         <span class=\"zlabel\"></span><span class=\"pageof\"></span></div></div>",
+        Icon::Upload.svg(16),
+        Icon::Plus.svg(16),
+        Icon::Plus.svg(16),
+        Icon::Bold.svg(16),
+        Icon::Italic.svg(16),
+        Icon::Underline.svg(16),
+        Icon::Strikethrough.svg(16),
+        Icon::Code.svg(16),
+        Icon::Link.svg(16),
+        Icon::List.svg(16),
+        Icon::Quote.svg(16),
+        Icon::Type.svg(16),
+        Icon::Pen.svg(16),
+        Icon::Eraser.svg(16),
+        Icon::Eye.svg(15),
+        Icon::Pen.svg(16),
+        Icon::Highlighter.svg(16),
+        Icon::Eraser.svg(16),
+        Icon::Lasso.svg(16),
+        Icon::Trash.svg(16),
+        Icon::Type.svg(16),
+        Icon::Upload.svg(16),
+        Icon::ChevronsLeft.svg(16),
+        Icon::Plus.svg(15),
+        Icon::Minus.svg(16),
+        Icon::Plus.svg(16),
     ));
     let q = |s: &str| -> HtmlElement {
         host.query_selector(s)
@@ -2362,7 +2512,19 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
                 Some("toggle-thumbs") => {
                     if let Ok(Some(strip)) = host2.query_selector(".thumbs") {
                         let collapsed = strip.class_list().toggle("collapsed").unwrap_or(false);
-                        b.set_text_content(Some(if collapsed { "»" } else { "«" }));
+                        b.set_inner_html(&if collapsed {
+                            Icon::ChevronsRight.svg(16)
+                        } else {
+                            Icon::ChevronsLeft.svg(16)
+                        });
+                        let _ = b.set_attribute(
+                            "title",
+                            if collapsed {
+                                "Expand page strip"
+                            } else {
+                                "Collapse page strip"
+                            },
+                        );
                         // The scroll area changed width: pages stay centred.
                         s.relayout();
                     }
@@ -2376,11 +2538,24 @@ fn chrome(host: &HtmlElement, shell: Rc<RefCell<Option<Notes>>>) -> (HtmlElement
             }
         }
     });
-    for sel in [".bar", ".nblist", ".thumbs", ".outline", ".zoombar"] {
+    for sel in [
+        ".bar",
+        ".nblist",
+        ".thumbs",
+        ".outline",
+        ".zoombar",
+        ".notes-empty",
+    ] {
         let target = q(sel);
         let _ = target.add_event_listener_with_callback("mousedown", down.as_ref().unchecked_ref());
         let _ = target.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
     }
+    let stage = q(".notes-stage");
+    let dismiss = Closure::<dyn FnMut(MouseEvent)>::new(|_: MouseEvent| {
+        crate::shell_web::close_sheets();
+    });
+    let _ = stage.add_event_listener_with_callback("pointerdown", dismiss.as_ref().unchecked_ref());
+    dismiss.forget();
     down.forget();
     click.forget();
     let file_input: HtmlInputElement = q("input.pdf-file").unchecked_into();
@@ -2433,7 +2608,7 @@ pub(crate) fn NotesView(
         spawn_local(async move {
             let session = match fetch_json("GET", "/v1/session", None, None).await {
                 Ok(s) => s,
-                Err(e) => return status.set(format!("Could not load: {e}")),
+                Err(e) => return status.set(format!("Could not load: {}", api_message(&e))),
             };
             let csrf = session["csrf_token"]
                 .as_str()
@@ -2446,7 +2621,7 @@ pub(crate) fn NotesView(
                 Ok(None) => status.set(
                     "No project is open. Open one in the main app or add ?project=<id>.".into(),
                 ),
-                Err(e) => status.set(format!("Could not load: {e}")),
+                Err(e) => status.set(format!("Could not load: {}", api_message(&e))),
             }
         });
     });

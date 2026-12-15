@@ -2,7 +2,8 @@
 //! filters, the theme, the command palette's ranking and how an HTTP or socket failure maps to an
 //! error screen. The DOM side lives in the wasm32-only `shell_web`; everything here is native-tested.
 
-use serde::Deserialize;
+use crate::icons::Icon;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -10,6 +11,8 @@ use std::net::{IpAddr, Ipv4Addr};
 pub const THEME_KEY: &str = "cboard.theme";
 /// localStorage key of the recently opened project ids (a JSON array, newest first).
 pub const RECENT_KEY: &str = "cboard.recent-projects";
+/// localStorage key of per-surface sidebar collapsed state.
+pub const PANELS_KEY: &str = "cboard.panels";
 const RECENT_CAP: usize = 8;
 
 /// What the main area shows (design Frames 2, 3, 4, 6, 8). Graph is a link out until Phase 5.
@@ -62,6 +65,134 @@ impl View {
     pub fn is_hub(self) -> bool {
         matches!(self, View::Home | View::Settings)
     }
+
+    /// Surfaces with a collapsible left sidebar (Pages/Layers, Notebooks, Documents).
+    pub fn has_left_panel(self) -> bool {
+        matches!(self, View::Canvas | View::Notebooks | View::Documents)
+    }
+
+    /// Surfaces with a collapsible right sidebar (Inspector on Canvas, Outline on Documents).
+    pub fn has_right_panel(self) -> bool {
+        matches!(self, View::Canvas | View::Documents)
+    }
+}
+
+/// Persisted collapsed state of the left and right sidebars per surface.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelPrefs {
+    #[serde(default)]
+    pub canvas_left: bool,
+    #[serde(default)]
+    pub canvas_right: bool,
+    #[serde(default)]
+    pub notebooks_left: bool,
+    #[serde(default)]
+    pub documents_left: bool,
+    #[serde(default)]
+    pub documents_right: bool,
+}
+
+impl PanelPrefs {
+    pub fn parse(raw: Option<&str>) -> Self {
+        raw.and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn left_collapsed(&self, v: View) -> bool {
+        match v {
+            View::Canvas => self.canvas_left,
+            View::Notebooks => self.notebooks_left,
+            View::Documents => self.documents_left,
+            View::Home | View::Settings => false,
+        }
+    }
+
+    pub fn right_collapsed(&self, v: View) -> bool {
+        match v {
+            View::Canvas => self.canvas_right,
+            View::Documents => self.documents_right,
+            View::Notebooks | View::Home | View::Settings => false,
+        }
+    }
+
+    pub fn toggle_left(&mut self, v: View) {
+        match v {
+            View::Canvas => self.canvas_left = !self.canvas_left,
+            View::Notebooks => self.notebooks_left = !self.notebooks_left,
+            View::Documents => self.documents_left = !self.documents_left,
+            View::Home | View::Settings => {}
+        }
+    }
+
+    pub fn toggle_right(&mut self, v: View) {
+        match v {
+            View::Canvas => self.canvas_right = !self.canvas_right,
+            View::Documents => self.documents_right = !self.documents_right,
+            View::Notebooks | View::Home | View::Settings => {}
+        }
+    }
+
+    /// `Ctrl+\` / `Cmd+\`: if any sidebar on `v` is expanded, collapse all of them; else expand all.
+    pub fn toggle_both(&mut self, v: View) {
+        let any_open = (v.has_left_panel() && !self.left_collapsed(v))
+            || (v.has_right_panel() && !self.right_collapsed(v));
+        let collapse = any_open;
+        match v {
+            View::Canvas => {
+                self.canvas_left = collapse;
+                self.canvas_right = collapse;
+            }
+            View::Notebooks => {
+                self.notebooks_left = collapse;
+            }
+            View::Documents => {
+                self.documents_left = collapse;
+                self.documents_right = collapse;
+            }
+            View::Home | View::Settings => {}
+        }
+    }
+}
+
+/// Combines the transient status string and the connection pill label into a single calm readout.
+/// Suppresses redundant states (`Ready`, `Loading…`, `Read only`) and raw errors while a fault
+/// recovery screen is active.
+pub fn status_pill_text<'a>(conn_label: &'a str, status: &'a str, fault_active: bool) -> &'a str {
+    if fault_active {
+        return conn_label;
+    }
+    let s = status.trim();
+    let redundant = s.is_empty()
+        || matches!(
+            s,
+            "Ready"
+                | "Loading…"
+                | "Connecting…"
+                | "Read only"
+                | "Disconnected. Reconnecting…"
+                | "Live updates are unavailable."
+        )
+        || s.starts_with("Disconnected (")
+        || s.starts_with("The server closed the connection");
+    if redundant {
+        conn_label
+    } else {
+        s
+    }
+}
+
+/// Whether the top-bar breadcrumb (`› Project`) should be shown.
+pub fn show_breadcrumb(title: &str, fault_active: bool) -> bool {
+    !title.trim().is_empty() && !fault_active
+}
+
+/// Whether the top-bar Share button should be shown and enabled.
+pub fn show_share(project: &str, fault_active: bool) -> bool {
+    !project.is_empty() && !fault_active
 }
 
 /// Whether the address already names `v` with a `view` key, whatever the order of its keys:
@@ -357,7 +488,7 @@ pub struct Command {
     pub id: String,
     pub label: String,
     pub group: Group,
-    pub icon: &'static str,
+    pub icon: Icon,
 }
 
 /// How well `label` matches `query` (lower is better): a prefix, a word start, any substring, then
@@ -749,7 +880,7 @@ mod tests {
             id: id.into(),
             label: label.into(),
             group,
-            icon: "",
+            icon: Icon::Canvas,
         }
     }
 
@@ -852,5 +983,44 @@ mod tests {
         );
         let long = format!("500 {}", "x".repeat(900));
         assert_eq!(api_message(&long).chars().count(), 200);
+    }
+
+    #[test]
+    fn panel_prefs_round_trip_and_toggle_both() {
+        let mut p = PanelPrefs::parse(None);
+        assert!(!p.left_collapsed(View::Canvas) && !p.right_collapsed(View::Canvas));
+        p.toggle_left(View::Canvas);
+        assert!(p.left_collapsed(View::Canvas) && !p.right_collapsed(View::Canvas));
+        // One sidebar still open -> toggle_both collapses both.
+        p.toggle_both(View::Canvas);
+        assert!(p.left_collapsed(View::Canvas) && p.right_collapsed(View::Canvas));
+        // Both collapsed -> toggle_both expands both.
+        p.toggle_both(View::Canvas);
+        assert!(!p.left_collapsed(View::Canvas) && !p.right_collapsed(View::Canvas));
+        p.toggle_right(View::Documents);
+        p.toggle_left(View::Notebooks);
+        let parsed = PanelPrefs::parse(Some(&p.to_json()));
+        assert_eq!(parsed, p);
+        assert_eq!(PanelPrefs::parse(Some("{bad")), PanelPrefs::default());
+    }
+
+    #[test]
+    fn topbar_status_breadcrumb_and_share_suppress_redundancy_and_faults() {
+        assert_eq!(status_pill_text("Live", "Ready", false), "Live");
+        assert_eq!(
+            status_pill_text("Connecting", "Loading…", false),
+            "Connecting"
+        );
+        assert_eq!(status_pill_text("Live", "Saving…", false), "Saving…");
+        assert_eq!(
+            status_pill_text("Offline", "Could not load the scene: 404 {}", true),
+            "Offline"
+        );
+        assert!(!show_breadcrumb("", false));
+        assert!(!show_breadcrumb("My project", true));
+        assert!(show_breadcrumb("My project", false));
+        assert!(!show_share("", false));
+        assert!(!show_share(A, true));
+        assert!(show_share(A, false));
     }
 }
