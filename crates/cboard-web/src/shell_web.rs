@@ -597,6 +597,11 @@ fn refresh_health() {
 }
 
 fn refresh_workspace() {
+    refresh_workspace_then(false);
+}
+
+/// Reads the workspace root; `refocus` (a Retry the keyboard pressed) puts focus back in the card.
+fn refresh_workspace_then(refocus: bool) {
     let p = project();
     if p.is_empty() {
         return;
@@ -615,8 +620,28 @@ fn refresh_workspace() {
         });
         if nav().view.get_untracked() == View::Settings {
             set_html("ws-box", &workspace_html());
+            if refocus {
+                refocus_workspace();
+            }
         }
     });
+}
+
+/// After the workspace card is rebuilt: the path field when open, else Change, else the card.
+fn refocus_workspace() {
+    let target = by_id("ws-in")
+        .or_else(|| {
+            by_id("sec-workspace").and_then(|s| {
+                s.query_selector("[data-act=\"ws-change\"]:not([disabled])")
+                    .ok()
+                    .flatten()
+                    .map(JsCast::unchecked_into::<HtmlElement>)
+            })
+        })
+        .or_else(|| by_id("ws-box"));
+    if let Some(t) = target {
+        let _ = t.focus();
+    }
 }
 
 fn refresh_role() {
@@ -971,7 +996,7 @@ fn settings_html() -> String {
          <div class=\"set-body\"><h1>Settings</h1>\
          <p class=\"lead\">Local-first: this machine owns the project. No sign-in on 127.0.0.1.</p>\
          <section id=\"sec-general\" class=\"set-card\"><h2>General</h2><div id=\"status-row\" class=\"status-row\">{}</div></section>\
-         <section id=\"sec-workspace\" class=\"set-card\"><h2>Workspace repo path</h2><div id=\"ws-box\">{}</div></section>\
+         <section id=\"sec-workspace\" class=\"set-card\"><h2>Workspace repo path</h2><div id=\"ws-box\" tabindex=\"-1\">{}</div></section>\
          <section id=\"sec-appearance\" class=\"set-card\"><h2>Appearance</h2><div class=\"row\"><span>Theme</span>\
          <div class=\"seg\" role=\"group\" aria-label=\"Theme\">\
          <button data-act=\"theme\" data-mode=\"system\" aria-pressed=\"{}\">System</button>\
@@ -1417,7 +1442,7 @@ fn handle_click(ev: &MouseEvent) {
         "ws-retry" => {
             hub(|h| h.root_err = None);
             set_html("ws-box", &workspace_html());
-            refresh_workspace();
+            refresh_workspace_then(true);
         }
         "ws-cancel" => {
             hub(|h| h.ws_edit = false);
@@ -1648,6 +1673,7 @@ fn save_workspace() {
     if p.is_empty() || root.trim().is_empty() {
         hub(|h| h.ws_err = Some("Enter the absolute path of a git checkout.".into()));
         set_html("ws-box", &workspace_html());
+        refocus_workspace();
         return;
     }
     spawn_local(async move {
@@ -1672,12 +1698,8 @@ fn save_workspace() {
         // A refused save keeps what was typed, and focus.
         if let Some(i) = by_id("ws-in").and_then(|e| e.dyn_into::<HtmlInputElement>().ok()) {
             i.set_value(&root);
-            let _ = i.focus();
-        } else if let Some(b) = by_id("sec-workspace")
-            .and_then(|s| s.query_selector("[data-act=\"ws-change\"]").ok().flatten())
-        {
-            let _ = b.unchecked_into::<HtmlElement>().focus();
         }
+        refocus_workspace();
     });
 }
 
