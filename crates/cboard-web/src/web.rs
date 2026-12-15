@@ -4,8 +4,8 @@
 
 use crate::design::{
     boot, create_design_canvas_ops, create_ops, create_page_ops, created_page, fit_camera,
-    is_resize, next_page_title, pages_of, press_action, Boot, DesignScene, Press, Shape, Tool,
-    DEFAULT_SIZE, MIN_SIZE,
+    is_resize, next_page_title, pages_of, press_action, Boot, DesignScene, HiddenGate, Press,
+    Shape, Tool, DEFAULT_SIZE, MIN_SIZE,
 };
 use crate::model::{
     settle_after_write, Conn, ConnEvent, DesignPage, SceneResponse, Settling, WriteQueue,
@@ -62,6 +62,8 @@ pub(crate) struct Ui {
     pub page: RwSignal<Option<String>>,
     /// The Layers list shows frames only.
     pub frames_only: RwSignal<bool>,
+    /// The Canvas tab is showing; its scene reads wait while it is not (#332).
+    pub shown: RwSignal<bool>,
 }
 
 impl Ui {
@@ -78,6 +80,11 @@ pub fn start() {
 
 #[component]
 fn App() -> impl IntoView {
+    // `?notes` in the URL opens the notes view first.
+    let start_notes = window()
+        .location()
+        .search()
+        .is_ok_and(|s| web_sys::UrlSearchParams::new_with_str(&s).is_ok_and(|q| q.has("notes")));
     let ui = Ui {
         status: RwSignal::new(String::from("Loading…")),
         tool: RwSignal::new(Tool::Select),
@@ -91,13 +98,9 @@ fn App() -> impl IntoView {
         pages: RwSignal::new(Vec::new()),
         page: RwSignal::new(None),
         frames_only: RwSignal::new(false),
+        shown: RwSignal::new(!start_notes),
     };
     let notes_status = RwSignal::new(String::new());
-    // `?notes` in the URL opens the notes view first.
-    let start_notes = window()
-        .location()
-        .search()
-        .is_ok_and(|s| web_sys::UrlSearchParams::new_with_str(&s).is_ok_and(|q| q.has("notes")));
     let surface = RwSignal::new(if start_notes {
         Surface::Notebooks
     } else {
@@ -106,6 +109,12 @@ fn App() -> impl IntoView {
     // Set only by the two notes tabs, so visiting Canvas never re-filters the open notebook.
     let notes_filter = RwSignal::new(NotesFilter::Notebooks);
     let notes_started = RwSignal::new(start_notes);
+    // The shell keeps its socket while hidden but reads the scene only when shown (#332).
+    Effect::new(move |_| {
+        let shown = surface.get() == Surface::Canvas;
+        ui.shown.set(shown);
+        with_shell(|s| s.set_shown(shown));
+    });
     let canvas = NodeRef::<leptos::html::Canvas>::new();
     let started = std::cell::Cell::new(false);
     Effect::new(move |_| {
@@ -348,6 +357,8 @@ struct State {
     scene: Arc<DesignScene>,
     fetching: bool,
     refetch_again: bool,
+    /// Holds reads while the Canvas tab is hidden (#332).
+    gate: HiddenGate,
     /// Numbers fetches as they start.
     fetch_seq: u64,
     settling: Option<Settling>,
@@ -579,6 +590,7 @@ impl Shell {
             scene: empty_scene(""),
             fetching: false,
             refetch_again: false,
+            gate: HiddenGate::new(ui.shown.get_untracked()),
             fetch_seq: 0,
             settling: None,
             drag: Drag::None,
@@ -594,6 +606,14 @@ impl Shell {
                 shell.conn(ConnEvent::InitFailed);
             }
         });
+    }
+
+    /// The Canvas tab was shown or hidden: showing it runs the read owed from while hidden.
+    fn set_shown(&self, shown: bool) {
+        let run = self.0.borrow_mut().gate.set_shown(shown);
+        if run {
+            self.refetch();
+        }
     }
 
     fn status(&self, s: impl Into<String>) {
@@ -700,6 +720,10 @@ impl Shell {
         let (url, seq, root) = {
             let mut s = self.0.borrow_mut();
             if s.project.is_empty() {
+                return;
+            }
+            // Hidden Canvas tab: owe one read for when it shows (#332), so it never shows stale data.
+            if !s.gate.request() {
                 return;
             }
             if s.fetching {
