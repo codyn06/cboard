@@ -4,14 +4,20 @@
 
 use crate::design::{
     boot, create_design_canvas_ops, create_ops, create_page_ops, created_page, fit_camera,
-    is_resize, next_page_title, pages_of, press_action, Boot, DesignScene, HiddenGate, Press,
-    Shape, Tool, DEFAULT_SIZE, MIN_SIZE,
+    is_resize, next_page_title, pages_of, press_action, Boot, DesignScene, HiddenGate,
+    PageCreateGate, Press, Shape, Tool, DEFAULT_SIZE, MIN_SIZE,
 };
+use crate::icons::{brand_svg, Icon};
 use crate::model::{
     settle_after_write, Conn, ConnEvent, DesignPage, SceneResponse, Settling, WriteQueue,
     CLICK_SLOP,
 };
 use crate::notes::NotesFilter;
+use crate::shell::{
+    api_message, fault_of, is_uuid, show_breadcrumb, show_share, status_of, status_pill_text,
+    Fault, View,
+};
+use crate::shell_web::{self, Nav};
 use cboard_canvas::design::{handle_at, handle_point, resize, to_local, Handle, HANDLES};
 use cboard_canvas::{Aabb, Camera, Point};
 use leptos::prelude::*;
@@ -24,14 +30,6 @@ use web_sys::{
     KeyboardEvent, MessageEvent, PointerEvent, Request, RequestCredentials, RequestInit, Response,
     WebSocket, WheelEvent,
 };
-
-/// The mode the top bar's switcher shows (#311). Graph is a link out until Phase 5, never a mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Surface {
-    Canvas,
-    Notebooks,
-    Documents,
-}
 
 /// Half the side of a resize handle, in screen px.
 const HANDLE_PX: f64 = 5.0;
@@ -64,6 +62,8 @@ pub(crate) struct Ui {
     pub frames_only: RwSignal<bool>,
     /// The Canvas tab is showing; its scene reads wait while it is not (#332).
     pub shown: RwSignal<bool>,
+    /// Why the project cannot be shown, for the error and pairing screens (#317).
+    pub fault: RwSignal<Option<Fault>>,
 }
 
 impl Ui {
@@ -80,11 +80,8 @@ pub fn start() {
 
 #[component]
 fn App() -> impl IntoView {
-    // `?notes` in the URL opens the notes view first.
-    let start_notes = window()
-        .location()
-        .search()
-        .is_ok_and(|s| web_sys::UrlSearchParams::new_with_str(&s).is_ok_and(|q| q.has("notes")));
+    // `?view=` (or the older `?notes`) in the URL picks the first view.
+    let start = View::from_search(&window().location().search().unwrap_or_default());
     let ui = Ui {
         status: RwSignal::new(String::from("Loading…")),
         tool: RwSignal::new(Tool::Select),
@@ -98,20 +95,27 @@ fn App() -> impl IntoView {
         pages: RwSignal::new(Vec::new()),
         page: RwSignal::new(None),
         frames_only: RwSignal::new(false),
-        shown: RwSignal::new(!start_notes),
+        shown: RwSignal::new(start == View::Canvas),
+        fault: RwSignal::new(None),
     };
     let notes_status = RwSignal::new(String::new());
-    let surface = RwSignal::new(if start_notes {
-        Surface::Notebooks
-    } else {
-        Surface::Canvas
-    });
+    let view = RwSignal::new(start);
     // Set only by the two notes tabs, so visiting Canvas never re-filters the open notebook.
-    let notes_filter = RwSignal::new(NotesFilter::Notebooks);
-    let notes_started = RwSignal::new(start_notes);
+    let notes_filter = RwSignal::new(if start == View::Documents {
+        NotesFilter::Documents
+    } else {
+        NotesFilter::Notebooks
+    });
+    let notes_started = RwSignal::new(start.is_notes());
+    let nav = Nav {
+        view,
+        ui,
+        notes_started,
+        notes_filter,
+    };
     // The shell keeps its socket while hidden but reads the scene only when shown (#332).
     Effect::new(move |_| {
-        let shown = surface.get() == Surface::Canvas;
+        let shown = view.get() == View::Canvas;
         ui.shown.set(shown);
         with_shell(|s| s.set_shown(shown));
     });
@@ -124,20 +128,19 @@ fn App() -> impl IntoView {
             }
         }
     });
-    let tool_button =
-        move |(t, key, icon, name): (Tool, &'static str, &'static str, &'static str)| {
-            view! {
-                <button class:active=move || ui.tool.get() == t
-                    title=format!("{name} ({key})")
-                    aria-label=name
-                    aria-pressed=move || (ui.tool.get() == t).to_string()
-                    prop:disabled=move || t.creates() && !ui.can_add()
-                    on:click=move |_| ui.tool.set(t)>
-                    <span class="icon" aria-hidden="true">{icon}</span>
-                    <kbd aria-hidden="true">{key}</kbd>
-                </button>
-            }
-        };
+    let tool_button = move |(t, key, icon, name): (Tool, &'static str, Icon, &'static str)| {
+        view! {
+            <button type="button" class:active=move || ui.tool.get() == t
+                title=format!("{name} ({key})")
+                aria-label=name
+                aria-pressed=move || (ui.tool.get() == t).to_string()
+                prop:disabled=move || t.creates() && !ui.can_add()
+                on:click=move |_| ui.tool.set(t)>
+                <span class="icon" aria-hidden="true" inner_html=icon.svg(18)></span>
+                <kbd aria-hidden="true">{key}</kbd>
+            </button>
+        }
+    };
     // Edit rights lost (or a truncated read): a create tool falls back to Select.
     Effect::new(move |_| {
         if !ui.can_add() && ui.tool.get_untracked().creates() {
@@ -146,34 +149,45 @@ fn App() -> impl IntoView {
     });
     let empty = move || ui.scene.get().is_some_and(|s| s.is_empty());
     let top = NodeRef::<leptos::html::Header>::new();
-    let bar = TopBar {
-        top,
-        surface,
-        notes_filter,
-        notes_started,
-    };
+    let bar = TopBar { top, nav };
     // One Effect per signal on plain DOM (as `chrome()` in notes_web): Leptos views cost more wasm.
     Effect::new(move |_| {
+        let title = ui.title.get();
+        let fault_active =
+            ui.fault.get().is_some_and(|f| f != Fault::NoProject) && !view.get().is_hub();
+        let show = show_breadcrumb(&title, fault_active);
         if let Some(t) = bar.part(".title") {
-            t.set_text_content(Some(&ui.title.get()));
+            t.set_text_content(Some(&title));
+            let _ = t.class_list().toggle_with_force("hidden", !show);
+        }
+        if let Some(c) = bar.part(".crumb") {
+            let _ = c.class_list().toggle_with_force("hidden", !show);
         }
     });
     Effect::new(move |_| {
-        let now = surface.get();
-        for (sel, s) in [
-            ("[data-s=canvas]", Surface::Canvas),
-            ("[data-s=notebooks]", Surface::Notebooks),
-            ("[data-s=documents]", Surface::Documents),
+        let now = view.get();
+        for (sel, v) in [
+            ("[data-s=canvas]", View::Canvas),
+            ("[data-s=notebooks]", View::Notebooks),
+            ("[data-s=documents]", View::Documents),
+            ("[data-s=settings]", View::Settings),
         ] {
             if let Some(b) = bar.part(sel) {
-                b.set_class_name(if now == s { "active" } else { "" });
+                let _ = b.class_list().toggle_with_force("active", now == v);
+                if now == v {
+                    let _ = b.set_attribute("aria-current", "page");
+                } else {
+                    let _ = b.remove_attribute("aria-current");
+                }
             }
         }
     });
     Effect::new(move |_| {
         let p = ui.project.get();
+        let fault = ui.fault.get();
+        let can = show_share(&p, fault.is_some());
         if let Some(a) = bar.part("a.graph") {
-            if p.is_empty() {
+            if p.is_empty() || fault.is_some() {
                 let _ = a.remove_attribute("href");
                 a.set_class_name("graph disabled");
             } else {
@@ -181,24 +195,51 @@ fn App() -> impl IntoView {
                 a.set_class_name("graph");
             }
         }
-    });
-    Effect::new(move |_| {
-        let text = if bar.on_notes() {
-            notes_status.get()
-        } else {
-            ui.status.get()
-        };
-        if let Some(st) = bar.part(".status") {
-            st.set_text_content(Some(&text));
+        if let Some(sh) = bar.part(".tb-btn.share") {
+            let _ = sh.class_list().toggle_with_force("hidden", !can);
+            let _ = if can {
+                sh.remove_attribute("disabled")
+            } else {
+                sh.set_attribute("disabled", "")
+            };
         }
     });
     Effect::new(move |_| {
         let c = ui.conn.get();
+        let fault = ui.fault.get();
+        let fault_active = fault.is_some_and(|f| f != Fault::NoProject) && !view.get().is_hub();
+        let raw = if bar.on_notes() {
+            notes_status.get()
+        } else {
+            ui.status.get()
+        };
+        let label = status_pill_text(c.label(), &raw, fault.is_some());
+        let hide_pill = fault_active && matches!(fault, Some(Fault::NotFound | Fault::Forbidden));
         if let Some(p) = bar.part(".pill") {
-            p.set_class_name(&format!("pill {}", c.class()));
-            p.set_text_content(Some(c.label()));
+            let mut cls = format!("pill {}", c.class());
+            if hide_pill {
+                cls.push_str(" hidden");
+            }
+            p.set_class_name(&cls);
+            p.set_text_content(Some(label));
+            let _ = p.set_attribute("title", label);
+            let _ = p.set_attribute("aria-label", label);
         }
     });
+    // Home, Settings, the palette and the error screens live in shell_web (#317).
+    let hub_ref = NodeRef::<leptos::html::Main>::new();
+    let fault_ref = NodeRef::<leptos::html::Div>::new();
+    let mounted = std::cell::Cell::new(false);
+    Effect::new(move |_| {
+        if let (Some(h), Some(f)) = (hub_ref.get(), fault_ref.get()) {
+            if !mounted.replace(true) {
+                shell_web::mount(h.unchecked_into(), f.unchecked_into(), nav);
+            }
+        }
+    });
+    Effect::new(move |_| shell_web::on_view(view.get()));
+    Effect::new(move |_| shell_web::on_project(ui.project.get()));
+    Effect::new(move |_| shell_web::on_fault(ui.fault.get(), view.get()));
     let on_notes = move || bar.on_notes();
     view! {
         <header class="topbar" node_ref=top></header>
@@ -206,11 +247,12 @@ fn App() -> impl IntoView {
             "View only: you can look around but not edit this project."
         </div>
         // Both views stay mounted once started (their shells hold DOM references); CSS hides one.
-        <div class="design-wrap" class:hidden=move || surface.get() != Surface::Canvas>
+        <div class="design-wrap" class:hidden=move || view.get() != View::Canvas>
             <crate::design_web::PagesPanel ui=ui />
             <div class="stage" class:hand=move || ui.tool.get() == Tool::Hand>
                 <canvas node_ref=canvas></canvas>
                 <div class="empty-state" class:hidden=move || !empty()>
+                    <div class="empty-icon" aria-hidden="true" inner_html=Icon::Frame.svg(22)></div>
                     <div class="empty-title">
                         {move || if ui.editable.get() { "Start with a frame" } else { "This page is empty" }}
                     </div>
@@ -221,7 +263,7 @@ fn App() -> impl IntoView {
                             "Nothing has been added to this page yet."
                         }}
                     </p>
-                    <button class="primary" class:hidden=move || !ui.can_add()
+                    <button type="button" class="primary" class:hidden=move || !ui.can_add()
                         on:click=|_| add_frame()>
                         "Add frame"
                     </button>
@@ -230,15 +272,17 @@ fn App() -> impl IntoView {
                     {Tool::DOCK.into_iter().map(tool_button).collect::<Vec<_>>()}
                 </div>
                 <div class="zoom-ctl" role="group" aria-label="Zoom">
-                    <button title="Zoom out" aria-label="Zoom out"
-                        on:click=|_| zoom_by(1.0 / ZOOM_STEP)>"−"</button>
-                    <button class="pct" title="Reset to 100%" aria-label="Reset zoom to 100%"
+                    <button type="button" title="Zoom out" aria-label="Zoom out"
+                        inner_html=Icon::Minus.svg(16)
+                        on:click=|_| zoom_by(1.0 / ZOOM_STEP)></button>
+                    <button type="button" class="pct" title="Reset to 100%" aria-label="Reset zoom to 100%"
                         on:click=|_| zoom_reset()>
                         {move || format!("{}%", (ui.zoom.get() * 100.0).round())}
                     </button>
-                    <button title="Zoom in" aria-label="Zoom in"
-                        on:click=|_| zoom_by(ZOOM_STEP)>"+"</button>
-                    <button class="fit" title="Zoom to fit (Shift+1)" on:click=|_| fit_view()>
+                    <button type="button" title="Zoom in" aria-label="Zoom in"
+                        inner_html=Icon::Plus.svg(16)
+                        on:click=|_| zoom_by(ZOOM_STEP)></button>
+                    <button type="button" class="fit" title="Zoom to fit (Shift+1)" on:click=|_| fit_view()>
                         "Fit"
                     </button>
                 </div>
@@ -248,22 +292,23 @@ fn App() -> impl IntoView {
         <div class="notes-wrap" class:hidden=move || !on_notes()>
             <crate::notes_web::NotesView status=notes_status active=notes_started filter=notes_filter />
         </div>
+        <main class="hub-wrap" class:hidden=move || !view.get().is_hub() node_ref=hub_ref></main>
+        <div class="fault-wrap hidden" node_ref=fault_ref></div>
     }
 }
 
 /// The top bar (#311): logo, project title, mode switcher with the Graph link, status and the
-/// connection pill. Built once on first use; `App`'s Effects keep each part current.
+/// connection pill, then Share, the palette and Settings (#317). Built once on first use; `App`'s
+/// Effects keep each part current.
 #[derive(Clone, Copy)]
 struct TopBar {
     top: NodeRef<leptos::html::Header>,
-    surface: RwSignal<Surface>,
-    notes_filter: RwSignal<NotesFilter>,
-    notes_started: RwSignal<bool>,
+    nav: Nav,
 }
 
 impl TopBar {
     fn on_notes(self) -> bool {
-        matches!(self.surface.get(), Surface::Notebooks | Surface::Documents)
+        self.nav.view.get().is_notes()
     }
 
     /// The part matching `sel`, building the bar first if needed (tracks the header's NodeRef).
@@ -279,37 +324,49 @@ impl TopBar {
     }
 
     fn build(self, h: &web_sys::HtmlElement) {
-        h.set_inner_html(
-            "<span class=\"logo\">cboard</span><span class=\"title\"></span>\
+        h.set_inner_html(&format!(
+            "<button type=\"button\" class=\"logo\" data-s=\"home\" title=\"Home\" aria-label=\"cboard Home\">{}<span class=\"logo-text\">cboard</span></button>\
+             <span class=\"crumb hidden\" aria-hidden=\"true\">{}</span>\
+             <button type=\"button\" class=\"title hidden\" data-s=\"home\" title=\"All projects\"></button>\
+             <button type=\"button\" class=\"tb-btn icon-only only-left-panel\" data-act=\"panel\" aria-label=\"Toggle left sidebar\" aria-expanded=\"true\" title=\"Toggle left sidebar (Ctrl+\\)\">{}</button>\
              <nav class=\"switcher\" aria-label=\"Mode\">\
-             <button data-s=\"canvas\">Canvas</button>\
-             <button data-s=\"notebooks\">Notebooks</button>\
-             <button data-s=\"documents\">Documents</button>\
-             <a class=\"graph disabled\">Graph <span class=\"ro\">Read-only</span></a></nav>\
-             <span class=\"status\"></span><span class=\"pill connecting\">Connecting</span>",
-        );
+             <button type=\"button\" data-s=\"canvas\" aria-label=\"Canvas\" title=\"Canvas\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Canvas</span></button>\
+             <button type=\"button\" data-s=\"notebooks\" aria-label=\"Notebooks\" title=\"Notebooks\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Notebooks</span></button>\
+             <button type=\"button\" data-s=\"documents\" aria-label=\"Documents\" title=\"Documents\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Documents</span></button>\
+             <a class=\"graph disabled\" aria-label=\"Graph (read-only)\" title=\"Graph (read-only)\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Graph</span> <span class=\"ro\">Read-only</span></a></nav>\
+             <span class=\"pill connecting\" title=\"Connecting\" aria-label=\"Connecting\">Connecting</span>\
+             <button type=\"button\" class=\"tb-btn icon-only only-right-panel\" data-act=\"inspector\" aria-label=\"Toggle right sidebar\" aria-expanded=\"true\" title=\"Toggle right sidebar (Ctrl+\\)\">{}</button>\
+             <button type=\"button\" class=\"tb-btn share\" data-act=\"share\" aria-label=\"Share this project\" title=\"Share this project\">{}<span class=\"lbl\">Share</span></button>\
+             <button type=\"button\" class=\"tb-btn icon-only\" data-act=\"palette\" aria-label=\"Command palette\" title=\"Command palette (Ctrl+K)\">{}</button>\
+             <button type=\"button\" class=\"tb-btn icon-only\" data-s=\"settings\" aria-label=\"Settings\" title=\"Settings\">{}</button>",
+            brand_svg(20),
+            Icon::ChevronRight.svg(14),
+            Icon::PanelLeft.svg(16),
+            Icon::Canvas.svg(16),
+            Icon::Notebooks.svg(16),
+            Icon::Documents.svg(16),
+            Icon::Graph.svg(16),
+            Icon::PanelRight.svg(16),
+            Icon::Share.svg(15),
+            Icon::Search.svg(16),
+            Icon::Settings.svg(16),
+        ));
         // Until Phase 5 the graph lives in the main app (the link); people never write it.
+        let nav = self.nav;
         let click =
             Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |ev: web_sys::MouseEvent| {
-                let Some(b) = ev
-                    .target()
-                    .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-                    .and_then(|e| e.closest("[data-s]").ok().flatten())
-                else {
-                    return;
+                let from = |sel: &str| {
+                    ev.target()
+                        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                        .and_then(|e| e.closest(sel).ok().flatten())
                 };
-                let (to, filter) = match b.get_attribute("data-s").as_deref() {
-                    Some("notebooks") => (Surface::Notebooks, Some(NotesFilter::Notebooks)),
-                    Some("documents") => (Surface::Documents, Some(NotesFilter::Documents)),
-                    _ => (Surface::Canvas, None),
-                };
-                // Only the two notes tabs set the filter, so visiting Canvas never re-filters the
-                // open notebook.
-                if let Some(f) = filter {
-                    self.notes_started.set(true);
-                    self.notes_filter.set(f);
+                if let Some(b) = from("[data-s]") {
+                    if let Some(v) = b.get_attribute("data-s").as_deref().and_then(View::parse) {
+                        nav.go(v);
+                    }
+                } else if from("[data-act]").is_some() {
+                    shell_web::on_click(&ev);
                 }
-                self.surface.set(to);
             });
         let _ = h.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
         click.forget();
@@ -359,6 +416,8 @@ struct State {
     refetch_again: bool,
     /// Holds reads while the Canvas tab is hidden (#332).
     gate: HiddenGate,
+    /// Defers Home quick-create until the project's page list is loaded (no duplicate "Page 1").
+    page_gate: PageCreateGate,
     /// Numbers fetches as they start.
     fetch_seq: u64,
     settling: Option<Settling>,
@@ -470,6 +529,32 @@ pub(crate) fn window() -> web_sys::Window {
     web_sys::window().expect("a browser window")
 }
 
+/// Whether the page shows the dark theme (the canvas draws its pasteboard and labels to match).
+/// Read once per theme change: the draw loop asks per frame and per text node.
+fn dark_theme() -> bool {
+    DARK.with(|d| {
+        d.get().unwrap_or_else(|| {
+            let dark = window()
+                .document()
+                .and_then(|d| d.document_element())
+                .and_then(|e| e.get_attribute("data-theme"))
+                .is_some_and(|t| t == "dark");
+            d.set(Some(dark));
+            dark
+        })
+    })
+}
+
+thread_local! {
+    static DARK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The theme changed: forget the cached answer and draw the canvas again.
+pub(crate) fn redraw() {
+    DARK.with(|d| d.set(None));
+    with_shell(Shell::request_frame);
+}
+
 pub(crate) fn js_err(e: JsValue) -> String {
     e.as_string()
         .or_else(|| js_sys::JSON::stringify(&e).ok().and_then(|s| s.as_string()))
@@ -526,7 +611,7 @@ pub(crate) async fn fetch_body(
 
 /// The project's title for the top bar, from the graph's project list. Decoration only: a failed
 /// read leaves it empty.
-fn load_title(ui: Ui, project: String) {
+pub(crate) fn load_title(ui: Ui, project: String) {
     spawn_local(async move {
         let Ok(v) = fetch_json("GET", "/v1/graph/projects", None, None).await else {
             return;
@@ -554,7 +639,8 @@ pub(crate) async fn resolve_project() -> Result<Option<String>, String> {
         .and_then(|q| q.get("project"))
         .filter(|p| !p.is_empty())
     {
-        return Ok(Some(p));
+        // Ids are lowercase; an uppercase link must match the project the rest of the page compares.
+        return Ok(Some(p.to_ascii_lowercase()));
     }
     let v = fetch_json("GET", "/v1/session/active-project", None, None).await?;
     Ok(v["project_id"].as_str().map(str::to_owned))
@@ -591,6 +677,7 @@ impl Shell {
             fetching: false,
             refetch_again: false,
             gate: HiddenGate::new(ui.shown.get_untracked()),
+            page_gate: PageCreateGate::default(),
             fetch_seq: 0,
             settling: None,
             drag: Drag::None,
@@ -602,8 +689,10 @@ impl Shell {
         shell.listen();
         spawn_local(async move {
             if let Err(e) = shell.init().await {
-                shell.status(format!("Could not load: {e}"));
+                let f = fault_of(&e);
                 shell.conn(ConnEvent::InitFailed);
+                shell.fault(f);
+                shell.status(api_message(&e));
             }
         });
     }
@@ -625,6 +714,11 @@ impl Shell {
         ui.conn.update(|c| *c = c.next(ev));
     }
 
+    /// Names why the project cannot be shown; the error or pairing screen follows (#317).
+    fn fault(&self, f: Fault) {
+        self.0.borrow().ui.fault.set(Some(f));
+    }
+
     fn set_editable(&self, e: Option<bool>) {
         let mut s = self.0.borrow_mut();
         s.editable = e;
@@ -639,10 +733,18 @@ impl Shell {
             .unwrap_or_default()
             .to_owned();
         let Some(project) = resolve_project().await? else {
-            self.status("No project is open. Open one in the main app or add ?project=<id>.");
+            self.status("");
             self.conn(ConnEvent::NoProject);
+            self.fault(Fault::NoProject);
             return Ok(());
         };
+        // A link with a malformed id can never name a project: say so instead of retrying the socket.
+        if !is_uuid(&project) {
+            self.status("");
+            self.conn(ConnEvent::Refused);
+            self.fault(Fault::NotFound);
+            return Ok(());
+        }
         let ui = self.0.borrow().ui;
         ui.project.set(project.clone());
         load_title(ui, project.clone());
@@ -684,6 +786,11 @@ impl Shell {
             match msg["type"].as_str() {
                 Some("ready" | "perm") => {
                     let edit = msg["mode"] == "edit";
+                    // A refusal that went away (a session minted again) clears its screen.
+                    let ui = me.0.borrow().ui;
+                    if ui.fault.get_untracked() == Some(Fault::Unauthenticated) {
+                        ui.fault.set(None);
+                    }
                     me.set_editable(Some(edit));
                     me.conn(ConnEvent::Ready { edit });
                     me.status(if edit { "Ready" } else { "Read only" });
@@ -701,6 +808,15 @@ impl Shell {
         let on_close =
             Closure::<dyn FnMut(web_sys::CloseEvent)>::new(move |ev: web_sys::CloseEvent| {
                 me.set_editable(Some(false));
+                // 4404 (no such project), 4403 (refused) and 4401 (signed out) are answers, not drops.
+                if let Some(f) = Fault::from_close(ev.code()) {
+                    me.fault(f);
+                    if f.stops_retry() {
+                        me.conn(ConnEvent::Refused);
+                        me.status(format!("The server closed the connection ({}).", ev.code()));
+                        return;
+                    }
+                }
                 me.conn(ConnEvent::Closed);
                 me.status(format!("Disconnected ({}). Reconnecting…", ev.code()));
                 let again = me.clone();
@@ -755,18 +871,43 @@ impl Shell {
                 let stale = s.design != root;
                 (std::mem::take(&mut s.refetch_again) || stale, stale)
             };
+            let mut deferred_create: Option<String> = None;
             if let Ok(resp) = &got {
                 let pages = pages_of(resp);
-                let ui = me.0.borrow().ui;
+                let (ui, run_create) = {
+                    let mut s = me.0.borrow_mut();
+                    let run = s.page_gate.on_pages_loaded() && s.editable == Some(true);
+                    (s.ui, run)
+                };
                 if ui.pages.with_untracked(|p| *p != pages) {
-                    ui.pages.set(pages);
+                    ui.pages.set(pages.clone());
+                }
+                if run_create {
+                    deferred_create = Some(next_page_title(&pages));
                 }
             }
             match (got, root) {
                 _ if stale => {}
-                (Err(e), _) => me.status(format!("Could not load the scene: {e}")),
-                (Ok(resp), None) => me.boot(&resp.designs),
+                (Err(e), _) => {
+                    // A refusal is an answer: show its screen. Other failures keep retrying on `changed`.
+                    if status_of(&e).is_some() && fault_of(&e) != Fault::Failed {
+                        me.fault(fault_of(&e));
+                        me.status("");
+                    } else {
+                        me.status(format!("Could not load the scene: {}", api_message(&e)));
+                    }
+                }
+                (Ok(resp), None) => {
+                    // If a deferred Home quick-create is already creating the first page on an
+                    // empty project, skip boot's default "Design" create to avoid creating two pages.
+                    if !(deferred_create.is_some() && resp.designs.is_empty()) {
+                        me.boot(&resp.designs);
+                    }
+                }
                 (Ok(resp), Some(root)) => me.apply(&resp, &root),
+            }
+            if let Some(title) = deferred_create {
+                me.send_ops(create_page_ops(&title));
             }
             me.request_frame();
             if again {
@@ -884,11 +1025,14 @@ impl Shell {
             }
             let new_page = match &res {
                 Err(e) if create => {
-                    me.status(format!("Could not create the design canvas: {e}"));
+                    me.status(format!(
+                        "Could not create the design canvas: {}",
+                        api_message(e)
+                    ));
                     None
                 }
                 Err(e) => {
-                    me.status(format!("Edit refused: {e}"));
+                    me.status(format!("Edit refused: {}", api_message(e)));
                     None
                 }
                 Ok(reply) => created_page(&ops, reply),
@@ -930,8 +1074,14 @@ impl Shell {
 
     fn create_page(&self) {
         let ops = {
-            let s = self.0.borrow();
+            let mut s = self.0.borrow_mut();
             if s.editable != Some(true) {
+                return;
+            }
+            if !s.page_gate.request() {
+                s.gate.set_shown(true);
+                drop(s);
+                self.refetch();
                 return;
             }
             create_page_ops(&s.ui.pages.with_untracked(|p| next_page_title(p)))
@@ -1058,7 +1208,7 @@ impl Shell {
         let ctx = &s.ctx;
         let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
         ctx.clear_rect(0.0, 0.0, f64::from(w), f64::from(h));
-        ctx.set_fill_style_str("#f1f5f9");
+        ctx.set_fill_style_str(if dark_theme() { "#0b1220" } else { "#f1f5f9" });
         ctx.fill_rect(0.0, 0.0, f64::from(w), f64::from(h));
         let cam = s.camera;
         if s.ui.zoom.get_untracked() != cam.zoom() {
@@ -1092,6 +1242,7 @@ impl Shell {
                 ctx,
                 &cam,
                 layer.shape,
+                layer.parent() != s.scene.root,
                 &layer.node.meta,
                 &layer.node.text,
                 &b,
@@ -1185,6 +1336,7 @@ impl Shell {
     }
 
     fn pointer_down(&self, ev: &PointerEvent) {
+        shell_web::close_sheets();
         let p = offset(ev);
         let mut s = self.0.borrow_mut();
         let tool = s.ui.tool.get_untracked();
@@ -1415,6 +1567,7 @@ fn draw_node(
     ctx: &CanvasRenderingContext2d,
     cam: &Camera,
     shape: Shape,
+    in_frame: bool,
     meta: &Value,
     text: &str,
     b: &Aabb,
@@ -1464,13 +1617,18 @@ fn draw_node(
     if shape == Shape::Frame {
         if let Some(title) = meta["title"].as_str().filter(|t| !t.is_empty()) {
             ctx.set_global_alpha(1.0);
-            ctx.set_fill_style_str("#475569");
+            ctx.set_fill_style_str(if dark_theme() { "#a8b3c7" } else { "#475569" });
             ctx.set_font("12px system-ui, sans-serif");
             let _ = ctx.fill_text(title, p.x, p.y - 4.0);
         }
     }
     if shape == Shape::Text {
-        ctx.set_fill_style_str(fill.unwrap_or("#0f172a"));
+        let default_ink = if dark_theme() && !in_frame {
+            "#e5e7eb"
+        } else {
+            "#0f172a"
+        };
+        ctx.set_fill_style_str(fill.unwrap_or(default_ink));
         ctx.set_font(&format!("{}px system-ui, sans-serif", (16.0 * z).max(1.0)));
         let _ = ctx.fill_text_with_max_width(text, p.x, p.y + 16.0 * z, w.max(1.0));
     }

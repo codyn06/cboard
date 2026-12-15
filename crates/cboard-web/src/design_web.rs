@@ -4,10 +4,10 @@
 //! `data-act` / `data-key` back to [`crate::design`] ops sent through the shell's single write
 //! path.
 
-use crate::design::{
-    delete_ops, field_ops, field_value, rename_page_ops, text_ops, Align, DesignScene, Shape,
-};
+use crate::design::{delete_ops, field_ops, field_value, text_ops, Align, DesignScene, Shape};
+use crate::icons::Icon;
 use crate::model::DesignPage;
+use crate::shell_web;
 use crate::web::{create_page, send_design_ops, switch_page, window, Ui};
 use leptos::prelude::*;
 use wasm_bindgen::{closure::Closure, JsCast};
@@ -46,15 +46,24 @@ fn icon_button(
     doc: &Document,
     act: &str,
     id: &str,
-    icon: &str,
+    icon: Icon,
+    size: u8,
     name: &str,
     enabled: bool,
 ) -> Option<Element> {
-    let b = button(doc, act, id, icon, enabled)?;
+    let b = button(doc, act, id, "", enabled)?;
     b.set_class_name("icon-btn");
+    b.set_inner_html(&icon.svg(size));
     b.set_attribute("title", name).ok()?;
     b.set_attribute("aria-label", name).ok()?;
     Some(b)
+}
+
+fn icon_span(doc: &Document, icon: Icon, size: u8) -> Option<Element> {
+    let s = el(doc, "span", "icon", "")?;
+    s.set_attribute("aria-hidden", "true").ok()?;
+    s.set_inner_html(&icon.svg(size));
+    Some(s)
 }
 
 /// An inspector field: `label` beside (or, empty, without) the input for meta `key`.
@@ -115,7 +124,7 @@ fn render_left(
     add(&head, &el(&doc, "span", "section-title", "Pages")?)?;
     add(
         &head,
-        &icon_button(&doc, "new-page", "", "+", "New page", editable)?,
+        &icon_button(&doc, "new-page", "", Icon::Plus, 16, "New page", editable)?,
     )?;
     add(host, &head)?;
     let list = el(&doc, "div", "page-list", "")?;
@@ -132,7 +141,7 @@ fn render_left(
         if editable {
             row.set_attribute("title", "Double-click to rename").ok()?;
         }
-        add(&row, &el(&doc, "span", "icon", "▤")?)?;
+        add(&row, &icon_span(&doc, Icon::Page, 16)?)?;
         let name = if p.title.is_empty() {
             "Untitled"
         } else {
@@ -183,7 +192,7 @@ fn render_left(
             .ok()?;
         let name = button(&doc, "select", id, "", true)?;
         name.set_class_name("name");
-        add(&name, &el(&doc, "span", "icon", l.icon())?)?;
+        add(&name, &icon_span(&doc, l.icon(), 16)?)?;
         add(&name, &el(&doc, "span", "", &l.name())?)?;
         add(&row, &name)?;
         let (up, down) = (
@@ -192,11 +201,27 @@ fn render_left(
         );
         add(
             &row,
-            &icon_button(&doc, "up", id, "▲", "Bring forward", editable && up)?,
+            &icon_button(
+                &doc,
+                "up",
+                id,
+                Icon::ChevronUp,
+                14,
+                "Bring forward",
+                editable && up,
+            )?,
         )?;
         add(
             &row,
-            &icon_button(&doc, "down", id, "▼", "Send backward", editable && down)?,
+            &icon_button(
+                &doc,
+                "down",
+                id,
+                Icon::ChevronDown,
+                14,
+                "Send backward",
+                editable && down,
+            )?,
         )?;
         add(&list, &row)?;
     }
@@ -248,6 +273,7 @@ fn render_inspector(
             "align",
             id,
             icon,
+            16,
             name,
             editable && scene.align_ops(id, a).is_some(),
         )?;
@@ -275,10 +301,15 @@ fn render_inspector(
         add(&s, &field)?;
     }
     let s = section(&doc, host, "Auto layout")?;
-    add(&s, &el(&doc, "span", "phase-chip", "Phase 7")?)?;
+    add(&s, &el(&doc, "span", "phase-chip", "Planned")?)?;
     add(
         &s,
-        &el(&doc, "div", "muted", "Ink on canvas and export: Phase 7")?,
+        &el(
+            &doc,
+            "div",
+            "muted",
+            "Ink on canvas and export are planned.",
+        )?,
     )?;
     let del = button(&doc, "delete", id, "Delete", editable)?;
     del.set_class_name("danger");
@@ -344,10 +375,7 @@ fn on_dblclick(ui: Ui, ev: &web_sys::Event) -> Option<()> {
     let page = ui
         .pages
         .with_untracked(|p| p.iter().find(|p| p.id == id).cloned())?;
-    let title = window()
-        .prompt_with_message_and_default("Rename page", &page.title)
-        .ok()??;
-    send_design_ops(rename_page_ops(&page, &title)?);
+    shell_web::open_rename_page(page);
     Some(())
 }
 

@@ -140,6 +140,9 @@ pub enum ConnEvent {
     SocketFailed,
     NoProject,
     InitFailed,
+    /// The server answered that this project is not there or not allowed (socket closed 4404 or
+    /// 4403, or an id that is no UUID): retrying cannot help.
+    Refused,
 }
 
 impl Conn {
@@ -150,9 +153,13 @@ impl Conn {
             (_, ConnEvent::Ready { edit: true }) => Conn::Live,
             (_, ConnEvent::Ready { edit: false }) => Conn::ReadOnly,
             (_, ConnEvent::Closed) => Conn::Reconnecting,
-            (_, ConnEvent::SocketFailed | ConnEvent::NoProject | ConnEvent::InitFailed) => {
-                Conn::Offline
-            }
+            (
+                _,
+                ConnEvent::SocketFailed
+                | ConnEvent::NoProject
+                | ConnEvent::InitFailed
+                | ConnEvent::Refused,
+            ) => Conn::Offline,
         }
     }
 
@@ -286,9 +293,14 @@ mod tests {
     #[test]
     fn conn_offline_paths_are_final() {
         use ConnEvent::*;
-        for ev in [SocketFailed, NoProject, InitFailed] {
+        for ev in [SocketFailed, NoProject, InitFailed, Refused] {
             assert_eq!(Conn::Connecting.next(ev), Conn::Offline);
         }
+        assert_eq!(
+            Conn::Live.next(Refused).next(Closed),
+            Conn::Offline,
+            "a refusal is final: no reconnect brings it back"
+        );
         assert_eq!(Conn::Reconnecting.next(SocketFailed), Conn::Offline);
         for ev in [Ready { edit: true }, Closed] {
             assert_eq!(Conn::Offline.next(ev), Conn::Offline);
