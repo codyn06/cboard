@@ -9,9 +9,9 @@
 use crate::model::DesignPage;
 use crate::notes::NotesFilter;
 use crate::shell::{
-    api_message, fault_of, filter_commands, is_loopback_host, names_view, open_url, parse_projects,
-    parse_recent, push_recent, status_of, visible_projects, with_view, Command, Fault, Group,
-    ProjectEntry, Scope, Theme, View, RECENT_KEY, THEME_KEY,
+    api_message, cap, esc, fault_of, filter_commands, is_loopback_host, names_view, open_url,
+    parse_projects, parse_recent, push_recent, status_of, visible_projects, with_view, Command,
+    Fault, Group, ProjectEntry, Scope, Theme, View, RECENT_KEY, THEME_KEY,
 };
 use crate::web::{create_page, fetch_json, switch_page, window, Ui};
 use leptos::prelude::*;
@@ -63,7 +63,6 @@ enum Modal {
 }
 
 struct Pal {
-    query: String,
     sel: usize,
     all: Vec<Command>,
     shown: Vec<usize>,
@@ -81,7 +80,6 @@ struct Hub {
     nav: Option<Nav>,
     host: Option<HtmlElement>,
     fault_host: Option<HtmlElement>,
-    overlay: Option<HtmlElement>,
     session: Option<Session>,
     projects: Vec<ProjectEntry>,
     loaded: bool,
@@ -99,9 +97,10 @@ struct Hub {
     healthy: Option<bool>,
     pal: Option<Pal>,
     modal: Option<Modal>,
-    modal_err: Option<String>,
     share: Option<Share>,
     url_synced: bool,
+    /// A dialog request is in flight.
+    modal_busy: bool,
     /// What had focus when a layer opened, so closing it gives focus back.
     opener: Option<HtmlElement>,
     /// Why the workspace path could not be read (a failed read is not "Not bound").
@@ -118,7 +117,6 @@ impl Hub {
             nav: None,
             host: None,
             fault_host: None,
-            overlay: None,
             session: None,
             projects: Vec::new(),
             loaded: false,
@@ -135,10 +133,10 @@ impl Hub {
             healthy: None,
             pal: None,
             modal: None,
-            modal_err: None,
             share: None,
             url_synced: false,
             opener: None,
+            modal_busy: false,
             root_err: None,
         }
     }
@@ -166,14 +164,6 @@ fn host_name() -> String {
 
 fn loopback() -> bool {
     is_loopback_host(&host_name())
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
 }
 
 fn listen<E: FromWasmAbi + 'static>(
@@ -368,7 +358,6 @@ pub(crate) fn mount(host: HtmlElement, fault_host: HtmlElement, nav: Nav) {
         h.nav = Some(nav);
         h.host = Some(host.clone());
         h.fault_host = Some(fault_host.clone());
-        h.overlay = Some(overlay.clone());
         h.recent = parse_recent(storage_get(RECENT_KEY).as_deref());
     });
     set_theme(theme(), false);
@@ -878,12 +867,7 @@ fn render_settings() {
 
 fn status_html() -> String {
     let (role, session) = hub(|h| (h.role.clone(), h.session.clone()));
-    let role = role.map(|r| {
-        let mut c = r.chars();
-        c.next()
-            .map(|f| f.to_uppercase().chain(c).collect::<String>())
-            .unwrap_or_default()
-    });
+    let role = role.map(|r| cap(&r));
     let local = loopback();
     let name = session.map(|s| s.name).filter(|n| !n.is_empty());
     // The role is the server's word; until it answers (or when it refuses, as for a project this
@@ -1121,29 +1105,35 @@ fn on_input(ev: &web_sys::Event) {
             hub(|h| {
                 if let Some(p) = &mut h.pal {
                     p.shown = filter_commands(&p.all, &value);
-                    p.query = value;
                     p.sel = 0;
                 }
             });
             render_palette_list();
         }
-        "m-in" => {
-            // Deleting needs the project's exact name typed.
-            let ok = hub(|h| match (&h.modal,) {
-                (Some(Modal::Delete(id)),) => {
-                    h.projects.iter().any(|p| &p.id == id && p.title == value)
-                }
-                _ => true,
-            });
-            if let Some(b) = by_id("m-ok") {
-                if ok {
-                    let _ = b.remove_attribute("disabled");
-                } else {
-                    let _ = b.set_attribute("disabled", "");
-                }
-            }
-        }
+        "m-in" => sync_modal_ok(),
         _ => {}
+    }
+}
+
+/// The dialog's primary button: off while a request is in flight and, for Delete, until the
+/// project's exact name is typed.
+fn sync_modal_ok() {
+    let value = input_value("m-in");
+    let off = hub(|h| {
+        h.modal_busy
+            || match &h.modal {
+                Some(Modal::Delete(id)) => {
+                    !h.projects.iter().any(|p| &p.id == id && p.title == value)
+                }
+                _ => false,
+            }
+    });
+    if let Some(b) = by_id("m-ok") {
+        let _ = if off {
+            b.set_attribute("disabled", "")
+        } else {
+            b.remove_attribute("disabled")
+        };
     }
 }
 
@@ -1260,6 +1250,53 @@ fn trap_focus(ev: &KeyboardEvent) {
 
 /// Clicks on any hub layer; also called by the top bar for its `data-act` buttons.
 pub(crate) fn on_click(ev: &MouseEvent) {
+    // These actions rebuild the button that was pressed: keyboard focus goes back to its twin.
+    let again = target_el(ev)
+        .and_then(|t| t.closest("[data-act]").ok().flatten())
+        .and_then(|e| {
+            let act = e.get_attribute("data-act")?;
+            if !matches!(
+                act.as_str(),
+                "scope" | "layout" | "menu" | "theme" | "ws-change" | "ws-cancel" | "ws-retry"
+            ) {
+                return None;
+            }
+            let mut sel = format!("[data-act=\"{act}\"]");
+            for k in ["data-id", "data-scope", "data-grid", "data-mode"] {
+                if let Some(v) = e.get_attribute(k) {
+                    sel += &format!("[{k}=\"{v}\"]");
+                }
+            }
+            Some((act, sel))
+        });
+    handle_click(ev);
+    let Some((act, sel)) = again else { return };
+    let lost = doc()
+        .active_element()
+        .is_none_or(|a| a.tag_name() == "BODY");
+    if act == "menu" && hub(|h| h.menu.is_some()) {
+        // An opened menu takes focus, so it can be left with Escape.
+        if let Ok(Some(i)) = doc().query_selector(".menu [role=\"menuitem\"]") {
+            let _ = i.unchecked_into::<HtmlElement>().focus();
+        }
+    } else if lost {
+        if let Ok(Some(b)) = doc().query_selector(&sel) {
+            let _ = b.unchecked_into::<HtmlElement>().focus();
+        }
+    }
+}
+
+/// A dialog opened from a card's menu gives focus back to that card's menu button.
+fn opener_menu(id: &str) {
+    let b = doc()
+        .query_selector(&format!("[data-act=\"menu\"][data-id=\"{id}\"]"))
+        .ok()
+        .flatten()
+        .and_then(|e| e.dyn_into::<HtmlElement>().ok());
+    hub(|h| h.opener = b);
+}
+
+fn handle_click(ev: &MouseEvent) {
     let Some(t) = target_el(ev) else { return };
     let el = t.closest("[data-act]").ok().flatten();
     let act = el
@@ -1317,8 +1354,14 @@ pub(crate) fn on_click(ev: &MouseEvent) {
             });
             render_cards();
         }
-        "rename" => open_modal(Modal::Rename(attr("data-id"))),
-        "delete" => open_modal(Modal::Delete(attr("data-id"))),
+        "rename" => {
+            opener_menu(&attr("data-id"));
+            open_modal(Modal::Rename(attr("data-id")));
+        }
+        "delete" => {
+            opener_menu(&attr("data-id"));
+            open_modal(Modal::Delete(attr("data-id")));
+        }
         "archive" => lifecycle(attr("data-id"), "archive"),
         "restore" => lifecycle(attr("data-id"), "restore"),
         "reload-projects" => {
@@ -1465,8 +1508,8 @@ fn open_modal(m: Modal) {
     hub(|h| {
         h.share = None;
         h.pal = None;
+        h.modal_busy = false;
         h.modal = Some(m);
-        h.modal_err = None;
     });
     set_html(
         "layer",
@@ -1502,8 +1545,8 @@ fn submit_modal() {
     }) else {
         return;
     };
-    // The button is off while a request is in flight and, for Delete, until the name matches.
-    if by_id("m-ok").is_some_and(|b| b.has_attribute("disabled")) {
+    // Enter bypasses the button: one request at a time, and Delete only with the name typed.
+    if hub(|h| h.modal_busy) || by_id("m-ok").is_some_and(|b| b.has_attribute("disabled")) {
         return;
     }
     let text = input_value("m-in");
@@ -1514,9 +1557,8 @@ fn submit_modal() {
         modal_error("Enter a name.");
         return;
     }
-    if let Some(b) = by_id("m-ok") {
-        let _ = b.set_attribute("disabled", "");
-    }
+    hub(|h| h.modal_busy = true);
+    sync_modal_ok();
     spawn_local(async move {
         let res = match kind.0 {
             0 => {
@@ -1552,12 +1594,9 @@ fn submit_modal() {
                 }
             }
             Err(e) => {
+                hub(|h| h.modal_busy = false);
                 modal_error(&api_message(&e));
-                if let Some(b) = by_id("m-ok") {
-                    if kind.0 != 2 {
-                        let _ = b.remove_attribute("disabled");
-                    }
-                }
+                sync_modal_ok();
             }
         }
     });
@@ -1737,12 +1776,7 @@ fn open_palette() {
     hub(|h| {
         h.modal = None;
         h.share = None;
-        h.pal = Some(Pal {
-            query: String::new(),
-            sel: 0,
-            all,
-            shown,
-        });
+        h.pal = Some(Pal { sel: 0, all, shown });
     });
     set_html(
         "layer",
@@ -1930,14 +1964,18 @@ fn open_share() {
     });
 }
 
-fn cap(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map(|f| f.to_uppercase().chain(c).collect())
-        .unwrap_or_default()
-}
-
 fn render_share() {
+    // The popover is rebuilt as its data arrives: the control that had focus gets it back.
+    let keep = doc()
+        .active_element()
+        .filter(|e| e.closest("#layer").ok().flatten().is_some())
+        .and_then(|e| {
+            let mut sel = format!("#layer [data-act=\"{}\"]", e.get_attribute("data-act")?);
+            if let Some(v) = e.get_attribute("data-v") {
+                sel += &format!("[data-v=\"{v}\"]");
+            }
+            Some(sel)
+        });
     let html = hub(|h| {
         let Some(s) = &h.share else {
             return String::new();
@@ -2021,6 +2059,10 @@ fn render_share() {
         )
     });
     set_html("layer", &html);
+    let focus = keep.unwrap_or_else(|| "#layer [data-act=\"close-layer\"]".to_owned());
+    if let Ok(Some(b)) = doc().query_selector(&focus) {
+        let _ = b.unchecked_into::<HtmlElement>().focus();
+    }
 }
 
 fn set_visibility(v: &str) {

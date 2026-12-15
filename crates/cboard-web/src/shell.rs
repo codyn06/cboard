@@ -409,6 +409,23 @@ impl Fault {
     }
 }
 
+/// `s` as HTML text: every place a server or user string enters `inner_html` goes through this.
+pub fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// `s` with its first letter in upper case (a role name for display).
+pub fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
 /// The status code an API error string starts with (`fetch_json` returns "404 {body}").
 pub fn status_of(err: &str) -> Option<u16> {
     let head = err.get(..3)?;
@@ -436,7 +453,13 @@ pub fn fault_of(err: &str) -> Fault {
 
 /// A readable message from an API error string, `{"error":{"message"}}` after the status.
 pub fn api_message(err: &str) -> String {
-    let body = err.get(3..).unwrap_or(err).trim();
+    // A failure with no status (a network error, an unreadable body) has no prefix to drop.
+    let body = if status_of(err).is_some() {
+        err.get(3..).unwrap_or(err)
+    } else {
+        err
+    }
+    .trim();
     serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
@@ -497,6 +520,27 @@ mod tests {
     fn only_a_canonical_uuid_is_an_id() {
         assert!(is_uuid(A));
         assert!(!is_uuid("not-a-uuid") && !is_uuid("") && !is_uuid(&A.replace('-', "x")));
+    }
+
+    #[test]
+    fn html_text_is_escaped_in_every_position() {
+        assert_eq!(
+            esc(r#"<img src=x onerror="a('b')">&"#),
+            "&lt;img src=x onerror=&quot;a(&#39;b&#39;)&quot;&gt;&amp;"
+        );
+        assert_eq!(
+            esc("&amp;"),
+            "&amp;amp;",
+            "ampersands first, so nothing is escaped twice"
+        );
+        assert_eq!(esc("plain"), "plain");
+    }
+
+    #[test]
+    fn roles_are_capitalised() {
+        assert_eq!(cap("owner"), "Owner");
+        assert_eq!(cap(""), "");
+        assert_eq!(cap("éditor"), "Éditor");
     }
 
     #[test]
@@ -717,6 +761,12 @@ mod tests {
             "title must be 1 to 200 characters"
         );
         assert_eq!(api_message("502 bad gateway"), "bad gateway");
+        assert_eq!(
+            api_message("expected value at line 1 column 1"),
+            "expected value at line 1 column 1",
+            "no status, nothing to drop"
+        );
+        assert_eq!(api_message("browser error"), "browser error");
         assert_eq!(api_message("500 {}"), "The request failed.");
         assert_eq!(
             api_message("502 <html><body>Bad gateway</body></html>"),
