@@ -4,13 +4,17 @@
 //! [`model`] is plain Rust and tested natively; the browser code is wasm32-only.
 
 pub mod design;
+pub mod graph;
 pub mod icons;
 pub mod model;
 pub mod notes;
 pub mod shell;
+pub mod workspace_docs;
 
 #[cfg(target_arch = "wasm32")]
 mod design_web;
+#[cfg(target_arch = "wasm32")]
+mod graph_web;
 #[cfg(target_arch = "wasm32")]
 mod notes_web;
 #[cfg(target_arch = "wasm32")]

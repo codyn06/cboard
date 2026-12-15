@@ -107,11 +107,13 @@ fn App() -> impl IntoView {
         NotesFilter::Notebooks
     });
     let notes_started = RwSignal::new(start.is_notes());
+    let graph_started = RwSignal::new(start == View::Graph);
     let nav = Nav {
         view,
         ui,
         notes_started,
         notes_filter,
+        graph_started,
     };
     // The shell keeps its socket while hidden but reads the scene only when shown (#332).
     Effect::new(move |_| {
@@ -170,6 +172,7 @@ fn App() -> impl IntoView {
             ("[data-s=canvas]", View::Canvas),
             ("[data-s=notebooks]", View::Notebooks),
             ("[data-s=documents]", View::Documents),
+            ("[data-s=graph]", View::Graph),
             ("[data-s=settings]", View::Settings),
         ] {
             if let Some(b) = bar.part(sel) {
@@ -186,14 +189,14 @@ fn App() -> impl IntoView {
         let p = ui.project.get();
         let fault = ui.fault.get();
         let can = show_share(&p, fault.is_some());
-        if let Some(a) = bar.part("a.graph") {
-            if p.is_empty() || fault.is_some() {
-                let _ = a.remove_attribute("href");
-                a.set_class_name("graph disabled");
+        if let Some(b) = bar.part("[data-s=graph]") {
+            let off = p.is_empty() || fault.is_some();
+            let _ = b.class_list().toggle_with_force("disabled", off);
+            let _ = if off {
+                b.set_attribute("disabled", "")
             } else {
-                let _ = a.set_attribute("href", &format!("/projects/{p}/graph"));
-                a.set_class_name("graph");
-            }
+                b.remove_attribute("disabled")
+            };
         }
         if let Some(sh) = bar.part(".tb-btn.share") {
             let _ = sh.class_list().toggle_with_force("hidden", !can);
@@ -292,6 +295,13 @@ fn App() -> impl IntoView {
         <div class="notes-wrap" class:hidden=move || !on_notes()>
             <crate::notes_web::NotesView status=notes_status active=notes_started filter=notes_filter />
         </div>
+        <div class="graph-wrap" class:hidden=move || view.get() != View::Graph>
+            <crate::graph_web::GraphView
+                started=graph_started
+                active=Signal::derive(move || view.get() == View::Graph)
+                project=ui.project
+            />
+        </div>
         <main class="hub-wrap" class:hidden=move || !view.get().is_hub() node_ref=hub_ref></main>
         <div class="fault-wrap hidden" node_ref=fault_ref></div>
     }
@@ -333,7 +343,7 @@ impl TopBar {
              <button type=\"button\" data-s=\"canvas\" aria-label=\"Canvas\" title=\"Canvas\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Canvas</span></button>\
              <button type=\"button\" data-s=\"notebooks\" aria-label=\"Notebooks\" title=\"Notebooks\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Notebooks</span></button>\
              <button type=\"button\" data-s=\"documents\" aria-label=\"Documents\" title=\"Documents\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Documents</span></button>\
-             <a class=\"graph disabled\" aria-label=\"Graph (read-only)\" title=\"Graph (read-only)\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Graph</span> <span class=\"ro\">Read-only</span></a></nav>\
+             <button type=\"button\" data-s=\"graph\" class=\"graph\" aria-label=\"Graph (read-only)\" title=\"Graph (read-only)\"><span class=\"ic\" aria-hidden=\"true\">{}</span><span class=\"lbl\">Graph</span> <span class=\"ro\">Read-only</span></button></nav>\
              <span class=\"pill connecting\" title=\"Connecting\" aria-label=\"Connecting\">Connecting</span>\
              <button type=\"button\" class=\"tb-btn icon-only only-right-panel\" data-act=\"inspector\" aria-label=\"Toggle right sidebar\" aria-expanded=\"true\" title=\"Toggle right sidebar (Ctrl+\\)\">{}</button>\
              <button type=\"button\" class=\"tb-btn share\" data-act=\"share\" aria-label=\"Share this project\" title=\"Share this project\">{}<span class=\"lbl\">Share</span></button>\
@@ -553,6 +563,7 @@ thread_local! {
 pub(crate) fn redraw() {
     DARK.with(|d| d.set(None));
     with_shell(Shell::request_frame);
+    crate::graph_web::redraw();
 }
 
 pub(crate) fn js_err(e: JsValue) -> String {

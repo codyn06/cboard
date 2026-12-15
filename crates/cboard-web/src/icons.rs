@@ -76,6 +76,12 @@ pub enum Icon {
     WifiOff,
     Lock,
     FileQuestion,
+    Sliders,
+    ExternalLink,
+    Copy,
+    Refresh,
+    Folder,
+    Focus,
 }
 
 impl Icon {
@@ -229,6 +235,24 @@ impl Icon {
             Icon::FileQuestion => {
                 r#"<path d="M4.5 2.5h6l3 3v10h-9z"/><path d="M10.5 2.5v3h3"/><path d="M7.6 8.3a1.6 1.6 0 0 1 2.8 1c0 1-1.4 1.3-1.4 2.1"/><circle cx="9" cy="13.4" r="0.5" fill="currentColor"/>"#
             }
+            Icon::Sliders => {
+                r#"<path d="M3 5h12M3 9h12M3 13h12"/><circle cx="6.5" cy="5" r="1.5" fill="currentColor"/><circle cx="11.5" cy="9" r="1.5" fill="currentColor"/><circle cx="7.5" cy="13" r="1.5" fill="currentColor"/>"#
+            }
+            Icon::ExternalLink => {
+                r#"<path d="M10.5 3.5h4v4M14.5 3.5 8.5 9.5"/><path d="M13.5 10.5v3.5a1 1 0 0 1-1 1H4.5a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1H8"/>"#
+            }
+            Icon::Copy => {
+                r#"<rect x="6" y="6" width="9" height="9" rx="1.5"/><path d="M4.5 12H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h6.5A1.5 1.5 0 0 1 12 4v.5"/>"#
+            }
+            Icon::Refresh => {
+                r#"<path d="M14.5 8.5a5.5 5.5 0 0 1-9.6 3.7M3.5 9.5a5.5 5.5 0 0 1 9.6-3.7"/><path d="M11.5 5.8h2.6V3.2M6.5 12.2H3.9v2.6"/>"#
+            }
+            Icon::Folder => {
+                r#"<path d="M2.5 5a1.5 1.5 0 0 1 1.5-1.5h3.2l1.6 1.8H14A1.5 1.5 0 0 1 15.5 6.8V13a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 13Z"/>"#
+            }
+            Icon::Focus => {
+                r#"<circle cx="9" cy="9" r="2.2"/><path d="M9 2.5v2.5M9 13v2.5M2.5 9H5M13 9h2.5"/>"#
+            }
         }
     }
 
@@ -319,6 +343,12 @@ mod tests {
         Icon::WifiOff,
         Icon::Lock,
         Icon::FileQuestion,
+        Icon::Sliders,
+        Icon::ExternalLink,
+        Icon::Copy,
+        Icon::Refresh,
+        Icon::Folder,
+        Icon::Focus,
     ];
 
     #[test]
