@@ -209,6 +209,7 @@ mod with_pdf {
         let nbs = rows(&all, "NotebookDoc");
         let made = nbs.iter().find(|n| n["id"] == fresh["notebook"]).unwrap();
         assert_eq!(made["meta"]["title"], "PDF");
+        assert_eq!(made["meta"]["format"], "notebook");
     }
 
     #[tokio::test]

@@ -203,6 +203,33 @@ pub fn check_page_meta(meta: &Map<String, Value>) -> Result<(), SceneError> {
     }
 }
 
+/// How a root `NotebookDoc` is listed (#316): handwritten `notebook` or typed `document`.
+pub const NOTEBOOK_FORMATS: [&str; 2] = ["notebook", "document"];
+
+/// `NotebookDoc` meta rules: `format`, when set, is one of [`NOTEBOOK_FORMATS`]. Rows written
+/// before #316 have none; clients then fall back to the first page's template.
+pub fn check_notebook_meta(meta: &Map<String, Value>) -> Result<(), SceneError> {
+    match meta.get("format") {
+        None => Ok(()),
+        Some(f) if f.as_str().is_some_and(|f| NOTEBOOK_FORMATS.contains(&f)) => Ok(()),
+        Some(_) => Err(SceneError::InvalidMeta {
+            key: "format".into(),
+            reason: "expected notebook or document".into(),
+        }),
+    }
+}
+
+/// `RichBlock` meta rule for `level` (#316): a heading's depth, an integer 1 to 3.
+pub fn check_block_level(level: &Value) -> Result<(), SceneError> {
+    match level.as_u64() {
+        Some(1..=3) => Ok(()),
+        _ => Err(SceneError::InvalidMeta {
+            key: "level".into(),
+            reason: "expected 1, 2 or 3".into(),
+        }),
+    }
+}
+
 /// Text marks a `RichBlock` may carry; anything else is rejected.
 pub const TEXT_MARKS: [&str; 7] = [
     "bold",
@@ -468,6 +495,37 @@ mod tests {
         ] {
             let e = check_page_meta(&meta(bad.clone())).unwrap_err();
             assert_eq!(e.code(), "INVALID_META", "{bad}");
+        }
+    }
+    #[test]
+    fn notebook_format_is_checked_only_when_set() {
+        let meta = |v: Value| v.as_object().cloned().unwrap();
+        assert!(check_notebook_meta(&meta(serde_json::json!({"title": "N"}))).is_ok());
+        for f in NOTEBOOK_FORMATS {
+            assert!(check_notebook_meta(&meta(serde_json::json!({"format": f}))).is_ok());
+        }
+        for bad in [
+            serde_json::json!({"format": "Document"}),
+            serde_json::json!({"format": "journal"}),
+            serde_json::json!({"format": 1}),
+            serde_json::json!({"format": null}),
+        ] {
+            let e = check_notebook_meta(&meta(bad.clone())).unwrap_err();
+            assert_eq!(e.code(), "INVALID_META", "{bad}");
+        }
+    }
+    #[test]
+    fn heading_level_is_one_to_three() {
+        for ok in [1, 2, 3] {
+            assert!(check_block_level(&serde_json::json!(ok)).is_ok());
+        }
+        for bad in [
+            serde_json::json!(0),
+            serde_json::json!(4),
+            serde_json::json!("1"),
+            serde_json::json!(1.5),
+        ] {
+            assert_eq!(check_block_level(&bad).unwrap_err().code(), "INVALID_META");
         }
     }
     use SceneNodeKind as K;

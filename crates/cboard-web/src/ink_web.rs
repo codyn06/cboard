@@ -5,17 +5,19 @@
 
 use super::{colour, doc, now, too_large_for_ink, Notes, TAG_EPHEMERAL};
 use crate::notes::{
-    default_pen, ink_create_ops, ink_delete_ops, still_present, stroke_meta, Eraser, Page,
+    default_pen, ink_create_ops, ink_delete_ops, pages_class, still_present, stroke_meta, Eraser,
+    Page,
 };
 use crate::web::window;
 use cboard_canvas::ink::{
     cap_points, epsilon, erase_hits, pick_anchor, smooth, width_at, LiveSender, Sample, ERASER_TOL,
-    MAX_STROKE_POINTS, PEN_COLOR, PEN_WIDTH, SMOOTH_STEPS,
+    MAX_STROKE_POINTS, PEN_WIDTH, SMOOTH_STEPS,
 };
 use cboard_canvas::{Aabb, Point};
 use cboard_core::ink::InkPoint;
 use cboard_core::presence::{Ephemeral, LiveStrokeChunk};
 use cboard_core::scene::PageTemplate;
+use leptos::prelude::GetUntracked;
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, Element, HtmlCanvasElement, HtmlElement, PointerEvent};
@@ -31,7 +33,9 @@ pub(super) enum Tool {
     #[default]
     Text,
     Pen,
+    Highlighter,
     Eraser,
+    Lasso,
 }
 
 impl Tool {
@@ -39,7 +43,9 @@ impl Tool {
         match s {
             "text" => Some(Self::Text),
             "pen" => Some(Self::Pen),
+            "highlighter" => Some(Self::Highlighter),
             "eraser" => Some(Self::Eraser),
+            "lasso" => Some(Self::Lasso),
             _ => None,
         }
     }
@@ -48,7 +54,9 @@ impl Tool {
         match self {
             Self::Text => "text",
             Self::Pen => "pen",
+            Self::Highlighter => "highlighter",
             Self::Eraser => "eraser",
+            Self::Lasso => "lasso",
         }
     }
 }
@@ -56,6 +64,9 @@ impl Tool {
 /// The stroke being drawn: page-local samples.
 struct Drawing {
     pointer: i32,
+    highlighter: bool,
+    color: String,
+    width: f64,
     page: String,
     samples: Vec<Sample>,
     sender: LiveSender,
@@ -70,9 +81,36 @@ struct Preview {
     done_gen: Option<u64>,
 }
 
+/// A lasso gesture: the polygon being drawn, or a drag of the selection (`from` is where it began).
+struct Lasso {
+    pointer: i32,
+    page: String,
+    path: Vec<(f64, f64)>,
+    from: Option<(f64, f64)>,
+}
+
+/// Strokes picked by a lasso, on one page, and the live offset of a drag in progress.
+struct Selection {
+    page: String,
+    ids: Vec<String>,
+    delta: (f64, f64),
+}
+
+/// Colour presets of the ink toolbar (#316); the first is the pen's default.
+pub(super) const INK_COLORS: [&str; 5] = ["#1e293b", "#2563eb", "#dc2626", "#16a34a", "#ca8a04"];
+/// Pen width presets; a highlighter is `HIGHLIGHT_X` times as wide, at `HIGHLIGHT_ALPHA`.
+pub(super) const INK_WIDTHS: [f64; 3] = [2.0, 4.0, 8.0];
+const HIGHLIGHT_X: f64 = 6.0;
+const HIGHLIGHT_ALPHA: f64 = 0.35;
+
 #[derive(Default)]
 pub(super) struct InkState {
     pub(super) tool: Tool,
+    /// Chosen colour and pen width (`None`: the defaults `INK_COLORS[0]`, `PEN_WIDTH`).
+    pub(super) color: Option<String>,
+    pub(super) width: Option<f64>,
+    lasso: Option<Lasso>,
+    selection: Option<Selection>,
     drawing: Option<Drawing>,
     erasing: bool,
     pub(super) eraser: Eraser,
@@ -87,9 +125,21 @@ pub(super) struct InkState {
 }
 
 impl InkState {
+    /// The colour and nib width a new stroke takes (a highlighter's is wider).
+    fn nib(&self, highlighter: bool) -> (String, f64) {
+        let color = self
+            .color
+            .clone()
+            .unwrap_or_else(|| INK_COLORS[0].to_owned());
+        let w = self.width.unwrap_or(PEN_WIDTH);
+        (color, if highlighter { w * HIGHLIGHT_X } else { w })
+    }
+
     /// Forgets everything tied to the notebook being left.
     pub(super) fn reset(&mut self) {
         self.drawing = None;
+        self.lasso = None;
+        self.selection = None;
         self.erasing = false;
         self.eraser = Eraser::default();
         self.previews.clear();
@@ -129,7 +179,8 @@ fn get_f64(v: &JsValue, k: &str) -> Option<f64> {
 
 /// Page-local samples of a pointer event, coalesced events included when the browser has them.
 /// `clientX`/`clientY` are read as floats (web-sys rounds them to integers).
-fn samples_of(ev: &PointerEvent, rect: &web_sys::DomRect) -> Vec<Sample> {
+/// `scale` is the page's zoom: the rect is in screen px, the samples come out in page px.
+fn samples_of(ev: &PointerEvent, rect: &web_sys::DomRect, scale: f64) -> Vec<Sample> {
     let evs: Vec<JsValue> = js_sys::Reflect::get(ev, &JsValue::from_str("getCoalescedEvents"))
         .ok()
         .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
@@ -141,15 +192,38 @@ fn samples_of(ev: &PointerEvent, rect: &web_sys::DomRect) -> Vec<Sample> {
         .filter_map(|e| {
             let p = get_f64(e, "pressure").unwrap_or(0.5) as f32;
             Some(Sample::new(
-                get_f64(e, "clientX")? - rect.left(),
-                get_f64(e, "clientY")? - rect.top(),
+                (get_f64(e, "clientX")? - rect.left()) / scale,
+                (get_f64(e, "clientY")? - rect.top()) / scale,
                 if p > 0.0 { p } else { 0.5 },
             ))
         })
         .collect()
 }
 
-fn draw_samples(ctx: &CanvasRenderingContext2d, s: &[Sample], base: f64, color: &str) {
+/// A highlighter stroke: one translucent path of constant width, so its own overlaps stay even.
+fn draw_highlight(ctx: &CanvasRenderingContext2d, s: &[Sample], width: f64, color: &str) {
+    let Some(first) = s.first() else { return };
+    ctx.save();
+    ctx.set_global_alpha(HIGHLIGHT_ALPHA);
+    ctx.set_stroke_style_str(color);
+    ctx.set_line_cap("round");
+    ctx.set_line_join("round");
+    ctx.set_line_width(width);
+    ctx.begin_path();
+    ctx.move_to(first.x, first.y);
+    // A lone tap is a dot: the round cap draws it from a zero-length line.
+    ctx.line_to(first.x, first.y);
+    for p in &s[1..] {
+        ctx.line_to(p.x, p.y);
+    }
+    ctx.stroke();
+    ctx.restore();
+}
+
+fn draw_samples(ctx: &CanvasRenderingContext2d, s: &[Sample], base: f64, color: &str, hl: bool) {
+    if hl {
+        return draw_highlight(ctx, s, base, color);
+    }
     ctx.set_stroke_style_str(color);
     ctx.set_fill_style_str(color);
     ctx.set_line_cap("round");
@@ -189,6 +263,49 @@ fn draw_polyline(ctx: &CanvasRenderingContext2d, pts: &[(f64, f64)], width: f64,
         ctx.line_to(p.0, p.1);
     }
     ctx.stroke();
+}
+
+/// A dashed box around the selected strokes' samples.
+fn draw_selection(ctx: &CanvasRenderingContext2d, picked: &[Sample]) {
+    let Some(b) = picked_box(picked) else { return };
+    ctx.save();
+    ctx.set_stroke_style_str("#2563eb");
+    ctx.set_line_width(1.0);
+    let _ = ctx.set_line_dash(&js_sys::Array::of2(&4.0.into(), &3.0.into()));
+    ctx.stroke_rect(
+        b.min.x - 4.0,
+        b.min.y - 4.0,
+        b.width() + 8.0,
+        b.height() + 8.0,
+    );
+    ctx.restore();
+}
+
+fn draw_lasso_path(ctx: &CanvasRenderingContext2d, path: &[(f64, f64)]) {
+    if path.len() < 2 {
+        return;
+    }
+    ctx.save();
+    ctx.set_stroke_style_str("#2563eb");
+    ctx.set_line_width(1.0);
+    let _ = ctx.set_line_dash(&js_sys::Array::of2(&4.0.into(), &3.0.into()));
+    ctx.begin_path();
+    ctx.move_to(path[0].0, path[0].1);
+    for p in &path[1..] {
+        ctx.line_to(p.0, p.1);
+    }
+    ctx.stroke();
+    ctx.restore();
+}
+
+fn picked_box(s: &[Sample]) -> Option<Aabb> {
+    let first = s.first()?;
+    let mut b = Aabb::from_corners(Point::new(first.x, first.y), Point::new(first.x, first.y));
+    for p in s {
+        b.min = Point::new(b.min.x.min(p.x), b.min.y.min(p.y));
+        b.max = Point::new(b.max.x.max(p.x), b.max.y.max(p.y));
+    }
+    Some(b)
 }
 
 fn stroke_id() -> [u8; 16] {
@@ -240,6 +357,8 @@ impl Notes {
             return out;
         };
         let pr = pel.get_bounding_client_rect();
+        // Page px, whatever the zoom.
+        let sc = self.page_scale(page_id, &pr);
         let Ok(list) = pel.query_selector_all("[data-block]") else {
             return out;
         };
@@ -251,8 +370,8 @@ impl Notes {
             out.insert(
                 e.get_attribute("data-block").unwrap_or_default(),
                 (
-                    Point::new(r.left() - pr.left(), r.top() - pr.top()),
-                    r.bottom() - pr.top(),
+                    Point::new((r.left() - pr.left()) / sc, (r.top() - pr.top()) / sc),
+                    (r.bottom() - pr.top()) / sc,
                 ),
             );
         }
@@ -264,7 +383,7 @@ impl Notes {
         &self,
         page: &Page,
         rects: &HashMap<String, (Point, f64)>,
-    ) -> Vec<(String, Vec<Sample>, f64, String)> {
+    ) -> Vec<(String, Vec<Sample>, f64, String, bool)> {
         let s = self.0.borrow();
         page.strokes
             .iter()
@@ -280,6 +399,7 @@ impl Notes {
                     st.placed(st.origin(tl)),
                     st.stroke_width,
                     st.color.clone(),
+                    st.highlighter,
                 )
             })
             .collect()
@@ -344,9 +464,39 @@ impl Notes {
                 continue;
             };
             ctx.clear_rect(0.0, 0.0, b.width(), b.height());
-            for (_, samples, w, color) in self.placed_strokes(&page, &rects) {
-                draw_samples(&ctx, &samples, w, &color);
+            let sel = self
+                .0
+                .borrow()
+                .ink
+                .selection
+                .as_ref()
+                .filter(|s| s.page == page.id)
+                .map(|s| (s.ids.clone(), s.delta));
+            let mut picked: Vec<Sample> = Vec::new();
+            let anchored: std::collections::HashSet<&str> = page
+                .strokes
+                .iter()
+                .filter(|s| s.anchor.is_some())
+                .map(|s| s.id.as_str())
+                .collect();
+            let moving: std::collections::HashSet<&str> = sel
+                .as_ref()
+                .map(|(ids, _)| ids.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            for (id, mut samples, w, color, hl) in self.placed_strokes(&page, &rects) {
+                // Anchored strokes are not moved by the lasso, so the preview leaves them too.
+                if let Some((_, d)) = sel
+                    .as_ref()
+                    .filter(|_| moving.contains(id.as_str()) && !anchored.contains(id.as_str()))
+                {
+                    for p in &mut samples {
+                        *p = Sample::new(p.x + d.0, p.y + d.1, p.p);
+                    }
+                    picked.extend_from_slice(&samples);
+                }
+                draw_samples(&ctx, &samples, w, &color, hl);
             }
+            draw_selection(&ctx, &picked);
             let s = self.0.borrow();
             for ((peer, _), pv) in &s.ink.previews {
                 // Translated to this page; the canvas clips what lies on other pages.
@@ -358,14 +508,17 @@ impl Notes {
                 draw_polyline(&ctx, &local, PEN_WIDTH, &colour(*peer));
             }
             if let Some(d) = s.ink.drawing.as_ref().filter(|d| d.page == page.id) {
-                draw_samples(&ctx, &d.samples, PEN_WIDTH, PEN_COLOR);
+                draw_samples(&ctx, &d.samples, d.width, &d.color, d.highlighter);
+            }
+            if let Some(l) = s.ink.lasso.as_ref().filter(|l| l.page == page.id) {
+                draw_lasso_path(&ctx, &l.path);
             }
         }
         self.0.borrow_mut().ink.drawn.extend(drawn);
     }
 
     /// Marks every page for repainting and repaints.
-    fn redraw_ink(&self) {
+    pub(super) fn redraw_ink(&self) {
         self.0.borrow_mut().ink.dirty = true;
         self.draw_ink();
     }
@@ -381,16 +534,37 @@ impl Notes {
             });
             return;
         }
-        // An explicit choice: the first-page default never overrides it.
-        self.0.borrow_mut().tool_defaulted = true;
+        // An explicit choice: the first-page default never overrides it. Picking a drawing tool on
+        // a Document shows its margin ink (hidden ink cannot be drawn on).
+        let shown = {
+            let mut s = self.0.borrow_mut();
+            s.tool_defaulted = true;
+            let was_hidden = tool != Tool::Text && s.margin_hidden;
+            if tool != Tool::Text {
+                s.margin_hidden = false;
+            }
+            was_hidden
+        };
         self.apply_tool(tool);
+        if shown {
+            // The toggle's label follows.
+            self.refresh_chrome();
+        }
     }
 
     /// Switches to `tool` (already allowed) without recording a user choice.
     fn apply_tool(&self, tool: Tool) {
         self.abort_stroke();
         self.end_erase(true);
-        self.0.borrow_mut().ink.tool = tool;
+        {
+            let mut s = self.0.borrow_mut();
+            s.ink.tool = tool;
+            // A selection or half-drawn lasso belongs to the lasso tool (Delete must not reach it).
+            if tool != Tool::Lasso {
+                s.ink.lasso = None;
+                s.ink.selection = None;
+            }
+        }
         self.redraw_ink();
         if tool != Tool::Text {
             if let Some(a) = doc()
@@ -430,14 +604,25 @@ impl Notes {
             self.abort_stroke();
             // Editing is gone: hidden strokes that were not sent show again.
             self.end_erase(false);
-            self.0.borrow_mut().ink.tool = Tool::Text;
+            {
+                let mut s = self.0.borrow_mut();
+                s.ink.tool = Tool::Text;
+                s.ink.lasso = None;
+                s.ink.selection = None;
+            }
             self.redraw_ink();
         }
-        let (root, tool) = {
+        let (root, tool, hidden, filter) = {
             let s = self.0.borrow();
-            (s.root.clone(), s.ink.tool)
+            (
+                s.root.clone(),
+                s.ink.tool,
+                s.margin_hidden,
+                s.filter.get_untracked(),
+            )
         };
-        root.set_class_name(&format!("pages tool-{}", tool.as_str()));
+        root.set_class_name(&pages_class(tool.as_str(), hidden, filter));
+        self.sync_ink_controls(allowed);
         if let Ok(list) = doc().query_selector_all("[data-tool]") {
             for i in 0..list.length() {
                 let Some(b) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
@@ -456,7 +641,73 @@ impl Notes {
         }
     }
 
-    /// Pointer input on an ink overlay (pen or eraser mode only).
+    /// Write gates and the pickers' marks: every `data-write` control follows edit rights (the
+    /// margin-ink toggle and the page strip only change the view, so they stay on), the colour and
+    /// width presets show the choice, and Delete shows while strokes are selected.
+    fn sync_ink_controls(&self, allowed: bool) {
+        let editable = self.can_edit();
+        let (color, width, selected) = {
+            let s = self.0.borrow();
+            let (c, w) = s.ink.nib(false);
+            (c, w, s.ink.selection.is_some())
+        };
+        let Some(host) = self.0.borrow().root.closest(".notes").ok().flatten() else {
+            return;
+        };
+        let each = |sel: &str, f: &dyn Fn(&Element)| {
+            if let Ok(list) = host.query_selector_all(sel) {
+                for i in 0..list.length() {
+                    if let Some(e) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
+                        f(&e);
+                    }
+                }
+            }
+        };
+        let set = |e: &Element, off: bool| {
+            let _ = if off {
+                e.set_attribute("disabled", "")
+            } else {
+                e.remove_attribute("disabled")
+            };
+        };
+        each("[data-write]", &|e| set(e, !editable));
+        each("[data-color]", &|e| {
+            let on = e.get_attribute("data-color").as_deref() == Some(color.as_str());
+            let _ = e.class_list().toggle_with_force("active", on);
+            set(e, !allowed);
+        });
+        each("[data-width]", &|e| {
+            let on = e
+                .get_attribute("data-width")
+                .and_then(|w| w.parse::<f64>().ok())
+                .is_some_and(|w| (w - width).abs() < 0.01);
+            let _ = e.class_list().toggle_with_force("active", on);
+            set(e, !allowed);
+        });
+        each("[data-act=\"lasso-delete\"]", &|e| {
+            let _ = if selected && editable {
+                e.remove_attribute("hidden")
+            } else {
+                e.set_attribute("hidden", "")
+            };
+        });
+    }
+
+    pub(super) fn set_ink_color(&self, c: &str) {
+        if INK_COLORS.contains(&c) {
+            self.0.borrow_mut().ink.color = Some(c.to_owned());
+            self.sync_tool_ui();
+        }
+    }
+
+    pub(super) fn set_ink_width(&self, w: f64) {
+        if INK_WIDTHS.contains(&w) {
+            self.0.borrow_mut().ink.width = Some(w);
+            self.sync_tool_ui();
+        }
+    }
+
+    /// Pointer input on an ink overlay (pen, highlighter, eraser or lasso mode only).
     pub(super) fn on_pointer(&self, ev: &PointerEvent) {
         let tool = self.0.borrow().ink.tool;
         if tool == Tool::Text {
@@ -484,15 +735,21 @@ impl Notes {
             let _ = canvas.set_pointer_capture(ev.pointer_id());
         }
         let rect = canvas.get_bounding_client_rect();
+        let scale = self.page_scale(&page, &rect);
         match (tool, kind.as_str()) {
-            (Tool::Pen, "pointerdown") => {
+            (Tool::Pen | Tool::Highlighter, "pointerdown") => {
                 if self.0.borrow().ink.drawing.is_some() {
                     return; // A second pointer (a palm) never ends the stroke being drawn.
                 }
-                let samples = samples_of(ev, &rect);
+                let samples = samples_of(ev, &rect, scale);
                 let mut sender = LiveSender::new();
                 sender.push(&samples);
+                let hl = tool == Tool::Highlighter;
+                let (color, width) = self.0.borrow().ink.nib(hl);
                 self.0.borrow_mut().ink.drawing = Some(Drawing {
+                    highlighter: hl,
+                    color,
+                    width,
                     pointer: ev.pointer_id(),
                     page: page.clone(),
                     samples,
@@ -502,8 +759,8 @@ impl Notes {
                 self.draw_local_tail(&page, 1);
                 self.start_pump();
             }
-            (Tool::Pen, "pointermove") => {
-                let new = samples_of(ev, &rect);
+            (Tool::Pen | Tool::Highlighter, "pointermove") => {
+                let new = samples_of(ev, &rect, scale);
                 let n = new.len();
                 {
                     let mut s = self.0.borrow_mut();
@@ -520,8 +777,8 @@ impl Notes {
                 }
                 self.draw_local_tail(&page, n + 1);
             }
-            (Tool::Pen, "pointerup") => self.finish_stroke(ev.pointer_id()),
-            (Tool::Pen, _) => {
+            (Tool::Pen | Tool::Highlighter, "pointerup") => self.finish_stroke(ev.pointer_id()),
+            (Tool::Pen | Tool::Highlighter, _) => {
                 // pointercancel, or lostpointercapture without a pointerup (which already took
                 // the stroke): drop the stroke, tell peers it is done.
                 let ours = self
@@ -537,15 +794,254 @@ impl Notes {
             }
             (Tool::Eraser, "pointerdown") => {
                 self.0.borrow_mut().ink.erasing = true;
-                self.erase_at(&page, &samples_of(ev, &rect));
+                self.erase_at(&page, &samples_of(ev, &rect, scale));
             }
             (Tool::Eraser, "pointermove") => {
                 if self.0.borrow().ink.erasing {
-                    self.erase_at(&page, &samples_of(ev, &rect));
+                    self.erase_at(&page, &samples_of(ev, &rect, scale));
                 }
             }
             (Tool::Eraser, _) => self.end_erase(true),
+            (Tool::Lasso, "pointerdown") => {
+                self.lasso_down(ev, &page, &samples_of(ev, &rect, scale))
+            }
+            (Tool::Lasso, "pointermove") => {
+                self.lasso_move(ev.pointer_id(), &samples_of(ev, &rect, scale))
+            }
+            (Tool::Lasso, "pointerup") => self.lasso_up(ev.pointer_id()),
+            (Tool::Lasso, _) => self.lasso_cancel(ev.pointer_id()),
             (Tool::Text, _) => {}
+        }
+    }
+
+    /// The page's zoom as the browser shows it: its on-screen width over its own width.
+    pub(super) fn page_scale(&self, page_id: &str, rect: &web_sys::DomRect) -> f64 {
+        let w = self
+            .0
+            .borrow()
+            .pages
+            .iter()
+            .find(|p| p.id == page_id)
+            .map_or(0.0, |p| p.w);
+        let s = rect.width() / w;
+        if s.is_finite() && s > 0.0 {
+            s
+        } else {
+            1.0
+        }
+    }
+
+    /// The selection's box on `page`, with any drag offset.
+    fn selection_box(&self, page: &str) -> Option<Aabb> {
+        let (pg, _) = self.page_at(page)?;
+        let (ids, d) = {
+            let s = self.0.borrow();
+            let sel = s.ink.selection.as_ref().filter(|s| s.page == page)?;
+            (sel.ids.clone(), sel.delta)
+        };
+        let rects = HashMap::new();
+        let picked: Vec<Sample> = self
+            .placed_strokes(&pg, &rects)
+            .into_iter()
+            .filter(|(id, ..)| ids.contains(id))
+            .flat_map(|(_, s, ..)| s)
+            .map(|p| Sample::new(p.x + d.0, p.y + d.1, p.p))
+            .collect();
+        picked_box(&picked).map(|b| b.inflate(4.0))
+    }
+
+    fn lasso_down(&self, ev: &PointerEvent, page: &str, pts: &[Sample]) {
+        let Some(p) = pts.first() else { return };
+        {
+            let s = self.0.borrow();
+            let moving = s
+                .ink
+                .selection
+                .as_ref()
+                .is_some_and(|x| x.delta != (0.0, 0.0));
+            // One gesture at a time; a move not yet saved is not built on (its strokes are stale).
+            if s.ink.lasso.is_some() || moving {
+                return;
+            }
+        }
+        let inside = self
+            .selection_box(page)
+            .is_some_and(|b| b.contains(Point::new(p.x, p.y)));
+        {
+            let mut s = self.0.borrow_mut();
+            if !inside {
+                s.ink.selection = None;
+            }
+            s.ink.lasso = Some(Lasso {
+                pointer: ev.pointer_id(),
+                page: page.to_owned(),
+                path: if inside { Vec::new() } else { vec![(p.x, p.y)] },
+                from: inside.then_some((p.x, p.y)),
+            });
+        }
+        self.redraw_ink();
+        self.sync_ink_controls(self.ink_allowed());
+    }
+
+    fn lasso_move(&self, pointer: i32, pts: &[Sample]) {
+        let Some(p) = pts.last() else { return };
+        {
+            let mut s = self.0.borrow_mut();
+            let ink = &mut s.ink;
+            let Some(l) = ink.lasso.as_mut().filter(|l| l.pointer == pointer) else {
+                return;
+            };
+            match l.from {
+                Some(f) => {
+                    if let Some(sel) = ink.selection.as_mut() {
+                        sel.delta = (p.x - f.0, p.y - f.1);
+                    }
+                }
+                None => {
+                    // shortcut: a point per 2 px and at most 2000 keep the polygon test cheap.
+                    let far = l
+                        .path
+                        .last()
+                        .is_none_or(|q| (q.0 - p.x).hypot(q.1 - p.y) >= 2.0);
+                    if far && l.path.len() < 2000 {
+                        l.path.push((p.x, p.y));
+                    }
+                }
+            }
+        }
+        self.redraw_ink();
+    }
+
+    /// Lift: a polygon selects strokes; a drag of the selection moves them (one atomic batch).
+    fn lasso_up(&self, pointer: i32) {
+        let l = {
+            let mut s = self.0.borrow_mut();
+            if s.ink.lasso.as_ref().map(|l| l.pointer) != Some(pointer) {
+                return;
+            }
+            s.ink.lasso.take()
+        };
+        let Some(l) = l else { return };
+        let Some((page, _)) = self.page_at(&l.page) else {
+            // The page went away mid-gesture: nothing to save, and no move is left pending.
+            if let Some(sel) = self.0.borrow_mut().ink.selection.as_mut() {
+                sel.delta = (0.0, 0.0);
+            }
+            return;
+        };
+        if l.from.is_some() {
+            let (ids, d) = {
+                let mut s = self.0.borrow_mut();
+                let Some(sel) = s.ink.selection.as_mut() else {
+                    return;
+                };
+                (sel.ids.clone(), std::mem::take(&mut sel.delta))
+            };
+            if d.0.hypot(d.1) < 1.0 {
+                self.redraw_ink();
+                return;
+            }
+            let ops = crate::notes::lasso_move_ops(&page.strokes, &ids, d.0, d.1);
+            if ops.as_array().is_none_or(Vec::is_empty) {
+                self.redraw_ink();
+                return;
+            }
+            // The strokes stay at their new place until the refetch brings the saved ones.
+            if let Some(sel) = self.0.borrow_mut().ink.selection.as_mut() {
+                sel.delta = d;
+            }
+            self.post_result(ops, |me, r| {
+                if r.is_err() {
+                    me.status("Move not saved");
+                }
+                me.refetch_then(|me| {
+                    if let Some(sel) = me.0.borrow_mut().ink.selection.as_mut() {
+                        sel.delta = (0.0, 0.0);
+                    }
+                    me.redraw_ink();
+                });
+            });
+            return;
+        }
+        let rects = if page.template == PageTemplate::Doc {
+            self.block_rects(&page.id)
+        } else {
+            HashMap::new()
+        };
+        let placed = self.placed_strokes(&page, &rects);
+        let ids = crate::notes::lasso_hits(
+            &l.path,
+            placed.iter().map(|(id, s, ..)| (id.as_str(), s.as_slice())),
+        );
+        self.0.borrow_mut().ink.selection = (!ids.is_empty()).then_some(Selection {
+            page: l.page,
+            ids,
+            delta: (0.0, 0.0),
+        });
+        let picked = self.has_selection();
+        self.redraw_ink();
+        self.sync_ink_controls(self.ink_allowed());
+        if picked {
+            // The scroll area takes the keys (Delete, Escape): nothing else is focused in ink mode.
+            let root = self.0.borrow().root.clone();
+            let _ = root.focus();
+        }
+    }
+
+    /// A cancelled gesture (a palm, a browser gesture): only its own pointer ends it, and a drag
+    /// of the selection snaps back unsaved.
+    fn lasso_cancel(&self, pointer: i32) {
+        let had = {
+            let mut s = self.0.borrow_mut();
+            let ink = &mut s.ink;
+            match ink.lasso.take_if(|l| l.pointer == pointer) {
+                Some(l) => {
+                    if l.from.is_some() {
+                        if let Some(sel) = ink.selection.as_mut() {
+                            sel.delta = (0.0, 0.0);
+                        }
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if had {
+            self.redraw_ink();
+        }
+    }
+
+    /// Whether a lasso selection is there (the Delete button and key act on it).
+    pub(super) fn has_selection(&self) -> bool {
+        self.0.borrow().ink.selection.is_some()
+    }
+
+    /// Deletes the selected strokes; the selection goes with them.
+    pub(super) fn delete_selection(&self) {
+        let sel = self.0.borrow_mut().ink.selection.take();
+        let Some(sel) = sel.filter(|_| self.ink_allowed()) else {
+            return;
+        };
+        self.redraw_ink();
+        self.sync_ink_controls(self.ink_allowed());
+        // Only strokes still there: one a peer erased would fail the whole atomic batch.
+        let ids = still_present(&sel.ids, &self.0.borrow().pages);
+        if ids.is_empty() {
+            return;
+        }
+        self.post_result(ink_delete_ops(&ids), |me, r| {
+            if r.is_err() {
+                me.status("Delete not saved");
+            }
+            me.refetch();
+        });
+    }
+
+    /// Escape drops the selection.
+    pub(super) fn clear_selection(&self) {
+        if self.0.borrow_mut().ink.selection.take().is_some() {
+            self.redraw_ink();
+            self.sync_ink_controls(self.ink_allowed());
         }
     }
 
@@ -557,7 +1053,7 @@ impl Notes {
         let s = self.0.borrow();
         if let Some(d) = &s.ink.drawing {
             let from = d.samples.len().saturating_sub(n);
-            draw_samples(&ctx, &d.samples[from..], PEN_WIDTH, PEN_COLOR);
+            draw_samples(&ctx, &d.samples[from..], d.width, &d.color, d.highlighter);
         }
     }
 
@@ -686,7 +1182,7 @@ impl Notes {
             .filter_map(|b| rects.get(&b.id).map(|r| (b.id.as_str(), r.0.y, r.1)))
             .collect();
         let anchor = pick_anchor(&blocks, first.y).and_then(|id| Some((id, rects.get(id)?.0)));
-        let Some(meta) = stroke_meta(&samples, PEN_WIDTH, PEN_COLOR, anchor) else {
+        let Some(meta) = stroke_meta(&samples, d.width, &d.color, d.highlighter, anchor) else {
             return;
         };
         let ops = ink_create_ops(&page.id, page.layers.first().map(String::as_str), meta);
@@ -708,7 +1204,7 @@ impl Notes {
             let ids: Vec<String> = erase_hits(
                 placed
                     .iter()
-                    .map(|(id, s, w, _)| (id.as_str(), s.as_slice(), *w)),
+                    .map(|(id, s, w, _, _)| (id.as_str(), s.as_slice(), *w)),
                 Point::new(p.x, p.y),
                 ERASER_TOL,
             )

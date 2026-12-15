@@ -753,6 +753,243 @@
         background: var(--warn-soft);
         color: var(--warn);
       }
+      /* #316: Notebooks and Documents surfaces (Frames 3 and 4). */
+      .notes.documents .only-nb,
+      .notes:not(.documents) .only-doc {
+        display: none !important;
+      }
+      .nbhead {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        color: var(--text-muted, #64748b);
+        padding: 4px 4px 2px;
+      }
+      .bar {
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .bar .grp {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .bar .grp.only-nb {
+        justify-content: center;
+        flex: 1;
+      }
+      .bar .sep {
+        width: 1px;
+        height: 20px;
+        background: var(--border);
+        margin: 0 4px;
+      }
+      .bar .sw {
+        width: 20px;
+        min-width: 20px;
+        height: 20px;
+        min-height: 20px;
+        padding: 0;
+        border-radius: 50%;
+        border: 2px solid var(--surface);
+        box-shadow: 0 0 0 1px var(--border);
+      }
+      .bar .sw.active {
+        box-shadow: 0 0 0 2px var(--accent);
+      }
+      .bar .wd {
+        width: 28px;
+        min-width: 28px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .bar .wd i {
+        display: block;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      .bar .margin-toggle {
+        margin-left: auto;
+      }
+      .bar button:disabled,
+      .nblist button:disabled,
+      .thumbs button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .workarea {
+        flex: 1;
+        display: flex;
+        min-height: 0;
+      }
+      .thumbs {
+        width: 112px;
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px;
+        border-right: 1px solid var(--border);
+        overflow-y: auto;
+        background: var(--surface);
+      }
+      .thumbs.collapsed {
+        width: 40px;
+      }
+      .thumbs.collapsed .tlist,
+      .thumbs.collapsed [data-act="add-page"],
+      .thumbs.collapsed .thead span {
+        display: none;
+      }
+      .thumbs .thead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .tlist {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        align-items: center;
+      }
+      .thumb {
+        width: 64px;
+        padding: 0;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--surface);
+        box-shadow: var(--shadow-sm);
+        font-size: 11px;
+        color: var(--text-muted, #64748b);
+      }
+      .thumb.active {
+        border-color: var(--accent);
+        color: var(--accent);
+        outline: 2px solid var(--accent-soft);
+      }
+      .outline {
+        width: 240px;
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 12px;
+        border-left: 1px solid var(--border);
+        overflow-y: auto;
+        background: var(--surface);
+      }
+      .outline h4 {
+        margin: 8px 0 4px;
+        font-size: 11px;
+        letter-spacing: 0.06em;
+        color: var(--text-muted, #64748b);
+      }
+      .outline .o {
+        text-align: left;
+        border: 0;
+        background: none;
+        padding: 4px 6px;
+        border-radius: 4px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .outline .o:hover {
+        background: var(--accent-soft);
+      }
+      .outline .o.l2 {
+        padding-left: 18px;
+      }
+      .outline .o.l3 {
+        padding-left: 30px;
+      }
+      .outline .m {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 2px 6px;
+        font-size: 13px;
+      }
+      .outline .m.none,
+      .outline .empty {
+        color: var(--text-muted, #64748b);
+      }
+      .outline .m .t {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .zoombar {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px;
+        border-top: 1px solid var(--border);
+        background: var(--surface);
+      }
+      .zoombar .pageof {
+        margin-left: auto;
+        font-size: 12px;
+        color: var(--text-muted, #64748b);
+      }
+      .zoombar .zlabel {
+        font-size: 12px;
+        min-width: 3em;
+        text-align: center;
+      }
+      .outline .olist,
+      .outline .mlist {
+        display: flex;
+        flex-direction: column;
+      }
+      .zoombar button,
+      .thumbs > button,
+      .bar select.tpl {
+        min-height: 28px;
+        padding: 0 10px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--surface);
+      }
+      .pages:focus {
+        outline: none;
+      }
+      .pages.ink-hidden .page .ink {
+        visibility: hidden;
+        pointer-events: none;
+      }
+      .pages.tool-highlighter .page .ink,
+      .pages.tool-lasso .page .ink {
+        pointer-events: auto;
+        touch-action: none;
+        cursor: crosshair;
+      }
+      .page[data-template="doc"] {
+        border-radius: 2px;
+      }
+      /* Headings follow meta.level; a quote is a callout block. */
+      .block[data-kind="heading"][data-level="1"] {
+        font-size: 30px;
+      }
+      .block[data-kind="heading"][data-level="2"] {
+        font-size: 24px;
+      }
+      .block[data-kind="heading"][data-level="3"] {
+        font-size: 19px;
+      }
+      .block[data-kind="quote"] {
+        border-left: 3px solid var(--border);
+        padding-left: 12px;
+        color: var(--text-muted, #475569);
+        font-style: italic;
+      }
+
       /* Each notes tab shows only its own create buttons (Documents vs Notebooks). */
       .notes.documents [data-act="new-notebook"],
       .notes.documents [data-act="import-pdf"],

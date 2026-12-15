@@ -7,8 +7,9 @@
 
 use cboard_core::repo_path;
 use cboard_core::scene::{
-    check_page_meta, parse_links, valid_journal_day, valid_node_id, LinkKind, RichBlockKind,
-    SceneError, SceneNodeKind, SceneOp, MAX_OPS_PER_CALL, PROTECTED_META, TEXT_MARKS,
+    check_block_level, check_notebook_meta, check_page_meta, parse_links, valid_journal_day,
+    valid_node_id, LinkKind, RichBlockKind, SceneError, SceneNodeKind, SceneOp, MAX_OPS_PER_CALL,
+    PROTECTED_META, TEXT_MARKS,
 };
 use loro::{
     Container, ExpandType, LoroDoc, LoroMap, LoroText, LoroTree, LoroValue, StyleConfig,
@@ -211,6 +212,9 @@ fn check_meta(kind: SceneNodeKind, meta: &Map<String, Value>) -> Result<(), Scen
     if kind == SceneNodeKind::SpatialCanvas {
         check_page_meta(meta)?;
     }
+    if kind == SceneNodeKind::NotebookDoc {
+        check_notebook_meta(meta)?;
+    }
     if kind == SceneNodeKind::RichBlock {
         if let Some(b) = meta.get("block") {
             if b.as_str().and_then(RichBlockKind::parse).is_none() {
@@ -219,6 +223,9 @@ fn check_meta(kind: SceneNodeKind, meta: &Map<String, Value>) -> Result<(), Scen
                     reason: "expected paragraph, heading, code, math, callout or list".into(),
                 });
             }
+        }
+        if let Some(l) = meta.get("level") {
+            check_block_level(l)?;
         }
     }
     Ok(())
@@ -366,10 +373,13 @@ pub fn apply_ops(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneEr
                 let mut probe = Map::new();
                 probe.insert(key.clone(), value.clone());
                 if (kind == SceneNodeKind::JournalDay && key == "date")
-                    || (kind == SceneNodeKind::RichBlock && key == "block")
+                    || (kind == SceneNodeKind::RichBlock
+                        && (key == "block" || key == "level")
+                        && !(key == "level" && value.is_null()))
                     || (kind == SceneNodeKind::SpatialCanvas
                         && key == "template"
                         && !value.is_null())
+                    || (kind == SceneNodeKind::NotebookDoc && key == "format" && !value.is_null())
                 {
                     check_meta(kind, &probe)?;
                 }
@@ -1025,6 +1035,75 @@ mod tests {
             )),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn notebook_format_is_validated_and_page_ops_cannot_flip_it() {
+        let d = doc(1);
+        let c = apply_ops(
+            &d,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","client_id":"n","meta":{"format":"notebook"}},
+                     {"op":"create","kind":"SpatialCanvas","parent":"$n","client_id":"p","meta":{"template":"ruled"}}]"#),
+        )
+        .unwrap();
+        let (nb, page) = (c[0].node_id.clone(), c[1].node_id.clone());
+        let code = |json: String| apply_ops(&d, &ops(&json)).unwrap_err().code();
+        assert_eq!(
+            code(r#"[{"op":"create","kind":"NotebookDoc","meta":{"format":"journal"}}]"#.into()),
+            "INVALID_META"
+        );
+        assert_eq!(
+            code(format!(
+                r#"[{{"op":"set_meta","node":"{nb}","key":"format","value":"Doc"}}]"#
+            )),
+            "INVALID_META"
+        );
+        // A doc-template page inserted first, and a reorder, leave the notebook's format alone.
+        apply_ops(
+            &d,
+            &ops(&format!(
+                r#"[{{"op":"create","kind":"SpatialCanvas","parent":"{nb}","index":0,"meta":{{"template":"doc"}}}},
+                    {{"op":"move","node":"{page}","parent":"{nb}","index":0}}]"#
+            )),
+        )
+        .unwrap();
+        assert_eq!(node_json(&d, &nb).unwrap()["meta"]["format"], "notebook");
+    }
+
+    #[test]
+    fn heading_level_is_validated_on_create_and_set_meta() {
+        let d = doc(1);
+        let c = apply_ops(
+            &d,
+            &ops(r#"[{"op":"create","kind":"NotebookDoc","client_id":"n"},
+                     {"op":"create","kind":"SpatialCanvas","parent":"$n","client_id":"p","meta":{"template":"doc"}},
+                     {"op":"create","kind":"RichBlock","parent":"$p","meta":{"block":"heading","level":2},"text":"H"}]"#),
+        )
+        .unwrap();
+        let block = c[2].node_id.clone();
+        let code = |json: String| apply_ops(&d, &ops(&json)).unwrap_err().code();
+        assert_eq!(
+            code(format!(
+                r#"[{{"op":"set_meta","node":"{block}","key":"level","value":4}}]"#
+            )),
+            "INVALID_META"
+        );
+        assert_eq!(
+            code(format!(
+                r#"[{{"op":"set_meta","node":"{block}","key":"level","value":"2"}}]"#
+            )),
+            "INVALID_META"
+        );
+        // null removes the key (back to a paragraph), also when it was never set.
+        for _ in 0..2 {
+            apply_ops(
+                &d,
+                &ops(&format!(
+                    r#"[{{"op":"set_meta","node":"{block}","key":"level","value":null}}]"#
+                )),
+            )
+            .unwrap();
+        }
     }
 
     #[test]
