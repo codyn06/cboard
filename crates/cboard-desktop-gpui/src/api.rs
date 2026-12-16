@@ -356,7 +356,7 @@ impl ApiClient {
         &self,
         project: &str,
         path: &str,
-    ) -> Result<String, String> {
+    ) -> Result<String, ReadError> {
         #[derive(Deserialize)]
         struct FileReply {
             text: String,
@@ -364,7 +364,7 @@ impl ApiClient {
         let pid = percent_encode_component(project);
         let path = percent_encode_component(path);
         let reply: FileReply = self
-            .send_get(&format!("/v1/projects/{pid}/workspace/file?path={path}"))
+            .get_response(&format!("/v1/projects/{pid}/workspace/file?path={path}"))
             .await?;
         Ok(reply.text)
     }
@@ -562,6 +562,7 @@ impl ApiClient {
                 }
 
                 if refresh_cookie {
+                    let _ = tx.send(WsEvent::Conn(ConnState::Reconnecting));
                     if let Ok(mut guard) = auth_store.lock() {
                         *guard = AuthState::default();
                     }

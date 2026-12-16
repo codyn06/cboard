@@ -28,6 +28,9 @@ pub(crate) struct GraphView {
     error: Option<String>,
     detail_error: Option<String>,
     loading: bool,
+    generation: u64,
+    overlay: bool,
+    navigation_pending: bool,
     pending: bool,
     loaded: bool,
     request: u64,
@@ -96,6 +99,9 @@ impl GraphView {
             error: None,
             detail_error: None,
             loading: false,
+            generation: 0,
+            overlay: false,
+            navigation_pending: false,
             pending: false,
             loaded: false,
             request: 0,
@@ -136,9 +142,14 @@ impl GraphView {
         };
         self.snapshot_job = Some(AbortOnDrop(job.abort_handle()));
         self.loading = true;
+        self.generation += 1;
+        let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let result = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = this.update(cx, |v, cx| {
+                if generation != v.generation {
+                    return;
+                }
                 v.loading = false;
                 if code == v.filters.include_code {
                     v.error = None;
@@ -152,7 +163,7 @@ impl GraphView {
                                 if initial {
                                     v.jump(id, cx);
                                 } else {
-                                    v.request_detail(id, false, cx);
+                                    v.request_detail(id, cx);
                                 }
                             }
                         }
@@ -175,12 +186,14 @@ impl GraphView {
             nodes.retain(|n| n.node_type == *kind);
         }
         self.plot.update(cx, |p, cx| {
+            self.overlay = false;
             // Keep a linked node visible across refreshes even outside this filter or layer.
             if let Some(d) = self
                 .detail
                 .as_ref()
                 .filter(|d| !nodes.iter().any(|n| n.id == d.id))
             {
+                self.overlay = true;
                 edges.extend(d.edges.iter().map(|e| GraphSkeletonEdge {
                     id: e.id.clone(),
                     from: e.from.clone(),
@@ -212,12 +225,13 @@ impl GraphView {
         cx.notify();
     }
     pub fn jump(&mut self, id: String, cx: &mut Context<Self>) {
-        self.plot.update(cx, |p, cx| {
-            p.jump(&id);
-            cx.notify();
-        });
         if self.loaded {
-            self.inspect(Some(id), cx);
+            self.inspect(Some(id.clone()), cx);
+            self.plot.update(cx, |p, cx| {
+                p.jump(&id);
+                cx.notify();
+            });
+            self.navigation_pending = self.plot.read(cx).layout.index_of(&id).is_none();
         } else {
             self.selected = Some(id);
         }
@@ -230,13 +244,17 @@ impl GraphView {
         self.detail_job = None;
         self.detail = None;
         self.detail_error = None;
+        self.navigation_pending = false;
+        if self.overlay {
+            self.sync(cx);
+        }
         self.request += 1;
 
         cx.notify();
         let Some(id) = id else { return };
-        self.request_detail(id, true, cx);
+        self.request_detail(id, cx);
     }
-    fn request_detail(&mut self, id: String, navigate: bool, cx: &mut Context<Self>) {
+    fn request_detail(&mut self, id: String, cx: &mut Context<Self>) {
         self.request += 1;
         let token = self.request;
         let api = self.api.clone();
@@ -257,14 +275,15 @@ impl GraphView {
                 match result {
                     Ok(detail) => {
                         let outside = v.plot.read(cx).layout.index_of(&detail.id).is_none();
-                        let overlay = !v.snapshot.nodes.iter().any(|n| n.id == detail.id);
+                        let overlay = v.overlay;
                         let id = detail.id.clone();
                         v.detail_error = None;
                         v.detail = Some(detail);
                         if outside || overlay {
                             v.sync(cx);
                         }
-                        if outside && navigate {
+                        if v.navigation_pending {
+                            v.navigation_pending = false;
                             v.plot.update(cx, |p, cx| {
                                 p.jump(&id);
                                 cx.notify();
@@ -273,6 +292,7 @@ impl GraphView {
                     }
                     Err(e) => {
                         v.detail = None;
+                        v.navigation_pending = false;
                         v.detail_error = Some(e);
                         v.sync(cx);
                     }
@@ -521,6 +541,10 @@ impl Render for GraphView {
                             this.kind = None;
                             this.snapshot = Snapshot::default();
                             this.loaded = false;
+                            this.snapshot_job = None;
+                            this.loading = false;
+                            this.pending = false;
+                            this.generation += 1;
                             this.refilter(cx);
                             this.refresh(cx);
                         })),
@@ -583,6 +607,15 @@ mod tests {
                 assert_eq!(v.plot.read(cx).layout.ids, ["b"]);
                 v.kind = Some("decision".into());
                 v.refilter(cx);
+                assert!(v.plot.read(cx).layout.is_empty());
+                v.detail = GraphNodeDetail::parse(
+                    &json!({"node":{"id":"a","type":"decision","title":"Linked"}}),
+                );
+                v.selected = Some("a".into());
+                v.sync(cx);
+                assert!(v.overlay);
+                assert_eq!(v.plot.read(cx).layout.ids, ["a"]);
+                v.inspect(None, cx);
                 assert!(v.plot.read(cx).layout.is_empty());
             });
         })

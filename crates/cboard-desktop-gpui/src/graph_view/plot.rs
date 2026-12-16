@@ -53,12 +53,12 @@ impl Plot {
             .drag
             .and_then(|(_, i)| i)
             .map(|i| self.layout.ids[i].clone());
-        let focus_id = self.focus.map(|i| self.layout.ids[i].clone());
+        // Live snapshots must never resume camera tracking after an explicit jump.
         if !self.layout.is_empty() {
             self.auto_fit = false;
         }
         self.layout.sync(&nodes, edges);
-        self.focus = focus_id.and_then(|id| self.layout.index_of(&id));
+        self.focus = None;
         if let Some(id) = drag_id {
             self.drag = self
                 .layout
@@ -313,5 +313,10 @@ mod tests {
         assert_eq!(plot.selected, Some(1));
         let center = plot.camera.world_to_screen(plot.layout.pos[1]);
         assert!((center.x - 400.).abs() < 1e-6);
+        let camera = plot.camera;
+        plot.sync(plot.nodes.clone(), &edges, Some("b"));
+        plot.layout.set_position(1, World::new(25., 30.));
+        plot.frame();
+        assert_eq!(plot.camera, camera);
     }
 }

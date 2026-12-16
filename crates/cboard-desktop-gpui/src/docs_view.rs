@@ -114,6 +114,7 @@ fn linked_node<'a>(text: &'a str, project: &str) -> Option<&'a str> {
 
 pub struct DocsView {
     refresh_error: Option<String>,
+    file_warning: Option<String>,
     api: Arc<ApiClient>,
     project: String,
     input: Option<Entity<InputState>>,
@@ -134,6 +135,7 @@ impl DocsView {
             query: String::new(),
             list: None,
             refresh_error: None,
+            file_warning: None,
             selected: None,
             body: None,
             reading: None,
@@ -214,6 +216,7 @@ impl DocsView {
                 }));
                 if let Some(entry) = view.current() {
                     if previous != Some((entry.mtime_ms, entry.size))
+                        || view.file_warning.is_some()
                         || matches!(view.body, Some(Err(_)))
                     {
                         view.open(entry.path.clone(), cx);
@@ -228,9 +231,19 @@ impl DocsView {
         }));
     }
 
+    fn received(&mut self, result: Result<String, crate::api::ReadError>) {
+        self.file_warning = None;
+        match result {
+            Err(err) if err.transient && matches!(self.body, Some(Ok(_))) => {
+                self.file_warning = Some(err.message)
+            }
+            other => self.body = Some(other.map_err(|e| e.message)),
+        }
+    }
     fn open(&mut self, path: String, cx: &mut Context<Self>) {
         if self.selected.as_ref() != Some(&path) {
             self.body = None;
+            self.file_warning = None;
         }
         self.selected = Some(path.clone());
         let api = self.api.clone();
@@ -245,9 +258,11 @@ impl DocsView {
         let abort = AbortOnDrop(job.abort_handle());
         self.reading = Some(cx.spawn(async move |this, cx| {
             let _abort = abort;
-            let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            let result = job
+                .await
+                .unwrap_or_else(|e| Err(crate::api::ReadError::temporary(e.to_string())));
             let _ = this.update(cx, |view, cx| {
-                view.body = Some(result);
+                view.received(result);
                 cx.notify();
             });
         }));
@@ -445,6 +460,14 @@ impl Render for DocsView {
             .flex_col()
             .bg(p.surface);
         if let Some(entry) = self.current() {
+            if let Some(warning) = &self.file_warning {
+                reader = reader.child(
+                    div()
+                        .p_2()
+                        .text_color(p.warn)
+                        .child(format!("Showing previous version. {warning}")),
+                );
+            }
             let age = now.saturating_sub(entry.mtime_ms) / 60_000;
             let modified = if entry.mtime_ms == 0 {
                 "Unknown date".into()
@@ -573,6 +596,18 @@ mod tests {
         });
         drop(api);
         server.shutdown();
+    }
+    #[test]
+    fn failed_file_refresh_retains_the_last_good_version_until_retry() {
+        let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+        let mut view = DocsView::empty(api, "demo".into());
+        view.received(Ok("previous".into()));
+        view.received(Err(crate::api::ReadError::temporary("unavailable".into())));
+        assert!(view.file_warning.is_some());
+        assert_eq!(view.body.as_ref().unwrap().as_deref(), Ok("previous"));
+        view.received(Ok("current".into()));
+        assert!(view.file_warning.is_none());
+        assert_eq!(view.body.unwrap().unwrap(), "current");
     }
     #[test]
     fn reads_explicit_metadata_and_rejects_unrelated_links() {
