@@ -329,6 +329,32 @@ impl ApiClient {
         Ok(())
     }
 
+    pub(crate) async fn fetch_workspace_docs(
+        &self,
+        project: &str,
+    ) -> Result<crate::docs_view::Listing, String> {
+        let pid = percent_encode_component(project);
+        self.send_get(&format!("/v1/projects/{pid}/workspace/docs"))
+            .await
+    }
+
+    pub(crate) async fn fetch_workspace_file(
+        &self,
+        project: &str,
+        path: &str,
+    ) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct FileReply {
+            text: String,
+        }
+        let pid = percent_encode_component(project);
+        let path = percent_encode_component(path);
+        let reply: FileReply = self
+            .send_get(&format!("/v1/projects/{pid}/workspace/file?path={path}"))
+            .await?;
+        Ok(reply.text)
+    }
+
     pub async fn fetch_workspace_root(&self, project_id: &str) -> Result<Option<String>, String> {
         let pid = percent_encode_component(project_id);
         let env: WorkspaceEnvelope = self
