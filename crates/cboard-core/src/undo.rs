@@ -22,6 +22,8 @@
 //! typing is not coalesced by groups (only SetMeta and Move are), so record keystrokes batched;
 //! a mark edit is skipped once anyone else typed in the same block (marks are tied to the text);
 //! coalescing a gesture can skip a move whose old parent was deleted in the middle of it;
+//! undoing a delete drops the protected meta keys (`legacy_id`) the server will not accept on create;
+//! `cancel_undo`/`cancel_redo` are for a replay that was sent and failed, not after `Ok(None)`;
 //! when characters repeat so a text change could sit in two places ("ab" to "abb"), the edit is
 //! skipped rather than guessed.
 //!
@@ -176,6 +178,8 @@ pub struct Replay {
     pub ops: Vec<SceneOp>,
     /// Inverse operations dropped because a collaborator changed what they would have reverted.
     pub skipped: usize,
+    /// Older steps dropped before this one because every operation of them had been overwritten.
+    pub dropped_steps: usize,
     renames: Vec<(String, String)>,
     dropped: Vec<u64>,
 }
@@ -1089,8 +1093,11 @@ impl UndoHistory {
     /// Records a captured batch after the server accepted it. `created` lists the nodes it created, in
     /// operation order. Clears the redo stack; joins the open group when there is one.
     pub fn record(&mut self, pending: Pending, created: &[CreatedNode]) -> Result<(), UndoError> {
-        // The write succeeded, so whatever was undone is stale even if this record fails.
-        self.redo.clear();
+        // The write succeeded, so whatever was undone is stale even if this record fails (an
+        // empty batch changed nothing, so it leaves redo alone).
+        if !(pending.step.undo.is_empty() && pending.step.redo.is_empty()) {
+            self.redo.clear();
+        }
         if created.len() != pending.creates.len() {
             return Err(UndoError::CreatedMismatch {
                 expected: pending.creates.len(),
@@ -1142,6 +1149,7 @@ impl UndoHistory {
         undoing: bool,
     ) -> Result<Option<Replay>, UndoError> {
         self.close_group();
+        let mut dropped_steps = 0;
         loop {
             let Some(entry) = (if undoing {
                 self.undo.pop_back()
@@ -1151,10 +1159,12 @@ impl UndoHistory {
                 return Ok(None);
             };
             let mut entry = entry;
-            let replay = play(&entry, now, undoing);
+            let mut replay = play(&entry, now, undoing);
             if replay.ops.is_empty() {
+                dropped_steps += 1;
                 continue;
             }
+            replay.dropped_steps = dropped_steps;
             drop_pairs(&mut entry, &replay.dropped);
             if replay.ops.len() > MAX_OPS_PER_CALL {
                 return Err(UndoError::TooLarge(replay.ops.len()));
@@ -1233,6 +1243,7 @@ fn play(entry: &Entry, now: &dyn SceneSnapshot, undoing: bool) -> Replay {
     let mut out = Replay {
         ops: Vec::new(),
         skipped: 0,
+        dropped_steps: 0,
         renames: Vec::new(),
         dropped: Vec::new(),
     };
