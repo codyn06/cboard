@@ -1,10 +1,12 @@
 use crate::{
     api::{is_loopback_base_url, ApiClient, SessionInfo, WsEvent},
     canvas_view::{
-        render_canvas_surface, CanvasViewportEvent, CanvasViewportView, LeftRailView,
-        ZoomBenchState,
+        render_canvas_surface, CanvasViewportEvent, CanvasViewportView, LeftRailEvent,
+        LeftRailView, ZoomBenchState,
     },
+    color_picker::{ColorPickerEvent, ColorPickerView},
     home_view::{new_search_input, render_home},
+    inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
     modal_view::{new_modal_input, render_modal, AppModal},
     model::{
         build_commands, filter_commands, step_selection, CommandKind, ConnState, ProjectEntry,
@@ -13,14 +15,21 @@ use crate::{
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
     scene::{
-        create_page_ops, created_page_id, delete_page_ops, next_page_after_delete, next_page_title,
-        rename_page_ops, DesignPage, DesignScene, SceneResponse,
+        color_meta_ops, create_node_ops, create_page_ops, created_nodes_from_reply,
+        created_page_id, delete_page_ops, field_ops, next_page_after_delete, next_page_title,
+        parse_paint_str, rename_page_ops, root_created_ids, text_edit_ops, CanvasTool, DesignPage,
+        DesignScene, SceneOpsReply, SceneResponse,
     },
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
     stubs_view::render_stub_surface,
     theme::{apply_theme, palette, AppThemeMode},
 };
-use cboard_canvas::Camera;
+use cboard_canvas::design::to_local;
+use cboard_canvas::{Aabb, Camera};
+use cboard_core::{
+    scene::SceneOp,
+    undo::{CreatedNode, Pending, Replay, UndoHistory},
+};
 use gpui_kit::{
     actions,
     assets::IconName as AssetIcon,
@@ -33,15 +42,18 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
     px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseMoveEvent,
-    ParentElement as _, PathPromptOptions, Pixels, Render, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseMoveEvent, ParentElement as _, PathPromptOptions, Pixels, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
 };
+use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 
@@ -54,7 +66,18 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
-        ZoomFit
+        ZoomFit,
+        Undo,
+        Redo,
+        DeleteSelection,
+        NudgeLeft,
+        NudgeRight,
+        NudgeUp,
+        NudgeDown,
+        NudgeLeftBig,
+        NudgeRightBig,
+        NudgeUpBig,
+        NudgeDownBig
     ]
 );
 
@@ -74,6 +97,22 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-0", ZoomReset, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-0", ZoomReset, Some("CanvasWorkspace")),
         KeyBinding::new("shift-1", ZoomFit, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-z", Undo, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-z", Undo, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-shift-z", Redo, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-shift-z", Redo, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-y", Redo, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-y", Redo, Some("CanvasWorkspace")),
+        KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
+        KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
+        KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
+        KeyBinding::new("right", NudgeRight, Some("CanvasWorkspace")),
+        KeyBinding::new("up", NudgeUp, Some("CanvasWorkspace")),
+        KeyBinding::new("down", NudgeDown, Some("CanvasWorkspace")),
+        KeyBinding::new("shift-left", NudgeLeftBig, Some("CanvasWorkspace")),
+        KeyBinding::new("shift-right", NudgeRightBig, Some("CanvasWorkspace")),
+        KeyBinding::new("shift-up", NudgeUpBig, Some("CanvasWorkspace")),
+        KeyBinding::new("shift-down", NudgeDownBig, Some("CanvasWorkspace")),
     ]);
 }
 
@@ -165,12 +204,46 @@ enum AppEvent {
     PageMutated {
         project_id: String,
         next_page: Option<String>,
+        deleted_page: Option<String>,
         result: Result<(), String>,
     },
+    SceneOpsCompleted {
+        write_id: u64,
+        project_id: String,
+        page_id: String,
+        ops: Vec<SceneOp>,
+        kind: WriteKind,
+        optimistically_applied: bool,
+        result: Result<SceneOpsReply, String>,
+    },
+}
+
+enum WriteKind {
+    Normal {
+        pending: Option<Pending>,
+        nudge_group: Option<u64>,
+        enter_inline_text: bool,
+        select_created: bool,
+    },
+    Undo {
+        replay: Replay,
+    },
+    Redo {
+        replay: Replay,
+    },
+}
+
+struct QueuedSceneWrite {
+    project_id: String,
+    page_id: String,
+    ops: Vec<SceneOp>,
+    kind: WriteKind,
+    optimistically_applied: bool,
 }
 
 pub struct CboardApp {
     focus_handle: FocusHandle,
+    connect_live: bool,
     prefs: AppPrefs,
     prefs_path: Option<PathBuf>,
     theme_pref: ThemePreference,
@@ -194,10 +267,23 @@ pub struct CboardApp {
     active_page_id: Option<String>,
     pages: Vec<DesignPage>,
     scene: Option<Arc<DesignScene>>,
-    selected_layer: Option<String>,
+    confirmed_scene: Option<Arc<DesignScene>>,
+    selected_layers: Vec<String>,
     camera: Rc<Cell<Camera>>,
     left_rail: Entity<LeftRailView>,
     viewport: Entity<CanvasViewportView>,
+    inspector: Entity<InspectorView>,
+    color_picker: Entity<ColorPickerView>,
+    color_picker_target: Option<(String, ColorTarget)>,
+    undo_histories: HashMap<String, UndoHistory>,
+    nudge_group: Option<(String, Vec<String>, Instant, u64)>,
+    open_undo_group: Option<(String, u64)>,
+    next_nudge_group_id: u64,
+    write_queue: VecDeque<QueuedSceneWrite>,
+    in_flight_write: Option<u64>,
+    next_write_id: u64,
+    pending_ws_refetch: bool,
+    next_client_seq: u64,
     conn: ConnState,
     ws_generation: u64,
     scene_generation: u64,
@@ -282,7 +368,6 @@ impl CboardApp {
             &modal_input,
             |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
-                    let _ = input;
                     this.modal_error = None;
                     cx.notify();
                 }
@@ -367,15 +452,13 @@ impl CboardApp {
             .bench_zoom_steps
             .map(|n| Rc::new(RefCell::new(ZoomBenchState::new(n, config.bench_out))));
         let rail_renders = Rc::clone(&left_rail_renders);
-        let app_weak_for_rail = cx.entity().downgrade();
-        let left_rail =
-            cx.new(move |_| LeftRailView::new(app_weak_for_rail, theme_mode, rail_renders));
+        let left_rail = cx.new(move |_| LeftRailView::new(theme_mode, rail_renders));
         let vp_focus = focus_handle.clone();
         let vp_cam = Rc::clone(&camera);
         let vp_bench = bench.clone();
         let vp_renders = Rc::clone(&left_rail_renders);
         let app_weak_for_vp = cx.entity().downgrade();
-        let viewport = cx.new(move |_| {
+        let viewport = cx.new(|cx| {
             CanvasViewportView::new(
                 app_weak_for_vp,
                 vp_focus,
@@ -383,25 +466,53 @@ impl CboardApp {
                 vp_cam,
                 vp_bench,
                 vp_renders,
+                window,
+                cx,
             )
         });
-        let sub_viewport = cx.subscribe(
-            &viewport,
-            |this, _, ev: &CanvasViewportEvent, cx| match ev {
-                CanvasViewportEvent::Selected(id) => {
-                    this.selected_layer = id.clone();
-                    let sel = id.clone();
-                    this.left_rail
-                        .update(cx, |rail, cx| rail.set_selected_layer(sel, true, cx));
-                    cx.notify();
-                }
-            },
-        );
+        let inspector = cx.new(|cx| InspectorView::new(theme_mode, window, cx));
+        let color_picker = cx.new(|cx| ColorPickerView::new(theme_mode, window, cx));
+
+        let sub_rail = cx.subscribe(&left_rail, |this, _, ev: &LeftRailEvent, cx| {
+            this.handle_rail_event(ev.clone(), cx);
+        });
+
+        let sub_viewport = cx.subscribe(&viewport, |this, _, ev: &CanvasViewportEvent, cx| {
+            this.handle_viewport_event(ev.clone(), cx);
+        });
+
+        let sub_inspector = cx.subscribe(&inspector, |this, _, ev: &InspectorEvent, cx| match ev {
+            InspectorEvent::CommitField {
+                node_id,
+                field,
+                raw,
+            } => {
+                this.commit_inspector_field(node_id, *field, raw, cx);
+            }
+            InspectorEvent::OpenColorPicker {
+                node_id,
+                target,
+                current,
+            } => {
+                this.open_color_picker(node_id.clone(), *target, current.as_deref(), cx);
+            }
+            InspectorEvent::ClearColor { node_id, target } => {
+                this.clear_layer_color(node_id, *target, cx);
+            }
+            InspectorEvent::DeleteSelection => {
+                this.delete_selected_layers(cx);
+            }
+        });
+
+        let sub_picker = cx.subscribe(&color_picker, |this, _, ev: &ColorPickerEvent, cx| {
+            this.handle_color_picker_event(ev, cx);
+        });
 
         let sidebar = prefs.sidebar_state();
 
         let mut app = Self {
             focus_handle,
+            connect_live,
             prefs,
             prefs_path: config.prefs_path,
             theme_pref,
@@ -423,10 +534,23 @@ impl CboardApp {
             active_page_id: None,
             pages: Vec::new(),
             scene: None,
-            selected_layer: None,
+            confirmed_scene: None,
+            selected_layers: Vec::new(),
             camera,
             left_rail,
             viewport,
+            inspector,
+            color_picker,
+            color_picker_target: None,
+            undo_histories: HashMap::new(),
+            nudge_group: None,
+            open_undo_group: None,
+            next_nudge_group_id: 0,
+            write_queue: VecDeque::new(),
+            in_flight_write: None,
+            next_write_id: 0,
+            pending_ws_refetch: false,
+            next_client_seq: 0,
             conn: if connect_live {
                 ConnState::Connecting
             } else {
@@ -465,7 +589,10 @@ impl CboardApp {
                 sub_ws,
                 sub_appearance,
                 sub_bounds,
+                sub_rail,
                 sub_viewport,
+                sub_inspector,
+                sub_picker,
             ],
         };
 
@@ -501,6 +628,7 @@ impl CboardApp {
         if let (Some(pid), Some(resp)) = (active_project_id, scene_response) {
             self.conn = ConnState::Live;
             self.surface = Surface::Canvas;
+            self.sync_editable_state(cx);
             self.apply_scene_response(&pid, None, resp, true, cx);
         }
         cx.notify();
@@ -512,6 +640,22 @@ impl CboardApp {
 
     pub fn viewport(&self) -> &Entity<CanvasViewportView> {
         &self.viewport
+    }
+
+    pub fn left_rail(&self) -> &Entity<LeftRailView> {
+        &self.left_rail
+    }
+
+    pub fn inspector(&self) -> &Entity<InspectorView> {
+        &self.inspector
+    }
+
+    pub fn color_picker(&self) -> &Entity<ColorPickerView> {
+        &self.color_picker
+    }
+
+    pub fn is_color_picker_open(&self) -> bool {
+        self.color_picker_target.is_some()
     }
 
     pub fn left_rail_render_count(&self) -> usize {
@@ -543,7 +687,33 @@ impl CboardApp {
     }
 
     pub fn selected_layer_id(&self) -> Option<&str> {
-        self.selected_layer.as_deref()
+        self.selected_layers.last().map(String::as_str)
+    }
+
+    pub fn selected_layer_ids(&self) -> &[String] {
+        &self.selected_layers
+    }
+
+    pub fn scene(&self) -> Option<&Arc<DesignScene>> {
+        self.scene.as_ref()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.active_page_id
+            .as_deref()
+            .and_then(|pid| self.undo_histories.get(pid))
+            .is_some_and(UndoHistory::can_undo)
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.active_page_id
+            .as_deref()
+            .and_then(|pid| self.undo_histories.get(pid))
+            .is_some_and(UndoHistory::can_redo)
+    }
+
+    pub fn is_canvas_editable(&self) -> bool {
+        !matches!(self.conn, ConnState::ReadOnly | ConnState::Offline)
     }
 
     pub fn projects(&self) -> &[ProjectEntry] {
@@ -588,6 +758,10 @@ impl CboardApp {
             .update(cx, |rail, cx| rail.set_theme_mode(mode, cx));
         self.viewport
             .update(cx, |vp, cx| vp.set_theme_mode(mode, cx));
+        self.inspector
+            .update(cx, |insp, cx| insp.set_theme_mode(mode, cx));
+        self.color_picker
+            .update(cx, |cp, cx| cp.set_theme_mode(mode, cx));
         cx.notify();
     }
 
@@ -662,6 +836,10 @@ impl CboardApp {
                     return;
                 }
                 let had_scene = self.scene.is_some();
+                if had_scene && (self.is_write_pending() || self.viewport.read(cx).is_dragging()) {
+                    self.pending_ws_refetch = true;
+                    return;
+                }
                 match result {
                     Ok(resp) => {
                         self.apply_scene_response(
@@ -686,13 +864,20 @@ impl CboardApp {
                 }
                 match ws_ev {
                     WsEvent::Conn(state) => {
+                        let prev = self.conn;
                         self.conn = state;
-                        let editable = !matches!(state, ConnState::ReadOnly | ConnState::Offline);
-                        self.left_rail
-                            .update(cx, |rail, cx| rail.set_editable(editable, cx));
+                        self.sync_editable_state(cx);
+                        if prev == ConnState::Reconnecting
+                            && matches!(state, ConnState::Live | ConnState::ReadOnly)
+                        {
+                            self.pending_ws_refetch = true;
+                            self.maybe_flush_ws_refetch(cx);
+                        }
                     }
                     WsEvent::SceneChanged => {
-                        if let Some(pid) = self.active_project_id.clone() {
+                        if self.is_write_pending() || self.viewport.read(cx).is_dragging() {
+                            self.pending_ws_refetch = true;
+                        } else if let Some(pid) = self.active_project_id.clone() {
                             let root = self.active_page_id.clone();
                             self.fetch_scene_for(&pid, root, false, cx);
                         }
@@ -846,10 +1031,11 @@ impl CboardApp {
                 match result {
                     Ok(new_page_id) => {
                         if let Some(id) = new_page_id {
-                            self.active_page_id = Some(id.clone());
-                            self.selected_layer = None;
+                            self.reset_active_page_for_fetch(Some(id.clone()), cx);
                             self.fetch_scene_for(&project_id, Some(id), true, cx);
                         } else {
+                            self.close_nudge_group();
+                            self.close_color_picker(None, cx);
                             self.fetch_scene_for(
                                 &project_id,
                                 self.active_page_id.clone(),
@@ -866,6 +1052,7 @@ impl CboardApp {
             AppEvent::PageMutated {
                 project_id,
                 next_page,
+                deleted_page,
                 result,
             } => {
                 self.modal_busy = false;
@@ -876,18 +1063,14 @@ impl CboardApp {
                 } else {
                     match result {
                         Ok(()) => {
+                            if let Some(del_id) = deleted_page {
+                                self.undo_histories.remove(&del_id);
+                            }
                             self.modal = None;
                             self.modal_error = None;
                             self.pending_root_focus = true;
-                            if let Some(target) = next_page {
-                                self.active_page_id = Some(target.clone());
-                                self.selected_layer = None;
-                                self.fetch_scene_for(&project_id, Some(target), true, cx);
-                            } else {
-                                self.active_page_id = None;
-                                self.selected_layer = None;
-                                self.fetch_scene_for(&project_id, None, true, cx);
-                            }
+                            self.reset_active_page_for_fetch(next_page.clone(), cx);
+                            self.fetch_scene_for(&project_id, next_page, true, cx);
                         }
                         Err(e) => {
                             self.modal_error = Some(e);
@@ -895,8 +1078,80 @@ impl CboardApp {
                     }
                 }
             }
+            AppEvent::SceneOpsCompleted {
+                write_id,
+                project_id,
+                page_id,
+                ops,
+                kind,
+                optimistically_applied,
+                result,
+            } => {
+                if self.in_flight_write != Some(write_id) {
+                    return;
+                }
+                self.in_flight_write = None;
+                let same_context = self.active_project_id.as_deref() == Some(project_id.as_str())
+                    && self.active_page_id.as_deref() == Some(page_id.as_str());
+                match result {
+                    Ok(reply) => {
+                        let created = created_nodes_from_reply(&reply);
+                        if same_context {
+                            if let Some(conf) = self.confirmed_scene.clone() {
+                                self.confirmed_scene =
+                                    Some(Arc::new(conf.apply_ops(&ops, &created)));
+                            }
+                        }
+                        self.handle_write_success(
+                            same_context,
+                            &page_id,
+                            &ops,
+                            kind,
+                            optimistically_applied,
+                            &created,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        self.handle_write_error(
+                            same_context,
+                            &page_id,
+                            kind,
+                            optimistically_applied,
+                            &err,
+                            cx,
+                        );
+                    }
+                }
+                self.pump_write_queue(cx);
+                if !self.is_write_pending() {
+                    if self.nudge_group.is_none() {
+                        self.close_open_undo_group();
+                    }
+                    self.maybe_flush_ws_refetch(cx);
+                }
+            }
         }
         cx.notify();
+    }
+
+    fn reset_project_workspace_state(&mut self) {
+        self.close_nudge_group();
+        self.close_open_undo_group();
+        self.undo_histories.clear();
+        self.write_queue.clear();
+        self.in_flight_write = None;
+        self.pending_ws_refetch = false;
+        self.color_picker_target = None;
+        self.active_page_id = None;
+        self.pages.clear();
+        self.scene = None;
+        self.confirmed_scene = None;
+        self.selected_layers.clear();
+        self.project_role = None;
+        self.workspace_root = None;
+        self.workspace_error = None;
+        self.workspace_editing = false;
     }
 
     fn clear_active_project_state(&mut self, cx: &mut Context<Self>) {
@@ -907,23 +1162,13 @@ impl CboardApp {
                 let _ = api_call.set_active_project(None).await;
             });
         }
+        self.reset_project_workspace_state();
         self.ws_generation = self.ws_generation.wrapping_add(1);
         self.scene_generation = self.scene_generation.wrapping_add(1);
         self.active_project_id = None;
-        self.active_page_id = None;
-        self.pages.clear();
-        self.scene = None;
-        self.selected_layer = None;
-        self.project_role = None;
-        self.workspace_root = None;
-        self.workspace_error = None;
-        self.workspace_editing = false;
         self.prefs.last_active_project = None;
         self.persist_prefs();
-        self.left_rail
-            .update(cx, |rail, cx| rail.set_pages_and_clear(cx));
-        self.viewport
-            .update(cx, |vp, cx| vp.clear_scene(false, false, cx));
+        self.clear_workspace_panes(true, false, false, None, None, cx);
         if self.surface != Surface::Settings {
             self.surface = Surface::Home;
         }
@@ -953,13 +1198,11 @@ impl CboardApp {
         self.pages = resp.design_pages.clone();
         self.active_page_id = root.clone();
         if let Some(fallback_id) = root.as_ref() {
-            // Re-fetch scoped to the resolved page when the response was for another root, or
-            // was a truncated whole-project read that may have cut this page's deeper nodes.
             let mismatched = requested_root.is_some_and(|req| req != fallback_id.as_str());
             let truncated_unscoped = requested_root.is_none() && resp.truncated;
             if (mismatched || truncated_unscoped) && self.api.is_some() {
                 let active_page = self.active_page_id.clone();
-                self.selected_layer = None;
+                self.selected_layers.clear();
                 self.left_rail.update(cx, |rail, cx| {
                     rail.set_pages(resp.design_pages, active_page, cx);
                 });
@@ -969,27 +1212,25 @@ impl CboardApp {
         }
         let active_page = self.active_page_id.clone();
         if let Some(root_id) = root {
-            let built = DesignScene::new(&resp, &root_id);
-            self.selected_layer = built.keep(self.selected_layer.take());
-            let scene_arc = Arc::new(built);
-            self.scene = Some(Arc::clone(&scene_arc));
+            let scene_arc = Arc::new(DesignScene::new(&resp, &root_id));
+            self.confirmed_scene = Some(Arc::clone(&scene_arc));
             self.left_rail.update(cx, |rail, cx| {
                 rail.set_pages(resp.design_pages, active_page, cx);
-                rail.set_scene(Some(Arc::clone(&scene_arc)), cx);
             });
-            self.viewport.update(cx, |vp, cx| {
-                vp.set_scene(Some(scene_arc), pending_fit, cx);
-            });
+            self.apply_scene_arc(scene_arc, pending_fit, cx);
         } else {
             self.scene = None;
-            self.selected_layer = None;
-            self.left_rail.update(cx, |rail, cx| {
-                rail.set_pages(resp.design_pages, active_page, cx);
-                rail.set_scene(None, cx);
-            });
-            self.viewport.update(cx, |vp, cx| {
-                vp.clear_scene(false, false, cx);
-            });
+            self.confirmed_scene = None;
+            self.selected_layers.clear();
+            self.color_picker_target = None;
+            self.clear_workspace_panes(
+                false,
+                false,
+                false,
+                active_page,
+                Some(resp.design_pages),
+                cx,
+            );
         }
     }
 
@@ -1060,26 +1301,16 @@ impl CboardApp {
         } else if self.modal.is_none() && !self.palette_open {
             self.pending_root_focus = true;
         }
+        self.reset_project_workspace_state();
         self.pending_restore_project = None;
         self.active_project_id = Some(project_id.clone());
         self.prefs.last_active_project = Some(project_id.clone());
         self.persist_prefs();
         self.surface = Surface::Canvas;
-        self.active_page_id = None;
-        self.pages.clear();
-        self.scene = None;
-        self.selected_layer = None;
-        self.project_role = None;
-        self.workspace_root = None;
-        self.workspace_error = None;
-        self.workspace_editing = false;
-        self.left_rail.update(cx, |rail, cx| {
-            rail.set_pages_and_clear(cx);
-        });
-        self.viewport.update(cx, |vp, cx| {
-            vp.clear_scene(true, false, cx);
-        });
+        let show_loading = self.api.is_some();
+        self.clear_workspace_panes(true, true, show_loading, None, None, cx);
         self.conn = ConnState::Connecting;
+        self.sync_editable_state(cx);
 
         if let Some(api) = self.api.clone() {
             let pid_sync = project_id.clone();
@@ -1135,18 +1366,79 @@ impl CboardApp {
         });
     }
 
+    fn maybe_flush_ws_refetch(&mut self, cx: &mut Context<Self>) {
+        if self.pending_ws_refetch
+            && !self.is_write_pending()
+            && !self.viewport.read(cx).is_dragging()
+        {
+            self.pending_ws_refetch = false;
+            if let Some(pid) = self.active_project_id.clone() {
+                let root = self.active_page_id.clone();
+                self.fetch_scene_for(&pid, root, false, cx);
+            }
+        }
+    }
+
+    fn clear_workspace_panes(
+        &mut self,
+        clear_pages: bool,
+        pending_fit: bool,
+        show_loading: bool,
+        active_page: Option<String>,
+        pages: Option<Vec<DesignPage>>,
+        cx: &mut Context<Self>,
+    ) {
+        let (cu, cr) = if clear_pages {
+            (false, false)
+        } else {
+            self.undo_redo_flags()
+        };
+        self.left_rail.update(cx, |rail, cx| {
+            if clear_pages {
+                rail.set_pages_and_clear(cx);
+            } else if let Some(pages) = pages {
+                rail.set_pages(pages, active_page, cx);
+                rail.set_scene(None, cx);
+            } else {
+                rail.set_active_page(active_page, cx);
+                rail.set_scene(None, cx);
+            }
+        });
+        self.viewport.update(cx, |vp, cx| {
+            vp.set_preview_color(None, cx);
+            vp.clear_scene(pending_fit, show_loading, cx);
+            vp.set_undo_redo(cu, cr, cx);
+        });
+        self.color_picker.update(cx, |cp, cx| cp.cancel_drag(cx));
+        self.inspector.update(cx, |insp, cx| {
+            if self.color_picker_target.is_none() {
+                insp.set_active_color_target(None, cx);
+            }
+            insp.set_state(None, Vec::new(), cx);
+        });
+    }
+
+    fn reset_active_page_for_fetch(&mut self, next_page: Option<String>, cx: &mut Context<Self>) {
+        self.close_nudge_group();
+        if !self.is_write_pending() {
+            self.close_open_undo_group();
+        }
+        self.close_color_picker(None, cx);
+        self.write_queue.clear();
+        self.pending_ws_refetch = false;
+        self.active_page_id = next_page.clone();
+        self.scene = None;
+        self.confirmed_scene = None;
+        self.selected_layers.clear();
+        let show_loading = self.api.is_some();
+        self.clear_workspace_panes(false, true, show_loading, next_page, None, cx);
+    }
+
     pub fn switch_page_from_rail(&mut self, page_id: String, cx: &mut Context<Self>) {
         if self.active_page_id.as_deref() == Some(page_id.as_str()) {
             return;
         }
-        self.active_page_id = Some(page_id.clone());
-        self.selected_layer = None;
-        let next_active = Some(page_id.clone());
-        self.left_rail
-            .update(cx, |rail, cx| rail.set_active_page(next_active, cx));
-        self.viewport.update(cx, |vp, cx| {
-            vp.set_selected_layer(None, cx);
-        });
+        self.reset_active_page_for_fetch(Some(page_id.clone()), cx);
         if let Some(pid) = self.active_project_id.clone() {
             self.fetch_scene_for(&pid, Some(page_id), true, cx);
         }
@@ -1196,18 +1488,699 @@ impl CboardApp {
     }
 
     pub fn select_layer(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.left_rail.update(cx, |rail, cx| {
-            rail.set_selected_layer(id.clone(), false, cx);
-        });
-        self.select_layer_from_rail(id, cx);
+        let next = id.into_iter().collect();
+        self.select_layers(next, false, cx);
     }
 
-    pub fn select_layer_from_rail(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.selected_layer = id.clone();
-        self.viewport.update(cx, |vp, cx| {
-            vp.set_selected_layer(id, cx);
+    fn set_selection(
+        &mut self,
+        ids: Vec<String>,
+        sync_rail: bool,
+        scroll_rail: bool,
+        sync_viewport: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_nudge_group();
+        if self
+            .color_picker_target
+            .as_ref()
+            .is_some_and(|(nid, _)| ids.as_slice() != [nid.as_str()])
+        {
+            self.close_color_picker(None, cx);
+        }
+        self.selected_layers = ids.clone();
+        if sync_rail {
+            self.left_rail.update(cx, |rail, cx| {
+                rail.set_selected_layers(ids.clone(), scroll_rail, cx);
+            });
+        }
+        if sync_viewport {
+            self.viewport.update(cx, |vp, cx| {
+                vp.set_selected_layers(ids.clone(), cx);
+            });
+        }
+        self.inspector.update(cx, |insp, cx| {
+            insp.set_state(self.scene.clone(), ids, cx);
         });
         cx.notify();
+    }
+
+    pub fn select_layers(&mut self, ids: Vec<String>, scroll_rail: bool, cx: &mut Context<Self>) {
+        self.set_selection(ids, true, scroll_rail, true, cx);
+    }
+
+    pub fn zoom_to_layer_from_rail(&mut self, id: &str, cx: &mut Context<Self>) {
+        let target_box = self
+            .scene
+            .as_ref()
+            .and_then(|s| s.get(id))
+            .and_then(|l| l.world);
+        self.set_selection(vec![id.to_owned()], false, false, true, cx);
+        if let Some(b) = target_box {
+            let animate = self.connect_live;
+            self.viewport.update(cx, |vp, cx| {
+                vp.zoom_to_bounds(b, animate, cx);
+            });
+        }
+    }
+
+    fn sync_editable_state(&mut self, cx: &mut Context<Self>) {
+        let editable = self.is_canvas_editable();
+        self.left_rail
+            .update(cx, |rail, cx| rail.set_editable(editable, cx));
+        self.viewport
+            .update(cx, |vp, cx| vp.set_editable(editable, cx));
+        self.inspector
+            .update(cx, |insp, cx| insp.set_editable(editable, cx));
+    }
+
+    fn undo_redo_flags(&self) -> (bool, bool) {
+        (self.can_undo(), self.can_redo())
+    }
+
+    fn sync_undo_redo_ui(&mut self, cx: &mut Context<Self>) {
+        let (cu, cr) = self.undo_redo_flags();
+        self.viewport
+            .update(cx, |vp, cx| vp.set_undo_redo(cu, cr, cx));
+    }
+
+    fn is_write_pending(&self) -> bool {
+        self.in_flight_write.is_some() || !self.write_queue.is_empty()
+    }
+
+    fn close_open_undo_group(&mut self) {
+        if let Some((page_id, _)) = self.open_undo_group.take() {
+            if let Some(h) = self.undo_histories.get_mut(&page_id) {
+                h.end_group();
+            }
+        }
+    }
+
+    fn close_nudge_group(&mut self) {
+        if self.nudge_group.take().is_some() && !self.is_write_pending() {
+            self.close_open_undo_group();
+        }
+    }
+
+    fn next_client_id(&mut self) -> String {
+        self.next_client_seq += 1;
+        format!("gpui-{}", self.next_client_seq)
+    }
+
+    fn commit_canvas_move(&mut self, ids: &[String], dx: f64, dy: f64, cx: &mut Context<Self>) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let ops = scene.move_selection_ops(ids, dx, dy);
+        if !ops.is_empty() {
+            self.submit_scene_ops(ops, false, false, false, cx);
+        }
+    }
+
+    fn commit_canvas_resize(&mut self, id: &str, new_world: Aabb, cx: &mut Context<Self>) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let Some(origin) = scene.parent_origin(id) else {
+            return;
+        };
+        let new_local = to_local(new_world, origin);
+        if let Some(ops) = scene.geometry_ops_keeping_children(id, &new_local) {
+            self.submit_scene_ops(ops, false, false, false, cx);
+        }
+    }
+
+    fn commit_canvas_create(&mut self, tool: CanvasTool, world_box: Aabb, cx: &mut Context<Self>) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        if !self.is_canvas_editable() || !scene.can_restructure() {
+            return;
+        }
+        let (parent, origin) = scene.parent_at(world_box.min);
+        let local = to_local(world_box, origin);
+        let cid = self.next_client_id();
+        if let Some(ops) = create_node_ops(tool, &parent, &local, &cid) {
+            let enter_inline = tool == CanvasTool::Text;
+            self.submit_scene_ops(ops, false, true, enter_inline, cx);
+        }
+    }
+
+    fn commit_text_edit(
+        &mut self,
+        id: &str,
+        old_text: &str,
+        new_text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ops) = text_edit_ops(id, old_text, new_text) {
+            self.submit_scene_ops(ops, false, false, false, cx);
+        }
+    }
+
+    fn commit_inspector_field(
+        &mut self,
+        node_id: &str,
+        field: InspectorField,
+        raw: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let Some(layer) = scene.get(node_id) else {
+            return;
+        };
+        let ops = match field {
+            InspectorField::TextContent => text_edit_ops(node_id, &layer.node.text, raw),
+            _ => field_ops(layer, field.meta_key(), raw),
+        };
+        if let Some(ops) = ops {
+            self.submit_scene_ops(ops, false, false, false, cx);
+        } else {
+            // Invalid input: restore inspector fields from current scene state.
+            let sel = self.selected_layers.clone();
+            self.inspector.update(cx, |insp, cx| {
+                insp.set_state(self.scene.clone(), sel, cx);
+            });
+        }
+    }
+
+    fn open_color_picker(
+        &mut self,
+        node_id: String,
+        target: ColorTarget,
+        current: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_canvas_editable() {
+            return;
+        }
+        if self.color_picker_target.as_ref() == Some(&(node_id.clone(), target)) {
+            self.close_color_picker(None, cx);
+            return;
+        }
+        self.viewport
+            .update(cx, |vp, cx| vp.set_preview_color(None, cx));
+        self.color_picker_target = Some((node_id, target));
+        let title = target.label();
+        let initial = current.map(str::to_owned);
+        self.color_picker.update(cx, |cp, cx| {
+            cp.set_title(title, cx);
+            cp.set_color(initial.as_deref(), true, true, None, cx);
+        });
+        self.inspector.update(cx, |insp, cx| {
+            insp.set_active_color_target(Some(target), cx);
+        });
+        cx.notify();
+    }
+
+    fn preview_color_picker(&mut self, value: &str, cx: &mut Context<Self>) {
+        let Some((node_id, target)) = self.color_picker_target.clone() else {
+            return;
+        };
+        let paint = parse_paint_str(value);
+        self.viewport.update(cx, |vp, cx| {
+            vp.set_preview_color(Some((node_id, target, paint)), cx)
+        });
+    }
+
+    fn commit_color_picker(&mut self, value: &str, cx: &mut Context<Self>) {
+        let Some((node_id, target)) = self.color_picker_target.clone() else {
+            return;
+        };
+        self.viewport
+            .update(cx, |vp, cx| vp.set_preview_color(None, cx));
+        let ops = color_meta_ops(&node_id, target.meta_key(), json!(value));
+        self.submit_scene_ops(ops, false, false, false, cx);
+    }
+
+    fn clear_layer_color(&mut self, node_id: &str, target: ColorTarget, cx: &mut Context<Self>) {
+        if !self.is_canvas_editable() {
+            return;
+        }
+        self.viewport
+            .update(cx, |vp, cx| vp.set_preview_color(None, cx));
+        if self
+            .color_picker_target
+            .as_ref()
+            .is_some_and(|(id, t)| id == node_id && *t == target)
+        {
+            self.color_picker_target = None;
+            self.inspector.update(cx, |insp, cx| {
+                insp.set_active_color_target(None, cx);
+            });
+        }
+        let ops = color_meta_ops(node_id, target.meta_key(), Value::Null);
+        self.submit_scene_ops(ops, false, false, false, cx);
+    }
+
+    fn close_color_picker(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.color_picker_target.is_none() {
+            return;
+        }
+        self.viewport
+            .update(cx, |vp, cx| vp.set_preview_color(None, cx));
+        self.color_picker.update(cx, |cp, cx| cp.cancel_drag(cx));
+        self.color_picker_target = None;
+        self.inspector.update(cx, |insp, cx| {
+            insp.set_active_color_target(None, cx);
+        });
+        if let Some(w) = window {
+            self.focus_handle.focus(w, cx);
+        } else {
+            self.pending_root_focus = true;
+        }
+        cx.notify();
+    }
+
+    fn delete_selected_layers(&mut self, cx: &mut Context<Self>) {
+        if !self.is_canvas_editable() || self.selected_layers.is_empty() {
+            return;
+        }
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let ops = scene.delete_selection_ops(&self.selected_layers);
+        if ops.is_empty() {
+            return;
+        }
+        self.selected_layers.clear();
+        self.close_color_picker(None, cx);
+        self.submit_scene_ops(ops, false, false, false, cx);
+    }
+
+    fn nudge_selection(&mut self, dx: f64, dy: f64, cx: &mut Context<Self>) {
+        if !self.is_canvas_editable() || self.selected_layers.is_empty() {
+            return;
+        }
+        let (Some(page_id), Some(scene)) = (self.active_page_id.clone(), self.scene.as_ref())
+        else {
+            return;
+        };
+        let ops = scene.move_selection_ops(&self.selected_layers, dx, dy);
+        if ops.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let reuse = self.nudge_group.as_ref().is_some_and(|(pid, sel, at, _)| {
+            pid == &page_id
+                && sel == &self.selected_layers
+                && now.duration_since(*at) < Duration::from_millis(600)
+        });
+        if reuse {
+            if let Some((_, _, at, _)) = self.nudge_group.as_mut() {
+                *at = now;
+            }
+        } else {
+            self.close_nudge_group();
+            self.next_nudge_group_id = self.next_nudge_group_id.wrapping_add(1);
+            let gid = self.next_nudge_group_id;
+            self.nudge_group = Some((page_id, self.selected_layers.clone(), now, gid));
+        }
+        self.submit_scene_ops(ops, true, false, false, cx);
+    }
+
+    fn submit_scene_ops(
+        &mut self,
+        ops: Vec<SceneOp>,
+        is_nudge: bool,
+        select_created: bool,
+        enter_inline_text: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if ops.is_empty() || !self.is_canvas_editable() {
+            return;
+        }
+        let (Some(project_id), Some(page_id), Some(scene)) = (
+            self.active_project_id.clone(),
+            self.active_page_id.clone(),
+            self.scene.clone(),
+        ) else {
+            return;
+        };
+        if !is_nudge {
+            self.close_nudge_group();
+        }
+        let nudge_group = if is_nudge {
+            self.nudge_group.as_ref().map(|(_, _, _, gid)| *gid)
+        } else {
+            None
+        };
+
+        self.dispatch_scene_write(
+            project_id,
+            page_id,
+            &scene,
+            ops,
+            WriteKind::Normal {
+                pending: None,
+                nudge_group,
+                enter_inline_text,
+                select_created,
+            },
+            cx,
+        );
+    }
+
+    pub fn trigger_undo(&mut self, cx: &mut Context<Self>) {
+        self.trigger_undo_redo(true, cx);
+    }
+
+    pub fn trigger_redo(&mut self, cx: &mut Context<Self>) {
+        self.trigger_undo_redo(false, cx);
+    }
+
+    fn trigger_undo_redo(&mut self, undoing: bool, cx: &mut Context<Self>) {
+        if !self.is_canvas_editable() || self.is_write_pending() {
+            return;
+        }
+        let (Some(project_id), Some(page_id)) =
+            (self.active_project_id.clone(), self.active_page_id.clone())
+        else {
+            return;
+        };
+        self.close_nudge_group();
+        self.close_open_undo_group();
+        self.close_color_picker(None, cx);
+        let Some(scene) = self.confirmed_scene.clone().or_else(|| self.scene.clone()) else {
+            return;
+        };
+
+        let replay_res = {
+            let history = self.undo_histories.entry(page_id.clone()).or_default();
+            if undoing {
+                history.undo(scene.as_ref())
+            } else {
+                history.redo(scene.as_ref())
+            }
+        };
+        let replay = match replay_res {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                self.sync_undo_redo_ui(cx);
+                return;
+            }
+            Err(e) => {
+                self.status_notice = Some(format!("Undo/Redo error: {e}"));
+                self.sync_undo_redo_ui(cx);
+                return;
+            }
+        };
+
+        let ops = replay.ops.clone();
+        let kind = if undoing {
+            WriteKind::Undo { replay }
+        } else {
+            WriteKind::Redo { replay }
+        };
+        self.dispatch_scene_write(project_id, page_id, &scene, ops, kind, cx);
+    }
+
+    fn dispatch_scene_write(
+        &mut self,
+        project_id: String,
+        page_id: String,
+        scene: &DesignScene,
+        ops: Vec<SceneOp>,
+        mut kind: WriteKind,
+        cx: &mut Context<Self>,
+    ) {
+        if self.api.is_none() {
+            if let WriteKind::Normal {
+                ref mut pending, ..
+            } = kind
+            {
+                let snap = self.confirmed_scene.as_deref().unwrap_or(scene);
+                let history = self.undo_histories.entry(page_id.clone()).or_default();
+                match history.capture(snap, &ops) {
+                    Ok(p) => *pending = Some(p),
+                    Err(e) => {
+                        self.status_notice = Some(format!("Undo capture skipped: {e}"));
+                    }
+                }
+            }
+            let created: Vec<CreatedNode> = ops
+                .iter()
+                .filter_map(|o| match o {
+                    SceneOp::Create { client_id, .. } => {
+                        self.next_client_seq += 1;
+                        Some(CreatedNode {
+                            client_id: client_id.clone(),
+                            node_id: format!("{}@1", self.next_client_seq + 100),
+                        })
+                    }
+                    _ => None,
+                })
+                .collect();
+            if let Some(conf) = self.confirmed_scene.clone() {
+                self.confirmed_scene = Some(Arc::new(conf.apply_ops(&ops, &created)));
+            }
+            self.handle_write_success(true, &page_id, &ops, kind, false, &created, cx);
+            return;
+        }
+
+        let has_create = ops.iter().any(|o| matches!(o, SceneOp::Create { .. }));
+        let optimistically_applied = !has_create;
+        if optimistically_applied {
+            let next_scene = Arc::new(scene.apply_ops(&ops, &[]));
+            self.apply_scene_arc(next_scene, false, cx);
+        }
+
+        self.write_queue.push_back(QueuedSceneWrite {
+            project_id,
+            page_id,
+            ops,
+            kind,
+            optimistically_applied,
+        });
+        self.pump_write_queue(cx);
+    }
+
+    fn pump_write_queue(&mut self, cx: &mut Context<Self>) {
+        if self.in_flight_write.is_some() {
+            return;
+        }
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        while let Some(mut item) = self.write_queue.pop_front() {
+            if self.active_project_id.as_deref() != Some(item.project_id.as_str())
+                || self.active_page_id.as_deref() != Some(item.page_id.as_str())
+            {
+                continue;
+            }
+            if let WriteKind::Normal {
+                ref mut pending, ..
+            } = item.kind
+            {
+                if let Some(snap) = self.confirmed_scene.as_ref().or(self.scene.as_ref()) {
+                    let history = self.undo_histories.entry(item.page_id.clone()).or_default();
+                    match history.capture(snap.as_ref(), &item.ops) {
+                        Ok(p) => *pending = Some(p),
+                        Err(e) => {
+                            self.status_notice = Some(format!("Undo capture skipped: {e}"));
+                        }
+                    }
+                }
+            }
+            let payload = match serde_json::to_value(&item.ops) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.handle_write_error(
+                        true,
+                        &item.page_id,
+                        item.kind,
+                        item.optimistically_applied,
+                        &format!("invalid scene op payload: {e}"),
+                        cx,
+                    );
+                    continue;
+                }
+            };
+            self.next_write_id = self.next_write_id.wrapping_add(1);
+            let write_id = self.next_write_id;
+            self.in_flight_write = Some(write_id);
+            let tx = self.event_tx.clone();
+            let api_call = Arc::clone(&api);
+            api.spawn_future(async move {
+                let result = api_call.write_scene_ops(&item.project_id, payload).await;
+                let _ = tx.send(AppEvent::SceneOpsCompleted {
+                    write_id,
+                    project_id: item.project_id,
+                    page_id: item.page_id,
+                    ops: item.ops,
+                    kind: item.kind,
+                    optimistically_applied: item.optimistically_applied,
+                    result,
+                });
+            });
+            break;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_write_success(
+        &mut self,
+        same_context: bool,
+        page_id: &str,
+        ops: &[SceneOp],
+        kind: WriteKind,
+        optimistically_applied: bool,
+        created: &[CreatedNode],
+        cx: &mut Context<Self>,
+    ) {
+        let mut new_selection: Option<Vec<String>> = None;
+        let mut inline_text_id: Option<String> = None;
+
+        match kind {
+            WriteKind::Normal {
+                pending,
+                nudge_group,
+                enter_inline_text,
+                select_created,
+            } => {
+                if let Some(p) = pending {
+                    if let Some(gid) = nudge_group {
+                        if self.open_undo_group.as_ref() != Some(&(page_id.to_owned(), gid)) {
+                            self.close_open_undo_group();
+                            self.undo_histories
+                                .entry(page_id.to_owned())
+                                .or_default()
+                                .begin_group();
+                            self.open_undo_group = Some((page_id.to_owned(), gid));
+                        }
+                    } else {
+                        self.close_open_undo_group();
+                    }
+                    let history = self.undo_histories.entry(page_id.to_owned()).or_default();
+                    if let Err(e) = history.record(p, created) {
+                        self.status_notice = Some(format!("Undo record failed: {e}"));
+                    }
+                }
+                if select_created || enter_inline_text {
+                    let ids = root_created_ids(ops, created);
+                    if enter_inline_text && ids.len() == 1 {
+                        inline_text_id = Some(ids[0].clone());
+                    }
+                    if select_created && !ids.is_empty() {
+                        new_selection = Some(ids);
+                    }
+                }
+            }
+            WriteKind::Undo { replay } | WriteKind::Redo { replay } => {
+                if let Some(history) = self.undo_histories.get_mut(page_id) {
+                    history.resolve(&replay, created);
+                }
+                let recreated = root_created_ids(ops, created);
+                if !recreated.is_empty() {
+                    new_selection = Some(recreated);
+                }
+            }
+        }
+
+        if same_context {
+            if !optimistically_applied {
+                self.rebuild_optimistic_scene(cx);
+            }
+            if let Some(sel) = new_selection {
+                self.select_layers(sel, true, cx);
+            }
+            if let Some(tid) = inline_text_id {
+                self.viewport
+                    .update(cx, |vp, cx| vp.request_inline_text_edit(tid, cx));
+            }
+            self.sync_undo_redo_ui(cx);
+        }
+    }
+
+    fn handle_write_error(
+        &mut self,
+        same_context: bool,
+        page_id: &str,
+        kind: WriteKind,
+        optimistically_applied: bool,
+        err: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(history) = self.undo_histories.get_mut(page_id) {
+            match kind {
+                WriteKind::Normal { .. } => {}
+                WriteKind::Undo { .. } => history.cancel_undo(),
+                WriteKind::Redo { .. } => history.cancel_redo(),
+            }
+        }
+        self.status_notice = Some(format!("Scene write failed: {err}"));
+        if same_context {
+            if optimistically_applied {
+                self.rebuild_optimistic_scene(cx);
+            }
+            self.pending_ws_refetch = true;
+            self.sync_undo_redo_ui(cx);
+        }
+        cx.notify();
+    }
+
+    fn rebuild_optimistic_scene(&mut self, cx: &mut Context<Self>) {
+        let Some(mut scene_arc) = self.confirmed_scene.clone() else {
+            return;
+        };
+        for queued in &self.write_queue {
+            if queued.optimistically_applied
+                && self.active_project_id.as_deref() == Some(queued.project_id.as_str())
+                && self.active_page_id.as_deref() == Some(queued.page_id.as_str())
+            {
+                scene_arc = Arc::new(scene_arc.apply_ops(&queued.ops, &[]));
+            }
+        }
+        self.apply_scene_arc(scene_arc, false, cx);
+    }
+
+    fn prune_color_picker_for_scene(&mut self, scene: &DesignScene, cx: &mut Context<Self>) {
+        if self
+            .color_picker_target
+            .as_ref()
+            .is_some_and(|(nid, _)| scene.get(nid).is_none())
+        {
+            self.close_color_picker(None, cx);
+        }
+    }
+
+    fn apply_scene_arc(
+        &mut self,
+        scene_arc: Arc<DesignScene>,
+        pending_fit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.prune_color_picker_for_scene(&scene_arc, cx);
+        self.selected_layers = scene_arc.keep_selection(&self.selected_layers);
+        let sel = self.selected_layers.clone();
+        self.scene = Some(Arc::clone(&scene_arc));
+        let (cu, cr) = self.undo_redo_flags();
+        self.left_rail.update(cx, |rail, cx| {
+            rail.set_scene(Some(Arc::clone(&scene_arc)), cx);
+            rail.set_selected_layers(sel.clone(), false, cx);
+        });
+        self.viewport.update(cx, |vp, cx| {
+            vp.set_scene(Some(Arc::clone(&scene_arc)), pending_fit, cx);
+            vp.set_selected_layers(sel.clone(), cx);
+            vp.set_undo_redo(cu, cr, cx);
+        });
+        self.inspector.update(cx, |insp, cx| {
+            insp.set_state(Some(scene_arc), sel, cx);
+        });
+        cx.notify();
+    }
+
+    fn is_text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.modal.is_some()
+            || self.palette_open
+            || self.workspace_editing
+            || self.viewport.read(cx).is_editing_text()
+            || self.inspector.read(cx).is_any_input_focused(window, cx)
+            || (self.color_picker_target.is_some()
+                && self.color_picker.read(cx).is_hex_focused(window, cx))
+            || self.search_input.focus_handle(cx).is_focused(window)
     }
 
     // ---- Settings Workspace Actions ------------------------------------------------------------
@@ -1678,6 +2651,7 @@ impl CboardApp {
                         let _ = tx.send(AppEvent::PageMutated {
                             project_id: pid,
                             next_page,
+                            deleted_page: None,
                             result: res,
                         });
                     });
@@ -1701,6 +2675,7 @@ impl CboardApp {
                 if let Some(api) = self.api.clone() {
                     self.modal_busy = true;
                     let ops = delete_page_ops(&id);
+                    let deleted_id = id.clone();
                     let tx = self.event_tx.clone();
                     let api_call = Arc::clone(&api);
                     api.spawn_future(async move {
@@ -1708,10 +2683,12 @@ impl CboardApp {
                         let _ = tx.send(AppEvent::PageMutated {
                             project_id: pid,
                             next_page,
+                            deleted_page: Some(deleted_id),
                             result: res,
                         });
                     });
                 } else {
+                    self.undo_histories.remove(&id);
                     self.pages.retain(|p| p.id != id);
                     let pages = self.pages.clone();
                     let resp = SceneResponse {
@@ -1770,10 +2747,6 @@ impl CboardApp {
         }
     }
 
-    pub fn execute_command(&mut self, kind: CommandKind, cx: &mut Context<Self>) {
-        self.execute_command_with_window(kind, None, cx);
-    }
-
     pub fn execute_command_with_window(
         &mut self,
         kind: CommandKind,
@@ -1805,6 +2778,8 @@ impl CboardApp {
             CommandKind::ZoomOut => self
                 .viewport
                 .update(cx, |vp, cx| vp.zoom_by_step(false, cx)),
+            CommandKind::Undo => self.trigger_undo(cx),
+            CommandKind::Redo => self.trigger_redo(cx),
             CommandKind::RefreshProjects => self.refresh_projects(cx),
         }
         if let Some(w) = window_opt {
@@ -1851,10 +2826,91 @@ impl CboardApp {
             cx.notify();
             return;
         }
+        if self.color_picker.read(cx).is_dragging() {
+            let emitted = self
+                .color_picker
+                .update(cx, |cp, cx| cp.finish_mouse_move(ev, cx));
+            if let Some(emitted) = emitted {
+                self.handle_color_picker_event(&emitted, cx);
+            }
+            return;
+        }
         if self.viewport.read(cx).is_dragging() {
-            self.viewport.update(cx, |vp, cx| {
-                vp.handle_mouse_move(ev, cx);
-            });
+            let emitted = self
+                .viewport
+                .update(cx, |vp, cx| vp.finish_mouse_move(ev, cx));
+            if let Some(emitted) = emitted {
+                self.handle_viewport_event(emitted, cx);
+            }
+        }
+    }
+
+    fn handle_rail_event(&mut self, ev: LeftRailEvent, cx: &mut Context<Self>) {
+        match ev {
+            LeftRailEvent::SelectLayers(ids) => {
+                self.set_selection(ids, false, false, true, cx);
+            }
+            LeftRailEvent::ZoomToLayer(id) => self.zoom_to_layer_from_rail(&id, cx),
+            LeftRailEvent::SwitchPage(id) => self.switch_page_from_rail(id, cx),
+            LeftRailEvent::CreatePage => self.create_canvas_page(cx),
+            LeftRailEvent::RenamePage(page) => self.open_rename_page_modal(page, None, cx),
+            LeftRailEvent::DeletePage(page) => self.open_delete_page_modal(page, None, cx),
+        }
+    }
+
+    fn handle_viewport_event(&mut self, ev: CanvasViewportEvent, cx: &mut Context<Self>) {
+        match ev {
+            CanvasViewportEvent::SelectionChanged(ids) => {
+                self.set_selection(ids, true, true, false, cx);
+            }
+            CanvasViewportEvent::CommitMove { ids, dx, dy } => {
+                self.commit_canvas_move(&ids, dx, dy, cx);
+                self.maybe_flush_ws_refetch(cx);
+            }
+            CanvasViewportEvent::CommitResize { id, new_world } => {
+                self.commit_canvas_resize(&id, new_world, cx);
+                self.maybe_flush_ws_refetch(cx);
+            }
+            CanvasViewportEvent::CommitCreate { tool, world_box } => {
+                self.commit_canvas_create(tool, world_box, cx);
+                self.maybe_flush_ws_refetch(cx);
+            }
+            CanvasViewportEvent::CommitTextEdit {
+                id,
+                old_text,
+                new_text,
+            } => {
+                self.commit_text_edit(&id, &old_text, &new_text, cx);
+            }
+            CanvasViewportEvent::RestoreRootFocus => {
+                if self.modal.is_none() && !self.palette_open {
+                    self.pending_root_focus = true;
+                    cx.notify();
+                }
+            }
+            CanvasViewportEvent::DragEnded => {
+                self.maybe_flush_ws_refetch(cx);
+            }
+            CanvasViewportEvent::RequestUndo => {
+                self.trigger_undo(cx);
+            }
+            CanvasViewportEvent::RequestRedo => {
+                self.trigger_redo(cx);
+            }
+        }
+    }
+
+    fn handle_color_picker_event(&mut self, ev: &ColorPickerEvent, cx: &mut Context<Self>) {
+        match ev {
+            ColorPickerEvent::Preview(val) => {
+                self.preview_color_picker(val, cx);
+            }
+            ColorPickerEvent::Commit(val) => {
+                self.commit_color_picker(val, cx);
+            }
+            ColorPickerEvent::Close => {
+                self.close_color_picker(None, cx);
+            }
         }
     }
 
@@ -1862,6 +2918,7 @@ impl CboardApp {
         &mut self,
         button: MouseButton,
         pos: gpui_kit::Point<Pixels>,
+        modifiers: gpui_kit::Modifiers,
         cx: &mut Context<Self>,
     ) {
         if button == MouseButton::Left && self.sidebar_drag.take().is_some() {
@@ -1870,10 +2927,22 @@ impl CboardApp {
             cx.notify();
             return;
         }
+        if self.color_picker.read(cx).is_dragging() {
+            let emitted = self
+                .color_picker
+                .update(cx, |cp, cx| cp.finish_mouse_up(button, cx));
+            if let Some(emitted) = emitted {
+                self.handle_color_picker_event(&emitted, cx);
+            }
+            return;
+        }
         if self.viewport.read(cx).is_dragging() {
-            self.viewport.update(cx, |vp, cx| {
-                vp.handle_mouse_up(button, pos, cx);
-            });
+            let events = self
+                .viewport
+                .update(cx, |vp, cx| vp.finish_mouse_up(button, pos, modifiers, cx));
+            for ev in events {
+                self.handle_viewport_event(ev, cx);
+            }
         }
     }
 
@@ -1886,26 +2955,50 @@ impl CboardApp {
             .or_else(|| Some(pid.get(..8).unwrap_or(pid).to_owned()))
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.palette_open {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            let all = build_commands(
+                &self.projects,
+                self.active_project_id.is_some(),
+                self.theme_mode.is_dark(),
+            );
+            let count = filter_commands(&all, &self.palette_query).len();
+            match ev.keystroke.key.as_str() {
+                "down" => {
+                    self.palette_index = step_selection(self.palette_index, count, true);
+                    cx.notify();
+                }
+                "up" => {
+                    self.palette_index = step_selection(self.palette_index, count, false);
+                    cx.notify();
+                }
+                _ => {}
+            }
             return;
         }
-        let all = build_commands(
-            &self.projects,
-            self.active_project_id.is_some(),
-            self.theme_mode.is_dark(),
-        );
-        let count = filter_commands(&all, &self.palette_query).len();
-        match ev.keystroke.key.as_str() {
-            "down" => {
-                self.palette_index = step_selection(self.palette_index, count, true);
-                cx.notify();
-            }
-            "up" => {
-                self.palette_index = step_selection(self.palette_index, count, false);
-                cx.notify();
-            }
-            _ => {}
+        if self.surface != Surface::Canvas
+            || self.is_text_input_focused(window, cx)
+            || ev.keystroke.modifiers.control
+            || ev.keystroke.modifiers.alt
+            || ev.keystroke.modifiers.platform
+        {
+            return;
+        }
+        let key = ev.keystroke.key.as_str();
+        if key == "space" {
+            self.viewport
+                .update(cx, |vp, cx| vp.set_space_held(true, cx));
+            return;
+        }
+        if let Some(tool) = CanvasTool::for_key(key) {
+            self.viewport.update(cx, |vp, cx| vp.set_tool(tool, cx));
+        }
+    }
+
+    fn on_key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" {
+            self.viewport
+                .update(cx, |vp, cx| vp.set_space_held(false, cx));
         }
     }
 }
@@ -1945,10 +3038,12 @@ impl Render for CboardApp {
             Surface::Canvas => render_canvas_surface(
                 p,
                 self.sidebar,
-                self.scene.as_ref(),
-                self.selected_layer.as_deref(),
                 &self.left_rail,
                 &self.viewport,
+                &self.inspector,
+                self.color_picker_target
+                    .is_some()
+                    .then_some(&self.color_picker),
                 cx,
             ),
             Surface::Settings => render_settings(
@@ -2022,10 +3117,100 @@ impl Render for CboardApp {
                     this.close_modal(Some(window), cx);
                 } else if this.palette_open {
                     this.close_palette(window, cx);
+                } else if this.color_picker_target.is_some() {
+                    this.close_color_picker(Some(window), cx);
+                } else if this.viewport.read(cx).is_editing_text() {
+                    let events = this.viewport.update(cx, |vp, cx| {
+                        vp.finish_inline_text_edit(Some(window), false, cx)
+                    });
+                    for ev in events {
+                        this.handle_viewport_event(ev, cx);
+                    }
+                } else if this.surface == Surface::Canvas && this.viewport.read(cx).is_dragging() {
+                    if this.viewport.update(cx, |vp, cx| vp.cancel_drag(cx)) {
+                        this.maybe_flush_ws_refetch(cx);
+                    }
                 } else if this.surface == Surface::Settings && this.workspace_editing {
                     this.cancel_workspace_edit(Some(window), cx);
-                } else if this.selected_layer.is_some() {
+                } else if !this.selected_layers.is_empty() {
                     this.select_layer(None, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Undo, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.trigger_undo(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.trigger_redo(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.delete_selected_layers(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NudgeLeft, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.nudge_selection(-1.0, 0.0, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NudgeRight, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.nudge_selection(1.0, 0.0, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NudgeUp, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.nudge_selection(0.0, -1.0, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NudgeDown, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.nudge_selection(0.0, 1.0, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NudgeLeftBig, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.nudge_selection(-10.0, 0.0, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NudgeRightBig, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.nudge_selection(10.0, 0.0, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NudgeUpBig, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.nudge_selection(0.0, -10.0, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NudgeDownBig, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.nudge_selection(0.0, 10.0, cx);
                 } else {
                     cx.propagate();
                 }
@@ -2052,25 +3237,26 @@ impl Render for CboardApp {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &ZoomFit, _, cx| {
-                if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
+            .on_action(cx.listener(|this, _: &ZoomFit, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.viewport.update(cx, |vp, cx| vp.zoom_fit(cx));
                 } else {
                     cx.propagate();
                 }
             }))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &gpui_kit::MouseUpEvent, _, cx| {
-                    this.on_root_mouse_up(MouseButton::Left, ev.position, cx);
+                    this.on_root_mouse_up(MouseButton::Left, ev.position, ev.modifiers, cx);
                 }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(|this, ev: &gpui_kit::MouseUpEvent, _, cx| {
-                    this.on_root_mouse_up(MouseButton::Middle, ev.position, cx);
+                    this.on_root_mouse_up(MouseButton::Middle, ev.position, ev.modifiers, cx);
                 }),
             )
             .child(

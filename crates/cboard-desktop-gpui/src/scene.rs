@@ -1,14 +1,77 @@
+pub use crate::color_picker::{parse_css_color, parse_css_color_or_none, ParsedCssColor};
 use cboard_canvas::design::{world_boxes, LocalNode};
 use cboard_canvas::{bounds_from_meta, Aabb, Camera, Item, Point, SceneIndex, MAX_ZOOM, MIN_ZOOM};
-use cboard_core::scene::SceneNodeKind;
-use gpui_kit::{rgba, Rgba};
+use cboard_core::{
+    scene::{SceneNodeKind, SceneOp},
+    undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
+};
+#[cfg(test)]
+use gpui_kit::rgba;
+use gpui_kit::Rgba;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 pub const ZOOM_STEP: f64 = 1.25;
 pub const FIT_PAD: f64 = 48.0;
+pub const ZOOM_TO_FRAME_PAD: f64 = 72.0;
+pub const MIN_SIZE: f64 = 4.0;
+pub const DEFAULT_SIZE: (f64, f64) = (160.0, 100.0);
+pub const DEFAULT_TEXT_SIZE: (f64, f64) = (180.0, 36.0);
+pub const MAX_RADIUS: f64 = 4096.0;
 const GRID_CELL: f64 = 256.0;
+
+fn round_clean(v: f64) -> f64 {
+    let r = v.round();
+    if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CanvasTool {
+    #[default]
+    Select,
+    Hand,
+    Frame,
+    Rect,
+    Ellipse,
+    Text,
+}
+
+impl CanvasTool {
+    pub const ALL: [CanvasTool; 6] = [
+        CanvasTool::Select,
+        CanvasTool::Hand,
+        CanvasTool::Frame,
+        CanvasTool::Rect,
+        CanvasTool::Ellipse,
+        CanvasTool::Text,
+    ];
+
+    pub fn creates(self) -> bool {
+        !matches!(self, Self::Select | Self::Hand)
+    }
+
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Self::Select => "V",
+            Self::Hand => "H",
+            Self::Frame => "F",
+            Self::Rect => "R",
+            Self::Ellipse => "O",
+            Self::Text => "T",
+        }
+    }
+
+    pub fn for_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.shortcut().eq_ignore_ascii_case(key))
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SceneNode {
@@ -165,6 +228,8 @@ pub struct LayerStyle {
     pub radius: f32,
     pub fill: PaintColor,
     pub stroke: PaintColor,
+    pub stroke_width: f32,
+    pub font_size: f32,
     pub frame_title: String,
 }
 
@@ -223,12 +288,18 @@ impl Layer {
     }
 }
 
-fn parse_paint_color(meta: &Value, key: &str) -> PaintColor {
-    match meta.get(key).and_then(Value::as_str) {
-        Some(raw) if raw.trim().eq_ignore_ascii_case("none") => PaintColor::None,
-        Some(raw) => parse_css_color(raw).map_or(PaintColor::Default, PaintColor::Fixed),
+pub fn parse_paint_str(raw: &str) -> PaintColor {
+    match parse_css_color_or_none(raw) {
+        Some(ParsedCssColor::None) => PaintColor::None,
+        Some(ParsedCssColor::Rgba(c)) => PaintColor::Fixed(c),
         None => PaintColor::Default,
     }
+}
+
+fn parse_paint_color(meta: &Value, key: &str) -> PaintColor {
+    meta.get(key)
+        .and_then(Value::as_str)
+        .map_or(PaintColor::Default, parse_paint_str)
 }
 
 fn build_layer_style(n: &SceneNode, shape: Shape) -> LayerStyle {
@@ -245,9 +316,23 @@ fn build_layer_style(n: &SceneNode, shape: Shape) -> LayerStyle {
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())
         .unwrap_or(0.0)
-        .max(0.0) as f32;
+        .clamp(0.0, MAX_RADIUS) as f32;
     let fill = parse_paint_color(&n.meta, "fill");
     let stroke = parse_paint_color(&n.meta, "stroke");
+    let stroke_width = n
+        .meta
+        .get("stroke_width")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0)
+        .clamp(0.0, 64.0) as f32;
+    let font_size = n
+        .meta
+        .get("font_size")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .unwrap_or(16.0)
+        .clamp(6.0, 256.0) as f32;
     let frame_title = if shape == Shape::Frame {
         n.meta
             .get("title")
@@ -263,6 +348,8 @@ fn build_layer_style(n: &SceneNode, shape: Shape) -> LayerStyle {
         radius,
         fill,
         stroke,
+        stroke_width,
+        font_size,
         frame_title,
     }
 }
@@ -291,8 +378,12 @@ pub struct DesignScene {
 
 impl DesignScene {
     pub fn new(resp: &SceneResponse, root: &str) -> Self {
+        Self::from_nodes(root, resp.truncated, &resp.nodes)
+    }
+
+    pub fn from_nodes(root: &str, truncated: bool, source_nodes: &[SceneNode]) -> Self {
         let mut kids: HashMap<&str, Vec<&SceneNode>> = HashMap::new();
-        for n in &resp.nodes {
+        for n in source_nodes {
             if let Some(p) = n.parent.as_deref() {
                 kids.entry(p).or_default().push(n);
             }
@@ -301,8 +392,7 @@ impl DesignScene {
             list.sort_by_key(|n| n.position);
         }
 
-        let locals: Vec<LocalNode> = resp
-            .nodes
+        let locals: Vec<LocalNode> = source_nodes
             .iter()
             .map(|n| LocalNode {
                 id: &n.id,
@@ -365,7 +455,7 @@ impl DesignScene {
 
         Self {
             root: root.to_owned(),
-            truncated: resp.truncated,
+            truncated,
             layers,
             by_id,
             children,
@@ -381,28 +471,137 @@ impl DesignScene {
         self.by_id.get(id).map(|&i| &self.layers[i])
     }
 
-    /// Topmost sibling first, each followed by its children, matching the Layers panel order.
-    pub fn rows(&self) -> Vec<&Layer> {
-        self.row_indices(false)
-            .into_iter()
-            .map(|i| &self.layers[i])
-            .collect()
-    }
-
-    /// Flattened layer indices into [`Self::layers`] in Layers-panel order.
-    pub fn row_indices(&self, frames_only: bool) -> Vec<usize> {
-        fn walk(s: &DesignScene, parent: &str, frames_only: bool, out: &mut Vec<usize>) {
+    /// Flattened layer indices into [`Self::layers`] in Layers-panel order, skipping children
+    /// of any collapsed container id (ignored in `frames_only` flat mode so frames stay visible).
+    pub fn row_indices_with_collapsed(
+        &self,
+        frames_only: bool,
+        collapsed: &HashSet<String>,
+    ) -> Vec<usize> {
+        fn walk(
+            s: &DesignScene,
+            parent: &str,
+            frames_only: bool,
+            collapsed: &HashSet<String>,
+            out: &mut Vec<usize>,
+        ) {
             for &i in s.children.get(parent).into_iter().flatten().rev() {
                 let layer = &s.layers[i];
                 if !frames_only || layer.shape == Shape::Frame {
                     out.push(i);
                 }
-                walk(s, &layer.node.id, frames_only, out);
+                if frames_only || !collapsed.contains(&layer.node.id) {
+                    walk(s, &layer.node.id, frames_only, collapsed, out);
+                }
             }
         }
         let mut out = Vec::with_capacity(self.layers.len());
-        walk(self, &self.root, frames_only, &mut out);
+        walk(self, &self.root, frames_only, collapsed, &mut out);
         out
+    }
+
+    pub fn has_children(&self, id: &str) -> bool {
+        self.children.get(id).is_some_and(|c| !c.is_empty())
+    }
+
+    pub fn ancestors(&self, id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = self.get(id).map(Layer::parent);
+        let mut hops = 0usize;
+        while let Some(p) = cur {
+            if p.is_empty() || p == self.root || hops > 1024 {
+                break;
+            }
+            out.push(p.to_owned());
+            cur = self.get(p).map(Layer::parent);
+            hops += 1;
+        }
+        out
+    }
+
+    pub fn descendants(&self, id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack: Vec<usize> = self
+            .children
+            .get(id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        while let Some(idx) = stack.pop() {
+            let cid = &self.layers[idx].node.id;
+            out.push(cid.clone());
+            if let Some(kids) = self.children.get(cid) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        out
+    }
+
+    /// Deduplicates `ids` and drops any node whose strict ancestor is also in `ids`.
+    pub fn effective_roots(&self, ids: &[String]) -> Vec<String> {
+        let mut unique: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        for id in ids {
+            if self.by_id.contains_key(id) && seen.insert(id.clone()) {
+                unique.push(id.clone());
+            }
+        }
+        let all: HashSet<String> = unique.iter().cloned().collect();
+        unique
+            .into_iter()
+            .filter(|id| !self.ancestors(id).iter().any(|a| all.contains(a)))
+            .collect()
+    }
+
+    pub fn can_restructure(&self) -> bool {
+        !self.truncated
+    }
+
+    pub fn parent_origin(&self, id: &str) -> Option<Point> {
+        let parent = self.get(id)?.parent();
+        if parent == self.root {
+            return Some(Point::new(0.0, 0.0));
+        }
+        self.get(parent)?.world.map(|b| b.min)
+    }
+
+    pub fn parent_at(&self, p: Point) -> (String, Point) {
+        self.index
+            .visible(&Aabb::from_corners(p, p))
+            .into_iter()
+            .rev()
+            .find(|i| i.kind == Some(SceneNodeKind::Frame))
+            .map(|i| (i.id.clone(), i.bounds.min))
+            .unwrap_or_else(|| (self.root.clone(), Point::new(0.0, 0.0)))
+    }
+
+    pub fn local_nodes(&self) -> Vec<LocalNode<'_>> {
+        self.layers
+            .iter()
+            .map(|l| LocalNode {
+                id: l.node.id.as_str(),
+                parent: l.node.parent.as_deref(),
+                local: l.local,
+            })
+            .collect()
+    }
+
+    pub fn layers_in_rect(&self, marquee: &Aabb) -> Vec<String> {
+        self.layers
+            .iter()
+            .filter(|l| l.world.is_some_and(|w| w.intersects(marquee)))
+            .map(|l| l.node.id.clone())
+            .collect()
+    }
+
+    pub fn keep_selection(&self, selected: &[String]) -> Vec<String> {
+        let mut seen = HashSet::new();
+        selected
+            .iter()
+            .filter(|id| self.by_id.contains_key(*id) && seen.insert((*id).clone()))
+            .cloned()
+            .collect()
     }
 
     pub fn layer_index(&self, id: &str) -> Option<usize> {
@@ -410,12 +609,7 @@ impl DesignScene {
     }
 
     pub fn bounds(&self) -> Option<Aabb> {
-        self.layers.iter().filter_map(|l| l.world).reduce(|a, b| {
-            Aabb::from_corners(
-                Point::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
-                Point::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
-            )
-        })
+        aabb_union(self.layers.iter().filter_map(|l| l.world))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -433,12 +627,480 @@ impl DesignScene {
             .and_then(|item| self.get(&item.id))
     }
 
-    pub fn keep(&self, selected: Option<String>) -> Option<String> {
-        selected.filter(|id| self.by_id.contains_key(id))
+    pub fn geometry_ops_keeping_children(
+        &self,
+        id: &str,
+        new_local: &Aabb,
+    ) -> Option<Vec<SceneOp>> {
+        let old = self.get(id)?.local?;
+        if ![
+            new_local.min.x,
+            new_local.min.y,
+            new_local.max.x,
+            new_local.max.y,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let rx = round_clean(new_local.min.x);
+        let ry = round_clean(new_local.min.y);
+        let rw = round_clean(new_local.width().max(MIN_SIZE));
+        let rh = round_clean(new_local.height().max(MIN_SIZE));
+        let mut ops = Vec::new();
+        for (key, next_val, prev_val) in [
+            ("x", rx, old.min.x),
+            ("y", ry, old.min.y),
+            ("w", rw, old.width()),
+            ("h", rh, old.height()),
+        ] {
+            if (next_val - prev_val).abs() > 1e-9 {
+                ops.push(SceneOp::SetMeta {
+                    node: id.to_owned(),
+                    key: key.to_owned(),
+                    value: json!(next_val),
+                });
+            }
+        }
+        let resized = is_resize(&old, &Aabb::from_xywh(rx, ry, rw, rh));
+        let (dx, dy) = (rx - old.min.x, ry - old.min.y);
+        if resized && (dx.abs() > 1e-9 || dy.abs() > 1e-9) {
+            for &i in self.children.get(id).into_iter().flatten() {
+                let child = &self.layers[i];
+                let Some(c) = child.local else { continue };
+                let cid = child.node.id.clone();
+                let cx = round_clean(c.min.x - dx);
+                let cy = round_clean(c.min.y - dy);
+                if (cx - c.min.x).abs() > 1e-9 {
+                    ops.push(SceneOp::SetMeta {
+                        node: cid.clone(),
+                        key: "x".to_owned(),
+                        value: json!(cx),
+                    });
+                }
+                if (cy - c.min.y).abs() > 1e-9 {
+                    ops.push(SceneOp::SetMeta {
+                        node: cid,
+                        key: "y".to_owned(),
+                        value: json!(cy),
+                    });
+                }
+            }
+        }
+        (!ops.is_empty()).then_some(ops)
+    }
+
+    pub fn move_selection_ops(&self, ids: &[String], world_dx: f64, world_dy: f64) -> Vec<SceneOp> {
+        if !world_dx.is_finite() || !world_dy.is_finite() {
+            return Vec::new();
+        }
+        let mut ops = Vec::new();
+        for id in self.effective_roots(ids) {
+            let Some(layer) = self.get(&id) else { continue };
+            let Some(local) = layer.local else { continue };
+            let nx = round_clean(local.min.x + world_dx);
+            let ny = round_clean(local.min.y + world_dy);
+            if (nx - local.min.x).abs() > 1e-9 {
+                ops.push(SceneOp::SetMeta {
+                    node: id.clone(),
+                    key: "x".to_owned(),
+                    value: json!(nx),
+                });
+            }
+            if (ny - local.min.y).abs() > 1e-9 {
+                ops.push(SceneOp::SetMeta {
+                    node: id,
+                    key: "y".to_owned(),
+                    value: json!(ny),
+                });
+            }
+        }
+        ops
+    }
+
+    pub fn delete_selection_ops(&self, ids: &[String]) -> Vec<SceneOp> {
+        self.effective_roots(ids)
+            .into_iter()
+            .map(|node| SceneOp::Delete { node })
+            .collect()
+    }
+
+    pub fn apply_ops(&self, ops: &[SceneOp], created: &[CreatedNode]) -> Self {
+        let mut nodes: Vec<SceneNode> = self.layers.iter().map(|l| l.node.clone()).collect();
+        let mut alias: HashMap<String, String> = HashMap::new();
+        let mut created_idx = 0usize;
+
+        let resolve_ref = |r: &str, alias: &HashMap<String, String>| -> String {
+            alias.get(r).cloned().unwrap_or_else(|| r.to_owned())
+        };
+
+        for op in ops {
+            match op {
+                SceneOp::Create {
+                    kind,
+                    parent,
+                    index,
+                    client_id,
+                    meta,
+                    text,
+                } => {
+                    let assigned = resolve_created_id(client_id.as_deref(), created, created_idx)
+                        .unwrap_or_else(|| format!("local-tmp-{created_idx}@0"));
+                    created_idx += 1;
+                    if let Some(cid) = client_id {
+                        alias.insert(format!("${cid}"), assigned.clone());
+                    }
+                    let resolved_parent = parent.as_deref().map(|p| resolve_ref(p, &alias));
+                    let title = meta
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let new_node = SceneNode {
+                        id: assigned.clone(),
+                        kind: kind.as_str().to_owned(),
+                        parent: resolved_parent.clone(),
+                        position: 0,
+                        title,
+                        text: text.clone().unwrap_or_default(),
+                        meta: Value::Object(meta.clone()),
+                    };
+                    insert_and_renumber(&mut nodes, new_node, resolved_parent.as_deref(), *index);
+                }
+                SceneOp::Move {
+                    node,
+                    parent,
+                    index,
+                } => {
+                    let node_id = resolve_ref(node, &alias);
+                    let resolved_parent = parent.as_deref().map(|p| resolve_ref(p, &alias));
+                    if let Some(pos) = nodes.iter().position(|n| n.id == node_id) {
+                        let mut moving = nodes.remove(pos);
+                        moving.parent = resolved_parent.clone();
+                        insert_and_renumber(&mut nodes, moving, resolved_parent.as_deref(), *index);
+                    }
+                }
+                SceneOp::Delete { node } => {
+                    let target = resolve_ref(node, &alias);
+                    let mut remove_ids: HashSet<String> = HashSet::new();
+                    let mut stack = vec![target];
+                    while let Some(id) = stack.pop() {
+                        if remove_ids.insert(id.clone()) {
+                            for n in &nodes {
+                                if n.parent.as_deref() == Some(id.as_str()) {
+                                    stack.push(n.id.clone());
+                                }
+                            }
+                        }
+                    }
+                    nodes.retain(|n| !remove_ids.contains(&n.id));
+                }
+                SceneOp::SetMeta { node, key, value } => {
+                    let node_id = resolve_ref(node, &alias);
+                    if let Some(n) = nodes.iter_mut().find(|n| n.id == node_id) {
+                        if !n.meta.is_object() {
+                            n.meta = Value::Object(Map::new());
+                        }
+                        if let Some(map) = n.meta.as_object_mut() {
+                            if value.is_null() {
+                                map.remove(key);
+                            } else {
+                                map.insert(key.clone(), value.clone());
+                            }
+                        }
+                        if key == "title" {
+                            n.title = value.as_str().unwrap_or_default().to_owned();
+                        }
+                    }
+                }
+                SceneOp::EditText {
+                    node,
+                    pos,
+                    delete,
+                    insert,
+                } => {
+                    let node_id = resolve_ref(node, &alias);
+                    if let Some(n) = nodes.iter_mut().find(|n| n.id == node_id) {
+                        let chars: Vec<char> = n.text.chars().collect();
+                        let start = (*pos).min(chars.len());
+                        let end = start.saturating_add(*delete).min(chars.len());
+                        let mut out: String = chars[..start].iter().collect();
+                        out.push_str(insert);
+                        out.extend(chars[end..].iter());
+                        n.text = out;
+                    }
+                }
+                SceneOp::Mark { .. } => {}
+            }
+        }
+
+        Self::from_nodes(&self.root, self.truncated, &nodes)
     }
 }
 
+fn insert_and_renumber(
+    nodes: &mut Vec<SceneNode>,
+    mut item: SceneNode,
+    parent: Option<&str>,
+    index: Option<usize>,
+) {
+    let mut sibling_indices: Vec<usize> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.parent.as_deref() == parent)
+        .map(|(i, _)| i)
+        .collect();
+    sibling_indices.sort_by_key(|&i| nodes[i].position);
+    let at = index.map_or(sibling_indices.len(), |idx| idx.min(sibling_indices.len()));
+    let mut ordered_ids: Vec<String> = sibling_indices
+        .iter()
+        .map(|&i| nodes[i].id.clone())
+        .collect();
+    ordered_ids.insert(at, item.id.clone());
+    item.position = at as i64;
+    nodes.push(item);
+    for (pos, id) in ordered_ids.iter().enumerate() {
+        if let Some(n) = nodes.iter_mut().find(|n| n.id == *id) {
+            n.position = pos as i64;
+        }
+    }
+}
+
+impl SceneSnapshot for DesignScene {
+    fn node(&self, id: &str) -> Option<NodeState> {
+        if id == self.root {
+            return Some(NodeState {
+                kind: SceneNodeKind::SpatialCanvas,
+                parent: None,
+                meta: Map::new(),
+                text: None,
+            });
+        }
+        let layer = self.get(id)?;
+        let kind = layer.kind?;
+        Some(NodeState {
+            kind,
+            parent: layer.node.parent.clone(),
+            meta: layer.node.meta.as_object().cloned().unwrap_or_default(),
+            text: kind.has_text().then(|| layer.node.text.clone()),
+        })
+    }
+
+    fn children(&self, parent: Option<&str>) -> Vec<String> {
+        match parent {
+            None => vec![self.root.clone()],
+            Some(p) => self
+                .children
+                .get(p)
+                .map(|list| {
+                    list.iter()
+                        .map(|&i| self.layers[i].node.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    fn mark_runs(&self, _node: &str, _key: &str) -> Vec<MarkRun> {
+        Vec::new()
+    }
+}
+
+pub fn created_nodes_from_reply(reply: &SceneOpsReply) -> Vec<CreatedNode> {
+    reply
+        .created
+        .iter()
+        .map(|c| CreatedNode {
+            client_id: c.client_id.clone(),
+            node_id: c.node_id.clone(),
+        })
+        .collect()
+}
+
+pub fn aabb_union(boxes: impl IntoIterator<Item = Aabb>) -> Option<Aabb> {
+    boxes.into_iter().reduce(|a, b| {
+        Aabb::from_corners(
+            Point::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
+            Point::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
+        )
+    })
+}
+
+fn resolve_created_id(
+    client_id: Option<&str>,
+    created: &[CreatedNode],
+    fallback_idx: usize,
+) -> Option<String> {
+    client_id
+        .and_then(|cid| {
+            created
+                .iter()
+                .find(|c| c.client_id.as_deref() == Some(cid))
+                .map(|c| c.node_id.clone())
+        })
+        .or_else(|| created.get(fallback_idx).map(|c| c.node_id.clone()))
+}
+
+pub fn root_created_ids(ops: &[SceneOp], created: &[CreatedNode]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut idx = 0usize;
+    for op in ops {
+        if let SceneOp::Create {
+            parent, client_id, ..
+        } = op
+        {
+            let node_id = resolve_created_id(client_id.as_deref(), created, idx);
+            idx += 1;
+            let is_root_of_batch = parent.as_deref().is_none_or(|p| !p.starts_with('$'));
+            if is_root_of_batch {
+                if let Some(id) = node_id.filter(|id| !id.is_empty()) {
+                    out.push(id);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn create_node_ops(
+    tool: CanvasTool,
+    parent: &str,
+    local: &Aabb,
+    client_id: &str,
+) -> Option<Vec<SceneOp>> {
+    if !tool.creates()
+        || ![local.min.x, local.min.y, local.max.x, local.max.y]
+            .iter()
+            .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let w = round_clean(local.width().max(MIN_SIZE));
+    let h = round_clean(local.height().max(MIN_SIZE));
+    let mut meta = Map::new();
+    meta.insert("x".to_owned(), json!(round_clean(local.min.x)));
+    meta.insert("y".to_owned(), json!(round_clean(local.min.y)));
+    meta.insert("w".to_owned(), json!(w));
+    meta.insert("h".to_owned(), json!(h));
+    let (kind, text) = match tool {
+        CanvasTool::Select | CanvasTool::Hand => return None,
+        CanvasTool::Frame => {
+            meta.insert("title".to_owned(), json!("Frame"));
+            (SceneNodeKind::Frame, None)
+        }
+        CanvasTool::Rect => {
+            meta.insert("shape".to_owned(), json!("rect"));
+            (SceneNodeKind::VectorPath, None)
+        }
+        CanvasTool::Ellipse => {
+            meta.insert("shape".to_owned(), json!("ellipse"));
+            (SceneNodeKind::VectorPath, None)
+        }
+        CanvasTool::Text => (SceneNodeKind::TextNode, Some("Text".to_owned())),
+    };
+    Some(vec![SceneOp::Create {
+        kind,
+        parent: Some(parent.to_owned()),
+        index: None,
+        client_id: Some(client_id.to_owned()),
+        meta,
+        text,
+    }])
+}
+
+pub fn is_resize(old: &Aabb, new: &Aabb) -> bool {
+    let n = |v: f64| v.round().max(MIN_SIZE);
+    n(old.width()) != n(new.width()) || n(old.height()) != n(new.height())
+}
+
+pub fn diff_edit(old: &str, new: &str) -> Option<(usize, usize, String)> {
+    if old == new {
+        return None;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let max_suf = a.len().min(b.len()) - pre;
+    let suf = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(max_suf)
+        .take_while(|(x, y)| x == y)
+        .count();
+    Some((
+        pre,
+        a.len() - pre - suf,
+        b[pre..b.len() - suf].iter().collect(),
+    ))
+}
+
+pub fn text_edit_ops(id: &str, old: &str, new: &str) -> Option<Vec<SceneOp>> {
+    let (pos, delete, insert) = diff_edit(old, new)?;
+    Some(vec![SceneOp::EditText {
+        node: id.to_owned(),
+        pos,
+        delete,
+        insert,
+    }])
+}
+
+pub fn field_ops(layer: &Layer, key: &str, raw: &str) -> Option<Vec<SceneOp>> {
+    let raw = raw.trim();
+    let num = || raw.parse::<f64>().ok().filter(|v| v.is_finite());
+    let id = layer.node.id.as_str();
+    let set = |value: Value| {
+        Some(vec![SceneOp::SetMeta {
+            node: id.to_owned(),
+            key: key.to_owned(),
+            value,
+        }])
+    };
+    match key {
+        "x" | "y" => {
+            layer.local?;
+            set(json!(round_clean(num()?)))
+        }
+        "w" | "h" => {
+            layer.local?;
+            set(json!(round_clean(num()?.max(MIN_SIZE))))
+        }
+        "radius" | "opacity" | "stroke_width" | "font_size" if raw.is_empty() => set(Value::Null),
+        "radius" => set(json!(num().filter(|v| *v >= 0.0)?.clamp(0.0, MAX_RADIUS))),
+        "opacity" => {
+            let pct = raw.strip_suffix('%').unwrap_or(raw).trim();
+            let v = pct.parse::<f64>().ok().filter(|v| v.is_finite())?;
+            set(json!((v / 100.0).clamp(0.0, 1.0)))
+        }
+        "stroke_width" => set(json!(num().filter(|v| *v >= 0.0)?.clamp(0.0, 64.0))),
+        "font_size" => set(json!(num().filter(|v| *v > 0.0)?.clamp(6.0, 256.0))),
+        _ => None,
+    }
+}
+
+pub fn color_meta_ops(id: &str, key: &str, value: Value) -> Vec<SceneOp> {
+    vec![SceneOp::SetMeta {
+        node: id.to_owned(),
+        key: key.to_owned(),
+        value,
+    }]
+}
+
 pub fn fit_camera(content: Option<Aabb>, view_w: f64, view_h: f64, pad: f64) -> Camera {
+    fit_camera_with_max_zoom(content, view_w, view_h, pad, 1.0)
+}
+
+pub fn fit_layer_camera(target: Option<Aabb>, view_w: f64, view_h: f64, pad: f64) -> Camera {
+    fit_camera_with_max_zoom(target, view_w, view_h, pad, 2.0)
+}
+
+fn fit_camera_with_max_zoom(
+    content: Option<Aabb>,
+    view_w: f64,
+    view_h: f64,
+    pad: f64,
+    max_zoom: f64,
+) -> Camera {
     let Some(b) = content else {
         return Camera::default();
     };
@@ -451,7 +1113,7 @@ pub fn fit_camera(content: Option<Aabb>, view_w: f64, view_h: f64, pad: f64) -> 
     let ch = b.height().max(1.0);
     let zoom = (avail_w / cw)
         .min(avail_h / ch)
-        .min(1.0)
+        .min(max_zoom)
         .clamp(MIN_ZOOM, MAX_ZOOM);
     let cx = (b.min.x + b.max.x) * 0.5;
     let cy = (b.min.y + b.max.y) * 0.5;
@@ -483,18 +1145,14 @@ pub fn field_value(layer: &Layer, key: &str) -> String {
             .and_then(Value::as_str)
             .unwrap_or("none")
             .to_owned(),
-        "radius" => fmt_num(layer.node.meta.get("radius").and_then(Value::as_f64)),
+        "radius" => fmt_num(Some(f64::from(layer.style.radius))),
         "opacity" => {
-            let op = layer
-                .node
-                .meta
-                .get("opacity")
-                .and_then(Value::as_f64)
-                .filter(|v| v.is_finite())
-                .unwrap_or(1.0)
-                .clamp(0.0, 1.0);
+            let op = f64::from(layer.style.opacity);
             format!("{:.0}%", op * 100.0)
         }
+        "stroke_width" => fmt_num(Some(f64::from(layer.style.stroke_width))),
+        "font_size" => fmt_num(Some(f64::from(layer.style.font_size))),
+        "text" => layer.node.text.clone(),
         _ => String::new(),
     }
 }
@@ -505,109 +1163,6 @@ fn fmt_num(v: Option<f64>) -> String {
         Some(n) => format!("{n:.1}"),
         None => "—".to_owned(),
     }
-}
-
-pub fn parse_css_color(raw: &str) -> Option<Rgba> {
-    let s = raw.trim().to_ascii_lowercase();
-    if s.is_empty() || s == "none" {
-        return None;
-    }
-    if s == "transparent" {
-        return Some(rgba(0x0000_0000));
-    }
-    match s.as_str() {
-        "white" => return Some(rgba(0xffff_ffff)),
-        "black" => return Some(rgba(0x0000_00ff)),
-        "red" => return Some(rgba(0xef44_44ff)),
-        "blue" => return Some(rgba(0x3b82_f6ff)),
-        "green" => return Some(rgba(0x22c5_5eff)),
-        "yellow" => return Some(rgba(0xeab3_08ff)),
-        "orange" => return Some(rgba(0xf973_16ff)),
-        "purple" => return Some(rgba(0xa855_f7ff)),
-        "gray" | "grey" => return Some(rgba(0x9ca3_afff)),
-        "slate" => return Some(rgba(0x6474_8bff)),
-        _ => {}
-    }
-
-    if let Some(hex_str) = s.strip_prefix('#') {
-        if !hex_str.is_ascii() {
-            return None;
-        }
-        let bytes = hex_str.as_bytes();
-        let expand = |b: u8| -> Option<u8> {
-            let n = (b as char).to_digit(16)? as u8;
-            Some(n * 17)
-        };
-        let (r, g, b, a) = match bytes.len() {
-            3 => (expand(bytes[0])?, expand(bytes[1])?, expand(bytes[2])?, 255),
-            4 => (
-                expand(bytes[0])?,
-                expand(bytes[1])?,
-                expand(bytes[2])?,
-                expand(bytes[3])?,
-            ),
-            6 => (
-                u8::from_str_radix(&hex_str[0..2], 16).ok()?,
-                u8::from_str_radix(&hex_str[2..4], 16).ok()?,
-                u8::from_str_radix(&hex_str[4..6], 16).ok()?,
-                255,
-            ),
-            8 => (
-                u8::from_str_radix(&hex_str[0..2], 16).ok()?,
-                u8::from_str_radix(&hex_str[2..4], 16).ok()?,
-                u8::from_str_radix(&hex_str[4..6], 16).ok()?,
-                u8::from_str_radix(&hex_str[6..8], 16).ok()?,
-            ),
-            _ => return None,
-        };
-        let packed = ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a as u32);
-        return Some(rgba(packed));
-    }
-
-    if let Some(inner) = s
-        .strip_prefix("rgba(")
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() == 4 {
-            let r = parse_channel(parts[0])?;
-            let g = parse_channel(parts[1])?;
-            let b = parse_channel(parts[2])?;
-            let a_f: f32 = parts[3].parse().ok()?;
-            if !a_f.is_finite() {
-                return None;
-            }
-            let a = (a_f.clamp(0.0, 1.0) * 255.0).round() as u8;
-            return Some(rgba(
-                ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a as u32),
-            ));
-        }
-    }
-
-    if let Some(inner) = s
-        .strip_prefix("rgb(")
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() == 3 {
-            let r = parse_channel(parts[0])?;
-            let g = parse_channel(parts[1])?;
-            let b = parse_channel(parts[2])?;
-            return Some(rgba(
-                ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | 255,
-            ));
-        }
-    }
-
-    None
-}
-
-fn parse_channel(raw: &str) -> Option<u8> {
-    let f: f32 = raw.parse().ok()?;
-    if !f.is_finite() {
-        return None;
-    }
-    Some(f.clamp(0.0, 255.0).round() as u8)
 }
 
 #[cfg(test)]
@@ -769,5 +1324,296 @@ mod tests {
         );
         // Deleting sole page returns None.
         assert_eq!(next_page_after_delete(&pages[..1], "p1", Some("p1")), None);
+    }
+
+    #[test]
+    fn scene_snapshot_and_undo_history_lifecycle() {
+        use cboard_core::undo::UndoHistory;
+
+        let empty_resp = SceneResponse {
+            nodes: Vec::new(),
+            truncated: false,
+            canvases: vec!["page-1".into()],
+            designs: vec!["page-1".into()],
+            design_pages: vec![DesignPage {
+                id: "page-1".into(),
+                title: "Page 1".into(),
+            }],
+        };
+        let mut scene = DesignScene::new(&empty_resp, "page-1");
+        assert!(scene.node("page-1").is_some());
+
+        let mut history = UndoHistory::new();
+
+        // 1. Create a rect at (40, 50, 120, 80)
+        let create_ops = create_node_ops(
+            CanvasTool::Rect,
+            "page-1",
+            &Aabb::from_xywh(40.0, 50.0, 120.0, 80.0),
+            "c1",
+        )
+        .unwrap();
+        let p1 = history.capture(&scene, &create_ops).unwrap();
+        let created = vec![CreatedNode {
+            client_id: Some("c1".into()),
+            node_id: "1@1".into(),
+        }];
+        history.record(p1, &created).unwrap();
+        scene = scene.apply_ops(&create_ops, &created);
+        assert_eq!(
+            scene.get("1@1").unwrap().world,
+            Some(Aabb::from_xywh(40.0, 50.0, 120.0, 80.0))
+        );
+
+        // 2. Grouped move (3 nudges coalesce into 1 undo step)
+        history.begin_group();
+        for _ in 0..3 {
+            let move_ops = scene.move_selection_ops(&["1@1".into()], 10.0, 5.0);
+            let p = history.capture(&scene, &move_ops).unwrap();
+            history.record(p, &[]).unwrap();
+            scene = scene.apply_ops(&move_ops, &[]);
+        }
+        history.end_group();
+        assert_eq!(
+            scene.get("1@1").unwrap().world,
+            Some(Aabb::from_xywh(70.0, 65.0, 120.0, 80.0))
+        );
+
+        // Undo reverts all 3 grouped moves in one step
+        let undo_move = history.undo(&scene).unwrap().unwrap();
+        scene = scene.apply_ops(&undo_move.ops, &[]);
+        history.resolve(&undo_move, &[]);
+        assert_eq!(
+            scene.get("1@1").unwrap().world,
+            Some(Aabb::from_xywh(40.0, 50.0, 120.0, 80.0))
+        );
+
+        // Redo restores moved position
+        let redo_move = history.redo(&scene).unwrap().unwrap();
+        scene = scene.apply_ops(&redo_move.ops, &[]);
+        history.resolve(&redo_move, &[]);
+        assert_eq!(
+            scene.get("1@1").unwrap().world,
+            Some(Aabb::from_xywh(70.0, 65.0, 120.0, 80.0))
+        );
+
+        // 3. Delete -> undo recreates under new ID and root_created_ids remaps selection
+        let del_ops = scene.delete_selection_ops(&["1@1".into()]);
+        let p_del = history.capture(&scene, &del_ops).unwrap();
+        history.record(p_del, &[]).unwrap();
+        scene = scene.apply_ops(&del_ops, &[]);
+        assert!(scene.get("1@1").is_none());
+
+        // Simulate failed transport -> cancel_undo preserves undo stack
+        let replay_fail = history.undo(&scene).unwrap().unwrap();
+        assert!(!replay_fail.ops.is_empty());
+        history.cancel_undo();
+        assert!(history.can_undo());
+
+        // Successful delete-undo recreates node under "2@1"
+        let replay_ok = history.undo(&scene).unwrap().unwrap();
+        let client_id = match &replay_ok.ops[0] {
+            SceneOp::Create { client_id, .. } => client_id.clone(),
+            _ => None,
+        };
+        let recreated = vec![CreatedNode {
+            client_id,
+            node_id: "2@1".into(),
+        }];
+        history.resolve(&replay_ok, &recreated);
+        scene = scene.apply_ops(&replay_ok.ops, &recreated);
+        assert_eq!(root_created_ids(&replay_ok.ops, &recreated), vec!["2@1"]);
+        assert_eq!(
+            scene.get("2@1").unwrap().world,
+            Some(Aabb::from_xywh(70.0, 65.0, 120.0, 80.0))
+        );
+    }
+
+    #[test]
+    fn collapsible_tree_ancestors_effective_roots_and_frame_child_pinning() {
+        let resp = SceneResponse {
+            nodes: vec![
+                SceneNode {
+                    id: "f1".into(),
+                    kind: "Frame".into(),
+                    parent: Some("root".into()),
+                    position: 0,
+                    title: "F1".into(),
+                    text: String::new(),
+                    meta: json!({"x": 100.0, "y": 100.0, "w": 300.0, "h": 200.0}),
+                },
+                SceneNode {
+                    id: "c1".into(),
+                    kind: "VectorPath".into(),
+                    parent: Some("f1".into()),
+                    position: 0,
+                    title: String::new(),
+                    text: String::new(),
+                    meta: json!({"x": 20.0, "y": 30.0, "w": 80.0, "h": 50.0}),
+                },
+                SceneNode {
+                    id: "t1".into(),
+                    kind: "TextNode".into(),
+                    parent: Some("f1".into()),
+                    position: 1,
+                    title: String::new(),
+                    text: "Hello World".into(),
+                    meta: json!({"x": 20.0, "y": 100.0, "w": 120.0, "h": 24.0}),
+                },
+            ],
+            truncated: false,
+            canvases: vec!["root".into()],
+            designs: vec!["root".into()],
+            design_pages: vec![],
+        };
+        let scene = DesignScene::new(&resp, "root");
+        assert!(scene.has_children("f1"));
+        assert!(!scene.has_children("c1"));
+        assert_eq!(scene.ancestors("c1"), vec!["f1"]);
+        assert_eq!(
+            scene.effective_roots(&["f1".into(), "c1".into()]),
+            vec!["f1"]
+        );
+
+        let all_rows = scene.row_indices_with_collapsed(false, &HashSet::new());
+        assert_eq!(all_rows.len(), 3);
+        let mut collapsed = HashSet::new();
+        collapsed.insert("f1".to_owned());
+        let collapsed_rows = scene.row_indices_with_collapsed(false, &collapsed);
+        assert_eq!(collapsed_rows.len(), 1);
+
+        // Resizing f1 from left/top (origin moves +20, +10) keeps c1 pinned in world space.
+        let ops = scene
+            .geometry_ops_keeping_children("f1", &Aabb::from_xywh(120.0, 110.0, 280.0, 190.0))
+            .unwrap();
+        let next = scene.apply_ops(&ops, &[]);
+        assert_eq!(
+            next.get("c1").unwrap().world,
+            Some(Aabb::from_xywh(120.0, 130.0, 80.0, 50.0))
+        );
+
+        // Text diff and inspector field_ops
+        let edit_ops = text_edit_ops("t1", "Hello World", "Hello GPUI").unwrap();
+        let edited = next.apply_ops(&edit_ops, &[]);
+        assert_eq!(edited.get("t1").unwrap().node.text, "Hello GPUI");
+
+        let sw_ops = field_ops(edited.get("c1").unwrap(), "stroke_width", "3.5").unwrap();
+        let fs_ops = field_ops(edited.get("t1").unwrap(), "font_size", "20").unwrap();
+        let styled = edited.apply_ops(&sw_ops, &[]).apply_ops(&fs_ops, &[]);
+        assert_eq!(styled.get("c1").unwrap().style.stroke_width, 3.5);
+        assert_eq!(styled.get("t1").unwrap().style.font_size, 20.0);
+
+        let cam = fit_layer_camera(
+            styled.get("c1").unwrap().world,
+            1000.0,
+            700.0,
+            ZOOM_TO_FRAME_PAD,
+        );
+        assert!(cam.zoom() >= 1.0 && cam.zoom() <= 2.0);
+    }
+
+    #[test]
+    fn ops_and_style_handle_non_finite_and_bounds() {
+        assert!(create_node_ops(
+            CanvasTool::Select,
+            "root",
+            &Aabb::from_xywh(0.0, 0.0, 10.0, 10.0),
+            "c0"
+        )
+        .is_none());
+        assert!(create_node_ops(
+            CanvasTool::Rect,
+            "root",
+            &Aabb::from_xywh(f64::NAN, 0.0, 10.0, 10.0),
+            "c1"
+        )
+        .is_none());
+        assert!(create_node_ops(
+            CanvasTool::Rect,
+            "root",
+            &Aabb::from_xywh(0.0, f64::INFINITY, 10.0, 10.0),
+            "c2"
+        )
+        .is_none());
+        let created = create_node_ops(
+            CanvasTool::Rect,
+            "root",
+            &Aabb::from_xywh(-0.2, 5.4, 1.0, 2.0),
+            "c3",
+        )
+        .unwrap();
+        match &created[0] {
+            SceneOp::Create { meta, .. } => {
+                assert_eq!(meta.get("x").and_then(Value::as_f64), Some(0.0));
+                assert!(!meta.get("x").unwrap().to_string().starts_with('-'));
+                assert_eq!(meta.get("w").and_then(Value::as_f64), Some(MIN_SIZE));
+                assert_eq!(meta.get("h").and_then(Value::as_f64), Some(MIN_SIZE));
+            }
+            other => panic!("unexpected op {other:?}"),
+        }
+
+        let resp = SceneResponse {
+            nodes: vec![
+                SceneNode {
+                    id: "root".into(),
+                    kind: "SpatialCanvas".into(),
+                    parent: None,
+                    position: 0,
+                    title: "Root".into(),
+                    text: String::new(),
+                    meta: json!({"surface": "design"}),
+                },
+                SceneNode {
+                    id: "outer".into(),
+                    kind: "Frame".into(),
+                    parent: Some("root".into()),
+                    position: 0,
+                    title: "Outer".into(),
+                    text: String::new(),
+                    meta: json!({"x": 10.0, "y": 10.0, "w": 300.0, "h": 200.0, "radius": 1e308}),
+                },
+                SceneNode {
+                    id: "inner".into(),
+                    kind: "VectorPath".into(),
+                    parent: Some("outer".into()),
+                    position: 0,
+                    title: String::new(),
+                    text: String::new(),
+                    meta: json!({"x": 20.0, "y": 20.0, "w": 40.0, "h": 40.0}),
+                },
+            ],
+            truncated: false,
+            canvases: vec!["root".into()],
+            designs: vec!["root".into()],
+            design_pages: vec![],
+        };
+        let scene = DesignScene::new(&resp, "root");
+        let outer = scene.get("outer").unwrap();
+        assert_eq!(outer.style.radius, MAX_RADIUS as f32);
+        assert!(scene
+            .geometry_ops_keeping_children("outer", &Aabb::from_xywh(f64::NAN, 10.0, 200.0, 200.0))
+            .is_none());
+        // Pure translation does not emit child counter-offset ops.
+        let moved = scene
+            .geometry_ops_keeping_children("outer", &Aabb::from_xywh(30.0, 20.0, 300.0, 200.0))
+            .unwrap();
+        assert!(moved
+            .iter()
+            .all(|op| matches!(op, SceneOp::SetMeta { node, .. } if node == "outer")));
+
+        assert!(field_ops(outer, "radius", "-5").is_none());
+        let max_rad = field_ops(outer, "radius", "1e308").unwrap();
+        match &max_rad[0] {
+            SceneOp::SetMeta { value, .. } => assert_eq!(value.as_f64(), Some(MAX_RADIUS)),
+            other => panic!("unexpected {other:?}"),
+        }
+        let max_op = field_ops(outer, "opacity", "250").unwrap();
+        match &max_op[0] {
+            SceneOp::SetMeta { value, .. } => assert_eq!(value.as_f64(), Some(1.0)),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(parse_css_color("rgb(NaN, 0, 0)").is_none());
+        assert!(parse_css_color("rgba(0, 0, 0, inf)").is_none());
+        assert_eq!(parse_css_color("red"), Some(rgba(0xef44_44ff)));
     }
 }

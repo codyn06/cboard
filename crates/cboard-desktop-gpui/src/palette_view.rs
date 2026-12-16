@@ -128,6 +128,7 @@ pub fn render_palette(
                                         | CommandKind::ZoomReset
                                         | CommandKind::ZoomIn
                                         | CommandKind::ZoomOut => IconName::Maximize,
+                                        CommandKind::Undo | CommandKind::Redo => IconName::Redo2,
                                         CommandKind::RefreshProjects => IconName::RefreshCw,
                                     };
                                     div()

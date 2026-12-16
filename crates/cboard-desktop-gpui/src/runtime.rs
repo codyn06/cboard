@@ -334,4 +334,89 @@ mod tests {
         assert_eq!(restarted.port, port);
         restarted.shutdown();
     }
+
+    #[test]
+    fn live_embedded_server_scene_ops_and_undo_round_trip() {
+        use crate::scene::{
+            create_node_ops, create_page_ops, created_nodes_from_reply, created_page_id,
+            text_edit_ops, CanvasTool, DesignScene,
+        };
+        use cboard_canvas::Aabb;
+        use cboard_core::undo::UndoHistory;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(dir.path(), Some(0)).unwrap();
+        let client = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let proj = client
+                .create_project("Live Undo RoundTrip", "private")
+                .await
+                .unwrap();
+            let page_reply = client
+                .write_scene_ops(&proj.id, create_page_ops("Design 1"))
+                .await
+                .unwrap();
+            let page_id = created_page_id(&page_reply).unwrap();
+
+            let resp = client.fetch_scene(&proj.id, Some(&page_id)).await.unwrap();
+            let mut scene = DesignScene::new(&resp, &page_id);
+            let mut history = UndoHistory::new();
+
+            // Create text node over live HTTP and capture/record undo
+            let create_ops = create_node_ops(
+                CanvasTool::Text,
+                &page_id,
+                &Aabb::from_xywh(80.0, 90.0, 200.0, 40.0),
+                "txt-1",
+            )
+            .unwrap();
+            let pending = history.capture(&scene, &create_ops).unwrap();
+            let reply = client
+                .write_scene_ops(&proj.id, serde_json::to_value(&create_ops).unwrap())
+                .await
+                .unwrap();
+            let created = created_nodes_from_reply(&reply);
+            assert_eq!(created.len(), 1);
+            let node_id = created[0].node_id.clone();
+            history.record(pending, &created).unwrap();
+            scene = scene.apply_ops(&create_ops, &created);
+
+            // Edit text over live HTTP
+            let edit_ops = text_edit_ops(&node_id, "Text", "Live Native").unwrap();
+            let p_edit = history.capture(&scene, &edit_ops).unwrap();
+            let edit_reply = client
+                .write_scene_ops(&proj.id, serde_json::to_value(&edit_ops).unwrap())
+                .await
+                .unwrap();
+            history
+                .record(p_edit, &created_nodes_from_reply(&edit_reply))
+                .unwrap();
+            scene = scene.apply_ops(&edit_ops, &[]);
+
+            let fetched = client.fetch_scene(&proj.id, Some(&page_id)).await.unwrap();
+            let server_scene = DesignScene::new(&fetched, &page_id);
+            assert_eq!(server_scene.get(&node_id).unwrap().node.text, "Live Native");
+
+            // Undo text edit over live HTTP
+            let undo_replay = history.undo(&scene).unwrap().unwrap();
+            let undo_reply = client
+                .write_scene_ops(&proj.id, serde_json::to_value(&undo_replay.ops).unwrap())
+                .await
+                .unwrap();
+            let undo_created = created_nodes_from_reply(&undo_reply);
+            history.resolve(&undo_replay, &undo_created);
+
+            let fetched_after_undo = client.fetch_scene(&proj.id, Some(&page_id)).await.unwrap();
+            let server_after_undo = DesignScene::new(&fetched_after_undo, &page_id);
+            assert_eq!(server_after_undo.get(&node_id).unwrap().node.text, "Text");
+        });
+
+        drop(client);
+        server.shutdown();
+    }
 }

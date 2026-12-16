@@ -215,6 +215,8 @@ pub enum CommandKind {
     ZoomReset,
     ZoomIn,
     ZoomOut,
+    Undo,
+    Redo,
     RefreshProjects,
 }
 
@@ -297,6 +299,20 @@ pub fn build_commands(
             title: "Toggle Left & Right Sidebars".into(),
             hint: "Ctrl+\\",
             kind: CommandKind::ToggleSidebars,
+        });
+        cmds.push(PaletteCommand {
+            id: "edit:undo".into(),
+            group: "Canvas",
+            title: "Undo".into(),
+            hint: "Ctrl+Z",
+            kind: CommandKind::Undo,
+        });
+        cmds.push(PaletteCommand {
+            id: "edit:redo".into(),
+            group: "Canvas",
+            title: "Redo".into(),
+            hint: "Ctrl+Shift+Z",
+            kind: CommandKind::Redo,
         });
         cmds.push(PaletteCommand {
             id: "view:zoom-fit".into(),
