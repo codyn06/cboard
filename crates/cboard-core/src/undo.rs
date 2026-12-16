@@ -1,7 +1,7 @@
 //! Local-user undo/redo over scene operations (#337).
 //!
 //! Headless and storage-free: no Loro, no DOM, so the desktop (GPUI), web (WASM) and mobile
-//! clients share it. Clients never hold the Loro document: they send [ `SceneOp`]s to the
+//! clients share it. Clients never hold the Loro document: they send [`SceneOp`]s to the
 //! server, which applies them to a fork of its document under one peer id for every local and
 //! agent write. A Loro `UndoManager` cannot tell those writers apart there, so undo works one
 //! layer up: this history stores, for every batch the local user sent, the inverse operations and
@@ -18,7 +18,19 @@
 //! (the history remaps its own later entries; ids held elsewhere go stale); text edits rebase
 //! over one contiguous remote change in the same block and are skipped when it overlaps theirs;
 //! mark runs on text deleted by an edit are not restored by undoing that edit (undoing a node
-//! delete does restore them); an IME composition must be recorded as one edit after it commits.
+//! delete does restore them); an IME composition must be recorded as one edit after it commits;
+//! typing is not coalesced by groups (only SetMeta and Move are), so record keystrokes batched.
+//!
+//! Content a collaborator adds is protected both ways: undoing a create, and redoing a delete,
+//! are skipped when anyone added children or changed the text under the node since (deleting it
+//! would take their work with it). Meta a collaborator changed on a node you are deleting goes
+//! with the node.
+//!
+//! One replay may be in flight at a time: send the ops of [`UndoHistory::undo`] or
+//! [`UndoHistory::redo`], then call [`UndoHistory::resolve`] (or a `cancel_*`) before asking again.
+//! A replay is one batch, so it must fit [`MAX_OPS_PER_CALL`]: [`UndoHistory::capture`] refuses a
+//! batch whose inverse would not (send it without recording), and an entry that grows past it
+//! anyway is dropped with [`UndoError::TooLarge`] rather than wedging the stack.
 
 use crate::scene::{SceneNodeKind, SceneOp, MAX_OPS_PER_CALL, PROTECTED_META, TEXT_MARKS};
 use serde_json::{Map, Value};
@@ -26,7 +38,7 @@ use std::collections::{HashMap, VecDeque};
 
 pub const DEFAULT_MAX_DEPTH: usize = 200;
 
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UndoError {
     #[error("node not found: {0}")]
     UnknownNode(String),
@@ -38,7 +50,7 @@ pub enum UndoError {
     Malformed,
     #[error("{expected} nodes were created but the reply lists {got}")]
     CreatedMismatch { expected: usize, got: usize },
-    #[error("undoing this needs {0} operations (limit {MAX_OPS_PER_CALL}); the step was dropped")]
+    #[error("undo or redo needs {0} operations (limit {MAX_OPS_PER_CALL})")]
     TooLarge(usize),
 }
 
@@ -106,6 +118,15 @@ enum Expect {
         runs: Vec<MarkRun>,
         text: String,
     },
+    /// Each node still holds only the children (and text) this history knows of.
+    Contained {
+        nodes: Vec<(String, Vec<String>, Option<String>)>,
+    },
+    /// Moving `node` under `parent` would not put it under itself.
+    NotUnder {
+        node: String,
+        parent: Option<String>,
+    },
 }
 
 /// Operations to replay plus what must hold before they run.
@@ -132,6 +153,7 @@ struct Entry {
 
 /// A captured but not yet recorded batch (see [`UndoHistory::capture`]).
 #[derive(Debug, Clone, PartialEq)]
+#[must_use = "record the capture once the write succeeded"]
 pub struct Pending {
     step: Step,
     /// Client ids of the batch's create operations, in order.
@@ -140,6 +162,7 @@ pub struct Pending {
 
 /// The operations to send for one undo or redo.
 #[derive(Debug, Clone, PartialEq)]
+#[must_use = "send the operations"]
 pub struct Replay {
     /// Send as one batch of scene operations (at most `MAX_OPS_PER_CALL`).
     pub ops: Vec<SceneOp>,
@@ -148,6 +171,7 @@ pub struct Replay {
     renames: Vec<(String, String)>,
 }
 
+#[derive(Debug)]
 pub struct UndoHistory {
     undo: VecDeque<Entry>,
     redo: Vec<Entry>,
@@ -168,6 +192,14 @@ impl Default for UndoHistory {
 fn same_json(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_json(a, b))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, a)| y.get(k).is_some_and(|b| same_json(a, b)))
+        }
         _ => a == b,
     }
 }
@@ -253,12 +285,12 @@ fn rebase(expected: &str, current: &str, pos: usize, len: usize) -> Option<usize
     let (before, after) = if len == 0 {
         (pos < p, pos > q)
     } else {
-        (pos + len <= p, pos >= q)
+        (pos.saturating_add(len) <= p, pos >= q)
     };
     if before {
         Some(pos)
     } else if after {
-        Some(pos + c.len() - e.len())
+        Some(pos.saturating_add(c.len()).saturating_sub(e.len()))
     } else {
         None
     }
@@ -292,6 +324,13 @@ fn expect_refs(e: &mut Expect) -> Vec<&mut String> {
     match e {
         Expect::Parent { node, parent } => std::iter::once(node).chain(parent.iter_mut()).collect(),
         Expect::ParentAlive(p) => p.iter_mut().collect(),
+        Expect::NotUnder { node, parent } => {
+            std::iter::once(node).chain(parent.iter_mut()).collect()
+        }
+        Expect::Contained { nodes } => nodes
+            .iter_mut()
+            .flat_map(|(id, kids, _)| std::iter::once(id).chain(kids.iter_mut()))
+            .collect(),
         Expect::Meta { node, .. }
         | Expect::Alive { node, .. }
         | Expect::Text { node, .. }
@@ -321,6 +360,7 @@ fn subst(item: &mut Item, from: &str, to: &str) {
 
 /// The snapshot plus the changes of the operations applied so far. Nodes created by the
 /// operations being processed live under their `$client_id` reference.
+#[derive(Clone)]
 struct Overlay<'a> {
     base: &'a dyn SceneSnapshot,
     nodes: HashMap<String, Option<NodeState>>,
@@ -465,7 +505,10 @@ impl<'a> Overlay<'a> {
                     .text
                     .clone()
                     .ok_or_else(|| UndoError::NotText(node.clone()))?;
-                if pos + delete > text.chars().count() {
+                if pos
+                    .checked_add(*delete)
+                    .is_none_or(|e| e > text.chars().count())
+                {
                     return Err(UndoError::InvalidRange(node.clone()));
                 }
                 // Runs of every mark follow the edit. shortcut: no expand-at-boundary rule, so a run
@@ -577,6 +620,25 @@ impl<'a> Overlay<'a> {
                         .get(&node)
                         .is_some_and(|n| n.text.as_deref() == Some(&text));
                     same_text && same_runs(&clip(self.runs(&node, &key), start, end), &runs)
+                }
+                Expect::Contained { nodes } => nodes.iter().all(|(id, allowed, text)| {
+                    let kids = self.kids(&Some(id.clone())).clone();
+                    self.get(id).is_some_and(|n| {
+                        text.as_ref()
+                            .is_none_or(|t| n.text.as_deref() == Some(t.as_str()))
+                    }) && kids.iter().all(|k| allowed.contains(k))
+                }),
+                Expect::NotUnder { node, parent } => {
+                    let mut cur = parent;
+                    let mut hops = 0;
+                    loop {
+                        let Some(p) = cur else { break true };
+                        hops += 1;
+                        if p == node || hops > 100_000 {
+                            break false;
+                        }
+                        cur = self.get(&p).and_then(|n| n.parent.clone());
+                    }
                 }
             };
             if !ok {
@@ -703,6 +765,21 @@ impl UndoHistory {
             step.undo.insert(0, undo);
             step.redo.push(redo);
         }
+        // Undoing a create must not delete what a collaborator later adds under it.
+        for item in &mut step.undo {
+            if let [SceneOp::Delete { node }] = item.ops.as_slice() {
+                let kids = ov.kids(&Some(node.clone())).clone();
+                let text = ov.get(node).and_then(|n| n.text.clone());
+                item.expect.push(Expect::Contained {
+                    nodes: vec![(node.clone(), kids, text)],
+                });
+            }
+        }
+        let size = |items: &[Item]| items.iter().map(|i| i.ops.len()).sum::<usize>();
+        let (u, r) = (size(&step.undo), size(&step.redo));
+        if u.max(r) > MAX_OPS_PER_CALL {
+            return Err(UndoError::TooLarge(u.max(r)));
+        }
         Ok(Pending { step, creates })
     }
 
@@ -753,6 +830,10 @@ impl UndoHistory {
                                 parent: parent.clone(),
                             },
                             Expect::ParentAlive(old.clone()),
+                            Expect::NotUnder {
+                                node: node.clone(),
+                                parent: old.clone(),
+                            },
                         ],
                     ),
                     item(
@@ -767,6 +848,10 @@ impl UndoHistory {
                                 parent: old,
                             },
                             Expect::ParentAlive(parent.clone()),
+                            Expect::NotUnder {
+                                node: node.clone(),
+                                parent: parent.clone(),
+                            },
                         ],
                     ),
                 )
@@ -776,10 +861,16 @@ impl UndoHistory {
                 let mut ops = Vec::new();
                 let mut ids = Vec::new();
                 let mut cid_of: HashMap<String, String> = HashMap::new();
+                let mut contained = Vec::new();
                 for (n, idx) in ov.subtree(node) {
                     self.counter += 1;
                     let cid = format!("u{}", self.counter);
                     let st = ov.need(&n)?.clone();
+                    contained.push((
+                        n.clone(),
+                        ov.kids(&Some(n.clone())).clone(),
+                        st.text.clone(),
+                    ));
                     let is_root = n == *node;
                     let mut meta = st.meta.clone();
                     meta.retain(|k, _| !PROTECTED_META.contains(&k.as_str()));
@@ -834,10 +925,13 @@ impl UndoHistory {
                     },
                     item(
                         vec![op.clone()],
-                        vec![Expect::Alive {
-                            node: node.clone(),
-                            alive: true,
-                        }],
+                        vec![
+                            Expect::Alive {
+                                node: node.clone(),
+                                alive: true,
+                            },
+                            Expect::Contained { nodes: contained },
+                        ],
                     ),
                 )
             }
@@ -874,7 +968,10 @@ impl UndoHistory {
                     .text
                     .clone()
                     .ok_or_else(|| UndoError::NotText(node.clone()))?;
-                if pos + delete > text.chars().count() {
+                if pos
+                    .checked_add(*delete)
+                    .is_none_or(|e| e > text.chars().count())
+                {
                     return Err(UndoError::InvalidRange(node.clone()));
                 }
                 let removed = slice_chars(&text, *pos, *delete);
@@ -974,6 +1071,9 @@ impl UndoHistory {
                 }
             }
         }
+        if step.undo.is_empty() && step.redo.is_empty() {
+            return Ok(());
+        }
         self.redo.clear();
         if self.group > 0 {
             self.open
@@ -1054,14 +1154,17 @@ impl UndoHistory {
         }
     }
 
-    /// Puts the step of a replay whose write failed back where it was. No-op once another edit
+    /// Puts the step of an undo whose write failed back where it was. No-op once another edit
     /// has been recorded since.
-    pub fn cancel(&mut self, undone: bool) {
-        if undone {
-            if let Some(e) = self.redo.pop() {
-                self.undo.push_back(e);
-            }
-        } else if let Some(e) = self.undo.pop_back() {
+    pub fn cancel_undo(&mut self) {
+        if let Some(e) = self.redo.pop() {
+            self.undo.push_back(e);
+        }
+    }
+
+    /// Like [`Self::cancel_undo`] for a failed redo.
+    pub fn cancel_redo(&mut self) {
+        if let Some(e) = self.undo.pop_back() {
             self.redo.push(e);
         }
     }
@@ -1088,10 +1191,12 @@ fn play(entry: &Entry, now: &dyn SceneSnapshot, undoing: bool) -> Replay {
             for (from, to) in &alias {
                 subst(&mut it, from, to);
             }
-            if !ov.admit(&mut it) || !it.ops.iter().all(|op| ov.apply(op).is_ok()) {
+            let mut trial = ov.clone();
+            if !trial.admit(&mut it) || !it.ops.iter().all(|op| trial.apply(op).is_ok()) {
                 out.skipped += 1;
                 continue;
             }
+            ov = trial;
             for (cid, old) in &it.ids {
                 alias.push((old.clone(), format!("${cid}")));
                 out.renames.push((cid.clone(), old.clone()));
@@ -1102,69 +1207,81 @@ fn play(entry: &Entry, now: &dyn SceneSnapshot, undoing: bool) -> Replay {
     out
 }
 
-/// Merges the SetMeta steps of a gesture: per node and key only the oldest value to restore
-/// (undo) and the newest to set (redo) survive, so a 60 FPS drag undoes in a handful of
-/// operations. Only entries made of nothing but SetMeta are merged.
+/// Merges the repeated SetMeta and Move items of a gesture: per node and key (or node, for
+/// moves) only the oldest state to restore (undo) and the newest to set (redo) survive, so a
+/// 60 FPS drag undoes in a handful of operations. Other items stay where they are.
 fn coalesce(e: &mut Entry) {
-    let all_meta = e.steps.iter().all(|s| {
-        s.undo
-            .iter()
-            .chain(&s.redo)
-            .all(|i| matches!(i.ops.as_slice(), [SceneOp::SetMeta { .. }]))
-    });
-    if !all_meta || e.steps.len() < 2 {
-        return;
+    type Key = (String, Option<String>);
+    fn key_of(i: &Item) -> Option<Key> {
+        match (i.ops.as_slice(), i.expect.first()) {
+            ([SceneOp::SetMeta { .. }], Some(Expect::Meta { node, key, .. })) => {
+                Some((node.clone(), Some(key.clone())))
+            }
+            ([SceneOp::Move { .. }], Some(Expect::Parent { node, .. })) => {
+                Some((node.clone(), None))
+            }
+            _ => None,
+        }
     }
-    let key_of = |i: &Item| match &i.expect[..] {
-        [Expect::Meta { node, key, .. }] => (node.clone(), key.clone()),
-        _ => unreachable!("SetMeta items carry one Meta expectation"),
-    };
-    let value_of = |i: &Item| match &i.expect[..] {
-        [Expect::Meta { value, .. }] => value.clone(),
-        _ => unreachable!(),
-    };
-    let mut first_old: HashMap<(String, String), Option<Value>> = HashMap::new();
-    let mut last_new: HashMap<(String, String), Option<Value>> = HashMap::new();
+    // Time order: steps ascending; inside a step the undo items run newest first.
+    let mut first_old: HashMap<Key, Expect> = HashMap::new();
+    let mut last_new: HashMap<Key, Expect> = HashMap::new();
     for s in &e.steps {
         for i in &s.redo {
-            first_old.entry(key_of(i)).or_insert_with(|| value_of(i));
+            if let Some(k) = key_of(i) {
+                first_old.entry(k).or_insert_with(|| i.expect[0].clone());
+            }
         }
-        for i in &s.undo {
-            last_new.insert(key_of(i), value_of(i));
-        }
-    }
-    let mut merged = Step::default();
-    let mut seen_undo = std::collections::HashSet::new();
-    for s in &e.steps {
-        for i in &s.undo {
-            let k = key_of(i);
-            if seen_undo.insert(k.clone()) {
-                let mut i = i.clone();
-                i.expect = vec![Expect::Meta {
-                    node: k.0.clone(),
-                    key: k.1.clone(),
-                    value: last_new[&k].clone(),
-                }];
-                merged.undo.push(i);
+        for i in s.undo.iter().rev() {
+            if let Some(k) = key_of(i) {
+                last_new.insert(k, i.expect[0].clone());
             }
         }
     }
-    let mut seen_redo = std::collections::HashSet::new();
-    for s in e.steps.iter().rev() {
-        for i in s.redo.iter().rev() {
-            let k = key_of(i);
-            if seen_redo.insert(k.clone()) {
-                let mut i = i.clone();
-                i.expect = vec![Expect::Meta {
-                    node: k.0.clone(),
-                    key: k.1.clone(),
-                    value: first_old[&k].clone(),
-                }];
-                merged.redo.insert(0, i);
+    let mut keep_undo: Vec<Vec<bool>> = e.steps.iter().map(|s| vec![true; s.undo.len()]).collect();
+    let mut keep_redo: Vec<Vec<bool>> = e.steps.iter().map(|s| vec![true; s.redo.len()]).collect();
+    let mut seen = std::collections::HashSet::new();
+    for (si, s) in e.steps.iter().enumerate() {
+        for (ii, i) in s.undo.iter().enumerate().rev() {
+            if key_of(i).is_some_and(|k| !seen.insert(k)) {
+                keep_undo[si][ii] = false;
             }
         }
     }
-    e.steps = vec![merged];
+    seen.clear();
+    for (si, s) in e.steps.iter().enumerate().rev() {
+        for (ii, i) in s.redo.iter().enumerate().rev() {
+            if key_of(i).is_some_and(|k| !seen.insert(k)) {
+                keep_redo[si][ii] = false;
+            }
+        }
+    }
+    for (si, s) in e.steps.iter_mut().enumerate() {
+        let mut idx = 0;
+        s.undo.retain_mut(|i| {
+            let keep = keep_undo[si][idx];
+            idx += 1;
+            if keep {
+                if let Some(k) = key_of(i) {
+                    i.expect[0] = last_new[&k].clone();
+                }
+            }
+            keep
+        });
+        idx = 0;
+        s.redo.retain_mut(|i| {
+            let keep = keep_redo[si][idx];
+            idx += 1;
+            if keep {
+                if let Some(k) = key_of(i) {
+                    i.expect[0] = first_old[&k].clone();
+                }
+            }
+            keep
+        });
+    }
+    e.steps
+        .retain(|s| !(s.undo.is_empty() && s.redo.is_empty()));
 }
 
 #[cfg(test)]

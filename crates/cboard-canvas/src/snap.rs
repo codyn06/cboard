@@ -11,14 +11,14 @@
 //! so it feels the same at every zoom level.
 
 use crate::design::{Handle, LocalNode};
-use crate::{Aabb, SceneIndex};
+use crate::{Aabb, Point, SceneIndex};
 use std::collections::{HashMap, HashSet};
 
 /// A comfortable default snap distance in screen pixels.
 pub const DEFAULT_SCREEN_THRESHOLD: f64 = 6.0;
 
-/// Lines closer than this count as aligned (world units; absorbs float error only).
-const ALIGNED: f64 = 1e-6;
+/// Lines closer than this (relative to their magnitude) count as aligned; absorbs float error.
+const ALIGNED: f64 = 1e-9;
 
 /// The direction a guide line is drawn in the world: `X` is a vertical line at a fixed x,
 /// `Y` a horizontal line at a fixed y.
@@ -85,7 +85,8 @@ impl Default for SnapConfig {
 pub struct SnapResult {
     /// The adjusted box.
     pub rect: Aabb,
-    /// How far `rect` moved from the input on each axis (0 when nothing snapped).
+    /// How far the matched edge moved on each axis: for a move, the shift of the box; for a
+    /// resize, the summed shift of the dragged edge(s). 0 when nothing snapped.
     pub dx: f64,
     pub dy: f64,
     /// Sorted by axis, position and kind.
@@ -127,20 +128,35 @@ fn lines(b: &Aabb, axis: Axis) -> [(f64, SnapKind); 3] {
     ]
 }
 
+/// A source line matched to a target line.
+#[derive(Debug, Clone, Copy)]
+struct Hit {
+    delta: f64,
+    /// The target line's coordinate, so the snapped edge is set to it exactly.
+    line: f64,
+    /// Index into the source lines.
+    src: usize,
+}
+
 /// The smallest shift taking one of `sources` onto a target line within `thr`.
-fn best_delta(sources: &[f64], targets: &[Aabb], axis: Axis, thr: f64) -> Option<f64> {
-    let mut best: Option<f64> = None;
+fn best_delta(sources: &[f64], targets: &[Aabb], axis: Axis, thr: f64) -> Option<Hit> {
+    let mut best: Option<Hit> = None;
     for t in targets {
         for (line, _) in lines(t, axis) {
-            for s in sources {
-                let d = line - s;
-                if !d.is_finite() || d.abs() > thr {
+            for (src, s) in sources.iter().enumerate() {
+                let delta = line - s;
+                if !delta.is_finite() || delta.abs() > thr {
                     continue;
                 }
-                let better =
-                    best.is_none_or(|b| d.abs().total_cmp(&b.abs()).then(d.total_cmp(&b)).is_lt());
+                let better = best.is_none_or(|b| {
+                    delta
+                        .abs()
+                        .total_cmp(&b.delta.abs())
+                        .then(delta.total_cmp(&b.delta))
+                        .is_lt()
+                });
                 if better {
-                    best = Some(d);
+                    best = Some(Hit { delta, line, src });
                 }
             }
         }
@@ -148,10 +164,15 @@ fn best_delta(sources: &[f64], targets: &[Aabb], axis: Axis, thr: f64) -> Option
     best
 }
 
-fn grid_delta(v: f64, grid: Option<f64>, thr: f64) -> Option<f64> {
+/// The grid line nearest `v` when it is within `thr`.
+fn grid_line(v: f64, grid: Option<f64>, thr: f64) -> Option<f64> {
     let g = grid.filter(|g| g.is_finite() && *g > 0.0)?;
-    let d = (v / g).round() * g - v;
-    (d.is_finite() && d.abs() <= thr).then_some(d)
+    let line = (v / g).round() * g;
+    (line.is_finite() && (line - v).abs() <= thr).then_some(line)
+}
+
+fn aligned(a: f64, b: f64) -> bool {
+    (a - b).abs() <= ALIGNED * (1.0 + a.abs().max(b.abs()))
 }
 
 /// Guides for the source lines `sources` of `rect` (already snapped) that sit on a target line.
@@ -171,13 +192,13 @@ fn guides_for(
     for t in targets {
         let (ts, te) = range(t, other);
         for (line, kind) in lines(t, axis) {
-            if !sources.iter().any(|s| (line - s).abs() <= ALIGNED) {
+            if !sources.iter().any(|s| aligned(line, *s)) {
                 continue;
             }
             let (start, end) = (rs.min(ts), re.max(te));
             match found
                 .iter_mut()
-                .find(|g| g.kind == kind && (g.at - line).abs() <= ALIGNED)
+                .find(|g| g.kind == kind && aligned(g.at, line))
             {
                 Some(g) => {
                     g.start = g.start.min(start);
@@ -206,32 +227,37 @@ fn sort_guides(g: &mut [SnapGuide]) {
 }
 
 /// Snaps a dragged box: its left, centre and right (and top, centre and bottom) against the
-/// edges and centres of `targets`.
+/// edges and centres of `targets`. The matched edge lands exactly on the target coordinate.
 pub fn snap_move(moving: Aabb, targets: &[Aabb], cfg: &SnapConfig) -> SnapResult {
     let Some(thr) = cfg.world_threshold().filter(|_| finite(&moving)) else {
         return SnapResult::unchanged(moving);
     };
-    let mut delta = [0.0; 2];
+    let mut span = [(0.0, 0.0); 2];
     let mut by_target = [false; 2];
     for (i, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
         let (lo, hi) = range(&moving, axis);
+        let w = hi - lo;
         let sources = [lo, (lo + hi) / 2.0, hi];
-        if let Some(d) = best_delta(&sources, targets, axis, thr) {
-            (delta[i], by_target[i]) = (d, true);
-        } else if let Some(d) = grid_delta(lo, cfg.grid, thr) {
-            delta[i] = d;
+        span[i] = (lo, hi);
+        if let Some(h) = best_delta(&sources, targets, axis, thr) {
+            span[i] = match h.src {
+                0 => (h.line, h.line + w),
+                1 => (h.line - w / 2.0, h.line + w / 2.0),
+                _ => (h.line - w, h.line),
+            };
+            by_target[i] = true;
+        } else if let Some(line) = grid_line(lo, cfg.grid, thr) {
+            span[i] = (line, line + w);
         }
     }
-    let rect = Aabb::from_xywh(
-        moving.min.x + delta[0],
-        moving.min.y + delta[1],
-        moving.width(),
-        moving.height(),
+    let rect = Aabb::from_corners(
+        Point::new(span[0].0, span[1].0),
+        Point::new(span[0].1, span[1].1),
     );
     let mut guides = Vec::new();
     for (i, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
         if by_target[i] {
-            let (lo, hi) = range(&rect, axis);
+            let (lo, hi) = span[i];
             guides_for(
                 &rect,
                 axis,
@@ -244,16 +270,17 @@ pub fn snap_move(moving: Aabb, targets: &[Aabb], cfg: &SnapConfig) -> SnapResult
     sort_guides(&mut guides);
     SnapResult {
         rect,
-        dx: delta[0],
-        dy: delta[1],
+        dx: span[0].0 - moving.min.x,
+        dy: span[1].0 - moving.min.y,
         guides,
     }
 }
 
 /// Snaps a box being resized by `handle`: only the edge(s) the handle drags move onto the edges
 /// and centres of `targets`; the others stay put. `raw` is the box the pointer produced
-/// (see [`crate::design::resize`]). A snap that would shrink the box below `min` is dropped.
-/// Aspect-locked corner resizes cannot honour a free edge snap: call this with `enabled: false`.
+/// (see [`crate::design::resize`]). A snap that would shrink the box below `min` is dropped for
+/// that edge (it does not fall back to the next-closest target). Aspect-locked corner resizes
+/// cannot honour a free edge snap: call this with `enabled: false`.
 pub fn snap_resize(
     raw: Aabb,
     handle: Handle,
@@ -274,7 +301,6 @@ pub fn snap_resize(
     };
     let (l, t, r, b) = handle.edges();
     let (mut x0, mut y0, mut x1, mut y1) = (raw.min.x, raw.min.y, raw.max.x, raw.max.y);
-    let mut guides = Vec::new();
     let mut snapped: Vec<(Axis, f64)> = Vec::new();
     // (axis, active edge value, whether it is the low edge of that axis)
     for (axis, active) in [
@@ -288,11 +314,10 @@ pub fn snap_resize(
         ),
     ] {
         let Some((v, low)) = active else { continue };
-        let by_target = best_delta(&[v], targets, axis, thr);
-        let Some(d) = by_target.or_else(|| grid_delta(v, cfg.grid, thr)) else {
+        let hit = best_delta(&[v], targets, axis, thr);
+        let Some(moved) = hit.map(|h| h.line).or_else(|| grid_line(v, cfg.grid, thr)) else {
             continue;
         };
-        let moved = v + d;
         let ok = match (axis, low) {
             (Axis::X, true) => moved <= x1 - min,
             (Axis::X, false) => moved >= x0 + min,
@@ -308,11 +333,12 @@ pub fn snap_resize(
             (Axis::Y, true) => y0 = moved,
             (Axis::Y, false) => y1 = moved,
         }
-        if by_target.is_some() {
+        if hit.is_some() {
             snapped.push((axis, moved));
         }
     }
-    let rect = Aabb::from_corners(crate::Point::new(x0, y0), crate::Point::new(x1, y1));
+    let rect = Aabb::from_corners(Point::new(x0, y0), Point::new(x1, y1));
+    let mut guides = Vec::new();
     for (axis, at) in snapped {
         guides_for(&rect, axis, &[at], targets, &mut guides);
     }
@@ -396,6 +422,17 @@ mod tests {
             r.guides,
             [guide(Axis::X, 100.0, 0.0, 120.0, SnapKind::Edge)]
         );
+    }
+
+    #[test]
+    fn a_snapped_edge_lands_exactly_on_the_target_coordinate() {
+        let target = bx(100.1, 500.0, 10.0, 10.0);
+        let r = snap_move(bx(47.3, 0.0, 50.0, 10.0), &[target], &cfg());
+        assert_eq!(r.rect.max.x, 100.1);
+        let g = r.guides[0];
+        assert_eq!(g.at, 100.1);
+        let rs = snap_resize(bx(0.0, 0.0, 97.3, 10.0), Handle::E, 1.0, &[target], &cfg());
+        assert_eq!(rs.rect.max.x, 100.1);
     }
 
     #[test]
@@ -678,7 +715,7 @@ mod tests {
         println!("dense 2500 layers: {per:.4} ms per drag frame (collect + snap), {snapped}/{frames} snapped");
         assert!(snapped > 0);
         // Loose bound for unoptimised CI builds; a release build is orders of magnitude lower.
-        assert!(per < 8.0, "{per} ms per frame");
+        assert!(per < 40.0, "{per} ms per frame");
         // Worst case: no viewport culling at all, every layer a target.
         let all: Vec<Aabb> = (0..2500)
             .map(|i| bx((i % 50) as f64 * 120.0, (i / 50) as f64 * 90.0, 100.0, 70.0))

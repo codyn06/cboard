@@ -2,6 +2,8 @@
 //! headless (it works on scene operations), so these tests are the proof that its inverse
 //! operations, replayed through the real apply path, never revert what another peer wrote.
 
+#![allow(unused_must_use)] // the helpers return the Replay for the tests that inspect it
+
 use cboard_core::scene::{SceneNodeKind, SceneOp};
 use cboard_core::undo::{CreatedNode, MarkRun, NodeState, Replay, SceneSnapshot, UndoHistory};
 use cboard_sync::scene::{apply_ops, prepare_doc, project, richtext_of, Created, SceneRow};
@@ -515,7 +517,7 @@ fn cancel_puts_a_failed_replay_back() {
     l.edit(json!([set(&f, "x", json!(10))]));
     let r = l.hist.undo(&Snap::of(&l.doc)).unwrap().unwrap();
     assert!(!r.ops.is_empty() && !l.hist.can_undo());
-    l.hist.cancel(true);
+    l.hist.cancel_undo();
     assert!(l.hist.can_undo() && !l.hist.can_redo());
     l.undo().unwrap();
     assert_eq!(l.meta(&f, "x"), json!(0));
@@ -543,4 +545,148 @@ fn an_undo_exports_loro_update_bytes_a_peer_converges_on() {
             .meta["x"],
         json!(0)
     );
+}
+
+#[test]
+fn undoing_a_create_keeps_children_and_text_a_collaborator_added() {
+    let mut l = Local::new(UndoHistory::new());
+    let (p, ..) = scene(&l);
+    let c = l.edit(json!([
+        {"op":"create","kind":"Frame","parent":p,"client_id":"f"},
+        {"op":"create","kind":"RichBlock","parent":p,"client_id":"b","text":"mine"}
+    ]));
+    let (f, b) = (c[0].node_id.clone(), c[1].node_id.clone());
+    let remote = new_doc(2);
+    merge(&l.doc, &remote);
+    apply_ops(
+        &remote,
+        &ops(json!([
+            {"op":"create","kind":"Frame","parent":f,"client_id":"kid"},
+            {"op":"edit_text","node":b,"pos":4,"insert":" and theirs"}
+        ])),
+    )
+    .unwrap();
+    merge(&l.doc, &remote);
+
+    // The frame and the block both hold someone else's work now: neither delete is emitted.
+    assert!(l.undo().is_none());
+    assert!(l.row(&f).is_some());
+    assert_eq!(l.text(&b), "mine and theirs");
+    assert_eq!(
+        project(&l.doc)
+            .0
+            .iter()
+            .filter(|r| r.parent_id.as_deref() == Some(f.as_str()))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn redoing_a_delete_keeps_children_added_after_the_undo() {
+    let mut l = Local::new(UndoHistory::new());
+    let (_, f, _) = scene(&l);
+    l.edit(json!([{"op":"delete","node":f}]));
+    l.undo().unwrap();
+    let back = project(&l.doc)
+        .0
+        .into_iter()
+        .find(|r| r.kind == "Frame" && r.meta["w"] == json!(100))
+        .unwrap()
+        .node_id;
+    let remote = new_doc(2);
+    merge(&l.doc, &remote);
+    apply_ops(
+        &remote,
+        &ops(json!([{"op":"create","kind":"Frame","parent":back,"client_id":"k"}])),
+    )
+    .unwrap();
+    merge(&l.doc, &remote);
+    assert!(
+        l.redo().is_none(),
+        "their new child is not deleted with the frame"
+    );
+    assert!(l.row(&back).is_some());
+}
+
+#[test]
+fn a_drag_that_ends_in_a_reparent_still_undoes_in_a_few_operations() {
+    let mut l = Local::new(UndoHistory::new());
+    let (p, f, g) = scene(&l);
+    l.hist.begin_group();
+    for i in 1..=300 {
+        l.edit(json!([set(&f, "x", json!(i)), set(&f, "y", json!(i))]));
+    }
+    l.edit(json!([{"op":"move","node":f,"parent":g}]));
+    l.hist.end_group();
+    let r = l.undo().unwrap();
+    assert!(r.ops.len() <= 4, "{} ops", r.ops.len());
+    assert_eq!(l.row(&f).unwrap().parent_id.as_deref(), Some(p.as_str()));
+    assert_eq!((l.meta(&f, "x"), l.meta(&f, "y")), (json!(0), json!(0)));
+    l.redo().unwrap();
+    assert_eq!(l.row(&f).unwrap().parent_id.as_deref(), Some(g.as_str()));
+    assert_eq!(l.meta(&f, "x"), json!(300));
+}
+
+#[test]
+fn a_batch_whose_inverse_cannot_be_sent_is_refused_up_front() {
+    let mut l = Local::new(UndoHistory::new());
+    let (p, ..) = scene(&l);
+    let big = l.edit(json!([{"op":"create","kind":"Frame","parent":p,"client_id":"big"}]))[0]
+        .node_id
+        .clone();
+    for _ in 0..2 {
+        let kids: Vec<Value> = (0..300)
+            .map(|_| json!({"op":"create","kind":"Frame","parent":big}))
+            .collect();
+        apply_ops(&l.doc, &ops(Value::Array(kids))).unwrap();
+    }
+    let err = l
+        .hist
+        .capture(&Snap::of(&l.doc), &ops(json!([{"op":"delete","node":big}])))
+        .unwrap_err();
+    assert!(
+        matches!(err, cboard_core::undo::UndoError::TooLarge(n) if n > 500),
+        "{err}"
+    );
+    // The refused batch recorded nothing; the history keeps working.
+    assert!(l.hist.can_undo());
+}
+
+#[test]
+fn undoing_a_move_that_would_now_form_a_cycle_is_skipped() {
+    let mut l = Local::new(UndoHistory::new());
+    let (p, f, g) = scene(&l);
+    let x = l.edit(json!([{"op":"create","kind":"Frame","parent":f,"client_id":"x"}]))[0]
+        .node_id
+        .clone();
+    l.edit(json!([{"op":"move","node":x,"parent":g}]));
+    let remote = new_doc(2);
+    merge(&l.doc, &remote);
+    // The peer puts f (x's old parent) under x, which now sits under g: legal for them.
+    apply_ops(&remote, &ops(json!([{"op":"move","node":f,"parent":x}]))).unwrap();
+    merge(&l.doc, &remote);
+    let _ = p;
+    assert!(l.undo().is_none(), "x -> f would put x under itself");
+    assert_eq!(l.row(&f).unwrap().parent_id.as_deref(), Some(x.as_str()));
+    // Both entries were conflicted (the create now also holds f), so both were dropped in
+    // that one call instead of wedging the stack on a batch the server would reject.
+    assert!(!l.hist.can_undo());
+}
+
+#[test]
+fn nested_numbers_compare_by_value_after_the_server_round_trip() {
+    let mut l = Local::new(UndoHistory::new());
+    let (_, f, _) = scene(&l);
+    l.edit(json!([set(&f, "points", json!([[12.0, 3.5], [4.0, 5.0]]))]));
+    assert!(l.undo().is_some(), "12.0 reads back as 12");
+    assert_eq!(l.meta(&f, "points"), Value::Null);
+}
+
+#[test]
+fn an_out_of_range_edit_is_an_error_not_a_panic() {
+    let mut l = Local::new(UndoHistory::new());
+    let b = block(&mut l, "hello");
+    let bad = ops(json!([{"op":"edit_text","node":b,"pos":usize::MAX,"delete":2}]));
+    assert!(l.hist.capture(&Snap::of(&l.doc), &bad).is_err());
 }
