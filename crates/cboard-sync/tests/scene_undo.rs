@@ -690,3 +690,171 @@ fn an_out_of_range_edit_is_an_error_not_a_panic() {
     let bad = ops(json!([{"op":"edit_text","node":b,"pos":usize::MAX,"delete":2}]));
     assert!(l.hist.capture(&Snap::of(&l.doc), &bad).is_err());
 }
+
+#[test]
+fn a_skipped_undo_item_is_not_redone() {
+    let mut l = Local::new(UndoHistory::new());
+    let (_, f, _) = scene(&l);
+    let remote = new_doc(2);
+    merge(&l.doc, &remote);
+    l.edit(json!([set(&f, "x", json!(10)), set(&f, "y", json!(5))]));
+    merge(&l.doc, &remote);
+    // The peer sets x back to what it was before the local edit.
+    apply_ops(&remote, &ops(json!([set(&f, "x", json!(0))]))).unwrap();
+    merge(&l.doc, &remote);
+
+    l.undo().unwrap();
+    assert_eq!((l.meta(&f, "x"), l.meta(&f, "y")), (json!(0), json!(0)));
+    l.redo().unwrap();
+    assert_eq!(
+        l.meta(&f, "x"),
+        json!(0),
+        "redo does not overwrite the peer's x"
+    );
+    assert_eq!(l.meta(&f, "y"), json!(5));
+}
+
+#[test]
+fn redo_does_not_recreate_a_node_a_collaborator_deleted() {
+    let mut l = Local::new(UndoHistory::new());
+    let (p, f, _) = scene(&l);
+    let c = l.edit(json!([
+        {"op":"create","kind":"Frame","parent":p,"client_id":"c"},
+        set(&f, "y", json!(7))
+    ]));
+    let created = c[0].node_id.clone();
+    let remote = new_doc(2);
+    merge(&l.doc, &remote);
+    apply_ops(&remote, &ops(json!([{"op":"delete","node":created}]))).unwrap();
+    merge(&l.doc, &remote);
+
+    l.undo().unwrap();
+    assert_eq!(l.meta(&f, "y"), json!(0));
+    let frames = |l: &Local| {
+        project(&l.doc)
+            .0
+            .iter()
+            .filter(|r| r.kind == "Frame")
+            .count()
+    };
+    let before = frames(&l);
+    l.redo().unwrap();
+    assert_eq!(frames(&l), before, "the deleted frame stays deleted");
+    assert_eq!(l.meta(&f, "y"), json!(7));
+}
+
+#[test]
+fn undoing_a_nested_create_keeps_what_a_collaborator_put_in_a_descendant() {
+    let mut l = Local::new(UndoHistory::new());
+    let (p, ..) = scene(&l);
+    let c = l.edit(json!([
+        {"op":"create","kind":"Frame","parent":p,"client_id":"a"},
+        {"op":"create","kind":"Frame","parent":"$a","client_id":"b"}
+    ]));
+    let (a, b) = (c[0].node_id.clone(), c[1].node_id.clone());
+    let remote = new_doc(2);
+    merge(&l.doc, &remote);
+    apply_ops(
+        &remote,
+        &ops(json!([{"op":"create","kind":"Frame","parent":b,"client_id":"c"}])),
+    )
+    .unwrap();
+    merge(&l.doc, &remote);
+
+    assert!(l.undo().is_none());
+    assert!(l.row(&a).is_some() && l.row(&b).is_some());
+    assert_eq!(
+        project(&l.doc)
+            .0
+            .iter()
+            .filter(|r| r.parent_id.as_deref() == Some(b.as_str()))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn undoing_a_wrap_never_deletes_the_node_it_wrapped() {
+    let mut l = Local::new(UndoHistory::new());
+    let (p, f, g) = scene(&l);
+    // x predates the history, so only the wrap itself can be undone.
+    let x = apply_ops(
+        &l.doc,
+        &ops(json!([{"op":"create","kind":"Frame","parent":f,"client_id":"x"}])),
+    )
+    .unwrap()[0]
+        .node_id
+        .clone();
+    let w = l.edit(json!([
+        {"op":"create","kind":"Frame","parent":p,"client_id":"w"},
+        {"op":"move","node":x,"parent":"$w"}
+    ]));
+    let wrapper = w[0].node_id.clone();
+    let remote = new_doc(2);
+    merge(&l.doc, &remote);
+    // x's old parent disappears, so moving x back is impossible.
+    apply_ops(&remote, &ops(json!([{"op":"delete","node":f}]))).unwrap();
+    merge(&l.doc, &remote);
+    let _ = g;
+
+    l.undo();
+    assert!(l.row(&x).is_some(), "x survives");
+    assert!(
+        l.row(&wrapper).is_some(),
+        "the wrapper that still holds x stays"
+    );
+}
+
+#[test]
+fn a_group_with_two_moves_and_a_create_between_undoes_cleanly() {
+    let mut l = Local::new(UndoHistory::new());
+    let (p, f, g) = scene(&l);
+    let x = l.edit(json!([{"op":"create","kind":"Frame","parent":f,"client_id":"x"}]))[0]
+        .node_id
+        .clone();
+    l.hist.begin_group();
+    l.edit(json!([{"op":"move","node":x,"parent":g}]));
+    let r = l.edit(json!([{"op":"create","kind":"Frame","parent":p,"client_id":"r"}]))[0]
+        .node_id
+        .clone();
+    l.edit(json!([{"op":"move","node":x,"parent":r}]));
+    l.hist.end_group();
+    l.undo().unwrap();
+    assert_eq!(l.row(&x).unwrap().parent_id.as_deref(), Some(f.as_str()));
+    assert!(l.row(&r).is_none(), "the created frame goes too");
+    l.redo().unwrap();
+    let new_r = project(&l.doc)
+        .0
+        .into_iter()
+        .find(|n| {
+            n.node_id != f
+                && n.node_id != g
+                && n.parent_id.as_deref() == Some(p.as_str())
+                && n.node_id != x
+        })
+        .unwrap();
+    assert_eq!(
+        l.row(&x).unwrap().parent_id.as_deref(),
+        Some(new_r.node_id.as_str())
+    );
+}
+
+#[test]
+fn undo_during_a_gesture_does_not_end_the_group() {
+    let mut l = Local::new(UndoHistory::new());
+    let (_, f, _) = scene(&l);
+    l.edit(json!([set(&f, "x", json!(1))]));
+    l.hist.begin_group();
+    l.edit(json!([set(&f, "x", json!(2))]));
+    l.undo().unwrap();
+    l.edit(json!([set(&f, "x", json!(3))]));
+    l.edit(json!([set(&f, "x", json!(4))]));
+    l.hist.end_group();
+    assert_eq!(
+        l.hist.undo_len(),
+        2,
+        "the two edits after the undo are one step"
+    );
+    l.undo().unwrap();
+    assert_eq!(l.meta(&f, "x"), json!(1));
+}

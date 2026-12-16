@@ -19,7 +19,10 @@
 //! over one contiguous remote change in the same block and are skipped when it overlaps theirs;
 //! mark runs on text deleted by an edit are not restored by undoing that edit (undoing a node
 //! delete does restore them); an IME composition must be recorded as one edit after it commits;
-//! typing is not coalesced by groups (only SetMeta and Move are), so record keystrokes batched.
+//! typing is not coalesced by groups (only SetMeta and Move are), so record keystrokes batched;
+//! a mark edit is skipped once anyone else typed in the same block (marks are tied to the text);
+//! when characters repeat so a text change could sit in two places ("ab" to "abb"), the edit is
+//! skipped rather than guessed.
 //!
 //! Content a collaborator adds is protected both ways: undoing a create, and redoing a delete,
 //! are skipped when anyone added children or changed the text under the node since (deleting it
@@ -73,7 +76,8 @@ pub struct MarkRun {
 
 /// Read-only view of the current scene, implemented by each client over its own model.
 pub trait SceneSnapshot {
-    /// The live node `id`, or `None` when it is missing or deleted.
+    /// The live node `id`, or `None` when it is missing or deleted. A node of a kind with text
+    /// (`SceneNodeKind::has_text`) must carry `Some` text, empty or not.
     fn node(&self, id: &str) -> Option<NodeState>;
     /// Ordered child ids of `parent` (`None`: the roots).
     fn children(&self, parent: Option<&str>) -> Vec<String>;
@@ -137,6 +141,9 @@ struct Item {
     /// `(client_id, node id)` for each node this item's create operations make: the id the node
     /// had before (kept current by [`UndoHistory::resolve`]).
     ids: Vec<(String, String)>,
+    /// Shared by an item and its counterpart in the other direction: when one is skipped, the
+    /// other is dropped too, so redo never re-applies what undo refused to revert (and back).
+    pair: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -169,6 +176,7 @@ pub struct Replay {
     /// Inverse operations dropped because a collaborator changed what they would have reverted.
     pub skipped: usize,
     renames: Vec<(String, String)>,
+    dropped: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -191,7 +199,13 @@ impl Default for UndoHistory {
 
 fn same_json(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Number(x), Value::Number(y)) => {
+            if x.is_f64() || y.is_f64() {
+                x.as_f64() == y.as_f64()
+            } else {
+                x == y
+            }
+        }
         (Value::Array(x), Value::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_json(a, b))
         }
@@ -266,34 +280,41 @@ fn restore_marks(
 }
 
 /// Where an edit at `[pos, pos + len)` of `expected` lands in `current`, when the two differ by
-/// one contiguous change that does not touch that range. `None`: the change overlaps it.
+/// one contiguous change that does not touch that range. `None`: the change overlaps it, or (when
+/// characters repeat, "ab" to "abb") the change could equally sit on either side of it.
 fn rebase(expected: &str, current: &str, pos: usize, len: usize) -> Option<usize> {
     if expected == current {
         return Some(pos);
     }
     let (e, c): (Vec<char>, Vec<char>) = (expected.chars().collect(), current.chars().collect());
-    let p = e.iter().zip(&c).take_while(|(a, b)| a == b).count();
-    let max_s = e.len().min(c.len()) - p;
-    let s = e
+    let prefix = e.iter().zip(&c).take_while(|(a, b)| a == b).count();
+    let suffix = e
         .iter()
         .rev()
         .zip(c.iter().rev())
-        .take(max_s)
         .take_while(|(a, b)| a == b)
         .count();
-    let q = e.len() - s;
-    let (before, after) = if len == 0 {
-        (pos < p, pos > q)
-    } else {
-        (pos.saturating_add(len) <= p, pos >= q)
+    let limit = e.len().min(c.len());
+    // The changed span is [p, e.len() - s) in `expected`; with repeated characters it can slide,
+    // so place it both leftmost (longest prefix first) and rightmost (longest suffix first).
+    let place = |p: usize, s: usize| {
+        let q = e.len() - s;
+        let (before, after) = if len == 0 {
+            (pos < p, pos > q)
+        } else {
+            (pos.saturating_add(len) <= p, pos >= q)
+        };
+        if before {
+            Some(pos)
+        } else if after {
+            Some(pos.saturating_add(c.len()).saturating_sub(e.len()))
+        } else {
+            None
+        }
     };
-    if before {
-        Some(pos)
-    } else if after {
-        Some(pos.saturating_add(c.len()).saturating_sub(e.len()))
-    } else {
-        None
-    }
+    let left = place(prefix, suffix.min(limit - prefix));
+    let right = place(prefix.min(limit - suffix), suffix);
+    left.filter(|l| right == Some(*l))
 }
 
 fn slice_chars(s: &str, pos: usize, len: usize) -> String {
@@ -713,7 +734,6 @@ impl UndoHistory {
     }
 
     fn close_group(&mut self) {
-        self.group = 0;
         if let Some(mut e) = self.open.take() {
             coalesce(&mut e);
             self.push_entry(e);
@@ -762,16 +782,19 @@ impl UndoHistory {
             }
             let (undo, redo) = self.invert(&mut ov, &op)?;
             ov.apply(&op)?;
-            step.undo.insert(0, undo);
-            step.redo.push(redo);
+            self.counter += 1;
+            let pair = self.counter;
+            step.undo.insert(0, Item { pair, ..undo });
+            step.redo.push(Item { pair, ..redo });
         }
-        // Undoing a create must not delete what a collaborator later adds under it.
+        // Undoing a create must not delete what anyone else put under the node: by the time its
+        // delete runs, the children this batch made (deleted before it) and any it moved in
+        // (moved back before it) are gone, so it has to be empty and hold its own text.
         for item in &mut step.undo {
             if let [SceneOp::Delete { node }] = item.ops.as_slice() {
-                let kids = ov.kids(&Some(node.clone())).clone();
                 let text = ov.get(node).and_then(|n| n.text.clone());
                 item.expect.push(Expect::Contained {
-                    nodes: vec![(node.clone(), kids, text)],
+                    nodes: vec![(node.clone(), Vec::new(), text)],
                 });
             }
         }
@@ -788,6 +811,7 @@ impl UndoHistory {
             ops,
             expect,
             ids: vec![],
+            pair: 0,
         };
         Ok(match op {
             SceneOp::Create {
@@ -807,6 +831,7 @@ impl UndoHistory {
                         ops: vec![op.clone()],
                         expect: vec![Expect::ParentAlive(parent.clone())],
                         ids: vec![(cid, String::new())],
+                        pair: 0,
                     },
                 )
             }
@@ -922,6 +947,7 @@ impl UndoHistory {
                             Expect::ParentAlive(parent),
                         ],
                         ids,
+                        pair: 0,
                     },
                     item(
                         vec![op.clone()],
@@ -1051,6 +1077,8 @@ impl UndoHistory {
     /// Records a captured batch after the server accepted it. `created` lists the nodes it created, in
     /// operation order. Clears the redo stack; joins the open group when there is one.
     pub fn record(&mut self, pending: Pending, created: &[CreatedNode]) -> Result<(), UndoError> {
+        // The write succeeded, so whatever was undone is stale even if this record fails.
+        self.redo.clear();
         if created.len() != pending.creates.len() {
             return Err(UndoError::CreatedMismatch {
                 expected: pending.creates.len(),
@@ -1111,10 +1139,12 @@ impl UndoHistory {
             }) else {
                 return Ok(None);
             };
+            let mut entry = entry;
             let replay = play(&entry, now, undoing);
             if replay.ops.is_empty() {
                 continue;
             }
+            drop_pairs(&mut entry, &replay.dropped);
             if replay.ops.len() > MAX_OPS_PER_CALL {
                 return Err(UndoError::TooLarge(replay.ops.len()));
             }
@@ -1154,7 +1184,8 @@ impl UndoHistory {
         }
     }
 
-    /// Puts the step of an undo whose write failed back where it was. No-op once another edit
+    /// Puts the step of an undo whose write failed back where it was. Call it before recording
+    /// anything else (a record would make the moved step stale). No-op once another edit
     /// has been recorded since.
     pub fn cancel_undo(&mut self) {
         if let Some(e) = self.redo.pop() {
@@ -1170,6 +1201,20 @@ impl UndoHistory {
     }
 }
 
+/// Removes the items of the given pairs from both directions.
+fn drop_pairs(entry: &mut Entry, pairs: &[u64]) {
+    if pairs.is_empty() {
+        return;
+    }
+    for s in &mut entry.steps {
+        s.undo.retain(|i| !pairs.contains(&i.pair));
+        s.redo.retain(|i| !pairs.contains(&i.pair));
+    }
+    entry
+        .steps
+        .retain(|s| !(s.undo.is_empty() && s.redo.is_empty()));
+}
+
 /// Runs an entry's items against `now`, keeping those whose expectations still hold.
 fn play(entry: &Entry, now: &dyn SceneSnapshot, undoing: bool) -> Replay {
     let mut ov = Overlay::new(now);
@@ -1178,6 +1223,7 @@ fn play(entry: &Entry, now: &dyn SceneSnapshot, undoing: bool) -> Replay {
         ops: Vec::new(),
         skipped: 0,
         renames: Vec::new(),
+        dropped: Vec::new(),
     };
     let steps: Vec<&Step> = if undoing {
         entry.steps.iter().rev().collect()
@@ -1194,6 +1240,7 @@ fn play(entry: &Entry, now: &dyn SceneSnapshot, undoing: bool) -> Replay {
             let mut trial = ov.clone();
             if !trial.admit(&mut it) || !it.ops.iter().all(|op| trial.apply(op).is_ok()) {
                 out.skipped += 1;
+                out.dropped.push(item.pair);
                 continue;
             }
             ov = trial;
@@ -1208,8 +1255,10 @@ fn play(entry: &Entry, now: &dyn SceneSnapshot, undoing: bool) -> Replay {
 }
 
 /// Merges the repeated SetMeta and Move items of a gesture: per node and key (or node, for
-/// moves) only the oldest state to restore (undo) and the newest to set (redo) survive, so a
-/// 60 FPS drag undoes in a handful of operations. Other items stay where they are.
+/// moves) one undo item survives, at the position of the newest, restoring the oldest state (so
+/// it still runs before the undo of anything created in between), and one redo item at the
+/// position of the newest, setting the newest state. A 60 FPS drag undoes in a handful of
+/// operations. Other items stay where they are.
 fn coalesce(e: &mut Entry) {
     type Key = (String, Option<String>);
     fn key_of(i: &Item) -> Option<Key> {
@@ -1223,61 +1272,53 @@ fn coalesce(e: &mut Entry) {
             _ => None,
         }
     }
-    // Time order: steps ascending; inside a step the undo items run newest first.
-    let mut first_old: HashMap<Key, Expect> = HashMap::new();
-    let mut last_new: HashMap<Key, Expect> = HashMap::new();
-    for s in &e.steps {
-        for i in &s.redo {
-            if let Some(k) = key_of(i) {
-                first_old.entry(k).or_insert_with(|| i.expect[0].clone());
-            }
-        }
-        for i in s.undo.iter().rev() {
-            if let Some(k) = key_of(i) {
-                last_new.insert(k, i.expect[0].clone());
-            }
-        }
-    }
-    let mut keep_undo: Vec<Vec<bool>> = e.steps.iter().map(|s| vec![true; s.undo.len()]).collect();
-    let mut keep_redo: Vec<Vec<bool>> = e.steps.iter().map(|s| vec![true; s.redo.len()]).collect();
-    let mut seen = std::collections::HashSet::new();
+    let mut oldest_undo: HashMap<Key, Item> = HashMap::new();
+    let mut newest_undo: HashMap<Key, (usize, usize)> = HashMap::new();
+    let mut oldest_pre: HashMap<Key, Expect> = HashMap::new();
+    let mut newest_redo: HashMap<Key, (usize, usize, u64)> = HashMap::new();
     for (si, s) in e.steps.iter().enumerate() {
+        // Undo items run newest first inside a step, so walk them backwards for time order.
         for (ii, i) in s.undo.iter().enumerate().rev() {
-            if key_of(i).is_some_and(|k| !seen.insert(k)) {
-                keep_undo[si][ii] = false;
+            if let Some(k) = key_of(i) {
+                oldest_undo.entry(k.clone()).or_insert_with(|| i.clone());
+                newest_undo.insert(k, (si, ii));
             }
         }
-    }
-    seen.clear();
-    for (si, s) in e.steps.iter().enumerate().rev() {
-        for (ii, i) in s.redo.iter().enumerate().rev() {
-            if key_of(i).is_some_and(|k| !seen.insert(k)) {
-                keep_redo[si][ii] = false;
+        for (ii, i) in s.redo.iter().enumerate() {
+            if let Some(k) = key_of(i) {
+                oldest_pre
+                    .entry(k.clone())
+                    .or_insert_with(|| i.expect[0].clone());
+                newest_redo.insert(k, (si, ii, i.pair));
             }
         }
     }
     for (si, s) in e.steps.iter_mut().enumerate() {
-        let mut idx = 0;
+        let mut at = 0;
         s.undo.retain_mut(|i| {
-            let keep = keep_undo[si][idx];
-            idx += 1;
-            if keep {
-                if let Some(k) = key_of(i) {
-                    i.expect[0] = last_new[&k].clone();
-                }
+            let here = at;
+            at += 1;
+            let Some(k) = key_of(i) else { return true };
+            if newest_undo[&k] != (si, here) {
+                return false;
             }
-            keep
+            let post = i.expect[0].clone();
+            *i = oldest_undo[&k].clone();
+            i.expect[0] = post;
+            i.pair = newest_redo[&k].2;
+            true
         });
-        idx = 0;
+        at = 0;
         s.redo.retain_mut(|i| {
-            let keep = keep_redo[si][idx];
-            idx += 1;
-            if keep {
-                if let Some(k) = key_of(i) {
-                    i.expect[0] = first_old[&k].clone();
-                }
+            let here = at;
+            at += 1;
+            let Some(k) = key_of(i) else { return true };
+            let (rs, ri, _) = newest_redo[&k];
+            if (rs, ri) != (si, here) {
+                return false;
             }
-            keep
+            i.expect[0] = oldest_pre[&k].clone();
+            true
         });
     }
     e.steps
@@ -1305,6 +1346,9 @@ mod tests {
         assert_eq!(rebase("ab", "aXb", 0, 0), Some(0));
         assert_eq!(rebase("ab", "aXb", 2, 0), Some(3));
         assert_eq!(rebase("same", "same", 2, 1), Some(2));
+        // repeated characters: the change could be either "b", so the edit is not guessed
+        assert_eq!(rebase("abb", "ab", 1, 1), None);
+        assert_eq!(rebase("abb", "ab", 0, 1), Some(0));
     }
 
     #[test]
