@@ -33,7 +33,7 @@ pub const HANDLES: [Handle; 8] = [
 
 impl Handle {
     /// Which edges this handle moves: (left, top, right, bottom).
-    fn edges(self) -> (bool, bool, bool, bool) {
+    pub(crate) fn edges(self) -> (bool, bool, bool, bool) {
         use Handle::*;
         (
             matches!(self, W | NW | SW),
