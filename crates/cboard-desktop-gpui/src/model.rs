@@ -7,6 +7,7 @@ pub enum Surface {
     Notebooks,
     Documents,
     Graph,
+    Settings,
 }
 
 impl Surface {
@@ -24,8 +25,45 @@ impl Surface {
             Self::Notebooks => "Notebooks",
             Self::Documents => "Documents",
             Self::Graph => "Graph",
+            Self::Settings => "Settings",
         }
     }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "home" => Some(Self::Home),
+            "canvas" => Some(Self::Canvas),
+            "notebooks" => Some(Self::Notebooks),
+            "documents" => Some(Self::Documents),
+            "graph" => Some(Self::Graph),
+            "settings" => Some(Self::Settings),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    #[default]
+    General,
+    Workspace,
+    Appearance,
+    MobileLan,
+    RemoteRelay,
+    Shortcuts,
+    ServerMcp,
+}
+
+impl SettingsSection {
+    pub const ALL: [(SettingsSection, &'static str); 7] = [
+        (SettingsSection::General, "General"),
+        (SettingsSection::Workspace, "Workspace"),
+        (SettingsSection::Appearance, "Appearance"),
+        (SettingsSection::MobileLan, "Mobile / LAN"),
+        (SettingsSection::RemoteRelay, "Remote / Relay"),
+        (SettingsSection::Shortcuts, "Keyboard shortcuts"),
+        (SettingsSection::ServerMcp, "Server & MCP"),
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -169,6 +207,8 @@ impl SidebarState {
 pub enum CommandKind {
     OpenProject(String),
     GoSurface(Surface),
+    NewProject,
+    NewPage,
     ToggleTheme,
     ToggleSidebars,
     ZoomFit,
@@ -201,6 +241,20 @@ pub fn build_commands(
             kind: CommandKind::GoSurface(Surface::Home),
         },
         PaletteCommand {
+            id: "nav:settings".into(),
+            group: "Navigate",
+            title: "Open Settings".into(),
+            hint: "Preferences",
+            kind: CommandKind::GoSurface(Surface::Settings),
+        },
+        PaletteCommand {
+            id: "action:new-project".into(),
+            group: "Projects",
+            title: "New Project…".into(),
+            hint: "Create",
+            kind: CommandKind::NewProject,
+        },
+        PaletteCommand {
             id: "action:theme".into(),
             group: "Appearance",
             title: if is_dark {
@@ -221,6 +275,13 @@ pub fn build_commands(
     ];
 
     if has_active_project {
+        cmds.push(PaletteCommand {
+            id: "action:new-page".into(),
+            group: "Canvas",
+            title: "New Canvas Page".into(),
+            hint: "Create",
+            kind: CommandKind::NewPage,
+        });
         for (surface, label) in Surface::PROJECT_TABS {
             cmds.push(PaletteCommand {
                 id: format!("surface:{label}"),

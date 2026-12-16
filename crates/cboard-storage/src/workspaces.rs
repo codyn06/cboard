@@ -29,3 +29,12 @@ pub fn set_root(
     )?;
     Ok(())
 }
+
+/// Unbinds `project`'s workspace root, if any.
+pub fn clear_root(conn: &Connection, project: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM project_workspaces WHERE project_id=?1",
+        [project],
+    )?;
+    Ok(())
+}

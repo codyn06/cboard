@@ -208,7 +208,31 @@ async fn binding_is_loopback_only_owner_validated_and_reported_for_display() {
             (403, "LOOPBACK_ONLY"),
             "{from:?}"
         );
+        let path = format!("/v1/projects/{}/workspace", ws.project);
+        let req = match from {
+            Some(p) => ws.app.request_from("DELETE", &path, None, peer(p)),
+            None => ws.app.request("DELETE", &path, None),
+        };
+        let r = ws.app.send(req).await;
+        assert_eq!(
+            (r.status, r.error().0.as_str()),
+            (403, "LOOPBACK_ONLY"),
+            "DELETE {from:?}"
+        );
     }
+
+    // Bind then unbind clears the root cleanly.
+    assert_eq!(ws.bind(&root, Some(LO)).await.status, 200);
+    let path = format!("/v1/projects/{}/workspace", ws.project);
+    let r = ws
+        .app
+        .send(ws.app.request_from("DELETE", &path, None, peer(LO)))
+        .await;
+    assert_eq!((r.status, r.json()["root"].clone()), (200, Value::Null));
+    let r = ws.app.get(&path).await;
+    assert_eq!((r.status, r.json()["root"].clone()), (200, Value::Null));
+    let r = ws.list().await;
+    assert_eq!((r.status, r.error().0.as_str()), (409, "WORKSPACE_UNBOUND"));
 
     // Root validation.
     let plain = tempfile::tempdir().unwrap();

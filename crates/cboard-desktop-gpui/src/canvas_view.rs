@@ -11,6 +11,7 @@ use cboard_canvas::design::{handle_point, HANDLES};
 use cboard_canvas::{Aabb, Camera, Point};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
+    assets::IconName as AssetIcon,
     bounds, canvas,
     component::{
         button::{Button, ButtonVariants as _},
@@ -175,6 +176,7 @@ pub struct LeftRailView {
     layers_scroll: UniformListScrollHandle,
     selected_layer: Option<String>,
     frames_only: bool,
+    editable: bool,
     renders: Rc<Cell<usize>>,
 }
 
@@ -194,7 +196,15 @@ impl LeftRailView {
             layers_scroll: UniformListScrollHandle::new(),
             selected_layer: None,
             frames_only: false,
+            editable: true,
             renders,
+        }
+    }
+
+    pub fn set_editable(&mut self, editable: bool, cx: &mut Context<Self>) {
+        if self.editable != editable {
+            self.editable = editable;
+            cx.notify();
         }
     }
 
@@ -318,7 +328,7 @@ impl Render for LeftRailView {
             .child(
                 div()
                     .px(px(12.0))
-                    .py(px(10.0))
+                    .py(px(8.0))
                     .border_b_1()
                     .border_color(p.border)
                     .flex()
@@ -326,17 +336,48 @@ impl Render for LeftRailView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(p.text_3)
-                            .child("PAGES"),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(p.text_3)
+                                    .child("PAGES"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(p.text_3)
+                                    .child(format!("{}", self.pages.len())),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(p.text_3)
-                            .child(format!("{}", self.pages.len())),
-                    ),
+                    .when(self.editable, |this| {
+                        let app = self.app.clone();
+                        this.child(
+                            div()
+                                .id("new-page-btn")
+                                .test_support()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .bg(p.surface_2)
+                                .border_1()
+                                .border_color(p.border)
+                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                                .flex()
+                                .items_center()
+                                .gap(px(3.0))
+                                .on_click(move |_, _, cx| {
+                                    let _ = app.update(cx, |app, cx| {
+                                        app.create_canvas_page(cx);
+                                    });
+                                })
+                                .child(Icon::new(AssetIcon::Plus).xsmall().text_color(p.text_2)),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -358,16 +399,24 @@ impl Render for LeftRailView {
                             .child("No design pages.")
                             .into_any_element()]
                     } else {
+                        let editable = self.editable;
                         self.pages
                             .iter()
                             .map(|page| {
                                 let active =
                                     self.active_page_id.as_deref() == Some(page.id.as_str());
                                 let page_id = page.id.clone();
+                                let page_for_dbl = page.clone();
+                                let page_for_rename = page.clone();
+                                let page_for_delete = page.clone();
+                                let app_row = self.app.clone();
+                                let app_rename = self.app.clone();
+                                let app_delete = self.app.clone();
                                 div()
                                     .id(format!("page-{}", page.id))
+                                    .test_support()
                                     .px(px(8.0))
-                                    .py(px(6.0))
+                                    .py(px(5.0))
                                     .rounded(px(6.0))
                                     .cursor_pointer()
                                     .bg(if active {
@@ -378,36 +427,110 @@ impl Render for LeftRailView {
                                     .hover(|st| if active { st } else { st.bg(p.surface_2) })
                                     .flex()
                                     .items_center()
-                                    .gap(px(7.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.active_page_id.as_deref() == Some(page_id.as_str())
-                                        {
+                                    .justify_between()
+                                    .gap(px(4.0))
+                                    .on_click(move |ev, window, cx| {
+                                        if editable && ev.click_count() >= 2 {
+                                            let pg = page_for_dbl.clone();
+                                            let _ = app_row.update(cx, |app, cx| {
+                                                app.open_rename_page_modal(pg, Some(window), cx);
+                                            });
                                             return;
                                         }
-                                        this.active_page_id = Some(page_id.clone());
-                                        this.selected_layer = None;
-                                        let app = this.app.clone();
                                         let pid = page_id.clone();
-                                        cx.notify();
-                                        let _ = app.update(cx, |app, cx| {
+                                        let _ = app_row.update(cx, |app, cx| {
                                             app.switch_page_from_rail(pid, cx);
                                         });
-                                    }))
-                                    .child(
-                                        Icon::new(IconName::File).xsmall().text_color(if active {
-                                            p.accent_text
-                                        } else {
-                                            p.text_3
-                                        }),
-                                    )
+                                    })
                                     .child(
                                         div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
                                             .min_w_0()
-                                            .text_size(px(12.5))
-                                            .text_color(if active { p.accent_text } else { p.text })
-                                            .truncate()
-                                            .child(page.display_title().to_owned()),
+                                            .flex_1()
+                                            .child(Icon::new(IconName::File).xsmall().text_color(
+                                                if active { p.accent_text } else { p.text_3 },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .text_size(px(12.5))
+                                                    .text_color(if active {
+                                                        p.accent_text
+                                                    } else {
+                                                        p.text
+                                                    })
+                                                    .truncate()
+                                                    .child(page.display_title().to_owned()),
+                                            ),
                                     )
+                                    .when(editable, |row| {
+                                        let rid = page_for_rename.id.clone();
+                                        let did = page_for_delete.id.clone();
+                                        row.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(2.0))
+                                                .flex_none()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .child(
+                                                    div()
+                                                        .id(format!("page-rename-{rid}"))
+                                                        .test_support()
+                                                        .p(px(3.0))
+                                                        .rounded(px(4.0))
+                                                        .cursor_pointer()
+                                                        .hover(|st| st.bg(p.surface_3))
+                                                        .on_click(move |_, window, cx| {
+                                                            cx.stop_propagation();
+                                                            let pg = page_for_rename.clone();
+                                                            let _ =
+                                                                app_rename.update(cx, |app, cx| {
+                                                                    app.open_rename_page_modal(
+                                                                        pg,
+                                                                        Some(window),
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                        })
+                                                        .child(
+                                                            Icon::new(AssetIcon::Pencil)
+                                                                .xsmall()
+                                                                .text_color(p.text_3),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(format!("page-delete-{did}"))
+                                                        .test_support()
+                                                        .p(px(3.0))
+                                                        .rounded(px(4.0))
+                                                        .cursor_pointer()
+                                                        .hover(|st| st.bg(p.surface_3))
+                                                        .on_click(move |_, window, cx| {
+                                                            cx.stop_propagation();
+                                                            let pg = page_for_delete.clone();
+                                                            let _ =
+                                                                app_delete.update(cx, |app, cx| {
+                                                                    app.open_delete_page_modal(
+                                                                        pg,
+                                                                        Some(window),
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                        })
+                                                        .child(
+                                                            Icon::new(AssetIcon::Trash)
+                                                                .xsmall()
+                                                                .text_color(p.danger),
+                                                        ),
+                                                ),
+                                        )
+                                    })
                                     .into_any_element()
                             })
                             .collect()
@@ -517,6 +640,7 @@ enum CanvasDrag {
 /// Self-contained GPUI entity for the interactive canvas viewport so pan/zoom only invalidates
 /// this view rather than rebuilding `CboardApp`, TopBar, or the virtualized `LAYERS` rail.
 pub struct CanvasViewportView {
+    app: WeakEntity<CboardApp>,
     focus_handle: FocusHandle,
     theme_mode: AppThemeMode,
     scene: Option<Arc<DesignScene>>,
@@ -535,6 +659,7 @@ pub struct CanvasViewportView {
 
 impl CanvasViewportView {
     pub fn new(
+        app: WeakEntity<CboardApp>,
         focus_handle: FocusHandle,
         theme_mode: AppThemeMode,
         camera: Rc<Cell<Camera>>,
@@ -542,6 +667,7 @@ impl CanvasViewportView {
         left_rail_renders: Rc<Cell<usize>>,
     ) -> Self {
         Self {
+            app,
             focus_handle,
             theme_mode,
             scene: None,
@@ -963,6 +1089,55 @@ impl Render for CanvasViewportView {
                     },
                 )
                 .size_full(),
+            )
+            .when(
+                self.scene.is_none() && !self.scene_loading && self.scene_error.is_none(),
+                |this| {
+                    let app = self.app.clone();
+                    this.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .px(px(22.0))
+                                    .py(px(18.0))
+                                    .rounded(px(10.0))
+                                    .bg(p.surface)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .child("No canvas pages yet"),
+                                    )
+                                    .child(
+                                        Button::new("empty-new-page-btn")
+                                            .primary()
+                                            .small()
+                                            .icon(IconName::Plus)
+                                            .label("New Page")
+                                            .on_click(move |_, _, cx| {
+                                                let _ = app.update(cx, |app, cx| {
+                                                    app.create_canvas_page(cx);
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                },
             )
             .when(
                 self.scene.as_ref().is_some_and(|s| s.is_empty())

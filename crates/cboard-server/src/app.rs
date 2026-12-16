@@ -601,7 +601,11 @@ fn method_allowed(method: &Method, segs: &[&str]) -> bool {
                 && (segs.len() == 4 || (segs.len() == 5 && segs.get(4) == Some(&"file")));
             projects && (visibility || workspace)
         }
-        Method::DELETE => (projects && segs.len() == 3) || (journal && segs.len() == 5),
+        Method::DELETE => {
+            (projects
+                && (segs.len() == 3 || (segs.len() == 4 && segs.get(3) == Some(&"workspace"))))
+                || (journal && segs.len() == 5)
+        }
         Method::PATCH => journal && segs.len() == 5,
         _ => false,
     }

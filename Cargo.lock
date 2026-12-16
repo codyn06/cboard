@@ -1471,11 +1471,15 @@ version = "0.3.0"
 dependencies = [
  "cboard-canvas",
  "cboard-core",
+ "cboard-server",
+ "cboard-storage",
  "futures-util",
+ "getrandom 0.4.3",
  "gpui-kit",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
 ]

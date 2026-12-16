@@ -30,7 +30,9 @@ pub fn render_stub_surface(
             palette.graph,
             "The interactive read-only knowledge graph explorer is out of scope for the native GPUI spike.",
         ),
-        Surface::Home | Surface::Canvas => (IconName::Frame, palette.canvas, ""),
+        Surface::Home | Surface::Canvas | Surface::Settings => {
+            (IconName::Frame, palette.canvas, "")
+        }
     };
 
     let project_line = project_title
