@@ -13,7 +13,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         Icon, Sizable as _,
     },
-    div, fill, point,
+    div, fill, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder as _,
     px, rgba, size, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
     Focusable as _, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
@@ -247,7 +247,52 @@ fn parse_channel(raw: &str) -> Option<u8> {
 pub enum ColorPickerEvent {
     Preview(String),
     Commit(String),
+    /// The eyedropper button was pressed; the host owns the sampling mode.
+    ToggleEyedropper,
     Close,
+}
+
+fn paint_gradient(window: &mut Window, b: Bounds<Pixels>, angle: f32, from: Hsla, to: Hsla) {
+    window.paint_quad(fill(
+        b,
+        linear_gradient(
+            angle,
+            linear_color_stop(from, 0.0),
+            linear_color_stop(to, 1.0),
+        ),
+    ));
+}
+
+fn pure_hue(degrees: f32) -> Hsla {
+    Hsla::from(hsva_to_rgba(Hsva {
+        h: degrees,
+        s: 1.0,
+        v: 1.0,
+        a: 1.0,
+    }))
+}
+
+/// Red -> Yellow -> Green -> Cyan -> Blue -> Magenta -> Red as six adjacent 2-stop gradients.
+/// Between neighbouring primaries sRGB interpolation equals the HSV hue ramp, so it is exact.
+fn paint_hue_spectrum(window: &mut Window, b: Bounds<Pixels>) {
+    let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    for i in 0..6 {
+        let x0 = ox + w * i as f32 / 6.0;
+        let x1 = ox + w * (i + 1) as f32 / 6.0;
+        // Each segment runs 1px under its right neighbour so a fractional-pixel edge can't leave a
+        // seam; the end stop moves back to `x1` so colours stay aligned.
+        let x_end = if i == 5 { x1 } else { (x1 + 1.0).min(ox + w) };
+        let end_stop = (x1 - x0) / (x_end - x0);
+        window.paint_quad(fill(
+            bounds(point(px(x0), px(oy)), size(px(x_end - x0), px(h))),
+            linear_gradient(
+                90.0,
+                linear_color_stop(pure_hue(i as f32 * 60.0), 0.0),
+                linear_color_stop(pure_hue((i + 1) as f32 * 60.0), end_stop),
+            ),
+        ));
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,6 +315,7 @@ pub struct ColorPickerView {
     pending_hex_sync: bool,
     hex_dirty: bool,
     drag: Option<PickerDrag>,
+    eyedropper_active: bool,
     sv_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     hue_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     alpha_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -310,6 +356,7 @@ impl ColorPickerView {
             pending_hex_sync: true,
             hex_dirty: false,
             drag: None,
+            eyedropper_active: false,
             sv_bounds: Rc::new(Cell::new(None)),
             hue_bounds: Rc::new(Cell::new(None)),
             alpha_bounds: Rc::new(Cell::new(None)),
@@ -363,6 +410,13 @@ impl ColorPickerView {
         self.hex_dirty = false;
         self.sync_hex_field(window, cx);
         cx.notify();
+    }
+
+    pub fn set_eyedropper_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.eyedropper_active != active {
+            self.eyedropper_active = active;
+            cx.notify();
+        }
     }
 
     pub fn cancel_drag(&mut self, cx: &mut Context<Self>) {
@@ -569,6 +623,7 @@ impl Render for ColorPickerView {
         let hue_for_bar = hsva.h;
         let alpha_for_bar = hsva.a;
         let rgb_for_alpha = Hsva { a: 1.0, ..hsva };
+        let eyedropper_active = self.eyedropper_active;
 
         div()
             .id("color-picker-popover")
@@ -645,34 +700,26 @@ impl Render for ColorPickerView {
                             move |b, _, _| b,
                             move |b, _, window, _| {
                                 sv_bounds.set(Some(b));
-                                let cols = 32usize;
-                                let rows = 20usize;
                                 let w = f32::from(b.size.width);
                                 let h = f32::from(b.size.height);
-                                let cw = w / cols as f32;
-                                let ch = h / rows as f32;
                                 let ox = f32::from(b.origin.x);
                                 let oy = f32::from(b.origin.y);
-                                for row in 0..rows {
-                                    let v = 1.0 - (row as f32 + 0.5) / rows as f32;
-                                    for col in 0..cols {
-                                        let s = (col as f32 + 0.5) / cols as f32;
-                                        let col_rgba = hsva_to_rgba(Hsva {
-                                            h: hue_for_sv,
-                                            s,
-                                            v,
-                                            a: 1.0,
-                                        });
-                                        let cell = bounds(
-                                            point(
-                                                px(ox + col as f32 * cw),
-                                                px(oy + row as f32 * ch),
-                                            ),
-                                            size(px(cw + 0.6), px(ch + 0.6)),
-                                        );
-                                        window.paint_quad(fill(cell, Hsla::from(col_rgba)));
-                                    }
-                                }
+                                // Two stacked gradients: white -> pure hue (left to right), then
+                                // transparent black -> black (top to bottom). Exactly the HSV model.
+                                paint_gradient(
+                                    window,
+                                    b,
+                                    90.0,
+                                    rgba(0xffff_ffff).into(),
+                                    pure_hue(hue_for_sv),
+                                );
+                                paint_gradient(
+                                    window,
+                                    b,
+                                    180.0,
+                                    rgba(0x0000_0000).into(),
+                                    rgba(0x0000_00ff).into(),
+                                );
                                 let tx = ox + sat_for_sv.clamp(0.0, 1.0) * w;
                                 let ty = oy + (1.0 - val_for_sv.clamp(0.0, 1.0)) * h;
                                 let outer = bounds(
@@ -724,26 +771,11 @@ impl Render for ColorPickerView {
                             move |b, _, _| b,
                             move |b, _, window, _| {
                                 hue_bounds.set(Some(b));
-                                let segs = 36usize;
                                 let w = f32::from(b.size.width);
                                 let h = f32::from(b.size.height);
-                                let sw = w / segs as f32;
                                 let ox = f32::from(b.origin.x);
                                 let oy = f32::from(b.origin.y);
-                                for i in 0..segs {
-                                    let hue = (i as f32 + 0.5) / segs as f32 * 360.0;
-                                    let c = hsva_to_rgba(Hsva {
-                                        h: hue,
-                                        s: 1.0,
-                                        v: 1.0,
-                                        a: 1.0,
-                                    });
-                                    let seg = bounds(
-                                        point(px(ox + i as f32 * sw), px(oy)),
-                                        size(px(sw + 0.6), px(h)),
-                                    );
-                                    window.paint_quad(fill(seg, Hsla::from(c)));
-                                }
+                                paint_hue_spectrum(window, b);
                                 let tx = ox + (hue_for_bar / 360.0).clamp(0.0, 1.0) * w;
                                 let thumb = bounds(
                                     point(px((tx - 3.0).clamp(ox, ox + w - 6.0)), px(oy + 1.0)),
@@ -812,17 +844,12 @@ impl Render for ColorPickerView {
                                             ));
                                         }
                                     }
-                                    let segs = 24usize;
-                                    let sw = w / segs as f32;
-                                    for i in 0..segs {
-                                        let a = (i as f32 + 0.5) / segs as f32;
-                                        let c = hsva_to_rgba(Hsva { a, ..rgb_for_alpha });
-                                        let seg = bounds(
-                                            point(px(ox + i as f32 * sw), px(oy)),
-                                            size(px(sw + 0.6), px(h)),
-                                        );
-                                        window.paint_quad(fill(seg, Hsla::from(c)));
-                                    }
+                                    let from = Hsla::from(Rgba {
+                                        a: 0.0,
+                                        ..hsva_to_rgba(rgb_for_alpha)
+                                    });
+                                    let to = Hsla::from(hsva_to_rgba(rgb_for_alpha));
+                                    paint_gradient(window, b, 90.0, from, to);
                                     let tx = ox + alpha_for_bar.clamp(0.0, 1.0) * w;
                                     let thumb = bounds(
                                         point(px((tx - 3.0).clamp(ox, ox + w - 6.0)), px(oy + 1.0)),
@@ -845,6 +872,36 @@ impl Render for ColorPickerView {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
+                    .child(
+                        div()
+                            .id("color-picker-eyedropper")
+                            .test_support()
+                            .size(px(24.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(if eyedropper_active {
+                                p.accent
+                            } else {
+                                p.border_strong
+                            })
+                            .when(eyedropper_active, |this| this.bg(p.accent_soft))
+                            .cursor_pointer()
+                            .hover(|st| st.bg(p.surface_3))
+                            .child(Icon::new(AssetIcon::Pipette).xsmall().text_color(
+                                if eyedropper_active {
+                                    p.accent_text
+                                } else {
+                                    p.text_2
+                                },
+                            ))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ColorPickerEvent::ToggleEyedropper);
+                            })),
+                    )
                     .child(
                         div()
                             .size(px(24.0))
@@ -947,6 +1004,23 @@ mod tests {
         assert_eq!(parse_hex_color(""), None);
         assert_eq!(parse_css_color_or_none("NONE"), Some(ParsedCssColor::None));
         assert_eq!(parse_css_color("none"), None);
+    }
+
+    #[test]
+    fn hue_spectrum_segments_share_endpoints_and_wrap_to_red() {
+        let seg_end = |i: usize| pure_hue((i + 1) as f32 * 60.0);
+        let seg_start = |i: usize| pure_hue(i as f32 * 60.0);
+        for i in 0..5 {
+            assert_eq!(seg_end(i), seg_start(i + 1), "seam at segment {i}");
+        }
+        assert_eq!(seg_end(5), seg_start(0), "spectrum wraps back to red");
+        let hex = |h: Hsla| rgba_to_hex(Rgba::from(h));
+        let expected = [
+            "#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff",
+        ];
+        for (i, want) in expected.iter().enumerate() {
+            assert_eq!(hex(seg_start(i)), *want);
+        }
     }
 
     #[test]

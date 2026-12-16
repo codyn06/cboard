@@ -1410,6 +1410,8 @@ impl CboardApp {
             vp.set_undo_redo(cu, cr, cx);
         });
         self.color_picker.update(cx, |cp, cx| cp.cancel_drag(cx));
+        self.color_picker
+            .update(cx, |cp, cx| cp.set_eyedropper_active(false, cx));
         self.inspector.update(cx, |insp, cx| {
             if self.color_picker_target.is_none() {
                 insp.set_active_color_target(None, cx);
@@ -1715,6 +1717,60 @@ impl CboardApp {
         self.submit_scene_ops(ops, false, false, false, cx);
     }
 
+    /// Arms or disarms the eyedropper. It only exists while a picker target is open, so a pick
+    /// always lands on that target as a normal undoable `SetMeta`.
+    fn set_eyedropper(&mut self, on: bool, cx: &mut Context<Self>) {
+        let on = on && self.color_picker_target.is_some() && self.is_canvas_editable();
+        self.viewport.update(cx, |vp, cx| vp.set_eyedropper(on, cx));
+        self.color_picker
+            .update(cx, |cp, cx| cp.set_eyedropper_active(on, cx));
+    }
+
+    /// `I` / picker button. With no picker open, a single selected layer opens its Fill picker.
+    fn toggle_eyedropper(&mut self, cx: &mut Context<Self>) {
+        if self.viewport.read(cx).is_eyedropper_armed() {
+            self.set_eyedropper(false, cx);
+            return;
+        }
+        if self.color_picker_target.is_none() {
+            let [id] = self.selected_layers.as_slice() else {
+                return;
+            };
+            let current = self
+                .scene
+                .as_ref()
+                .and_then(|s| s.get(id))
+                .and_then(|l| l.node.meta.get(ColorTarget::Fill.meta_key()))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            self.open_color_picker(id.clone(), ColorTarget::Fill, current.as_deref(), cx);
+        }
+        self.set_eyedropper(true, cx);
+    }
+
+    fn apply_eyedropper_pick(&mut self, hex: &str, cx: &mut Context<Self>) {
+        self.set_eyedropper(false, cx);
+        if !self.is_canvas_editable() {
+            return;
+        }
+        let Some((node_id, target)) = self.color_picker_target.clone() else {
+            return;
+        };
+        self.color_picker.update(cx, |cp, cx| {
+            cp.set_color(Some(hex), true, true, None, cx);
+        });
+        let unchanged = self
+            .scene
+            .as_ref()
+            .and_then(|s| s.get(&node_id))
+            .and_then(|l| l.node.meta.get(target.meta_key()))
+            .and_then(Value::as_str)
+            .is_some_and(|cur| cur.eq_ignore_ascii_case(hex));
+        if !unchanged {
+            self.commit_color_picker(hex, cx);
+        }
+    }
+
     fn clear_layer_color(&mut self, node_id: &str, target: ColorTarget, cx: &mut Context<Self>) {
         if !self.is_canvas_editable() {
             return;
@@ -1727,6 +1783,7 @@ impl CboardApp {
             .is_some_and(|(id, t)| id == node_id && *t == target)
         {
             self.color_picker_target = None;
+            self.set_eyedropper(false, cx);
             self.inspector.update(cx, |insp, cx| {
                 insp.set_active_color_target(None, cx);
             });
@@ -1743,6 +1800,7 @@ impl CboardApp {
             .update(cx, |vp, cx| vp.set_preview_color(None, cx));
         self.color_picker.update(cx, |cp, cx| cp.cancel_drag(cx));
         self.color_picker_target = None;
+        self.set_eyedropper(false, cx);
         self.inspector.update(cx, |insp, cx| {
             insp.set_active_color_target(None, cx);
         });
@@ -2897,6 +2955,9 @@ impl CboardApp {
             CanvasViewportEvent::RequestRedo => {
                 self.trigger_redo(cx);
             }
+            CanvasViewportEvent::EyedropperPick(hex) => {
+                self.apply_eyedropper_pick(&hex, cx);
+            }
         }
     }
 
@@ -2907,6 +2968,9 @@ impl CboardApp {
             }
             ColorPickerEvent::Commit(val) => {
                 self.commit_color_picker(val, cx);
+            }
+            ColorPickerEvent::ToggleEyedropper => {
+                self.toggle_eyedropper(cx);
             }
             ColorPickerEvent::Close => {
                 self.close_color_picker(None, cx);
@@ -2988,6 +3052,10 @@ impl CboardApp {
         if key == "space" {
             self.viewport
                 .update(cx, |vp, cx| vp.set_space_held(true, cx));
+            return;
+        }
+        if key == "i" {
+            self.toggle_eyedropper(cx);
             return;
         }
         if let Some(tool) = CanvasTool::for_key(key) {
@@ -3117,6 +3185,8 @@ impl Render for CboardApp {
                     this.close_modal(Some(window), cx);
                 } else if this.palette_open {
                     this.close_palette(window, cx);
+                } else if this.viewport.read(cx).is_eyedropper_armed() {
+                    this.set_eyedropper(false, cx);
                 } else if this.color_picker_target.is_some() {
                     this.close_color_picker(Some(window), cx);
                 } else if this.viewport.read(cx).is_editing_text() {

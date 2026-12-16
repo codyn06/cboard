@@ -1,5 +1,5 @@
 use crate::{
-    color_picker::ColorPickerView,
+    color_picker::{rgba_to_hex, ColorPickerView},
     inspector_view::{ColorTarget, InspectorView},
     model::SidebarState,
     scene::{
@@ -31,7 +31,7 @@ use gpui_kit::{
     px, relative, rgba, size, svg, uniform_list, AnyElement, AnyView, AppContext as _, Bounds,
     ContentMask, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
     IntoElement, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Render, ScrollDelta, ScrollEvent,
+    MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Render, Rgba, ScrollDelta, ScrollEvent,
     ScrollStrategy, ShapedLine, SharedString, StatefulInteractiveElement as _, StyleRefinement,
     Styled as _, Subscription, TextAlign, TextRun, UniformListScrollHandle, WeakEntity, Window,
 };
@@ -48,6 +48,8 @@ const FRAME_TITLE_MIN_WIDTH_PX: f32 = 28.0;
 const ELLIPSE_PATH_MIN_PX: f32 = 24.0;
 const TEXT_CACHE_MAX_ENTRIES: usize = 4096;
 const MAX_DOT_GRID_COUNT: i64 = 1_200;
+const EYEDROPPER_CHIP_W: f32 = 96.0;
+const EYEDROPPER_CHIP_H: f32 = 28.0;
 
 /// Compute camera zoom factor from a mouse-wheel/trackpad scroll delta.
 ///
@@ -688,6 +690,8 @@ pub enum CanvasViewportEvent {
     DragEnded,
     RequestUndo,
     RequestRedo,
+    /// Eyedropper click: the visible colour under the pointer as `#rrggbb`.
+    EyedropperPick(String),
 }
 
 impl EventEmitter<CanvasViewportEvent> for CanvasViewportView {}
@@ -766,6 +770,9 @@ pub struct CanvasViewportView {
     active_guides: Vec<SnapGuide>,
     preview_boxes: HashMap<String, Aabb>,
     preview_color: Option<(String, ColorTarget, PaintColor)>,
+    eyedropper: bool,
+    /// Pointer (window coordinates) and the colour sampled there while the eyedropper is armed.
+    eyedropper_hover: Option<(gpui_kit::Point<Pixels>, Rgba)>,
     inline_text_input: Entity<InputState>,
     editing_text: Option<InlineTextSession>,
     pending_inline_focus: bool,
@@ -826,6 +833,8 @@ impl CanvasViewportView {
             active_guides: Vec::new(),
             preview_boxes: HashMap::new(),
             preview_color: None,
+            eyedropper: false,
+            eyedropper_hover: None,
             inline_text_input,
             editing_text: None,
             pending_inline_focus: false,
@@ -926,6 +935,47 @@ impl CanvasViewportView {
         }
     }
 
+    pub fn is_eyedropper_armed(&self) -> bool {
+        self.eyedropper
+    }
+
+    /// Hex of the colour currently previewed under the pointer, if any.
+    pub fn eyedropper_hover_hex(&self) -> Option<String> {
+        self.eyedropper_hover.map(|(_, c)| rgba_to_hex(c))
+    }
+
+    pub fn set_eyedropper(&mut self, armed: bool, cx: &mut Context<Self>) {
+        if self.eyedropper == armed {
+            return;
+        }
+        self.eyedropper = armed;
+        self.eyedropper_hover = None;
+        if armed && self.is_dragging() {
+            self.cancel_drag(cx);
+        }
+        cx.notify();
+    }
+
+    fn sample_color_at(&self, window_pt: gpui_kit::Point<Pixels>) -> Rgba {
+        let cam = self.camera.get();
+        let world = cam.screen_to_world(self.local_canvas_point(window_pt));
+        sample_visible_color(
+            self.scene.as_deref(),
+            world,
+            cam.zoom(),
+            self.theme_mode.is_dark(),
+            palette(self.theme_mode),
+        )
+    }
+
+    fn update_eyedropper_hover(&mut self, pos: gpui_kit::Point<Pixels>, cx: &mut Context<Self>) {
+        let next = Some((pos, self.sample_color_at(pos)));
+        if self.eyedropper_hover != next {
+            self.eyedropper_hover = next;
+            cx.notify();
+        }
+    }
+
     pub fn set_selected_layers(&mut self, selected: Vec<String>, cx: &mut Context<Self>) {
         if self.selected_layers != selected {
             self.selected_layers = selected;
@@ -1013,6 +1063,7 @@ impl CanvasViewportView {
         self.scene_loading = false;
         self.scene_error = None;
         self.pending_fit = pending_fit;
+        self.eyedropper_hover = None;
         if root_changed || self.scene.is_none() {
             self.active_guides.clear();
             self.preview_boxes.clear();
@@ -1080,6 +1131,8 @@ impl CanvasViewportView {
         self.active_guides.clear();
         self.preview_boxes.clear();
         self.preview_color = None;
+        self.eyedropper = false;
+        self.eyedropper_hover = None;
         self.editing_text = None;
         self.pending_inline_node = None;
         self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
@@ -1202,6 +1255,8 @@ impl CanvasViewportView {
         let mut cam = self.camera.get();
         cam.zoom_at(anchor, factor);
         self.camera.set(cam);
+        // The sample under a stationary pointer is stale after a zoom; the next move refreshes it.
+        self.eyedropper_hover = None;
         cx.notify();
     }
 
@@ -1219,6 +1274,13 @@ impl CanvasViewportView {
             self.commit_inline_text_edit(Some(window), false, cx);
         }
         self.focus_handle.focus(window, cx);
+
+        // Eyedropper wins over every tool (even Hand), but middle-drag and Space+drag still pan.
+        if self.eyedropper && button == MouseButton::Left && !self.space_held {
+            let hex = rgba_to_hex(self.sample_color_at(pos));
+            cx.emit(CanvasViewportEvent::EyedropperPick(hex));
+            return;
+        }
 
         if button == MouseButton::Middle
             || (button == MouseButton::Left && (self.tool == CanvasTool::Hand || self.space_held))
@@ -1360,6 +1422,10 @@ impl CanvasViewportView {
     }
 
     pub fn handle_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.eyedropper && !self.is_dragging() {
+            self.update_eyedropper_hover(ev.position, cx);
+            return;
+        }
         if let Some(ev) = self.finish_mouse_move(ev, cx) {
             cx.emit(ev);
         }
@@ -1854,6 +1920,26 @@ impl Render for CanvasViewportView {
         let can_redo = self.can_redo;
         let hand_cursor = self.tool == CanvasTool::Hand || self.space_held;
         let create_cursor = self.tool.creates() && self.editable;
+        let eyedropper = self.eyedropper;
+        let eyedropper_overlay = self.eyedropper_hover.map(|(pos, color)| {
+            let (vx, vy) = self.viewport_bounds.get().map_or((0.0, 0.0), |b| {
+                (f32::from(b.origin.x), f32::from(b.origin.y))
+            });
+            let (vw, vh) = self.viewport_size();
+            let (lx, ly) = (f32::from(pos.x) - vx, f32::from(pos.y) - vy);
+            // Offset from the pointer; flip near the right/bottom edge so it stays visible.
+            let x = if f64::from(lx) + 16.0 + EYEDROPPER_CHIP_W as f64 > vw {
+                lx - 16.0 - EYEDROPPER_CHIP_W
+            } else {
+                lx + 16.0
+            };
+            let y = if f64::from(ly) + 16.0 + EYEDROPPER_CHIP_H as f64 > vh {
+                ly - 16.0 - EYEDROPPER_CHIP_H
+            } else {
+                ly + 16.0
+            };
+            (x, y, color)
+        });
 
         let inline_rect = self.editing_text.as_ref().map(|session| {
             let z = camera.zoom();
@@ -1873,7 +1959,7 @@ impl Render for CanvasViewportView {
             .overflow_hidden()
             .bg(p.bg_app)
             .when(hand_cursor, |this| this.cursor_grab())
-            .when(create_cursor && !hand_cursor, |this| {
+            .when((create_cursor && !hand_cursor) || eyedropper, |this| {
                 this.cursor_crosshair()
             })
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
@@ -1906,9 +1992,17 @@ impl Render for CanvasViewportView {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this.is_dragging() {
+                if this.is_dragging() || this.eyedropper {
                     this.handle_mouse_move(ev, cx);
-                    cx.stop_propagation();
+                    // Hover-only moves must keep reaching the shell (sidebar resize drags).
+                    if this.is_dragging() {
+                        cx.stop_propagation();
+                    }
+                }
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.eyedropper_hover.take().is_some() {
+                    cx.notify();
                 }
             }))
             .on_mouse_up(
@@ -2001,6 +2095,44 @@ impl Render for CanvasViewportView {
                 )
                 .size_full(),
             )
+            .when_some(eyedropper_overlay, |this, (x, y, color)| {
+                let swatch: Hsla = color.into();
+                this.child(
+                    div()
+                        .id("eyedropper-hover-swatch")
+                        .test_support()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(EYEDROPPER_CHIP_W))
+                        .h(px(EYEDROPPER_CHIP_H))
+                        .px(px(5.0))
+                        .rounded(px(14.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border_strong)
+                        .shadow_md()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .size(px(18.0))
+                                .flex_none()
+                                .rounded(px(9.0))
+                                .bg(swatch)
+                                .border_2()
+                                .border_color(rgba(0xffff_ffff))
+                                .shadow_sm(),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(p.text)
+                                .child(rgba_to_hex(color)),
+                        ),
+                )
+            })
             // Floating interactive tool strip + Undo/Redo
             .when(self.scene.is_some(), |this| {
                 this.child(
@@ -2745,6 +2877,170 @@ fn paint_scene_canvas(
     });
 }
 
+fn default_shape_paint(shape: Shape, is_dark: bool) -> (Hsla, Option<Hsla>) {
+    match shape {
+        Shape::Frame => (
+            if is_dark {
+                rgba(0x2727_2cff).into()
+            } else {
+                rgba(0xffff_ffff).into()
+            },
+            Some(if is_dark {
+                rgba(0x5252_5bff).into()
+            } else {
+                rgba(0x94a3_b8ff).into()
+            }),
+        ),
+        Shape::Rect => (rgba(0xbfdb_feff).into(), None),
+        Shape::Ellipse => (rgba(0xbbf7_d0ff).into(), None),
+        Shape::Text | Shape::Other => (rgba(0x0000_0000).into(), None),
+    }
+}
+
+fn default_text_ink(is_dark: bool, in_frame: bool, palette: Palette) -> Hsla {
+    if is_dark && !in_frame {
+        palette.text
+    } else if is_dark {
+        hex(0xf2f2f5)
+    } else {
+        hex(0x0f172a)
+    }
+}
+
+/// Colour a single layer shows at `world` (stroke band, text ink or fill, with layer opacity), or
+/// `None` when the point is outside the shape or the layer paints nothing there.
+/// Shortcuts: text samples its ink anywhere in its box, and rounded-rect corners count as inside.
+fn layer_color_at(
+    layer: &Layer,
+    world: Point,
+    zoom: f64,
+    in_frame: bool,
+    is_dark: bool,
+    palette: Palette,
+) -> Option<Rgba> {
+    let opacity = layer.style.opacity;
+    let bx = layer.world?;
+    if opacity <= 0.0 {
+        return None;
+    }
+    let (w, h) = (bx.width(), bx.height());
+    // Mirror `paint_layer`: shapes it culls draw nothing, so there is nothing to sample.
+    if should_cull_tiny_shape((w * zoom) as f32, (h * zoom) as f32) {
+        return None;
+    }
+    let inside = |inset: f64| -> bool {
+        if layer.shape == Shape::Ellipse {
+            let (rx, ry) = (w * 0.5 - inset, h * 0.5 - inset);
+            if rx <= 0.0 || ry <= 0.0 {
+                return false;
+            }
+            let dx = (world.x - (bx.min.x + w * 0.5)) / rx;
+            let dy = (world.y - (bx.min.y + h * 0.5)) / ry;
+            dx * dx + dy * dy <= 1.0
+        } else {
+            world.x >= bx.min.x + inset
+                && world.x <= bx.max.x - inset
+                && world.y >= bx.min.y + inset
+                && world.y <= bx.max.y - inset
+        }
+    };
+    if !inside(0.0) {
+        return None;
+    }
+    let with_opacity = |mut c: Rgba| {
+        c.a *= opacity;
+        c
+    };
+    let (default_fill, default_stroke) = default_shape_paint(layer.shape, is_dark);
+    // Strokes paint at least 1 screen px wide.
+    let stroke_width = if layer.style.stroke_width > 0.0 {
+        (f64::from(layer.style.stroke_width) * zoom).max(1.0) / zoom
+    } else {
+        0.0
+    };
+    if stroke_width > 0.0 && !inside(stroke_width) {
+        let stroke = match layer.style.stroke {
+            PaintColor::Fixed(c) => Some(c),
+            PaintColor::None => None,
+            PaintColor::Default => default_stroke.map(Rgba::from),
+        };
+        if let Some(c) = stroke {
+            return Some(with_opacity(c));
+        }
+    }
+    if layer.shape == Shape::Text {
+        if layer.node.text.is_empty() {
+            return None;
+        }
+        let raw_font_px = layer.style.font_size * zoom as f32;
+        match classify_text_lod(
+            raw_font_px,
+            ((w * zoom) as f32).max(1.0),
+            ((h * zoom) as f32).max(1.0),
+        ) {
+            TextLod::Skip => return None,
+            // Glyph widths need shaping, but the line count bounds the ink vertically.
+            TextLod::Shaped { .. } => {
+                let lines = layer.node.text.split('\n').count() as f64;
+                if world.y > bx.min.y + lines * f64::from(layer.style.font_size) * 1.25 {
+                    return None;
+                }
+            }
+            TextLod::PlaceholderBar => {}
+        }
+        let ink = match layer.style.fill {
+            PaintColor::Fixed(c) => c,
+            PaintColor::None | PaintColor::Default => {
+                Rgba::from(default_text_ink(is_dark, in_frame, palette))
+            }
+        };
+        return Some(with_opacity(ink));
+    }
+    let fill = match layer.style.fill {
+        PaintColor::Fixed(c) => c,
+        PaintColor::None => return None,
+        PaintColor::Default => Rgba::from(default_fill),
+    };
+    (fill.a > 0.0).then(|| with_opacity(fill))
+}
+
+/// Eyedropper sampling: layers under `world` composited front to back over the canvas
+/// background, so the result is what the user sees at that point. Opaque when the background is.
+pub fn sample_visible_color(
+    scene: Option<&DesignScene>,
+    world: Point,
+    zoom: f64,
+    is_dark: bool,
+    palette: Palette,
+) -> Rgba {
+    let bg = Rgba::from(palette.bg_app);
+    let Some(scene) = scene else {
+        return bg;
+    };
+    let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for layer in scene.hits_at(world) {
+        let in_frame = layer.parent() != scene.root;
+        let Some(c) = layer_color_at(layer, world, zoom, in_frame, is_dark, palette) else {
+            continue;
+        };
+        let k = c.a * (1.0 - a);
+        r += c.r * k;
+        g += c.g * k;
+        b += c.b * k;
+        a += k;
+        if a >= 0.9999 {
+            break;
+        }
+    }
+    let k = (1.0 - a) * bg.a;
+    Rgba {
+        r: (r + bg.r * k).clamp(0.0, 1.0),
+        g: (g + bg.g * k).clamp(0.0, 1.0),
+        b: (b + bg.b * k).clamp(0.0, 1.0),
+        a: (a + k).clamp(0.0, 1.0),
+    }
+}
+
 fn paint_dot_grid(vp: Bounds<Pixels>, camera: Camera, palette: Palette, window: &mut Window) {
     let z = camera.zoom();
     let Some(step_world) = dot_grid_world_step(z) else {
@@ -2832,23 +3128,7 @@ fn paint_layer(
         _ => layer.style.stroke,
     };
 
-    let (default_fill, default_stroke): (Hsla, Option<Hsla>) = match layer.shape {
-        Shape::Frame => (
-            if is_dark {
-                rgba(0x2727_2cff).into()
-            } else {
-                rgba(0xffff_ffff).into()
-            },
-            Some(if is_dark {
-                rgba(0x5252_5bff).into()
-            } else {
-                rgba(0x94a3_b8ff).into()
-            }),
-        ),
-        Shape::Rect => (rgba(0xbfdb_feff).into(), None),
-        Shape::Ellipse => (rgba(0xbbf7_d0ff).into(), None),
-        Shape::Text | Shape::Other => (rgba(0x0000_0000).into(), None),
-    };
+    let (default_fill, default_stroke) = default_shape_paint(layer.shape, is_dark);
 
     let mut fill_color: Hsla = match effective_fill {
         PaintColor::None => rgba(0x0000_0000).into(),
@@ -2961,13 +3241,7 @@ fn paint_layer(
     }
 
     if !skip_text && layer.shape == Shape::Text && !layer.node.text.is_empty() {
-        let default_ink: Hsla = if is_dark && !in_frame {
-            palette.text
-        } else if is_dark {
-            hex(0xf2f2f5)
-        } else {
-            hex(0x0f172a)
-        };
+        let default_ink = default_text_ink(is_dark, in_frame, palette);
         let mut ink: Hsla = match effective_fill {
             PaintColor::Fixed(c) => Hsla::from(c),
             PaintColor::None | PaintColor::Default => default_ink,
@@ -3268,6 +3542,199 @@ fn paint_snap_guides(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::SceneNode;
+    use serde_json::json;
+
+    fn node(
+        id: &str,
+        kind: &str,
+        parent: &str,
+        position: i64,
+        meta: serde_json::Value,
+    ) -> SceneNode {
+        SceneNode {
+            id: id.into(),
+            kind: kind.into(),
+            parent: Some(parent.into()),
+            position,
+            title: String::new(),
+            text: String::new(),
+            meta,
+        }
+    }
+
+    fn sample(scene: &DesignScene, x: f64, y: f64) -> String {
+        let pal = palette(AppThemeMode::AshDark);
+        rgba_to_hex(sample_visible_color(
+            Some(scene),
+            Point::new(x, y),
+            1.0,
+            true,
+            pal,
+        ))
+    }
+
+    #[test]
+    fn eyedropper_samples_topmost_visible_color_with_fallbacks() {
+        let nodes = vec![
+            node(
+                "frame",
+                "Frame",
+                "page",
+                0,
+                json!({"x": 0.0, "y": 0.0, "w": 400.0, "h": 300.0}),
+            ),
+            node(
+                "card",
+                "VectorPath",
+                "frame",
+                0,
+                json!({"x": 10.0, "y": 10.0, "w": 100.0, "h": 100.0, "fill": "#3b82f6",
+                       "stroke": "#ef4444", "stroke_width": 4.0}),
+            ),
+            node(
+                "dot",
+                "VectorPath",
+                "frame",
+                1,
+                json!({"shape": "ellipse", "x": 200.0, "y": 10.0, "w": 100.0, "h": 100.0,
+                       "fill": "#22c55e"}),
+            ),
+            node(
+                "ghost",
+                "VectorPath",
+                "frame",
+                2,
+                json!({"x": 10.0, "y": 150.0, "w": 100.0, "h": 100.0, "fill": "none"}),
+            ),
+        ];
+        let scene = DesignScene::from_nodes("page", false, &nodes);
+        let pal = palette(AppThemeMode::AshDark);
+
+        assert_eq!(sample(&scene, 60.0, 60.0), "#3b82f6", "fixed fill is exact");
+        assert_eq!(
+            sample(&scene, 11.0, 60.0),
+            "#ef4444",
+            "stroke band wins at the edge"
+        );
+        assert_eq!(sample(&scene, 250.0, 60.0), "#22c55e");
+        // Bounding-box corner of the ellipse is outside it, so the frame's default fill shows.
+        let frame_fill = rgba_to_hex(Rgba::from(default_shape_paint(Shape::Frame, true).0));
+        assert_eq!(sample(&scene, 201.0, 11.0), frame_fill);
+        // A fill:none layer is transparent; the frame beneath is what is visible.
+        assert_eq!(sample(&scene, 60.0, 200.0), frame_fill);
+        // Outside every layer: canvas background.
+        assert_eq!(
+            sample(&scene, 900.0, 900.0),
+            rgba_to_hex(Rgba::from(pal.bg_app))
+        );
+        assert_eq!(
+            rgba_to_hex(sample_visible_color(
+                None,
+                Point::new(0.0, 0.0),
+                1.0,
+                true,
+                pal
+            )),
+            rgba_to_hex(Rgba::from(pal.bg_app))
+        );
+    }
+
+    #[test]
+    fn eyedropper_mirrors_renderer_culling_min_stroke_and_text_extent() {
+        let pal = palette(AppThemeMode::AshDark);
+        let hex_at = |scene: &DesignScene, x: f64, y: f64, zoom: f64| {
+            rgba_to_hex(sample_visible_color(
+                Some(scene),
+                Point::new(x, y),
+                zoom,
+                true,
+                pal,
+            ))
+        };
+        let bg = rgba_to_hex(Rgba::from(pal.bg_app));
+
+        // Sub-pixel shapes are culled by the painter, so they show the background.
+        let tiny = DesignScene::from_nodes(
+            "page",
+            false,
+            &[node(
+                "t",
+                "VectorPath",
+                "page",
+                0,
+                json!({"x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0, "fill": "#3b82f6"}),
+            )],
+        );
+        assert_eq!(hex_at(&tiny, 5.0, 5.0, 1.0), "#3b82f6");
+        assert_eq!(hex_at(&tiny, 5.0, 5.0, 0.05), bg);
+
+        // A 1-unit stroke paints at least 1 screen px: at zoom 0.25 the band is 4 world units.
+        let stroked = DesignScene::from_nodes(
+            "page",
+            false,
+            &[node(
+                "s",
+                "VectorPath",
+                "page",
+                0,
+                json!({"x": 0.0, "y": 0.0, "w": 400.0, "h": 400.0,
+                "fill": "#3b82f6", "stroke": "#ef4444", "stroke_width": 1.0}),
+            )],
+        );
+        assert_eq!(hex_at(&stroked, 3.0, 200.0, 1.0), "#3b82f6");
+        assert_eq!(hex_at(&stroked, 3.0, 200.0, 0.25), "#ef4444");
+
+        // Text ink stops at the last line of text, not the bottom of a taller box.
+        let mut label = node(
+            "l",
+            "TextNode",
+            "page",
+            0,
+            json!({"x": 0.0, "y": 0.0, "w": 200.0, "h": 200.0, "fill": "#ec4899", "font_size": 20.0}),
+        );
+        label.text = "one line".into();
+        let text = DesignScene::from_nodes("page", false, &[label]);
+        assert_eq!(hex_at(&text, 10.0, 10.0, 1.0), "#ec4899");
+        assert_eq!(hex_at(&text, 10.0, 150.0, 1.0), bg);
+    }
+
+    #[test]
+    fn eyedropper_composites_translucent_layers_and_reads_text_ink() {
+        let mut label = node(
+            "label",
+            "TextNode",
+            "frame",
+            1,
+            json!({"x": 10.0, "y": 150.0, "w": 80.0, "h": 20.0, "fill": "#ec4899"}),
+        );
+        label.text = "Hi".into();
+        let nodes = vec![
+            node(
+                "frame",
+                "Frame",
+                "page",
+                0,
+                json!({"x": 0.0, "y": 0.0, "w": 400.0, "h": 300.0, "fill": "#000000"}),
+            ),
+            node(
+                "veil",
+                "VectorPath",
+                "frame",
+                0,
+                json!({"x": 10.0, "y": 10.0, "w": 100.0, "h": 100.0, "fill": "#ffffff", "opacity": 0.5}),
+            ),
+            label,
+        ];
+        let scene = DesignScene::from_nodes("page", false, &nodes);
+        // 50% white over black frame -> mid gray (#808080 after rounding).
+        assert_eq!(sample(&scene, 60.0, 60.0), "#808080");
+        assert_eq!(
+            sample(&scene, 20.0, 160.0),
+            "#ec4899",
+            "text samples its ink color"
+        );
+    }
 
     #[test]
     fn wheel_up_zooms_in_and_wheel_down_zooms_out() {

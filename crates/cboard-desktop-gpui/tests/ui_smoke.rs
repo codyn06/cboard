@@ -1281,3 +1281,181 @@ fn editable_inspector_and_reusable_color_picker(cx: &mut TestAppContext) {
         assert!(app.read(cx).scene().unwrap().get("ellipse-badge").is_none());
     });
 }
+
+fn hover_at(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    app: &Entity<CboardApp>,
+    world: Point,
+) -> Option<String> {
+    step(cx, window, |window, cx| {
+        let vp = app.read(cx).viewport().clone();
+        let pos = world_to_window_pt(window, app, cx, world);
+        vp.update(cx, |view, cx| {
+            view.handle_mouse_move(
+                &MouseMoveEvent {
+                    position: pos,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                },
+                cx,
+            );
+        });
+        vp.read(cx).eyedropper_hover_hex()
+    })
+}
+
+fn fill_of(app: &Entity<CboardApp>, cx: &gpui_kit::App, id: &str) -> Option<String> {
+    app.read(cx).scene().unwrap().get(id).unwrap().node.meta["fill"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+#[gpui_kit::test]
+fn eyedropper_button_hover_click_applies_undoable_fill(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("zoom-reset", cx);
+        window.render_frame(cx);
+        window.click("layer-row-rect-card", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("inspector-fill-trigger", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(app.read(cx).is_color_picker_open());
+        assert!(window.try_find("color-picker-eyedropper").is_some());
+        assert!(!app.read(cx).viewport().read(cx).is_eyedropper_armed());
+        // Button arms it, a second press disarms it, a third arms it again.
+        window.click("color-picker-eyedropper", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(app.read(cx).viewport().read(cx).is_eyedropper_armed());
+        window.click("color-picker-eyedropper", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(!app.read(cx).viewport().read(cx).is_eyedropper_armed());
+        window.click("color-picker-eyedropper", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(app.read(cx).viewport().read(cx).is_eyedropper_armed());
+    });
+
+    // Live hover sampling: rect-card world (64,64)-(244,174) is #3b82f6, ellipse-badge is #22c55e.
+    assert_eq!(
+        hover_at(cx, window, &app, Point::new(120.0, 120.0)).as_deref(),
+        Some("#3b82f6")
+    );
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("eyedropper-hover-swatch").is_some());
+    });
+    assert_eq!(
+        hover_at(cx, window, &app, Point::new(320.0, 112.0)).as_deref(),
+        Some("#22c55e")
+    );
+
+    // Click applies the sampled colour to the open Fill target as an undoable SceneOp.
+    step(cx, window, |window, cx| {
+        let vp = app.read(cx).viewport().clone();
+        let pos = world_to_window_pt(window, &app, cx, Point::new(320.0, 112.0));
+        vp.update(cx, |view, cx| {
+            view.on_mouse_down(MouseButton::Left, pos, Modifiers::default(), 1, window, cx);
+        });
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(fill_of(&app, cx, "rect-card").as_deref(), Some("#22c55e"));
+        assert_eq!(
+            fill_of(&app, cx, "ellipse-badge").as_deref(),
+            Some("#22c55e")
+        );
+        assert!(!app.read(cx).viewport().read(cx).is_eyedropper_armed());
+        assert!(app.read(cx).is_color_picker_open(), "picker stays open");
+        assert_eq!(
+            app.read(cx).selected_layer_id(),
+            Some("rect-card"),
+            "picking must not change the selection"
+        );
+        window.click("toolbar-undo", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(fill_of(&app, cx, "rect-card").as_deref(), Some("#3b82f6"));
+    });
+}
+
+#[gpui_kit::test]
+fn eyedropper_i_shortcut_and_escape_cancel(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("zoom-reset", cx);
+        window.render_frame(cx);
+        // Nothing selected and no picker: `I` has no target, so it stays off.
+        window.press("i", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(!app.read(cx).viewport().read(cx).is_eyedropper_armed());
+        assert!(!app.read(cx).is_color_picker_open());
+        window.click("layer-row-rect-card", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.press("i", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).viewport().read(cx).is_eyedropper_armed(),
+            "I arms the eyedropper"
+        );
+        assert!(
+            app.read(cx).is_color_picker_open(),
+            "I opens the Fill picker"
+        );
+        window.press("escape", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(!app.read(cx).viewport().read(cx).is_eyedropper_armed());
+        assert!(
+            app.read(cx).is_color_picker_open(),
+            "first Escape only cancels the eyedropper"
+        );
+        // After cancelling, hover no longer samples and a canvas click is a normal click.
+        let vp = app.read(cx).viewport().clone();
+        let pos = world_to_window_pt(window, &app, cx, Point::new(320.0, 112.0));
+        vp.update(cx, |view, cx| {
+            view.handle_mouse_move(
+                &MouseMoveEvent {
+                    position: pos,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                },
+                cx,
+            );
+            view.on_mouse_down(MouseButton::Left, pos, Modifiers::default(), 1, window, cx);
+        });
+        assert_eq!(vp.read(cx).eyedropper_hover_hex(), None);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(fill_of(&app, cx, "rect-card").as_deref(), Some("#3b82f6"));
+        assert_eq!(
+            fill_of(&app, cx, "ellipse-badge").as_deref(),
+            Some("#22c55e")
+        );
+    });
+}
