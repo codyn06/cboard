@@ -30,7 +30,8 @@ icon_assets!(
         Redo2,
         ChevronDown,
         ChevronRight,
-        Palette
+        Palette,
+        Pipette
     ]
 );
 

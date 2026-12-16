@@ -618,13 +618,18 @@ impl DesignScene {
 
     /// Topmost drawable layer containing `world_point`.
     pub fn hit_test(&self, world_point: Point) -> Option<&Layer> {
+        self.hits_at(world_point).next()
+    }
+
+    /// Every layer whose bounds contain `world_point`, topmost first.
+    pub fn hits_at(&self, world_point: Point) -> impl Iterator<Item = &Layer> + '_ {
         let probe = Aabb::from_corners(world_point, world_point);
         self.index
             .visible(&probe)
             .into_iter()
             .rev()
-            .find(|item| item.bounds.contains(world_point))
-            .and_then(|item| self.get(&item.id))
+            .filter(move |item| item.bounds.contains(world_point))
+            .filter_map(|item| self.get(&item.id))
     }
 
     pub fn geometry_ops_keeping_children(
