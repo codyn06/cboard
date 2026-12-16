@@ -957,13 +957,12 @@ impl CanvasViewportView {
     }
 
     fn sample_color_at(&self, window_pt: gpui_kit::Point<Pixels>) -> Rgba {
-        let world = self
-            .camera
-            .get()
-            .screen_to_world(self.local_canvas_point(window_pt));
+        let cam = self.camera.get();
+        let world = cam.screen_to_world(self.local_canvas_point(window_pt));
         sample_visible_color(
             self.scene.as_deref(),
             world,
+            cam.zoom(),
             self.theme_mode.is_dark(),
             palette(self.theme_mode),
         )
@@ -1064,6 +1063,7 @@ impl CanvasViewportView {
         self.scene_loading = false;
         self.scene_error = None;
         self.pending_fit = pending_fit;
+        self.eyedropper_hover = None;
         if root_changed || self.scene.is_none() {
             self.active_guides.clear();
             self.preview_boxes.clear();
@@ -1255,6 +1255,8 @@ impl CanvasViewportView {
         let mut cam = self.camera.get();
         cam.zoom_at(anchor, factor);
         self.camera.set(cam);
+        // The sample under a stationary pointer is stale after a zoom; the next move refreshes it.
+        self.eyedropper_hover = None;
         cx.notify();
     }
 
@@ -1992,7 +1994,10 @@ impl Render for CanvasViewportView {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.is_dragging() || this.eyedropper {
                     this.handle_mouse_move(ev, cx);
-                    cx.stop_propagation();
+                    // Hover-only moves must keep reaching the shell (sidebar resize drags).
+                    if this.is_dragging() {
+                        cx.stop_propagation();
+                    }
                 }
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -2908,6 +2913,7 @@ fn default_text_ink(is_dark: bool, in_frame: bool, palette: Palette) -> Hsla {
 fn layer_color_at(
     layer: &Layer,
     world: Point,
+    zoom: f64,
     in_frame: bool,
     is_dark: bool,
     palette: Palette,
@@ -2918,6 +2924,10 @@ fn layer_color_at(
         return None;
     }
     let (w, h) = (bx.width(), bx.height());
+    // Mirror `paint_layer`: shapes it culls draw nothing, so there is nothing to sample.
+    if should_cull_tiny_shape((w * zoom) as f32, (h * zoom) as f32) {
+        return None;
+    }
     let inside = |inset: f64| -> bool {
         if layer.shape == Shape::Ellipse {
             let (rx, ry) = (w * 0.5 - inset, h * 0.5 - inset);
@@ -2942,7 +2952,12 @@ fn layer_color_at(
         c
     };
     let (default_fill, default_stroke) = default_shape_paint(layer.shape, is_dark);
-    let stroke_width = f64::from(layer.style.stroke_width);
+    // Strokes paint at least 1 screen px wide.
+    let stroke_width = if layer.style.stroke_width > 0.0 {
+        (f64::from(layer.style.stroke_width) * zoom).max(1.0) / zoom
+    } else {
+        0.0
+    };
     if stroke_width > 0.0 && !inside(stroke_width) {
         let stroke = match layer.style.stroke {
             PaintColor::Fixed(c) => Some(c),
@@ -2956,6 +2971,22 @@ fn layer_color_at(
     if layer.shape == Shape::Text {
         if layer.node.text.is_empty() {
             return None;
+        }
+        let raw_font_px = layer.style.font_size * zoom as f32;
+        match classify_text_lod(
+            raw_font_px,
+            ((w * zoom) as f32).max(1.0),
+            ((h * zoom) as f32).max(1.0),
+        ) {
+            TextLod::Skip => return None,
+            // Glyph widths need shaping, but the line count bounds the ink vertically.
+            TextLod::Shaped { .. } => {
+                let lines = layer.node.text.split('\n').count() as f64;
+                if world.y > bx.min.y + lines * f64::from(layer.style.font_size) * 1.25 {
+                    return None;
+                }
+            }
+            TextLod::PlaceholderBar => {}
         }
         let ink = match layer.style.fill {
             PaintColor::Fixed(c) => c,
@@ -2978,6 +3009,7 @@ fn layer_color_at(
 pub fn sample_visible_color(
     scene: Option<&DesignScene>,
     world: Point,
+    zoom: f64,
     is_dark: bool,
     palette: Palette,
 ) -> Rgba {
@@ -2988,7 +3020,7 @@ pub fn sample_visible_color(
     let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
     for layer in scene.hits_at(world) {
         let in_frame = layer.parent() != scene.root;
-        let Some(c) = layer_color_at(layer, world, in_frame, is_dark, palette) else {
+        let Some(c) = layer_color_at(layer, world, zoom, in_frame, is_dark, palette) else {
             continue;
         };
         let k = c.a * (1.0 - a);
@@ -2996,7 +3028,7 @@ pub fn sample_visible_color(
         g += c.g * k;
         b += c.b * k;
         a += k;
-        if a >= 0.999 {
+        if a >= 0.9999 {
             break;
         }
     }
@@ -3536,6 +3568,7 @@ mod tests {
         rgba_to_hex(sample_visible_color(
             Some(scene),
             Point::new(x, y),
+            1.0,
             true,
             pal,
         ))
@@ -3596,9 +3629,74 @@ mod tests {
             rgba_to_hex(Rgba::from(pal.bg_app))
         );
         assert_eq!(
-            rgba_to_hex(sample_visible_color(None, Point::new(0.0, 0.0), true, pal)),
+            rgba_to_hex(sample_visible_color(
+                None,
+                Point::new(0.0, 0.0),
+                1.0,
+                true,
+                pal
+            )),
             rgba_to_hex(Rgba::from(pal.bg_app))
         );
+    }
+
+    #[test]
+    fn eyedropper_mirrors_renderer_culling_min_stroke_and_text_extent() {
+        let pal = palette(AppThemeMode::AshDark);
+        let hex_at = |scene: &DesignScene, x: f64, y: f64, zoom: f64| {
+            rgba_to_hex(sample_visible_color(
+                Some(scene),
+                Point::new(x, y),
+                zoom,
+                true,
+                pal,
+            ))
+        };
+        let bg = rgba_to_hex(Rgba::from(pal.bg_app));
+
+        // Sub-pixel shapes are culled by the painter, so they show the background.
+        let tiny = DesignScene::from_nodes(
+            "page",
+            false,
+            &[node(
+                "t",
+                "VectorPath",
+                "page",
+                0,
+                json!({"x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0, "fill": "#3b82f6"}),
+            )],
+        );
+        assert_eq!(hex_at(&tiny, 5.0, 5.0, 1.0), "#3b82f6");
+        assert_eq!(hex_at(&tiny, 5.0, 5.0, 0.05), bg);
+
+        // A 1-unit stroke paints at least 1 screen px: at zoom 0.25 the band is 4 world units.
+        let stroked = DesignScene::from_nodes(
+            "page",
+            false,
+            &[node(
+                "s",
+                "VectorPath",
+                "page",
+                0,
+                json!({"x": 0.0, "y": 0.0, "w": 400.0, "h": 400.0,
+                "fill": "#3b82f6", "stroke": "#ef4444", "stroke_width": 1.0}),
+            )],
+        );
+        assert_eq!(hex_at(&stroked, 3.0, 200.0, 1.0), "#3b82f6");
+        assert_eq!(hex_at(&stroked, 3.0, 200.0, 0.25), "#ef4444");
+
+        // Text ink stops at the last line of text, not the bottom of a taller box.
+        let mut label = node(
+            "l",
+            "TextNode",
+            "page",
+            0,
+            json!({"x": 0.0, "y": 0.0, "w": 200.0, "h": 200.0, "fill": "#ec4899", "font_size": 20.0}),
+        );
+        label.text = "one line".into();
+        let text = DesignScene::from_nodes("page", false, &[label]);
+        assert_eq!(hex_at(&text, 10.0, 10.0, 1.0), "#ec4899");
+        assert_eq!(hex_at(&text, 10.0, 150.0, 1.0), bg);
     }
 
     #[test]
