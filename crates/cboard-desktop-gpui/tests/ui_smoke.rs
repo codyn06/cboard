@@ -167,7 +167,7 @@ fn canvas_sidebars_palette_zoom_and_layer_selection(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).selected_layer_id(), Some("rect-card"));
         assert!(window.find("inspector-layer-title").bounds().size.width > px(0.));
 
-        // Zoom in, reset to 100%, zoom out, fit
+        // Zoom in, reset to 100%, zoom out, fit via zoom controls.
         let z0 = app.read(cx).camera().zoom();
         window.click("zoom-in", cx);
         assert!(app.read(cx).camera().zoom() > z0);
@@ -176,6 +176,34 @@ fn canvas_sidebars_palette_zoom_and_layer_selection(cx: &mut TestAppContext) {
         window.click("zoom-out", cx);
         assert!(app.read(cx).camera().zoom() < 1.0);
         window.click("zoom-fit", cx);
+
+        // Wheel zoom on CanvasViewportView must zoom up -> in, down -> out without re-rendering LeftRailView.
+        window.render_frame(cx);
+        let vp = app.read(cx).viewport().clone();
+        let rail_renders_before = app.read(cx).left_rail_render_count();
+        let z_before = app.read(cx).camera().zoom();
+        let wheel_up = gpui_kit::ScrollEvent {
+            position: gpui_kit::point(px(640.0), px(410.0)),
+            delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0.0, 3.0)),
+            modifiers: gpui_kit::Modifiers::default(),
+            touch_phase: gpui_kit::TouchPhase::Moved,
+            source: Default::default(),
+        };
+        vp.update(cx, |view, cx| view.on_wheel(&wheel_up, cx));
+        window.draw(cx).clear(cx);
+        assert!(app.read(cx).camera().zoom() > z_before);
+        let wheel_down = gpui_kit::ScrollEvent {
+            delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0.0, -3.0)),
+            ..wheel_up
+        };
+        vp.update(cx, |view, cx| view.on_wheel(&wheel_down, cx));
+        window.draw(cx).clear(cx);
+        assert!((app.read(cx).camera().zoom() - z_before).abs() < 1e-6);
+        assert_eq!(
+            app.read(cx).left_rail_render_count(),
+            rail_renders_before,
+            "wheel zooming must not re-render or relayout the LAYERS sidebar"
+        );
 
         // Command palette open via keyboard shortcut (Ctrl+K) & close via Escape restores focus
         window.press("ctrl-k", cx);

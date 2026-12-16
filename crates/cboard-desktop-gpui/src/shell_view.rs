@@ -1,17 +1,20 @@
 use crate::{
     api::{ApiClient, WsEvent},
-    canvas_view::{render_canvas_surface, ViewportBoundsCache},
+    canvas_view::{
+        render_canvas_surface, CanvasViewportEvent, CanvasViewportView, LeftRailView,
+        ZoomBenchState,
+    },
     home_view::{new_search_input, render_home},
     model::{
         build_commands, filter_commands, step_selection, CommandKind, ConnState, ProjectEntry,
         ProjectScope, SidebarState, Surface,
     },
     palette_view::{new_palette_input, render_palette},
-    scene::{fit_camera, DesignPage, DesignScene, SceneResponse, FIT_PAD, ZOOM_STEP},
+    scene::{DesignScene, SceneResponse},
     stubs_view::render_stub_surface,
     theme::{apply_theme, palette, AppThemeMode},
 };
-use cboard_canvas::{Camera, Point};
+use cboard_canvas::Camera;
 use gpui_kit::{
     actions,
     component::{
@@ -21,12 +24,16 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, AnyElement, App, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement as _, Pixels,
-    Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription,
+    px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseMoveEvent,
+    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window,
 };
-use std::sync::Arc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 use tokio::sync::mpsc;
 
 actions!(
@@ -62,6 +69,8 @@ pub struct LaunchConfig {
     pub server_url: String,
     pub initial_project: Option<String>,
     pub initial_theme: AppThemeMode,
+    pub bench_zoom_steps: Option<usize>,
+    pub bench_out: Option<std::path::PathBuf>,
 }
 
 impl Default for LaunchConfig {
@@ -70,6 +79,8 @@ impl Default for LaunchConfig {
             server_url: "http://127.0.0.1:3847".to_owned(),
             initial_project: None,
             initial_theme: AppThemeMode::AshDark,
+            bench_zoom_steps: None,
+            bench_out: None,
         }
     }
 }
@@ -80,20 +91,11 @@ pub enum ResizeSide {
     Right,
 }
 
-enum DragMode {
-    None,
-    CanvasPending {
-        start: gpui_kit::Point<Pixels>,
-        last: gpui_kit::Point<Pixels>,
-    },
-    CanvasPan {
-        last: gpui_kit::Point<Pixels>,
-    },
-    Sidebar {
-        side: ResizeSide,
-        start_x: f32,
-        start_width: f32,
-    },
+#[derive(Clone, Copy)]
+struct SidebarDrag {
+    side: ResizeSide,
+    start_x: f32,
+    start_width: f32,
 }
 
 enum AppEvent {
@@ -123,26 +125,25 @@ pub struct CboardApp {
     search_query: String,
 
     active_project_id: Option<String>,
-    pages: Vec<DesignPage>,
     active_page_id: Option<String>,
     scene: Option<Arc<DesignScene>>,
-    scene_loading: bool,
-    scene_error: Option<String>,
     selected_layer: Option<String>,
-    frames_only: bool,
-    camera: Camera,
+    camera: Rc<Cell<Camera>>,
+    left_rail: Entity<LeftRailView>,
+    viewport: Entity<CanvasViewportView>,
     conn: ConnState,
     ws_generation: u64,
     scene_generation: u64,
-    pending_fit: bool,
 
     sidebar: SidebarState,
-    drag: DragMode,
+    sidebar_drag: Option<SidebarDrag>,
 
     palette_open: bool,
     palette_input: Entity<InputState>,
     palette_query: String,
     palette_index: usize,
+
+    left_rail_renders: Rc<Cell<usize>>,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -160,9 +161,6 @@ impl CboardApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        if !cx.has_global::<ViewportBoundsCache>() {
-            cx.set_global(ViewportBoundsCache::default());
-        }
         apply_theme(config.initial_theme, Some(window), cx);
 
         let search_input = new_search_input(window, cx);
@@ -213,6 +211,37 @@ impl CboardApp {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let initial_project = config.initial_project.clone();
+        let camera = Rc::new(Cell::new(Camera::default()));
+        let left_rail_renders = Rc::new(Cell::new(0usize));
+        let bench = config
+            .bench_zoom_steps
+            .map(|n| Rc::new(RefCell::new(ZoomBenchState::new(n, config.bench_out))));
+        let rail_theme = config.initial_theme;
+        let rail_renders = Rc::clone(&left_rail_renders);
+        let app_weak_for_rail = cx.entity().downgrade();
+        let left_rail =
+            cx.new(move |_| LeftRailView::new(app_weak_for_rail, rail_theme, rail_renders));
+        let vp_focus = focus_handle.clone();
+        let vp_theme = config.initial_theme;
+        let vp_cam = Rc::clone(&camera);
+        let vp_bench = bench.clone();
+        let vp_renders = Rc::clone(&left_rail_renders);
+        let viewport = cx.new(move |_| {
+            CanvasViewportView::new(vp_focus, vp_theme, vp_cam, vp_bench, vp_renders)
+        });
+        let sub_viewport = cx.subscribe(
+            &viewport,
+            |this, _, ev: &CanvasViewportEvent, cx| match ev {
+                CanvasViewportEvent::Selected(id) => {
+                    this.selected_layer = id.clone();
+                    let sel = id.clone();
+                    this.left_rail
+                        .update(cx, |rail, cx| rail.set_selected_layer(sel, true, cx));
+                    cx.notify();
+                }
+            },
+        );
+
         let mut app = Self {
             focus_handle,
             theme_mode: config.initial_theme,
@@ -231,14 +260,12 @@ impl CboardApp {
             search_input,
             search_query: String::new(),
             active_project_id: initial_project.clone(),
-            pages: Vec::new(),
             active_page_id: None,
             scene: None,
-            scene_loading: false,
-            scene_error: None,
             selected_layer: None,
-            frames_only: false,
-            camera: Camera::default(),
+            camera,
+            left_rail,
+            viewport,
             conn: if connect_live {
                 ConnState::Connecting
             } else {
@@ -246,14 +273,14 @@ impl CboardApp {
             },
             ws_generation: 0,
             scene_generation: 0,
-            pending_fit: initial_project.is_some(),
             sidebar: SidebarState::default(),
-            drag: DragMode::None,
+            sidebar_drag: None,
             palette_open: false,
             palette_input,
             palette_query: String::new(),
             palette_index: 0,
-            _subscriptions: vec![sub_search, sub_palette],
+            left_rail_renders,
+            _subscriptions: vec![sub_search, sub_palette, sub_viewport],
         };
 
         if connect_live {
@@ -285,10 +312,21 @@ impl CboardApp {
         if let (Some(pid), Some(resp)) = (active_project_id, scene_response) {
             self.conn = ConnState::Live;
             self.surface = Surface::Canvas;
-            self.pending_fit = true;
-            self.apply_scene_response(&pid, None, resp, cx);
+            self.apply_scene_response(&pid, None, resp, true, cx);
         }
         cx.notify();
+    }
+
+    pub fn camera(&self) -> Camera {
+        self.camera.get()
+    }
+
+    pub fn viewport(&self) -> &Entity<CanvasViewportView> {
+        &self.viewport
+    }
+
+    pub fn left_rail_render_count(&self) -> usize {
+        self.left_rail_renders.get()
     }
 
     pub fn theme_mode(&self) -> AppThemeMode {
@@ -305,10 +343,6 @@ impl CboardApp {
 
     pub fn is_palette_open(&self) -> bool {
         self.palette_open
-    }
-
-    pub fn camera(&self) -> Camera {
-        self.camera
     }
 
     pub fn selected_layer_id(&self) -> Option<&str> {
@@ -343,14 +377,22 @@ impl CboardApp {
                 {
                     return;
                 }
-                self.scene_loading = false;
+                let had_scene = self.scene.is_some();
                 match result {
                     Ok(resp) => {
-                        self.scene_error = None;
-                        self.apply_scene_response(&project_id, requested_root.as_deref(), resp, cx);
+                        self.apply_scene_response(
+                            &project_id,
+                            requested_root.as_deref(),
+                            resp,
+                            !had_scene,
+                            cx,
+                        );
                     }
                     Err(err) => {
-                        self.scene_error = Some(err);
+                        self.viewport.update(cx, |vp, cx| {
+                            vp.set_loading(false, cx);
+                            vp.set_error(Some(err), cx);
+                        });
                     }
                 }
             }
@@ -365,7 +407,7 @@ impl CboardApp {
                     WsEvent::SceneChanged => {
                         if let Some(pid) = self.active_project_id.clone() {
                             let root = self.active_page_id.clone();
-                            self.fetch_scene_for(&pid, root, false);
+                            self.fetch_scene_for(&pid, root, false, cx);
                         }
                     }
                 }
@@ -379,9 +421,9 @@ impl CboardApp {
         _project_id: &str,
         requested_root: Option<&str>,
         resp: SceneResponse,
-        cx: &App,
+        pending_fit: bool,
+        cx: &mut Context<Self>,
     ) {
-        self.pages = resp.design_pages.clone();
         let root = requested_root
             .map(str::to_owned)
             .or_else(|| {
@@ -393,32 +435,29 @@ impl CboardApp {
             .or_else(|| resp.canvases.first().cloned());
 
         self.active_page_id = root.clone();
+        let active_page = self.active_page_id.clone();
         if let Some(root_id) = root {
             let built = DesignScene::new(&resp, &root_id);
             self.selected_layer = built.keep(self.selected_layer.take());
-            let bounds = built.bounds();
-            self.scene = Some(Arc::new(built));
-            if self.pending_fit {
-                if let Some(b) = cx.global::<ViewportBoundsCache>().0 {
-                    let vw = f64::from(f32::from(b.size.width));
-                    let vh = f64::from(f32::from(b.size.height));
-                    if vw > 0.0 && vh > 0.0 {
-                        self.camera = fit_camera(bounds, vw, vh, FIT_PAD);
-                        self.pending_fit = false;
-                    }
-                }
-            }
+            let scene_arc = Arc::new(built);
+            self.scene = Some(Arc::clone(&scene_arc));
+            self.left_rail.update(cx, |rail, cx| {
+                rail.set_pages(resp.design_pages, active_page, cx);
+                rail.set_scene(Some(Arc::clone(&scene_arc)), cx);
+            });
+            self.viewport.update(cx, |vp, cx| {
+                vp.set_scene(Some(scene_arc), pending_fit, cx);
+            });
         } else {
             self.scene = None;
             self.selected_layer = None;
-            self.pending_fit = false;
-        }
-    }
-
-    pub fn on_viewport_bounds_updated(&mut self, cx: &mut Context<Self>) {
-        if self.pending_fit && self.scene.is_some() {
-            self.pending_fit = false;
-            self.zoom_fit(cx);
+            self.left_rail.update(cx, |rail, cx| {
+                rail.set_pages(resp.design_pages, active_page, cx);
+                rail.set_scene(None, cx);
+            });
+            self.viewport.update(cx, |vp, cx| {
+                vp.clear_scene(false, false, cx);
+            });
         }
     }
 
@@ -448,12 +487,15 @@ impl CboardApp {
         }
         self.active_project_id = Some(project_id.clone());
         self.surface = Surface::Canvas;
-        self.pages.clear();
         self.active_page_id = None;
         self.scene = None;
         self.selected_layer = None;
-        self.scene_error = None;
-        self.pending_fit = true;
+        self.left_rail.update(cx, |rail, cx| {
+            rail.set_pages_and_clear(cx);
+        });
+        self.viewport.update(cx, |vp, cx| {
+            vp.clear_scene(true, false, cx);
+        });
         self.conn = ConnState::Connecting;
 
         if let Some(api) = self.api.clone() {
@@ -468,17 +510,23 @@ impl CboardApp {
                     }
                 }
             });
-            self.fetch_scene_for(&project_id, None, true);
+            self.fetch_scene_for(&project_id, None, true, cx);
         }
         cx.notify();
     }
 
-    fn fetch_scene_for(&mut self, project_id: &str, root: Option<String>, show_loading: bool) {
+    fn fetch_scene_for(
+        &mut self,
+        project_id: &str,
+        root: Option<String>,
+        show_loading: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(api) = self.api.clone() else {
             return;
         };
         if show_loading {
-            self.scene_loading = true;
+            self.viewport.update(cx, |vp, cx| vp.set_loading(true, cx));
         }
         self.scene_generation = self.scene_generation.wrapping_add(1);
         let gen = self.scene_generation;
@@ -497,15 +545,17 @@ impl CboardApp {
         });
     }
 
-    pub fn switch_page(&mut self, page_id: String, cx: &mut Context<Self>) {
+    pub fn switch_page_from_rail(&mut self, page_id: String, cx: &mut Context<Self>) {
         if self.active_page_id.as_deref() == Some(page_id.as_str()) {
             return;
         }
         self.active_page_id = Some(page_id.clone());
         self.selected_layer = None;
-        self.pending_fit = true;
+        self.viewport.update(cx, |vp, cx| {
+            vp.set_selected_layer(None, cx);
+        });
         if let Some(pid) = self.active_project_id.clone() {
-            self.fetch_scene_for(&pid, Some(page_id), true);
+            self.fetch_scene_for(&pid, Some(page_id), true, cx);
         }
         cx.notify();
     }
@@ -540,6 +590,11 @@ impl CboardApp {
     pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.theme_mode = self.theme_mode.toggle();
         apply_theme(self.theme_mode, Some(window), cx);
+        let mode = self.theme_mode;
+        self.left_rail
+            .update(cx, |rail, cx| rail.set_theme_mode(mode, cx));
+        self.viewport
+            .update(cx, |vp, cx| vp.set_theme_mode(mode, cx));
         cx.notify();
     }
 
@@ -548,13 +603,18 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn toggle_frames_only(&mut self, cx: &mut Context<Self>) {
-        self.frames_only = !self.frames_only;
-        cx.notify();
+    pub fn select_layer(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.left_rail.update(cx, |rail, cx| {
+            rail.set_selected_layer(id.clone(), false, cx);
+        });
+        self.select_layer_from_rail(id, cx);
     }
 
-    pub fn select_layer(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.selected_layer = id;
+    pub fn select_layer_from_rail(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.selected_layer = id.clone();
+        self.viewport.update(cx, |vp, cx| {
+            vp.set_selected_layer(id, cx);
+        });
         cx.notify();
     }
 
@@ -609,12 +669,19 @@ impl CboardApp {
             CommandKind::ToggleTheme => {
                 self.theme_mode = self.theme_mode.toggle();
                 apply_theme(self.theme_mode, window_opt.as_deref_mut(), cx);
+                let mode = self.theme_mode;
+                self.left_rail
+                    .update(cx, |rail, cx| rail.set_theme_mode(mode, cx));
+                self.viewport
+                    .update(cx, |vp, cx| vp.set_theme_mode(mode, cx));
             }
             CommandKind::ToggleSidebars => self.sidebar.toggle_both(),
-            CommandKind::ZoomFit => self.zoom_fit(cx),
-            CommandKind::ZoomReset => self.zoom_reset(cx),
-            CommandKind::ZoomIn => self.zoom_by_step(true, cx),
-            CommandKind::ZoomOut => self.zoom_by_step(false, cx),
+            CommandKind::ZoomFit => self.viewport.update(cx, |vp, cx| vp.zoom_fit(cx)),
+            CommandKind::ZoomReset => self.viewport.update(cx, |vp, cx| vp.zoom_reset(cx)),
+            CommandKind::ZoomIn => self.viewport.update(cx, |vp, cx| vp.zoom_by_step(true, cx)),
+            CommandKind::ZoomOut => self
+                .viewport
+                .update(cx, |vp, cx| vp.zoom_by_step(false, cx)),
             CommandKind::RefreshProjects => self.refresh_projects(cx),
         }
         if let Some(w) = window_opt {
@@ -623,90 +690,17 @@ impl CboardApp {
         cx.notify();
     }
 
-    fn viewport_anchor(&self, cx: &App) -> Point {
-        if let Some(b) = cx.global::<ViewportBoundsCache>().0 {
-            Point::new(
-                f64::from(f32::from(b.size.width)) * 0.5,
-                f64::from(f32::from(b.size.height)) * 0.5,
-            )
-        } else {
-            Point::new(390.0, 330.0)
-        }
-    }
-
-    pub fn zoom_by_step(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
-        let anchor = self.viewport_anchor(cx);
-        let factor = if zoom_in { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
-        self.camera.zoom_at(anchor, factor);
-        cx.notify();
-    }
-
-    pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
-        let anchor = self.viewport_anchor(cx);
-        let z = self.camera.zoom();
-        if z > 0.0 {
-            self.camera.zoom_at(anchor, 1.0 / z);
-        }
-        cx.notify();
-    }
-
-    pub fn zoom_fit(&mut self, cx: &mut Context<Self>) {
-        let content = self.scene.as_ref().and_then(|s| s.bounds());
-        let (vw, vh) = if let Some(b) = cx.global::<ViewportBoundsCache>().0 {
-            (
-                f64::from(f32::from(b.size.width)),
-                f64::from(f32::from(b.size.height)),
-            )
-        } else {
-            (780.0, 660.0)
-        };
-        self.camera = fit_camera(content, vw, vh, FIT_PAD);
-        cx.notify();
-    }
-
     pub fn start_sidebar_resize(&mut self, side: ResizeSide, x: f32, cx: &mut Context<Self>) {
         let start_width = match side {
             ResizeSide::Left => self.sidebar.left_width,
             ResizeSide::Right => self.sidebar.right_width,
         };
-        self.drag = DragMode::Sidebar {
+        self.sidebar_drag = Some(SidebarDrag {
             side,
             start_x: x,
             start_width,
-        };
+        });
         cx.notify();
-    }
-
-    pub fn on_canvas_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
-        let dy = match ev.delta {
-            ScrollDelta::Pixels(p) => f64::from(f32::from(p.y)),
-            ScrollDelta::Lines(l) => f64::from(l.y) * 24.0,
-        };
-        if !dy.is_finite() || dy == 0.0 {
-            return;
-        }
-        let anchor = self.local_canvas_point(ev.position, cx);
-        let factor = (-dy * 0.0015).exp();
-        self.camera.zoom_at(anchor, factor);
-        cx.notify();
-    }
-
-    pub fn on_canvas_mouse_down(
-        &mut self,
-        button: MouseButton,
-        pos: gpui_kit::Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.focus_handle.focus(window, cx);
-        self.drag = match button {
-            MouseButton::Middle => DragMode::CanvasPan { last: pos },
-            MouseButton::Left => DragMode::CanvasPending {
-                start: pos,
-                last: pos,
-            },
-            _ => DragMode::None,
-        };
     }
 
     fn on_root_mouse_move(
@@ -715,75 +709,42 @@ impl CboardApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.drag, DragMode::None) && ev.pressed_button.is_none() {
-            self.drag = DragMode::None;
+        if let Some(drag) = self.sidebar_drag {
+            if ev.pressed_button.is_none() {
+                self.sidebar_drag = None;
+                cx.notify();
+                return;
+            }
+            let cur_x: f32 = ev.position.x.into();
+            let delta = cur_x - drag.start_x;
+            match drag.side {
+                ResizeSide::Left => self.sidebar.set_left_width(drag.start_width + delta),
+                ResizeSide::Right => self.sidebar.set_right_width(drag.start_width - delta),
+            }
             cx.notify();
             return;
         }
-        match self.drag {
-            DragMode::None => {}
-            DragMode::CanvasPending { start, last } => {
-                let dx = f32::from(ev.position.x - start.x);
-                let dy = f32::from(ev.position.y - start.y);
-                if dx.hypot(dy) > 4.0 {
-                    let step_dx = f64::from(f32::from(ev.position.x - last.x));
-                    let step_dy = f64::from(f32::from(ev.position.y - last.y));
-                    self.camera.pan_by(step_dx, step_dy);
-                    self.drag = DragMode::CanvasPan { last: ev.position };
-                    cx.notify();
-                }
-            }
-            DragMode::CanvasPan { last } => {
-                let dx = f64::from(f32::from(ev.position.x - last.x));
-                let dy = f64::from(f32::from(ev.position.y - last.y));
-                self.camera.pan_by(dx, dy);
-                self.drag = DragMode::CanvasPan { last: ev.position };
-                cx.notify();
-            }
-            DragMode::Sidebar {
-                side,
-                start_x,
-                start_width,
-            } => {
-                let cur_x: f32 = ev.position.x.into();
-                let delta = cur_x - start_x;
-                match side {
-                    ResizeSide::Left => self.sidebar.set_left_width(start_width + delta),
-                    ResizeSide::Right => self.sidebar.set_right_width(start_width - delta),
-                }
-                cx.notify();
-            }
+        if self.viewport.read(cx).is_dragging() {
+            self.viewport.update(cx, |vp, cx| {
+                vp.handle_mouse_move(ev, cx);
+            });
         }
     }
 
-    fn on_root_mouse_up(&mut self, pos: gpui_kit::Point<Pixels>, cx: &mut Context<Self>) {
-        let prev = std::mem::replace(&mut self.drag, DragMode::None);
-        if let DragMode::CanvasPending { .. } = prev {
-            if self.surface == Surface::Canvas {
-                let local = self.local_canvas_point(pos, cx);
-                let world = self.camera.screen_to_world(local);
-                let hit = self
-                    .scene
-                    .as_ref()
-                    .and_then(|s| s.hit_test(world))
-                    .map(|l| l.node.id.clone());
-                self.selected_layer = hit;
-                cx.notify();
-            }
+    fn on_root_mouse_up(
+        &mut self,
+        button: MouseButton,
+        pos: gpui_kit::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if button == MouseButton::Left && self.sidebar_drag.take().is_some() {
+            cx.notify();
+            return;
         }
-    }
-
-    fn local_canvas_point(&self, window_pt: gpui_kit::Point<Pixels>, cx: &App) -> Point {
-        if let Some(vp) = cx.global::<ViewportBoundsCache>().0 {
-            Point::new(
-                f64::from(f32::from(window_pt.x - vp.origin.x)),
-                f64::from(f32::from(window_pt.y - vp.origin.y)),
-            )
-        } else {
-            Point::new(
-                f64::from(f32::from(window_pt.x)),
-                f64::from(f32::from(window_pt.y)),
-            )
+        if self.viewport.read(cx).is_dragging() {
+            self.viewport.update(cx, |vp, cx| {
+                vp.handle_mouse_up(button, pos, cx);
+            });
         }
     }
 
@@ -839,16 +800,11 @@ impl Render for CboardApp {
             ),
             Surface::Canvas => render_canvas_surface(
                 p,
-                self.theme_mode.is_dark(),
                 self.sidebar,
-                &self.pages,
-                self.active_page_id.as_deref(),
                 self.scene.as_ref(),
                 self.selected_layer.as_deref(),
-                self.frames_only,
-                self.camera,
-                self.scene_loading,
-                self.scene_error.as_deref(),
+                &self.left_rail,
+                &self.viewport,
                 cx,
             ),
             Surface::Notebooks | Surface::Documents | Surface::Graph => {
@@ -894,28 +850,29 @@ impl Render for CboardApp {
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 if this.surface == Surface::Canvas && !this.palette_open {
-                    this.zoom_by_step(true, cx);
+                    this.viewport.update(cx, |vp, cx| vp.zoom_by_step(true, cx));
                 } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
                 if this.surface == Surface::Canvas && !this.palette_open {
-                    this.zoom_by_step(false, cx);
+                    this.viewport
+                        .update(cx, |vp, cx| vp.zoom_by_step(false, cx));
                 } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
                 if this.surface == Surface::Canvas && !this.palette_open {
-                    this.zoom_reset(cx);
+                    this.viewport.update(cx, |vp, cx| vp.zoom_reset(cx));
                 } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &ZoomFit, _, cx| {
                 if this.surface == Surface::Canvas && !this.palette_open {
-                    this.zoom_fit(cx);
+                    this.viewport.update(cx, |vp, cx| vp.zoom_fit(cx));
                 } else {
                     cx.propagate();
                 }
@@ -925,13 +882,13 @@ impl Render for CboardApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &gpui_kit::MouseUpEvent, _, cx| {
-                    this.on_root_mouse_up(ev.position, cx);
+                    this.on_root_mouse_up(MouseButton::Left, ev.position, cx);
                 }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(|this, ev: &gpui_kit::MouseUpEvent, _, cx| {
-                    this.on_root_mouse_up(ev.position, cx);
+                    this.on_root_mouse_up(MouseButton::Middle, ev.position, cx);
                 }),
             )
             .child(self.render_topbar(p, active_title.as_deref(), cx))

@@ -34,6 +34,16 @@ fn parse_launch_config() -> LaunchConfig {
                     }
                 }
             }
+            "--bench-zoom" => {
+                if let Some(v) = args.next() {
+                    cfg.bench_zoom_steps = v.parse::<usize>().ok().filter(|&n| n > 0);
+                }
+            }
+            "--bench-out" => {
+                if let Some(v) = args.next() {
+                    cfg.bench_out = Some(std::path::PathBuf::from(v));
+                }
+            }
             _ => {}
         }
     }

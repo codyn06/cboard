@@ -66,6 +66,22 @@ pub enum Shape {
     Other,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PaintColor {
+    Default,
+    None,
+    Fixed(Rgba),
+}
+
+#[derive(Debug, Clone)]
+pub struct LayerStyle {
+    pub opacity: f32,
+    pub radius: f32,
+    pub fill: PaintColor,
+    pub stroke: PaintColor,
+    pub frame_title: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Layer {
     pub node: SceneNode,
@@ -74,6 +90,7 @@ pub struct Layer {
     pub depth: usize,
     pub local: Option<Aabb>,
     pub world: Option<Aabb>,
+    pub style: LayerStyle,
 }
 
 impl Layer {
@@ -117,6 +134,50 @@ impl Layer {
         } else {
             format!("{} · {name}", self.kind_name())
         }
+    }
+}
+
+fn parse_paint_color(meta: &Value, key: &str) -> PaintColor {
+    match meta.get(key).and_then(Value::as_str) {
+        Some(raw) if raw.trim().eq_ignore_ascii_case("none") => PaintColor::None,
+        Some(raw) => parse_css_color(raw).map_or(PaintColor::Default, PaintColor::Fixed),
+        None => PaintColor::Default,
+    }
+}
+
+fn build_layer_style(n: &SceneNode, shape: Shape) -> LayerStyle {
+    let opacity = n
+        .meta
+        .get("opacity")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0) as f32;
+    let radius = n
+        .meta
+        .get("radius")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
+        .max(0.0) as f32;
+    let fill = parse_paint_color(&n.meta, "fill");
+    let stroke = parse_paint_color(&n.meta, "stroke");
+    let frame_title = if shape == Shape::Frame {
+        n.meta
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(n.title.as_str())
+            .replace(['\r', '\n'], " ")
+    } else {
+        String::new()
+    };
+    LayerStyle {
+        opacity,
+        radius,
+        fill,
+        stroke,
+        frame_title,
     }
 }
 
@@ -177,13 +238,16 @@ impl DesignScene {
                 continue;
             }
             let kind = SceneNodeKind::parse(&n.kind);
+            let shape = shape_of(kind, &n.meta);
+            let style = build_layer_style(n, shape);
             layers.push(Layer {
                 node: n.clone(),
                 kind,
-                shape: shape_of(kind, &n.meta),
+                shape,
                 depth,
                 local: bounds_from_meta(&n.meta),
                 world: world.get(n.id.as_str()).copied(),
+                style,
             });
             if let Some(l) = kids.get(n.id.as_str()) {
                 stack.extend(l.iter().rev().map(|c| (*c, depth + 1)));
@@ -233,15 +297,30 @@ impl DesignScene {
 
     /// Topmost sibling first, each followed by its children, matching the Layers panel order.
     pub fn rows(&self) -> Vec<&Layer> {
-        fn walk<'a>(s: &'a DesignScene, parent: &str, out: &mut Vec<&'a Layer>) {
+        self.row_indices(false)
+            .into_iter()
+            .map(|i| &self.layers[i])
+            .collect()
+    }
+
+    /// Flattened layer indices into [`Self::layers`] in Layers-panel order.
+    pub fn row_indices(&self, frames_only: bool) -> Vec<usize> {
+        fn walk(s: &DesignScene, parent: &str, frames_only: bool, out: &mut Vec<usize>) {
             for &i in s.children.get(parent).into_iter().flatten().rev() {
-                out.push(&s.layers[i]);
-                walk(s, &s.layers[i].node.id, out);
+                let layer = &s.layers[i];
+                if !frames_only || layer.shape == Shape::Frame {
+                    out.push(i);
+                }
+                walk(s, &layer.node.id, frames_only, out);
             }
         }
-        let mut out = Vec::new();
-        walk(self, &self.root, &mut out);
+        let mut out = Vec::with_capacity(self.layers.len());
+        walk(self, &self.root, frames_only, &mut out);
         out
+    }
+
+    pub fn layer_index(&self, id: &str) -> Option<usize> {
+        self.by_id.get(id).copied()
     }
 
     pub fn bounds(&self) -> Option<Aabb> {
