@@ -1,0 +1,768 @@
+//! Cached right-hand `PROPERTIES` inspector for the GPUI Canvas workspace.
+
+use crate::{
+    canvas_view::shape_icon,
+    scene::{field_value, parse_css_color, DesignScene, Layer, Shape},
+    theme::{palette, AppThemeMode, Palette},
+};
+use gpui_kit::{
+    assets::IconName as AssetIcon,
+    component::{
+        button::{Button, ButtonVariants as _},
+        input::{Input, InputEvent, InputState},
+        Icon, Sizable as _,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+};
+use serde_json::Value;
+use std::{collections::HashSet, sync::Arc};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InspectorField {
+    X,
+    Y,
+    W,
+    H,
+    Radius,
+    Opacity,
+    StrokeWidth,
+    FontSize,
+    TextContent,
+}
+
+impl InspectorField {
+    pub fn meta_key(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+            Self::W => "w",
+            Self::H => "h",
+            Self::Radius => "radius",
+            Self::Opacity => "opacity",
+            Self::StrokeWidth => "stroke_width",
+            Self::FontSize => "font_size",
+            Self::TextContent => "text",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorTarget {
+    Fill,
+    Stroke,
+}
+
+impl ColorTarget {
+    pub fn meta_key(self) -> &'static str {
+        match self {
+            Self::Fill => "fill",
+            Self::Stroke => "stroke",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fill => "Fill Color",
+            Self::Stroke => "Stroke Color",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InspectorEvent {
+    CommitField {
+        node_id: String,
+        field: InspectorField,
+        raw: String,
+    },
+    OpenColorPicker {
+        node_id: String,
+        target: ColorTarget,
+        current: Option<String>,
+    },
+    ClearColor {
+        node_id: String,
+        target: ColorTarget,
+    },
+    DeleteSelection,
+}
+
+pub struct InspectorView {
+    theme_mode: AppThemeMode,
+    editable: bool,
+    scene: Option<Arc<DesignScene>>,
+    selected_layers: Vec<String>,
+    active_color_target: Option<ColorTarget>,
+
+    x_input: Entity<InputState>,
+    y_input: Entity<InputState>,
+    w_input: Entity<InputState>,
+    h_input: Entity<InputState>,
+    radius_input: Entity<InputState>,
+    opacity_input: Entity<InputState>,
+    stroke_width_input: Entity<InputState>,
+    font_size_input: Entity<InputState>,
+    text_input: Entity<InputState>,
+
+    dirty_fields: HashSet<InspectorField>,
+    force_sync_field: Option<InspectorField>,
+    syncing_inputs: bool,
+    pending_input_sync: bool,
+    last_synced_node: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<InspectorEvent> for InspectorView {}
+
+impl InspectorView {
+    pub fn new(theme_mode: AppThemeMode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let x_input = cx.new(|cx| InputState::new(window, cx));
+        let y_input = cx.new(|cx| InputState::new(window, cx));
+        let w_input = cx.new(|cx| InputState::new(window, cx));
+        let h_input = cx.new(|cx| InputState::new(window, cx));
+        let radius_input = cx.new(|cx| InputState::new(window, cx));
+        let opacity_input = cx.new(|cx| InputState::new(window, cx));
+        let stroke_width_input = cx.new(|cx| InputState::new(window, cx));
+        let font_size_input = cx.new(|cx| InputState::new(window, cx));
+        let text_input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
+
+        let mut subs = Vec::new();
+        for (field, entity) in [
+            (InspectorField::X, &x_input),
+            (InspectorField::Y, &y_input),
+            (InspectorField::W, &w_input),
+            (InspectorField::H, &h_input),
+            (InspectorField::Radius, &radius_input),
+            (InspectorField::Opacity, &opacity_input),
+            (InspectorField::StrokeWidth, &stroke_width_input),
+            (InspectorField::FontSize, &font_size_input),
+            (InspectorField::TextContent, &text_input),
+        ] {
+            let sub = cx.subscribe(entity, move |this, input, ev: &InputEvent, cx| {
+                if this.syncing_inputs {
+                    return;
+                }
+                match ev {
+                    InputEvent::Change => {
+                        this.dirty_fields.insert(field);
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        this.force_sync_field = Some(field);
+                        this.commit_field_if_dirty(field, &input, cx);
+                    }
+                    InputEvent::Blur => {
+                        this.commit_field_if_dirty(field, &input, cx);
+                    }
+                    InputEvent::Focus => {}
+                }
+            });
+            subs.push(sub);
+            subs.push(cx.observe(entity, |_, _, cx| cx.notify()));
+        }
+
+        Self {
+            theme_mode,
+            editable: true,
+            scene: None,
+            selected_layers: Vec::new(),
+            active_color_target: None,
+            x_input,
+            y_input,
+            w_input,
+            h_input,
+            radius_input,
+            opacity_input,
+            stroke_width_input,
+            font_size_input,
+            text_input,
+            dirty_fields: HashSet::new(),
+            force_sync_field: None,
+            syncing_inputs: false,
+            pending_input_sync: false,
+            last_synced_node: None,
+            _subscriptions: subs,
+        }
+    }
+
+    fn input_entries(&self) -> [(InspectorField, &Entity<InputState>); 9] {
+        [
+            (InspectorField::X, &self.x_input),
+            (InspectorField::Y, &self.y_input),
+            (InspectorField::W, &self.w_input),
+            (InspectorField::H, &self.h_input),
+            (InspectorField::Radius, &self.radius_input),
+            (InspectorField::Opacity, &self.opacity_input),
+            (InspectorField::StrokeWidth, &self.stroke_width_input),
+            (InspectorField::FontSize, &self.font_size_input),
+            (InspectorField::TextContent, &self.text_input),
+        ]
+    }
+
+    fn commit_field_if_dirty(
+        &mut self,
+        field: InspectorField,
+        input: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dirty_fields.remove(&field) {
+            return;
+        }
+        let Some(node_id) = self.primary_selected_id().map(str::to_owned) else {
+            return;
+        };
+        let raw = input.read(cx).value().to_string();
+        self.pending_input_sync = true;
+        cx.emit(InspectorEvent::CommitField {
+            node_id,
+            field,
+            raw,
+        });
+    }
+
+    fn primary_selected_id(&self) -> Option<&str> {
+        (self.selected_layers.len() == 1).then(|| self.selected_layers[0].as_str())
+    }
+
+    pub fn set_theme_mode(&mut self, mode: AppThemeMode, cx: &mut Context<Self>) {
+        if self.theme_mode != mode {
+            self.theme_mode = mode;
+            cx.notify();
+        }
+    }
+
+    pub fn set_editable(&mut self, editable: bool, cx: &mut Context<Self>) {
+        if self.editable != editable {
+            self.editable = editable;
+            cx.notify();
+        }
+    }
+
+    pub fn set_active_color_target(&mut self, target: Option<ColorTarget>, cx: &mut Context<Self>) {
+        if self.active_color_target != target {
+            self.active_color_target = target;
+            cx.notify();
+        }
+    }
+
+    pub fn set_state(
+        &mut self,
+        scene: Option<Arc<DesignScene>>,
+        selected_layers: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.scene = scene;
+        self.selected_layers = selected_layers;
+        let next_primary = self.primary_selected_id().map(str::to_owned);
+        if next_primary != self.last_synced_node {
+            self.dirty_fields.clear();
+            self.force_sync_field = None;
+        }
+        self.pending_input_sync = true;
+        cx.notify();
+    }
+
+    pub fn is_any_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input_entries()
+            .into_iter()
+            .any(|(_, input)| input.focus_handle(cx).is_focused(window))
+    }
+
+    fn sync_inputs_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pending_input_sync {
+            return;
+        }
+        self.pending_input_sync = false;
+        let primary_id = self.primary_selected_id().map(str::to_owned);
+        let node_changed = primary_id != self.last_synced_node;
+        self.last_synced_node = primary_id.clone();
+
+        let Some(layer) = primary_id
+            .as_deref()
+            .and_then(|id| self.scene.as_ref().and_then(|s| s.get(id)))
+            .cloned()
+        else {
+            self.force_sync_field = None;
+            return;
+        };
+
+        let forced = self.force_sync_field.take();
+        self.syncing_inputs = true;
+        let updates: Vec<(Entity<InputState>, String)> = self
+            .input_entries()
+            .into_iter()
+            .filter_map(|(field, entity)| {
+                let skip = !node_changed
+                    && forced != Some(field)
+                    && (self.dirty_fields.contains(&field)
+                        || entity.focus_handle(cx).is_focused(window));
+                if skip {
+                    return None;
+                }
+                let val = field_value(&layer, field.meta_key());
+                (entity.read(cx).value().as_ref() != val.as_str()).then(|| (entity.clone(), val))
+            })
+            .collect();
+        for (entity, val) in updates {
+            entity.update(cx, |state, cx| {
+                state.set_value(val, window, cx);
+            });
+        }
+        self.syncing_inputs = false;
+    }
+
+    fn render_single_layer(&self, p: Palette, layer: &Layer, cx: &mut Context<Self>) -> AnyElement {
+        let node_id = layer.node.id.clone();
+        let editable = self.editable;
+        let fill_raw = layer
+            .node
+            .meta
+            .get("fill")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let stroke_raw = layer
+            .node
+            .meta
+            .get("stroke")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let fill_disp = field_value(layer, "fill");
+        let stroke_disp = field_value(layer, "stroke");
+        let fill_swatch = parse_css_color(&fill_disp);
+        let stroke_swatch = parse_css_color(&stroke_disp);
+        let has_box = layer.local.is_some();
+
+        div()
+            .id("inspector-fields")
+            .p(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .pb(px(10.0))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(shape_icon(layer.shape, p.accent_text))
+                    .child(
+                        div()
+                            .id("inspector-layer-title")
+                            .test_support()
+                            .min_w_0()
+                            .text_size(px(13.5))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .truncate()
+                            .child(layer.label()),
+                    ),
+            )
+            .child(prop_section(
+                p,
+                "Position",
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .child(labeled_input(
+                        p,
+                        "inspector-x",
+                        "X",
+                        &self.x_input,
+                        editable && has_box,
+                    ))
+                    .child(labeled_input(
+                        p,
+                        "inspector-y",
+                        "Y",
+                        &self.y_input,
+                        editable && has_box,
+                    ))
+                    .into_any_element(),
+            ))
+            .child(prop_section(
+                p,
+                "Size",
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .child(labeled_input(
+                        p,
+                        "inspector-w",
+                        "W",
+                        &self.w_input,
+                        editable && has_box,
+                    ))
+                    .child(labeled_input(
+                        p,
+                        "inspector-h",
+                        "H",
+                        &self.h_input,
+                        editable && has_box,
+                    ))
+                    .into_any_element(),
+            ))
+            .child(prop_section(
+                p,
+                "Appearance",
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .child(labeled_input(
+                        p,
+                        "inspector-radius",
+                        "R",
+                        &self.radius_input,
+                        editable,
+                    ))
+                    .child(labeled_input(
+                        p,
+                        "inspector-opacity",
+                        "Op",
+                        &self.opacity_input,
+                        editable,
+                    ))
+                    .into_any_element(),
+            ))
+            .child(prop_section(
+                p,
+                "Fill & Stroke",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(self.color_row(
+                        p,
+                        &node_id,
+                        ColorTarget::Fill,
+                        "Fill",
+                        &fill_disp,
+                        fill_raw,
+                        fill_swatch,
+                        cx,
+                    ))
+                    .child(self.color_row(
+                        p,
+                        &node_id,
+                        ColorTarget::Stroke,
+                        "Stroke",
+                        &stroke_disp,
+                        stroke_raw,
+                        stroke_swatch,
+                        cx,
+                    ))
+                    .child(labeled_input(
+                        p,
+                        "inspector-stroke-width",
+                        "Width",
+                        &self.stroke_width_input,
+                        editable,
+                    ))
+                    .into_any_element(),
+            ))
+            .when(layer.shape == Shape::Text, |this| {
+                this.child(prop_section(
+                    p,
+                    "Text",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(labeled_input(
+                            p,
+                            "inspector-font-size",
+                            "Size",
+                            &self.font_size_input,
+                            editable,
+                        ))
+                        .child(
+                            Input::new(&self.text_input)
+                                .id("inspector-text-content")
+                                .xsmall()
+                                .disabled(!editable)
+                                .aria_label("Text content"),
+                        )
+                        .into_any_element(),
+                ))
+            })
+            .when(editable, |this| {
+                this.child(
+                    Button::new("inspector-delete-btn")
+                        .danger()
+                        .small()
+                        .icon(Icon::new(AssetIcon::Trash))
+                        .label("Delete Layer")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(InspectorEvent::DeleteSelection);
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .pt(px(2.0))
+                    .min_w_0()
+                    .text_size(px(11.0))
+                    .text_color(p.text_3)
+                    .truncate()
+                    .child(format!("Node ID: {}", layer.node.id)),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn color_row(
+        &self,
+        p: Palette,
+        node_id: &str,
+        target: ColorTarget,
+        label: &str,
+        display_val: &str,
+        raw_val: Option<String>,
+        swatch: Option<gpui_kit::Rgba>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let trigger_id = match target {
+            ColorTarget::Fill => "inspector-fill-trigger",
+            ColorTarget::Stroke => "inspector-stroke-trigger",
+        };
+        let clear_id = match target {
+            ColorTarget::Fill => "inspector-fill-clear",
+            ColorTarget::Stroke => "inspector-stroke-clear",
+        };
+        let active = self.active_color_target == Some(target);
+        let editable = self.editable;
+        let nid_open = node_id.to_owned();
+        let nid_clear = node_id.to_owned();
+        let has_custom = raw_val.is_some();
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .id(trigger_id)
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(p.surface_2)
+                    .border_1()
+                    .border_color(if active { p.accent } else { p.border })
+                    .when(editable, |this| {
+                        this.cursor_pointer()
+                            .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(InspectorEvent::OpenColorPicker {
+                                    node_id: nid_open.clone(),
+                                    target,
+                                    current: raw_val.clone(),
+                                });
+                            }))
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(
+                                div()
+                                    .size(px(14.0))
+                                    .rounded(px(3.0))
+                                    .border_1()
+                                    .border_color(p.border_strong)
+                                    .bg(swatch.map(Hsla::from).unwrap_or(p.surface_3)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(p.text_2)
+                                    .child(label.to_owned()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .text_color(p.text)
+                            .truncate()
+                            .child(display_val.to_owned()),
+                    ),
+            )
+            .when(editable && has_custom, |this| {
+                this.child(
+                    div()
+                        .id(clear_id)
+                        .test_support()
+                        .p(px(5.0))
+                        .rounded(px(5.0))
+                        .cursor_pointer()
+                        .bg(p.surface_2)
+                        .border_1()
+                        .border_color(p.border)
+                        .hover(|st| st.bg(p.surface_3))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(InspectorEvent::ClearColor {
+                                node_id: nid_clear.clone(),
+                                target,
+                            });
+                        }))
+                        .child(Icon::new(AssetIcon::X).xsmall().text_color(p.text_3)),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for InspectorView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_inputs_if_needed(window, cx);
+        let p = palette(self.theme_mode);
+        let sel_count = self.selected_layers.len();
+        let single_layer = self
+            .primary_selected_id()
+            .and_then(|id| self.scene.as_ref().and_then(|s| s.get(id)))
+            .cloned();
+
+        div()
+            .id("canvas-right-inspector")
+            .size_full()
+            .bg(p.surface_sidebar)
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(p.text_3)
+                            .child("PROPERTIES"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(if self.editable { p.accent_text } else { p.text_3 })
+                            .child(if self.editable {
+                                "Editable"
+                            } else {
+                                "Read-only"
+                            }),
+                    ),
+            )
+            .child(if sel_count > 1 {
+                div()
+                    .id("inspector-multi")
+                    .test_support()
+                    .p(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child(format!("{sel_count} layers selected")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(p.text_3)
+                            .child("Drag on canvas or press arrow keys to move all selected layers together."),
+                    )
+                    .when(self.editable, |this| {
+                        this.child(
+                            Button::new("inspector-multi-delete-btn")
+                                .danger()
+                                .small()
+                                .icon(Icon::new(AssetIcon::Trash))
+                                .label(format!("Delete {sel_count} Layers"))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(InspectorEvent::DeleteSelection);
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                match single_layer {
+                    None => div()
+                        .id("inspector-empty")
+                        .p(px(16.0))
+                        .text_size(px(12.5))
+                        .text_color(p.text_3)
+                        .child("Select a layer on the canvas or in Layers to inspect and edit its properties.")
+                        .into_any_element(),
+                    Some(layer) => self.render_single_layer(p, &layer, cx),
+                }
+            })
+            .into_any_element()
+    }
+}
+
+fn prop_section(p: Palette, title: &str, body: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(p.text_2)
+                .child(title.to_owned()),
+        )
+        .child(body)
+        .into_any_element()
+}
+
+fn labeled_input(
+    p: Palette,
+    id: &'static str,
+    prefix_label: &'static str,
+    state: &Entity<InputState>,
+    enabled: bool,
+) -> AnyElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(p.text_3)
+                .flex_none()
+                .child(prefix_label),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(state)
+                    .id(id)
+                    .xsmall()
+                    .disabled(!enabled)
+                    .aria_label(prefix_label),
+            ),
+        )
+        .into_any_element()
+}

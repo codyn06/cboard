@@ -705,6 +705,15 @@ fn render_shortcuts_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElemen
     let shortcuts = [
         ("Ctrl+K", "Open command palette"),
         ("Ctrl+\\", "Toggle left & right sidebars"),
+        (
+            "V / H / F / R / O / T",
+            "Select, Hand, Frame, Rect, Ellipse, Text",
+        ),
+        ("Space + Drag", "Pan Canvas temporarily"),
+        ("Ctrl+Z / Ctrl+Shift+Z", "Undo / Redo local edits"),
+        ("Arrow / Shift+Arrow", "Nudge selection 1px / 10px"),
+        ("Delete / Backspace", "Delete selected layers"),
+        ("Alt (hold while drag)", "Bypass snapping & smart guides"),
         ("Esc", "Close modal, palette, or clear selection"),
         ("Ctrl++ / Ctrl+-", "Zoom in / out on Canvas"),
         ("Ctrl+0", "Reset Canvas zoom to 100%"),

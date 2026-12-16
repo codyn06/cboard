@@ -2,7 +2,7 @@ use crate::{
     model::{ConnState, ProjectEntry},
     scene::{SceneOpsReply, SceneResponse},
 };
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
 use reqwest::Method;
 use serde::Deserialize;
@@ -121,10 +121,6 @@ impl ApiClient {
         })
     }
 
-    pub fn base_url(&self) -> &str {
-        &self.base_url
-    }
-
     pub fn spawn_future<T, F>(&self, fut: F) -> Option<tokio::task::JoinHandle<T>>
     where
         F: std::future::Future<Output = T> + Send + 'static,
@@ -155,14 +151,6 @@ impl ApiClient {
         fetch_session_cookie(&self.http, &self.base_url, &self.auth).await
     }
 
-    pub async fn bootstrap_session(&self) -> Result<SessionInfo, String> {
-        self.fetch_session().await
-    }
-
-    async fn ensure_session(&self) -> Result<SessionInfo, String> {
-        self.fetch_session().await
-    }
-
     fn clear_auth(&self) {
         if let Ok(mut guard) = self.auth.lock() {
             *guard = AuthState::default();
@@ -178,7 +166,7 @@ impl ApiClient {
     }
 
     async fn send_get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
-        self.ensure_session().await?;
+        self.fetch_session().await?;
         let url = format!("{}{path}", self.base_url);
         let mut req = self.http.get(&url);
         if let Some(cookie) = self.current_cookie() {
@@ -205,7 +193,7 @@ impl ApiClient {
         body: Option<Value>,
     ) -> Result<Value, String> {
         for attempt in 0..2 {
-            let sess = self.ensure_session().await?;
+            let sess = self.fetch_session().await?;
             let url = format!("{}{path}", self.base_url);
             let mut req = self
                 .http
@@ -478,15 +466,19 @@ impl ApiClient {
                     _ = cancel_rx.changed() => return,
                     res = connect_async(req) => res,
                 };
-                if let Ok((stream, _)) = connect_res {
-                    let (_, mut read) = stream.split();
+                if let Ok((mut stream, _)) = connect_res {
                     loop {
                         tokio::select! {
                             _ = cancel_rx.changed() => {
                                 return;
                             }
-                            msg = read.next() => {
+                            msg = stream.next() => {
                                 match msg {
+                                    Some(Ok(Message::Ping(payload))) => {
+                                        if stream.send(Message::Pong(payload)).await.is_err() {
+                                            break;
+                                        }
+                                    }
                                     Some(Ok(Message::Text(text))) => {
                                         if let Ok(frame) = serde_json::from_str::<WsFrame>(&text) {
                                             match frame.kind.as_str() {

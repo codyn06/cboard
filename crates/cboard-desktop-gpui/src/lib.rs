@@ -1,7 +1,9 @@
 pub mod api;
 pub mod assets;
 pub mod canvas_view;
+pub mod color_picker;
 pub mod home_view;
+pub mod inspector_view;
 pub mod modal_view;
 pub mod model;
 pub mod palette_view;

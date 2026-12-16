@@ -23,7 +23,14 @@ icon_assets!(
         Plus,
         Copy,
         Check,
-        X
+        X,
+        MousePointer2,
+        Hand,
+        Undo2,
+        Redo2,
+        ChevronDown,
+        ChevronRight,
+        Palette
     ]
 );
 

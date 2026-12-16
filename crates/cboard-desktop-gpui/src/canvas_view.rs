@@ -1,34 +1,43 @@
 use crate::{
+    color_picker::ColorPickerView,
+    inspector_view::{ColorTarget, InspectorView},
     model::SidebarState,
     scene::{
-        field_value, fit_camera, parse_css_color, zoom_percent, DesignPage, DesignScene, Layer,
-        PaintColor, Shape, FIT_PAD, ZOOM_STEP,
+        aabb_union, fit_camera, fit_layer_camera, zoom_percent, CanvasTool, DesignPage,
+        DesignScene, Layer, PaintColor, Shape, DEFAULT_SIZE, DEFAULT_TEXT_SIZE, FIT_PAD, MIN_SIZE,
+        ZOOM_STEP, ZOOM_TO_FRAME_PAD,
     },
     shell_view::{CboardApp, ResizeSide},
     theme::{hex, palette, AppThemeMode, Palette},
 };
-use cboard_canvas::design::{handle_point, HANDLES};
+use cboard_canvas::design::{handle_at, handle_point, resize, Handle, HANDLES};
+use cboard_canvas::snap::{
+    snap_move, snap_resize, snap_scope, visible_targets, Axis, SnapConfig, SnapGuide, SnapKind,
+    DEFAULT_SCREEN_THRESHOLD,
+};
 use cboard_canvas::{Aabb, Camera, Point};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
-    assets::IconName as AssetIcon,
+    assets::IconName as ExtraIcon,
     bounds, canvas,
     component::{
         button::{Button, ButtonVariants as _},
+        input::{Input, InputEvent, InputState},
         theme::Theme,
-        Icon, IconName, IconNamed as _, Sizable as _,
+        Disableable as _, Icon, IconName, IconNamed as _, Sizable as _,
     },
     div, fill, font, point,
     prelude::FluentBuilder as _,
-    px, relative, rgba, size, svg, uniform_list, AnyElement, AnyView, Bounds, ContentMask, Context,
-    Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement as _, PathBuilder, Pixels, Render, ScrollDelta, ScrollEvent,
+    px, relative, rgba, size, svg, uniform_list, AnyElement, AnyView, AppContext as _, Bounds,
+    ContentMask, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
+    IntoElement, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Render, ScrollDelta, ScrollEvent,
     ScrollStrategy, ShapedLine, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, TextAlign, TextRun, UniformListScrollHandle, WeakEntity, Window,
+    Styled as _, Subscription, TextAlign, TextRun, UniformListScrollHandle, WeakEntity, Window,
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
 };
@@ -164,37 +173,45 @@ fn hsla_to_rgba_u32(c: Hsla) -> u32 {
     (r << 24) | (g << 16) | (b << 8) | a
 }
 
+#[derive(Debug, Clone)]
+pub enum LeftRailEvent {
+    SelectLayers(Vec<String>),
+    ZoomToLayer(String),
+    SwitchPage(String),
+    CreatePage,
+    RenamePage(DesignPage),
+    DeletePage(DesignPage),
+}
+
+impl EventEmitter<LeftRailEvent> for LeftRailView {}
+
 /// Cached sibling entity for the left Pages + virtualized `LAYERS` rail so pan/zoom on
 /// `CanvasViewportView` skips rebuilding or laying out the sidebar completely.
 pub struct LeftRailView {
-    app: WeakEntity<CboardApp>,
     theme_mode: AppThemeMode,
     pages: Vec<DesignPage>,
     active_page_id: Option<String>,
     scene: Option<Arc<DesignScene>>,
     layer_rows: Arc<Vec<usize>>,
     layers_scroll: UniformListScrollHandle,
-    selected_layer: Option<String>,
+    selected_layers: Vec<String>,
+    collapsed_layers: HashSet<String>,
     frames_only: bool,
     editable: bool,
     renders: Rc<Cell<usize>>,
 }
 
 impl LeftRailView {
-    pub fn new(
-        app: WeakEntity<CboardApp>,
-        theme_mode: AppThemeMode,
-        renders: Rc<Cell<usize>>,
-    ) -> Self {
+    pub fn new(theme_mode: AppThemeMode, renders: Rc<Cell<usize>>) -> Self {
         Self {
-            app,
             theme_mode,
             pages: Vec::new(),
             active_page_id: None,
             scene: None,
             layer_rows: Arc::new(Vec::new()),
             layers_scroll: UniformListScrollHandle::new(),
-            selected_layer: None,
+            selected_layers: Vec::new(),
+            collapsed_layers: HashSet::new(),
             frames_only: false,
             editable: true,
             renders,
@@ -228,35 +245,53 @@ impl LeftRailView {
 
     pub fn set_active_page(&mut self, active_page: Option<String>, cx: &mut Context<Self>) {
         self.active_page_id = active_page;
-        self.selected_layer = None;
+        self.selected_layers.clear();
+        self.collapsed_layers.clear();
         cx.notify();
     }
 
     pub fn set_scene(&mut self, scene: Option<Arc<DesignScene>>, cx: &mut Context<Self>) {
         self.scene = scene;
-        self.selected_layer = self
-            .scene
-            .as_ref()
-            .and_then(|s| s.keep(self.selected_layer.take()));
+        if let Some(s) = self.scene.as_ref() {
+            self.selected_layers = s.keep_selection(&self.selected_layers);
+            self.collapsed_layers
+                .retain(|id| s.get(id).is_some() && s.has_children(id));
+        } else {
+            self.selected_layers.clear();
+            self.collapsed_layers.clear();
+        }
         self.rebuild_layer_rows();
         cx.notify();
     }
 
-    pub fn set_selected_layer(
+    pub fn set_selected_layers(
         &mut self,
-        selected: Option<String>,
+        selected: Vec<String>,
         scroll: bool,
         cx: &mut Context<Self>,
     ) {
-        let changed = self.selected_layer != selected;
-        let has_selection = selected.is_some();
-        self.selected_layer = selected.clone();
+        let mut expanded_any = false;
         if scroll {
-            if let Some(id) = selected.as_deref() {
-                self.scroll_layer_into_view(id);
+            if let (Some(id), Some(scene)) = (selected.last(), self.scene.as_ref()) {
+                for anc in scene.ancestors(id) {
+                    if self.collapsed_layers.remove(&anc) {
+                        expanded_any = true;
+                    }
+                }
+                if expanded_any {
+                    self.rebuild_layer_rows();
+                }
             }
         }
-        if changed || (scroll && has_selection) {
+        let changed = self.selected_layers != selected;
+        let has_selection = !selected.is_empty();
+        self.selected_layers = selected;
+        if scroll {
+            if let Some(id) = self.selected_layers.last().cloned() {
+                self.scroll_layer_into_view(&id);
+            }
+        }
+        if changed || expanded_any || (scroll && has_selection) {
             cx.notify();
         }
     }
@@ -264,14 +299,31 @@ impl LeftRailView {
     pub fn set_pages_and_clear(&mut self, cx: &mut Context<Self>) {
         self.pages.clear();
         self.active_page_id = None;
+        self.collapsed_layers.clear();
         self.set_scene(None, cx);
+    }
+
+    pub fn toggle_layer_collapsed(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.collapsed_layers.remove(id) {
+            self.collapsed_layers.insert(id.to_owned());
+        }
+        self.rebuild_layer_rows();
+        cx.notify();
+    }
+
+    pub fn is_layer_collapsed(&self, id: &str) -> bool {
+        self.collapsed_layers.contains(id)
+    }
+
+    pub fn visible_row_count(&self) -> usize {
+        self.layer_rows.len()
     }
 
     fn rebuild_layer_rows(&mut self) {
         let rows = self
             .scene
             .as_ref()
-            .map(|s| s.row_indices(self.frames_only))
+            .map(|s| s.row_indices_with_collapsed(self.frames_only, &self.collapsed_layers))
             .unwrap_or_default();
         self.layer_rows = Arc::new(rows);
     }
@@ -299,13 +351,22 @@ impl LeftRailView {
             return Vec::new();
         };
         let layers = scene.layers();
-        let selected_id = self.selected_layer.as_deref();
         range
             .filter_map(|row_idx| {
                 let &layer_idx = self.layer_rows.get(row_idx)?;
                 let layer = layers.get(layer_idx)?;
-                let selected = selected_id == Some(layer.node.id.as_str());
-                Some(render_layer_row(layer, selected, palette, cx))
+                let id = layer.node.id.as_str();
+                let selected = self.selected_layers.iter().any(|s| s == id);
+                let has_children = !self.frames_only && scene.has_children(id);
+                let collapsed = self.collapsed_layers.contains(id);
+                Some(render_layer_row(
+                    layer,
+                    selected,
+                    has_children,
+                    collapsed,
+                    palette,
+                    cx,
+                ))
             })
             .collect()
     }
@@ -354,7 +415,6 @@ impl Render for LeftRailView {
                             ),
                     )
                     .when(self.editable, |this| {
-                        let app = self.app.clone();
                         this.child(
                             div()
                                 .id("new-page-btn")
@@ -370,12 +430,10 @@ impl Render for LeftRailView {
                                 .flex()
                                 .items_center()
                                 .gap(px(3.0))
-                                .on_click(move |_, _, cx| {
-                                    let _ = app.update(cx, |app, cx| {
-                                        app.create_canvas_page(cx);
-                                    });
-                                })
-                                .child(Icon::new(AssetIcon::Plus).xsmall().text_color(p.text_2)),
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(LeftRailEvent::CreatePage);
+                                }))
+                                .child(Icon::new(ExtraIcon::Plus).xsmall().text_color(p.text_2)),
                         )
                     }),
             )
@@ -409,9 +467,6 @@ impl Render for LeftRailView {
                                 let page_for_dbl = page.clone();
                                 let page_for_rename = page.clone();
                                 let page_for_delete = page.clone();
-                                let app_row = self.app.clone();
-                                let app_rename = self.app.clone();
-                                let app_delete = self.app.clone();
                                 div()
                                     .id(format!("page-{}", page.id))
                                     .test_support()
@@ -429,19 +484,17 @@ impl Render for LeftRailView {
                                     .items_center()
                                     .justify_between()
                                     .gap(px(4.0))
-                                    .on_click(move |ev, window, cx| {
-                                        if editable && ev.click_count() >= 2 {
-                                            let pg = page_for_dbl.clone();
-                                            let _ = app_row.update(cx, |app, cx| {
-                                                app.open_rename_page_modal(pg, Some(window), cx);
-                                            });
-                                            return;
-                                        }
-                                        let pid = page_id.clone();
-                                        let _ = app_row.update(cx, |app, cx| {
-                                            app.switch_page_from_rail(pid, cx);
-                                        });
-                                    })
+                                    .on_click(cx.listener(
+                                        move |_, ev: &gpui_kit::ClickEvent, _, cx| {
+                                            if editable && ev.click_count() >= 2 {
+                                                cx.emit(LeftRailEvent::RenamePage(
+                                                    page_for_dbl.clone(),
+                                                ));
+                                                return;
+                                            }
+                                            cx.emit(LeftRailEvent::SwitchPage(page_id.clone()));
+                                        },
+                                    ))
                                     .child(
                                         div()
                                             .flex()
@@ -485,20 +538,16 @@ impl Render for LeftRailView {
                                                         .rounded(px(4.0))
                                                         .cursor_pointer()
                                                         .hover(|st| st.bg(p.surface_3))
-                                                        .on_click(move |_, window, cx| {
-                                                            cx.stop_propagation();
-                                                            let pg = page_for_rename.clone();
-                                                            let _ =
-                                                                app_rename.update(cx, |app, cx| {
-                                                                    app.open_rename_page_modal(
-                                                                        pg,
-                                                                        Some(window),
-                                                                        cx,
-                                                                    );
-                                                                });
-                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |_, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                cx.emit(LeftRailEvent::RenamePage(
+                                                                    page_for_rename.clone(),
+                                                                ));
+                                                            },
+                                                        ))
                                                         .child(
-                                                            Icon::new(AssetIcon::Pencil)
+                                                            Icon::new(ExtraIcon::Pencil)
                                                                 .xsmall()
                                                                 .text_color(p.text_3),
                                                         ),
@@ -511,20 +560,16 @@ impl Render for LeftRailView {
                                                         .rounded(px(4.0))
                                                         .cursor_pointer()
                                                         .hover(|st| st.bg(p.surface_3))
-                                                        .on_click(move |_, window, cx| {
-                                                            cx.stop_propagation();
-                                                            let pg = page_for_delete.clone();
-                                                            let _ =
-                                                                app_delete.update(cx, |app, cx| {
-                                                                    app.open_delete_page_modal(
-                                                                        pg,
-                                                                        Some(window),
-                                                                        cx,
-                                                                    );
-                                                                });
-                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |_, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                cx.emit(LeftRailEvent::DeletePage(
+                                                                    page_for_delete.clone(),
+                                                                ));
+                                                            },
+                                                        ))
                                                         .child(
-                                                            Icon::new(AssetIcon::Trash)
+                                                            Icon::new(ExtraIcon::Trash)
                                                                 .xsmall()
                                                                 .text_color(p.danger),
                                                         ),
@@ -618,22 +663,84 @@ impl Render for LeftRailView {
     }
 }
 
+#[derive(Debug, Clone)]
 pub enum CanvasViewportEvent {
-    Selected(Option<String>),
+    SelectionChanged(Vec<String>),
+    CommitMove {
+        ids: Vec<String>,
+        dx: f64,
+        dy: f64,
+    },
+    CommitResize {
+        id: String,
+        new_world: Aabb,
+    },
+    CommitCreate {
+        tool: CanvasTool,
+        world_box: Aabb,
+    },
+    CommitTextEdit {
+        id: String,
+        old_text: String,
+        new_text: String,
+    },
+    RestoreRootFocus,
+    DragEnded,
+    RequestUndo,
+    RequestRedo,
 }
 
 impl EventEmitter<CanvasViewportEvent> for CanvasViewportView {}
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug)]
+struct InlineTextSession {
+    node_id: String,
+    original_text: String,
+    world_bounds: Aabb,
+}
+
+#[derive(Clone)]
 enum CanvasDrag {
     None,
-    Pending {
-        start: gpui_kit::Point<Pixels>,
-        last: gpui_kit::Point<Pixels>,
-    },
     Pan {
         button: MouseButton,
         last: gpui_kit::Point<Pixels>,
+    },
+    MovePending {
+        hit_id: String,
+        was_selected: bool,
+        start_px: gpui_kit::Point<Pixels>,
+        start_world: Point,
+    },
+    Move {
+        roots: Vec<(String, Aabb)>,
+        descendants: Vec<(String, Aabb)>,
+        orig_union: Aabb,
+        start_world: Point,
+        last_world: Point,
+        cur_dx: f64,
+        cur_dy: f64,
+        scope: HashSet<String>,
+    },
+    Resize {
+        id: String,
+        handle: Handle,
+        orig: Aabb,
+        cur: Aabb,
+        start_world: Point,
+        last_world: Point,
+        scope: HashSet<String>,
+    },
+    Create {
+        tool: CanvasTool,
+        start_world: Point,
+        cur_world: Point,
+    },
+    Marquee {
+        start_world: Point,
+        cur_world: Point,
+        additive: bool,
+        base_selection: Vec<String>,
     },
 }
 
@@ -645,19 +752,35 @@ pub struct CanvasViewportView {
     theme_mode: AppThemeMode,
     scene: Option<Arc<DesignScene>>,
     scene_gen: u64,
-    selected_layer: Option<String>,
+    selected_layers: Vec<String>,
     scene_loading: bool,
     scene_error: Option<String>,
     camera: Rc<Cell<Camera>>,
     pending_fit: bool,
+    tool: CanvasTool,
+    editable: bool,
+    can_undo: bool,
+    can_redo: bool,
+    space_held: bool,
     drag: CanvasDrag,
+    active_guides: Vec<SnapGuide>,
+    preview_boxes: HashMap<String, Aabb>,
+    preview_color: Option<(String, ColorTarget, PaintColor)>,
+    inline_text_input: Entity<InputState>,
+    editing_text: Option<InlineTextSession>,
+    pending_inline_focus: bool,
+    pending_inline_node: Option<String>,
+    syncing_inline_text: bool,
+    zoom_anim_gen: u64,
     viewport_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     text_cache: Rc<RefCell<TextShapeCache>>,
     bench: Option<Rc<RefCell<ZoomBenchState>>>,
     left_rail_renders: Rc<Cell<usize>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl CanvasViewportView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         app: WeakEntity<CboardApp>,
         focus_handle: FocusHandle,
@@ -665,23 +788,55 @@ impl CanvasViewportView {
         camera: Rc<Cell<Camera>>,
         bench: Option<Rc<RefCell<ZoomBenchState>>>,
         left_rail_renders: Rc<Cell<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
+        let inline_text_input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
+        let sub_inline = cx.subscribe(&inline_text_input, |this, _, ev: &InputEvent, cx| {
+            if this.syncing_inline_text {
+                return;
+            }
+            match ev {
+                InputEvent::PressEnter { shift: false, .. } => {
+                    this.commit_inline_text_edit(None, true, cx);
+                }
+                InputEvent::Blur if !this.pending_inline_focus => {
+                    this.commit_inline_text_edit(None, false, cx);
+                }
+                _ => {}
+            }
+        });
         Self {
             app,
             focus_handle,
             theme_mode,
             scene: None,
             scene_gen: 0,
-            selected_layer: None,
+            selected_layers: Vec::new(),
             scene_loading: false,
             scene_error: None,
             camera,
             pending_fit: false,
+            tool: CanvasTool::Select,
+            editable: true,
+            can_undo: false,
+            can_redo: false,
+            space_held: false,
             drag: CanvasDrag::None,
+            active_guides: Vec::new(),
+            preview_boxes: HashMap::new(),
+            preview_color: None,
+            inline_text_input,
+            editing_text: None,
+            pending_inline_focus: false,
+            pending_inline_node: None,
+            syncing_inline_text: false,
+            zoom_anim_gen: 0,
             viewport_bounds: Rc::new(Cell::new(None)),
             text_cache: Rc::new(RefCell::new(TextShapeCache::default())),
             bench,
             left_rail_renders,
+            _subscriptions: vec![sub_inline],
         }
     }
 
@@ -704,11 +859,144 @@ impl CanvasViewportView {
         cx.notify();
     }
 
-    pub fn set_selected_layer(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
-        if self.selected_layer != selected {
-            self.selected_layer = selected;
+    pub fn set_editable(&mut self, editable: bool, cx: &mut Context<Self>) {
+        if self.editable != editable {
+            self.editable = editable;
+            if !editable && self.tool.creates() {
+                self.tool = CanvasTool::Select;
+            }
             cx.notify();
         }
+    }
+
+    pub fn set_undo_redo(&mut self, can_undo: bool, can_redo: bool, cx: &mut Context<Self>) {
+        if self.can_undo != can_undo || self.can_redo != can_redo {
+            self.can_undo = can_undo;
+            self.can_redo = can_redo;
+            cx.notify();
+        }
+    }
+
+    pub fn tool(&self) -> CanvasTool {
+        self.tool
+    }
+
+    pub fn set_tool(&mut self, tool: CanvasTool, cx: &mut Context<Self>) {
+        let next = if tool.creates() && !self.editable {
+            CanvasTool::Select
+        } else {
+            tool
+        };
+        if self.tool != next {
+            self.tool = next;
+            if self.editing_text.is_some() {
+                self.commit_inline_text_edit(None, true, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn set_space_held(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.space_held != held {
+            self.space_held = held;
+            cx.notify();
+        }
+    }
+
+    pub fn is_editing_text(&self) -> bool {
+        self.editing_text.is_some()
+    }
+
+    pub fn active_guides(&self) -> &[SnapGuide] {
+        &self.active_guides
+    }
+
+    pub fn preview_box(&self, id: &str) -> Option<Aabb> {
+        self.preview_boxes.get(id).copied()
+    }
+
+    pub fn set_preview_color(
+        &mut self,
+        preview: Option<(String, ColorTarget, PaintColor)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview_color != preview {
+            self.preview_color = preview;
+            cx.notify();
+        }
+    }
+
+    pub fn set_selected_layers(&mut self, selected: Vec<String>, cx: &mut Context<Self>) {
+        if self.selected_layers != selected {
+            self.selected_layers = selected;
+            cx.notify();
+        }
+    }
+
+    pub fn request_inline_text_edit(&mut self, node_id: String, cx: &mut Context<Self>) {
+        if let Some(layer) = self.scene.as_ref().and_then(|s| s.get(&node_id)).cloned() {
+            if layer.shape == Shape::Text && layer.world.is_some() {
+                self.pending_inline_node = None;
+                self.begin_inline_text_session(&layer, cx);
+                return;
+            }
+        }
+        self.pending_inline_node = Some(node_id);
+    }
+
+    pub fn commit_inline_text_edit(
+        &mut self,
+        window: Option<&mut Window>,
+        restore_focus: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for ev in self.finish_inline_text_edit(window, restore_focus, cx) {
+            cx.emit(ev);
+        }
+    }
+
+    pub fn finish_inline_text_edit(
+        &mut self,
+        window: Option<&mut Window>,
+        restore_focus: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<CanvasViewportEvent> {
+        let mut events = Vec::new();
+        let Some(session) = self.editing_text.take() else {
+            return events;
+        };
+        self.pending_inline_focus = false;
+        let new_text = self.inline_text_input.read(cx).value().to_string();
+        if let Some(w) = window {
+            self.focus_handle.focus(w, cx);
+        } else if restore_focus {
+            events.push(CanvasViewportEvent::RestoreRootFocus);
+        }
+        if new_text != session.original_text {
+            events.push(CanvasViewportEvent::CommitTextEdit {
+                id: session.node_id,
+                old_text: session.original_text,
+                new_text,
+            });
+        }
+        cx.notify();
+        events
+    }
+
+    fn begin_inline_text_session(&mut self, layer: &Layer, cx: &mut Context<Self>) {
+        let Some(world_bounds) = layer.world else {
+            return;
+        };
+        let text = layer.node.text.clone();
+        self.editing_text = Some(InlineTextSession {
+            node_id: layer.node.id.clone(),
+            original_text: text,
+            world_bounds,
+        });
+        // Defer set_value + focus to render() so the overlay InputState mounts
+        // cleanly before focus attaches.
+        self.pending_inline_focus = true;
+        cx.notify();
     }
 
     pub fn set_scene(
@@ -717,28 +1005,65 @@ impl CanvasViewportView {
         pending_fit: bool,
         cx: &mut Context<Self>,
     ) {
+        let root_changed =
+            self.scene.as_ref().map(|s| s.root.as_str()) != scene.as_ref().map(|s| s.root.as_str());
         self.scene_gen = self.scene_gen.wrapping_add(1);
         self.text_cache.borrow_mut().map.clear();
         self.scene = scene;
         self.scene_loading = false;
         self.scene_error = None;
         self.pending_fit = pending_fit;
+        if root_changed || self.scene.is_none() {
+            self.active_guides.clear();
+            self.preview_boxes.clear();
+            self.preview_color = None;
+            self.drag = CanvasDrag::None;
+        } else if let Some(scene_ref) = self.scene.as_ref() {
+            let missing_drag_target = match &self.drag {
+                CanvasDrag::MovePending { hit_id, .. } => scene_ref.get(hit_id).is_none(),
+                CanvasDrag::Move { roots, .. } => {
+                    roots.iter().any(|(id, _)| scene_ref.get(id).is_none())
+                }
+                CanvasDrag::Resize { id, .. } => scene_ref.get(id).is_none(),
+                _ => false,
+            };
+            if missing_drag_target {
+                self.cancel_drag(cx);
+            }
+        }
         if let Some(scene_ref) = self.scene.as_ref() {
-            self.selected_layer = scene_ref.keep(self.selected_layer.take());
+            self.selected_layers = scene_ref.keep_selection(&self.selected_layers);
+            if let Some(sess) = &self.editing_text {
+                if scene_ref.get(&sess.node_id).is_none() {
+                    self.editing_text = None;
+                    self.pending_inline_focus = false;
+                }
+            }
             if self.pending_fit {
                 if let Some(b) = self.viewport_bounds.get() {
                     let vw = f64::from(f32::from(b.size.width));
                     let vh = f64::from(f32::from(b.size.height));
                     if vw > 0.0 && vh > 0.0 {
+                        self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
                         self.camera
                             .set(fit_camera(scene_ref.bounds(), vw, vh, FIT_PAD));
                         self.pending_fit = false;
                     }
                 }
             }
+            if let Some(pending_id) = self.pending_inline_node.clone() {
+                if let Some(layer) = scene_ref.get(&pending_id).cloned() {
+                    self.pending_inline_node = None;
+                    if layer.shape == Shape::Text && layer.world.is_some() {
+                        self.begin_inline_text_session(&layer, cx);
+                    }
+                }
+            }
         } else {
-            self.selected_layer = None;
+            self.selected_layers.clear();
             self.pending_fit = false;
+            self.editing_text = None;
+            self.pending_inline_node = None;
         }
         cx.notify();
     }
@@ -747,22 +1072,34 @@ impl CanvasViewportView {
         self.scene_gen = self.scene_gen.wrapping_add(1);
         self.text_cache.borrow_mut().map.clear();
         self.scene = None;
-        self.selected_layer = None;
+        self.selected_layers.clear();
         self.scene_error = None;
         self.scene_loading = loading;
         self.pending_fit = pending_fit;
+        self.drag = CanvasDrag::None;
+        self.active_guides.clear();
+        self.preview_boxes.clear();
+        self.preview_color = None;
+        self.editing_text = None;
+        self.pending_inline_node = None;
+        self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
         cx.notify();
     }
 
-    fn viewport_anchor(&self) -> Point {
+    fn viewport_size(&self) -> (f64, f64) {
         if let Some(b) = self.viewport_bounds.get() {
-            Point::new(
-                f64::from(f32::from(b.size.width)) * 0.5,
-                f64::from(f32::from(b.size.height)) * 0.5,
-            )
-        } else {
-            Point::new(390.0, 330.0)
+            let w = f64::from(f32::from(b.size.width));
+            let h = f64::from(f32::from(b.size.height));
+            if w > 0.0 && h > 0.0 {
+                return (w, h);
+            }
         }
+        (780.0, 660.0)
+    }
+
+    fn viewport_anchor(&self) -> Point {
+        let (w, h) = self.viewport_size();
+        Point::new(w * 0.5, h * 0.5)
     }
 
     fn local_canvas_point(&self, window_pt: gpui_kit::Point<Pixels>) -> Point {
@@ -780,6 +1117,7 @@ impl CanvasViewportView {
     }
 
     pub fn zoom_by_step(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
+        self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
         let anchor = self.viewport_anchor();
         let factor = if zoom_in { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
         let mut cam = self.camera.get();
@@ -789,6 +1127,7 @@ impl CanvasViewportView {
     }
 
     pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
+        self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
         let anchor = self.viewport_anchor();
         let mut cam = self.camera.get();
         let z = cam.zoom();
@@ -800,20 +1139,62 @@ impl CanvasViewportView {
     }
 
     pub fn zoom_fit(&mut self, cx: &mut Context<Self>) {
+        self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
         let content = self.scene.as_ref().and_then(|s| s.bounds());
-        let (vw, vh) = if let Some(b) = self.viewport_bounds.get() {
-            (
-                f64::from(f32::from(b.size.width)),
-                f64::from(f32::from(b.size.height)),
-            )
-        } else {
-            (780.0, 660.0)
-        };
+        let (vw, vh) = self.viewport_size();
         self.camera.set(fit_camera(content, vw, vh, FIT_PAD));
         cx.notify();
     }
 
+    pub fn zoom_to_bounds(&mut self, target_box: Aabb, animate: bool, cx: &mut Context<Self>) {
+        let (vw, vh) = self.viewport_size();
+        let end_cam = fit_layer_camera(Some(target_box), vw, vh, ZOOM_TO_FRAME_PAD);
+        self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
+        if !animate {
+            self.camera.set(end_cam);
+            cx.notify();
+            return;
+        }
+        let gen = self.zoom_anim_gen;
+        let start_cam = self.camera.get();
+        let start_center = start_cam.screen_to_world(Point::new(vw * 0.5, vh * 0.5));
+        let end_center = end_cam.screen_to_world(Point::new(vw * 0.5, vh * 0.5));
+        let start_lz = start_cam.zoom().ln();
+        let end_lz = end_cam.zoom().ln();
+        cx.spawn(async move |this, cx| {
+            const STEPS: usize = 10;
+            for step in 1..=STEPS {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
+                let t = step as f64 / STEPS as f64;
+                let ease = 1.0 - (1.0 - t).powi(3);
+                let z = (start_lz + (end_lz - start_lz) * ease).exp();
+                let center = Point::new(
+                    start_center.x + (end_center.x - start_center.x) * ease,
+                    start_center.y + (end_center.y - start_center.y) * ease,
+                );
+                let origin = Point::new(center.x - (vw * 0.5) / z, center.y - (vh * 0.5) / z);
+                let keep_going = this
+                    .update(cx, |vp, cx| {
+                        if vp.zoom_anim_gen != gen {
+                            return false;
+                        }
+                        vp.camera.set(Camera::new(origin, z));
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub fn on_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
         let Some(factor) = wheel_zoom_factor(ev.delta) else {
             return;
         };
@@ -828,51 +1209,177 @@ impl CanvasViewportView {
         &mut self,
         button: MouseButton,
         pos: gpui_kit::Point<Pixels>,
+        modifiers: Modifiers,
+        click_count: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
+        if self.editing_text.is_some() {
+            self.commit_inline_text_edit(Some(window), false, cx);
+        }
         self.focus_handle.focus(window, cx);
-        self.drag = match button {
-            MouseButton::Middle => CanvasDrag::Pan {
-                button: MouseButton::Middle,
-                last: pos,
-            },
-            MouseButton::Left => CanvasDrag::Pending {
-                start: pos,
-                last: pos,
-            },
-            _ => CanvasDrag::None,
+
+        if button == MouseButton::Middle
+            || (button == MouseButton::Left && (self.tool == CanvasTool::Hand || self.space_held))
+        {
+            if self.is_dragging() {
+                self.cancel_drag(cx);
+            }
+            self.drag = CanvasDrag::Pan { button, last: pos };
+            return;
+        }
+        if button != MouseButton::Left {
+            if self.cancel_drag(cx) {
+                cx.emit(CanvasViewportEvent::DragEnded);
+            }
+            return;
+        }
+
+        let cam = self.camera.get();
+        let zoom = cam.zoom();
+        let world = cam.screen_to_world(self.local_canvas_point(pos));
+
+        if self.tool.creates() && self.editable {
+            if self.scene.as_ref().is_some_and(|s| s.can_restructure()) {
+                self.drag = CanvasDrag::Create {
+                    tool: self.tool,
+                    start_world: world,
+                    cur_world: world,
+                };
+                cx.notify();
+            }
+            return;
+        }
+
+        let Some(scene) = self.scene.clone() else {
+            return;
         };
+
+        // Double-click on a Text node enters inline text editing.
+        if click_count >= 2 && self.editable {
+            if let Some(hit) = scene.hit_test(world) {
+                if hit.shape == Shape::Text {
+                    let layer = hit.clone();
+                    if self.selected_layers.as_slice() != [layer.node.id.as_str()] {
+                        self.selected_layers = vec![layer.node.id.clone()];
+                        cx.emit(CanvasViewportEvent::SelectionChanged(
+                            self.selected_layers.clone(),
+                        ));
+                    }
+                    self.begin_inline_text_session(&layer, cx);
+                    return;
+                }
+            }
+        }
+
+        // Check 8 resize handles on single selected node first.
+        if self.editable && self.selected_layers.len() == 1 {
+            let sel_id = self.selected_layers[0].clone();
+            if let Some(layer) = scene.get(&sel_id) {
+                if let Some(sel_box) = layer.world {
+                    if let Some(handle) = handle_at(&sel_box, world, 6.0 / zoom) {
+                        if handle != Handle::Body {
+                            let local_nodes = scene.local_nodes();
+                            let parent = layer.node.parent.as_deref();
+                            let scope = snap_scope(&[sel_id.as_str()], &local_nodes, parent);
+                            self.drag = CanvasDrag::Resize {
+                                id: sel_id,
+                                handle,
+                                orig: sel_box,
+                                cur: sel_box,
+                                start_world: world,
+                                last_world: world,
+                                scope,
+                            };
+                            cx.notify();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hit-test topmost layer under pointer.
+        if let Some(hit) = scene.hit_test(world) {
+            let hit_id = hit.node.id.clone();
+            if modifiers.shift {
+                if let Some(pos_idx) = self.selected_layers.iter().position(|id| id == &hit_id) {
+                    self.selected_layers.remove(pos_idx);
+                } else {
+                    self.selected_layers.push(hit_id);
+                }
+                cx.emit(CanvasViewportEvent::SelectionChanged(
+                    self.selected_layers.clone(),
+                ));
+                self.drag = CanvasDrag::None;
+                cx.notify();
+                return;
+            }
+            let was_selected = self.selected_layers.iter().any(|id| id == &hit_id);
+            if !was_selected {
+                self.selected_layers = vec![hit_id.clone()];
+                cx.emit(CanvasViewportEvent::SelectionChanged(
+                    self.selected_layers.clone(),
+                ));
+            }
+            if self.editable {
+                self.drag = CanvasDrag::MovePending {
+                    hit_id,
+                    was_selected,
+                    start_px: pos,
+                    start_world: world,
+                };
+            }
+            cx.notify();
+            return;
+        }
+
+        // Empty canvas click/drag -> marquee selection.
+        self.drag = CanvasDrag::Marquee {
+            start_world: world,
+            cur_world: world,
+            additive: modifiers.shift,
+            base_selection: self.selected_layers.clone(),
+        };
+        cx.notify();
     }
 
     pub fn is_dragging(&self) -> bool {
         !matches!(self.drag, CanvasDrag::None)
     }
 
-    pub fn handle_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if !matches!(self.drag, CanvasDrag::None) && ev.pressed_button.is_none() {
-            self.drag = CanvasDrag::None;
-            cx.notify();
-            return;
-        }
-        match self.drag {
-            CanvasDrag::None => {}
-            CanvasDrag::Pending { start, last } => {
-                let dx = f32::from(ev.position.x - start.x);
-                let dy = f32::from(ev.position.y - start.y);
-                if dx.hypot(dy) > 4.0 {
-                    let step_dx = f64::from(f32::from(ev.position.x - last.x));
-                    let step_dy = f64::from(f32::from(ev.position.y - last.y));
-                    let mut cam = self.camera.get();
-                    cam.pan_by(step_dx, step_dy);
-                    self.camera.set(cam);
-                    self.drag = CanvasDrag::Pan {
-                        button: MouseButton::Left,
-                        last: ev.position,
-                    };
-                    cx.notify();
-                }
+    pub fn handle_modifiers_changed(&mut self, ev: &ModifiersChangedEvent, cx: &mut Context<Self>) {
+        match &self.drag {
+            CanvasDrag::Move { last_world, .. } | CanvasDrag::Resize { last_world, .. } => {
+                let w = *last_world;
+                self.update_snap_drag(w, ev.modifiers, cx);
             }
+            _ => {}
+        }
+    }
+
+    pub fn handle_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some(ev) = self.finish_mouse_move(ev, cx) {
+            cx.emit(ev);
+        }
+    }
+
+    pub fn finish_mouse_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) -> Option<CanvasViewportEvent> {
+        if !matches!(self.drag, CanvasDrag::None) && ev.pressed_button.is_none() {
+            return self
+                .cancel_drag(cx)
+                .then_some(CanvasViewportEvent::DragEnded);
+        }
+        let local = self.local_canvas_point(ev.position);
+        let world = self.camera.get().screen_to_world(local);
+
+        match &self.drag {
+            CanvasDrag::None => return None,
             CanvasDrag::Pan { button, last } => {
                 let dx = f64::from(f32::from(ev.position.x - last.x));
                 let dy = f64::from(f32::from(ev.position.y - last.y));
@@ -880,41 +1387,367 @@ impl CanvasViewportView {
                 cam.pan_by(dx, dy);
                 self.camera.set(cam);
                 self.drag = CanvasDrag::Pan {
-                    button,
+                    button: *button,
                     last: ev.position,
                 };
                 cx.notify();
+                return None;
+            }
+            CanvasDrag::MovePending {
+                start_px,
+                start_world,
+                ..
+            } => {
+                let dx = f32::from(ev.position.x - start_px.x);
+                let dy = f32::from(ev.position.y - start_px.y);
+                if dx.hypot(dy) <= 3.0 {
+                    return None;
+                }
+                let start_w = *start_world;
+                self.promote_move_pending(start_w);
+            }
+            CanvasDrag::Create { .. } => {
+                if let CanvasDrag::Create { cur_world, .. } = &mut self.drag {
+                    *cur_world = world;
+                }
+                cx.notify();
+                return None;
+            }
+            CanvasDrag::Marquee { .. } => {
+                if let CanvasDrag::Marquee { cur_world, .. } = &mut self.drag {
+                    *cur_world = world;
+                }
+                cx.notify();
+                return None;
+            }
+            CanvasDrag::Move { .. } | CanvasDrag::Resize { .. } => {}
+        }
+
+        self.update_snap_drag(world, ev.modifiers, cx);
+        None
+    }
+
+    fn promote_move_pending(&mut self, start_world: Point) {
+        let Some(scene) = self.scene.as_ref() else {
+            self.drag = CanvasDrag::None;
+            return;
+        };
+        let root_ids = scene.effective_roots(&self.selected_layers);
+        let mut roots = Vec::new();
+        let mut descendants = Vec::new();
+        let mut orig_union: Option<Aabb> = None;
+        let mut common_parent: Option<Option<String>> = None;
+
+        for id in &root_ids {
+            let Some(layer) = scene.get(id) else { continue };
+            let Some(w) = layer.world else { continue };
+            roots.push((id.clone(), w));
+            orig_union = aabb_union(orig_union.into_iter().chain([w]));
+            match &common_parent {
+                None => common_parent = Some(layer.node.parent.clone()),
+                Some(prev) if *prev != layer.node.parent => {
+                    common_parent = Some(Some(scene.root.clone()));
+                }
+                _ => {}
+            }
+            for desc_id in scene.descendants(id) {
+                if let Some(dw) = scene.get(&desc_id).and_then(|l| l.world) {
+                    descendants.push((desc_id, dw));
+                }
             }
         }
+
+        let Some(union) = orig_union else {
+            self.drag = CanvasDrag::None;
+            return;
+        };
+        let local_nodes = scene.local_nodes();
+        let sel_refs: Vec<&str> = root_ids.iter().map(String::as_str).collect();
+        let scope_parent = common_parent.flatten();
+        let scope = snap_scope(&sel_refs, &local_nodes, scope_parent.as_deref());
+
+        self.drag = CanvasDrag::Move {
+            roots,
+            descendants,
+            orig_union: union,
+            start_world,
+            last_world: start_world,
+            cur_dx: 0.0,
+            cur_dy: 0.0,
+            scope,
+        };
+    }
+
+    fn update_snap_drag(&mut self, world: Point, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let (vw, vh) = self.viewport_size();
+        let cam = self.camera.get();
+        let zoom = cam.zoom();
+        let view_world = cam.viewport(vw, vh);
+
+        match &mut self.drag {
+            CanvasDrag::Move {
+                roots,
+                descendants,
+                orig_union,
+                start_world,
+                last_world,
+                cur_dx,
+                cur_dy,
+                scope,
+            } => {
+                *last_world = world;
+                let raw_dx = world.x - start_world.x;
+                let raw_dy = world.y - start_world.y;
+                let moving = Aabb::from_xywh(
+                    orig_union.min.x + raw_dx,
+                    orig_union.min.y + raw_dy,
+                    orig_union.width(),
+                    orig_union.height(),
+                );
+                let targets = visible_targets(&scene.index, &view_world, scope);
+                let cfg = SnapConfig {
+                    enabled: !modifiers.alt,
+                    screen_threshold: DEFAULT_SCREEN_THRESHOLD,
+                    zoom,
+                    grid: None,
+                };
+                let res = snap_move(moving, &targets, &cfg);
+                let final_dx = raw_dx + res.dx;
+                let final_dy = raw_dy + res.dy;
+                *cur_dx = final_dx;
+                *cur_dy = final_dy;
+                self.active_guides = res.guides;
+                self.preview_boxes.clear();
+                for (id, orig) in roots.iter().chain(descendants.iter()) {
+                    self.preview_boxes.insert(
+                        id.clone(),
+                        Aabb::from_xywh(
+                            orig.min.x + final_dx,
+                            orig.min.y + final_dy,
+                            orig.width(),
+                            orig.height(),
+                        ),
+                    );
+                }
+                cx.notify();
+            }
+            CanvasDrag::Resize {
+                id,
+                handle,
+                orig,
+                cur,
+                start_world,
+                last_world,
+                scope,
+            } => {
+                *last_world = world;
+                let keep_aspect = modifiers.shift;
+                let raw = resize(
+                    *orig,
+                    *handle,
+                    world.x - start_world.x,
+                    world.y - start_world.y,
+                    MIN_SIZE,
+                    keep_aspect,
+                );
+                let is_corner = matches!(handle, Handle::NE | Handle::SE | Handle::SW | Handle::NW);
+                let targets = visible_targets(&scene.index, &view_world, scope);
+                let cfg = SnapConfig {
+                    enabled: !modifiers.alt && !(keep_aspect && is_corner),
+                    screen_threshold: DEFAULT_SCREEN_THRESHOLD,
+                    zoom,
+                    grid: None,
+                };
+                let res = snap_resize(raw, *handle, MIN_SIZE, &targets, &cfg);
+                *cur = res.rect;
+                self.active_guides = res.guides;
+                self.preview_boxes.clear();
+                self.preview_boxes.insert(id.clone(), res.rect);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn cancel_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(self.drag, CanvasDrag::None) {
+            return false;
+        }
+        self.drag = CanvasDrag::None;
+        self.active_guides.clear();
+        self.preview_boxes.clear();
+        cx.notify();
+        true
     }
 
     pub fn handle_mouse_up(
         &mut self,
         button: MouseButton,
         pos: gpui_kit::Point<Pixels>,
+        modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
-        let matches_active = match self.drag {
+        for ev in self.finish_mouse_up(button, pos, modifiers, cx) {
+            cx.emit(ev);
+        }
+    }
+
+    pub fn finish_mouse_up(
+        &mut self,
+        button: MouseButton,
+        pos: gpui_kit::Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) -> Vec<CanvasViewportEvent> {
+        let mut events = Vec::new();
+        let matches_active = match &self.drag {
             CanvasDrag::None => false,
-            CanvasDrag::Pending { .. } => button == MouseButton::Left,
-            CanvasDrag::Pan { button: active, .. } => button == active,
+            CanvasDrag::Pan { button: active, .. } => button == *active,
+            CanvasDrag::MovePending { .. }
+            | CanvasDrag::Move { .. }
+            | CanvasDrag::Resize { .. }
+            | CanvasDrag::Create { .. }
+            | CanvasDrag::Marquee { .. } => button == MouseButton::Left,
         };
         if !matches_active {
-            return;
+            return events;
         }
         let prev = std::mem::replace(&mut self.drag, CanvasDrag::None);
-        if let CanvasDrag::Pending { .. } = prev {
-            let local = self.local_canvas_point(pos);
-            let world = self.camera.get().screen_to_world(local);
-            let hit = self
-                .scene
-                .as_ref()
-                .and_then(|s| s.hit_test(world))
-                .map(|l| l.node.id.clone());
-            self.selected_layer = hit.clone();
-            cx.emit(CanvasViewportEvent::Selected(hit));
-            cx.notify();
+        self.active_guides.clear();
+        self.preview_boxes.clear();
+
+        let zoom = self.camera.get().zoom();
+        let slop = 4.0 / zoom;
+
+        match prev {
+            CanvasDrag::None | CanvasDrag::Pan { .. } => {}
+            CanvasDrag::MovePending {
+                hit_id,
+                was_selected,
+                ..
+            } => {
+                if was_selected && self.selected_layers.len() > 1 {
+                    self.selected_layers = vec![hit_id];
+                    events.push(CanvasViewportEvent::SelectionChanged(
+                        self.selected_layers.clone(),
+                    ));
+                }
+            }
+            CanvasDrag::Move {
+                roots,
+                cur_dx,
+                cur_dy,
+                ..
+            } => {
+                if cur_dx.abs() > 0.25 || cur_dy.abs() > 0.25 {
+                    let ids: Vec<String> = roots.into_iter().map(|(id, _)| id).collect();
+                    events.push(CanvasViewportEvent::CommitMove {
+                        ids,
+                        dx: cur_dx,
+                        dy: cur_dy,
+                    });
+                }
+            }
+            CanvasDrag::Resize { id, orig, cur, .. } => {
+                let changed = (cur.min.x - orig.min.x).abs() > 0.25
+                    || (cur.min.y - orig.min.y).abs() > 0.25
+                    || (cur.max.x - orig.max.x).abs() > 0.25
+                    || (cur.max.y - orig.max.y).abs() > 0.25;
+                if changed {
+                    events.push(CanvasViewportEvent::CommitResize { id, new_world: cur });
+                }
+            }
+            CanvasDrag::Create {
+                tool,
+                start_world,
+                cur_world,
+            } => {
+                let end_world = self
+                    .camera
+                    .get()
+                    .screen_to_world(self.local_canvas_point(pos));
+                let _ = cur_world;
+                let world_box = if (end_world.x - start_world.x).abs() < slop
+                    && (end_world.y - start_world.y).abs() < slop
+                {
+                    let (dw, dh) = if tool == CanvasTool::Text {
+                        DEFAULT_TEXT_SIZE
+                    } else {
+                        DEFAULT_SIZE
+                    };
+                    Aabb::from_xywh(start_world.x, start_world.y, dw, dh)
+                } else {
+                    let b = Aabb::from_corners(start_world, end_world);
+                    Aabb::from_xywh(
+                        b.min.x,
+                        b.min.y,
+                        b.width().max(MIN_SIZE),
+                        b.height().max(MIN_SIZE),
+                    )
+                };
+                self.tool = CanvasTool::Select;
+                events.push(CanvasViewportEvent::CommitCreate { tool, world_box });
+            }
+            CanvasDrag::Marquee {
+                start_world,
+                cur_world,
+                additive,
+                base_selection,
+            } => {
+                let end_world = self
+                    .camera
+                    .get()
+                    .screen_to_world(self.local_canvas_point(pos));
+                let _ = cur_world;
+                let next = if (end_world.x - start_world.x).abs() < slop
+                    && (end_world.y - start_world.y).abs() < slop
+                {
+                    if additive || modifiers.shift {
+                        base_selection
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    let rect = Aabb::from_corners(start_world, end_world);
+                    let hits = self
+                        .scene
+                        .as_ref()
+                        .map(|s| s.layers_in_rect(&rect))
+                        .unwrap_or_default();
+                    if additive || modifiers.shift {
+                        let mut merged = base_selection;
+                        for id in hits {
+                            if !merged.contains(&id) {
+                                merged.push(id);
+                            }
+                        }
+                        merged
+                    } else {
+                        hits
+                    }
+                };
+                if self.selected_layers != next {
+                    self.selected_layers = next.clone();
+                    events.push(CanvasViewportEvent::SelectionChanged(next));
+                }
+            }
         }
+        let emits_write = events.iter().any(|e| {
+            matches!(
+                e,
+                CanvasViewportEvent::CommitMove { .. }
+                    | CanvasViewportEvent::CommitResize { .. }
+                    | CanvasViewportEvent::CommitCreate { .. }
+            )
+        });
+        if !emits_write {
+            events.push(CanvasViewportEvent::DragEnded);
+        }
+        cx.notify();
+        events
     }
 
     fn on_bounds_updated(&mut self, cx: &mut Context<Self>) {
@@ -968,40 +1801,108 @@ impl CanvasViewportView {
 }
 
 impl Render for CanvasViewportView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_inline_focus {
+            self.pending_inline_focus = false;
+            if let Some(session) = &self.editing_text {
+                let text = session.original_text.clone();
+                self.syncing_inline_text = true;
+                self.inline_text_input.update(cx, |input, cx| {
+                    input.set_value(text, window, cx);
+                    input.focus(window, cx);
+                });
+                self.syncing_inline_text = false;
+            }
+        }
+
         let p = palette(self.theme_mode);
         let is_dark = self.theme_mode.is_dark();
         let camera = self.camera.get();
         let pct = zoom_percent(&camera);
         let paint_scene = self.scene.clone();
         let scene_gen = self.scene_gen;
-        let paint_selected = self.selected_layer.clone();
+        let paint_selected = self.selected_layers.clone();
+        let paint_guides = self.active_guides.clone();
+        let paint_previews = self.preview_boxes.clone();
+        let paint_color_preview = self.preview_color.clone();
+        let editing_node_id = self.editing_text.as_ref().map(|s| s.node_id.clone());
+        let drag_overlay = match &self.drag {
+            CanvasDrag::Create {
+                tool,
+                start_world,
+                cur_world,
+            } => Some(DragOverlay::Create(
+                *tool,
+                Aabb::from_corners(*start_world, *cur_world),
+            )),
+            CanvasDrag::Marquee {
+                start_world,
+                cur_world,
+                ..
+            } => Some(DragOverlay::Marquee(Aabb::from_corners(
+                *start_world,
+                *cur_world,
+            ))),
+            _ => None,
+        };
         let entity_weak = cx.entity().downgrade();
         let bounds_cell = Rc::clone(&self.viewport_bounds);
         let text_cache = Rc::clone(&self.text_cache);
         let bench_paint = self.bench.clone();
+        let editable = self.editable;
+        let can_undo = self.can_undo;
+        let can_redo = self.can_redo;
+        let hand_cursor = self.tool == CanvasTool::Hand || self.space_held;
+        let create_cursor = self.tool.creates() && self.editable;
+
+        let inline_rect = self.editing_text.as_ref().map(|session| {
+            let z = camera.zoom();
+            let sp = camera.world_to_screen(session.world_bounds.min);
+            let sw = ((session.world_bounds.width() * z) as f32).max(140.0);
+            let sh = ((session.world_bounds.height() * z) as f32).max(28.0);
+            (sp.x as f32, sp.y as f32, sw, sh)
+        });
 
         div()
             .id("canvas-viewport")
+            .test_support()
             .relative()
             .flex_1()
             .min_w(px(280.0))
             .size_full()
             .overflow_hidden()
             .bg(p.bg_app)
+            .when(hand_cursor, |this| this.cursor_grab())
+            .when(create_cursor && !hand_cursor, |this| {
+                this.cursor_crosshair()
+            })
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 this.on_wheel(ev, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &gpui_kit::MouseDownEvent, window, cx| {
-                    this.on_mouse_down(MouseButton::Left, ev.position, window, cx);
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.on_mouse_down(
+                        MouseButton::Left,
+                        ev.position,
+                        ev.modifiers,
+                        ev.click_count,
+                        window,
+                        cx,
+                    );
                 }),
             )
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(|this, ev: &gpui_kit::MouseDownEvent, window, cx| {
-                    this.on_mouse_down(MouseButton::Middle, ev.position, window, cx);
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.on_mouse_down(
+                        MouseButton::Middle,
+                        ev.position,
+                        ev.modifiers,
+                        ev.click_count,
+                        window,
+                        cx,
+                    );
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -1012,22 +1913,27 @@ impl Render for CanvasViewportView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &gpui_kit::MouseUpEvent, _, cx| {
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| {
                     if this.is_dragging() {
-                        this.handle_mouse_up(MouseButton::Left, ev.position, cx);
+                        this.handle_mouse_up(MouseButton::Left, ev.position, ev.modifiers, cx);
                         cx.stop_propagation();
                     }
                 }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
-                cx.listener(|this, ev: &gpui_kit::MouseUpEvent, _, cx| {
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| {
                     if this.is_dragging() {
-                        this.handle_mouse_up(MouseButton::Middle, ev.position, cx);
+                        this.handle_mouse_up(MouseButton::Middle, ev.position, ev.modifiers, cx);
                         cx.stop_propagation();
                     }
                 }),
             )
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
+                if this.is_dragging() {
+                    this.handle_modifiers_changed(ev, cx);
+                }
+            }))
             .child(
                 canvas(
                     move |bounds, _, _| bounds,
@@ -1052,7 +1958,12 @@ impl Render for CanvasViewportView {
                                 is_dark,
                                 paint_scene.as_deref(),
                                 scene_gen,
-                                paint_selected.as_deref(),
+                                paint_selected.as_slice(),
+                                &paint_previews,
+                                paint_color_preview.as_ref(),
+                                &paint_guides,
+                                editing_node_id.as_deref(),
+                                drag_overlay,
                                 camera,
                                 &mut cache,
                                 &mut shape_calls,
@@ -1090,6 +2001,133 @@ impl Render for CanvasViewportView {
                 )
                 .size_full(),
             )
+            // Floating interactive tool strip + Undo/Redo
+            .when(self.scene.is_some(), |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(12.0))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id("canvas-toolbar")
+                                .test_support()
+                                .p(px(4.0))
+                                .rounded(px(9.0))
+                                .bg(p.surface)
+                                .border_1()
+                                .border_color(p.border)
+                                .shadow_md()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .child(self.render_tool_button(
+                                    "tool-select",
+                                    CanvasTool::Select,
+                                    ExtraIcon::MousePointer2.path(),
+                                    "Select (V)",
+                                    p,
+                                    cx,
+                                ))
+                                .child(self.render_tool_button(
+                                    "tool-hand",
+                                    CanvasTool::Hand,
+                                    ExtraIcon::Hand.path(),
+                                    "Hand / Pan (H or Space)",
+                                    p,
+                                    cx,
+                                ))
+                                .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(p.border))
+                                .child(self.render_tool_button(
+                                    "tool-frame",
+                                    CanvasTool::Frame,
+                                    IconName::Frame.path(),
+                                    "Frame (F)",
+                                    p,
+                                    cx,
+                                ))
+                                .child(self.render_tool_button(
+                                    "tool-rect",
+                                    CanvasTool::Rect,
+                                    IconName::Square.path(),
+                                    "Rectangle (R)",
+                                    p,
+                                    cx,
+                                ))
+                                .child(self.render_tool_button(
+                                    "tool-ellipse",
+                                    CanvasTool::Ellipse,
+                                    ExtraIcon::Circle.path(),
+                                    "Ellipse (O)",
+                                    p,
+                                    cx,
+                                ))
+                                .child(self.render_tool_button(
+                                    "tool-text",
+                                    CanvasTool::Text,
+                                    ExtraIcon::Type.path(),
+                                    "Text (T)",
+                                    p,
+                                    cx,
+                                ))
+                                .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(p.border))
+                                .child(
+                                    Button::new("toolbar-undo")
+                                        .ghost()
+                                        .small()
+                                        .disabled(!editable || !can_undo)
+                                        .icon(Icon::new(ExtraIcon::Undo2))
+                                        .tooltip("Undo (Ctrl+Z)")
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(CanvasViewportEvent::RequestUndo);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("toolbar-redo")
+                                        .ghost()
+                                        .small()
+                                        .disabled(!editable || !can_redo)
+                                        .icon(Icon::new(ExtraIcon::Redo2))
+                                        .tooltip("Redo (Ctrl+Shift+Z)")
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(CanvasViewportEvent::RequestRedo);
+                                        })),
+                                ),
+                        ),
+                )
+            })
+            // Inline TextNode editor overlay
+            .when_some(inline_rect, |this, (ix, iy, iw, ih)| {
+                this.child(
+                    div()
+                        .id("inline-text-overlay")
+                        .test_support()
+                        .absolute()
+                        .left(px(ix))
+                        .top(px(iy))
+                        .w(px(iw))
+                        .min_h(px(ih))
+                        .rounded(px(4.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.accent)
+                        .shadow_md()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Input::new(&self.inline_text_input)
+                                .id("inline-text-editor")
+                                .small()
+                                .aria_label("Edit text"),
+                        ),
+                )
+            })
             .when(
                 self.scene.is_none() && !self.scene_loading && self.scene_error.is_none(),
                 |this| {
@@ -1123,18 +2161,20 @@ impl Render for CanvasViewportView {
                                             .text_color(p.text)
                                             .child("No canvas pages yet"),
                                     )
-                                    .child(
-                                        Button::new("empty-new-page-btn")
-                                            .primary()
-                                            .small()
-                                            .icon(IconName::Plus)
-                                            .label("New Page")
-                                            .on_click(move |_, _, cx| {
-                                                let _ = app.update(cx, |app, cx| {
-                                                    app.create_canvas_page(cx);
-                                                });
-                                            }),
-                                    ),
+                                    .when(self.editable, |this| {
+                                        this.child(
+                                            Button::new("empty-new-page-btn")
+                                                .primary()
+                                                .small()
+                                                .icon(IconName::Plus)
+                                                .label("New Page")
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = app.update(cx, |app, cx| {
+                                                        app.create_canvas_page(cx);
+                                                    });
+                                                }),
+                                        )
+                                    }),
                             ),
                     )
                 },
@@ -1337,42 +2377,103 @@ impl ZoomBenchState {
     }
 }
 
+impl CanvasViewportView {
+    fn render_tool_button(
+        &self,
+        id: &'static str,
+        tool: CanvasTool,
+        icon_path: SharedString,
+        tooltip: &'static str,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let can_restructure = self.scene.as_ref().is_some_and(|s| s.can_restructure());
+        let enabled = !tool.creates() || (self.editable && can_restructure);
+        let active = self.tool == tool;
+        let icon_color = if !enabled {
+            p.text_3
+        } else if active {
+            p.accent_text
+        } else {
+            p.text_2
+        };
+        div()
+            .id(id)
+            .test_support()
+            .size(px(28.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(if active { p.accent_soft } else { p.surface })
+            .border_1()
+            .border_color(if active { p.accent } else { p.surface })
+            .when(enabled, |this| {
+                this.cursor_pointer()
+                    .hover(|st| if active { st } else { st.bg(p.surface_2) })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_tool(tool, cx);
+                    }))
+            })
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
+            })
+            .child(svg().path(icon_path).size(px(14.0)).text_color(icon_color))
+            .into_any_element()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_canvas_surface(
     palette: Palette,
     sidebar: SidebarState,
-    scene: Option<&Arc<DesignScene>>,
-    selected_id: Option<&str>,
     left_rail: &Entity<LeftRailView>,
     viewport: &Entity<CanvasViewportView>,
+    inspector: &Entity<InspectorView>,
+    color_picker: Option<&Entity<ColorPickerView>>,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
-    let mut rail_style = StyleRefinement::default();
-    rail_style.size.width = Some(px(sidebar.left_width).into());
-    rail_style.size.height = Some(relative(1.0).into());
-    rail_style.flex_shrink = Some(0.0);
+    let mut left_style = StyleRefinement::default();
+    left_style.size.width = Some(px(sidebar.left_width).into());
+    left_style.size.height = Some(relative(1.0).into());
+    left_style.flex_shrink = Some(0.0);
+
+    let mut right_style = StyleRefinement::default();
+    right_style.size.width = Some(px(sidebar.right_width).into());
+    right_style.size.height = Some(relative(1.0).into());
+    right_style.flex_shrink = Some(0.0);
 
     div()
         .id("canvas-workspace")
         .key_context("CanvasWorkspace")
+        .relative()
         .flex_1()
         .size_full()
         .flex()
         .overflow_hidden()
         .bg(palette.bg_app)
         .when(sidebar.left_open, |this| {
-            this.child(AnyView::from(left_rail.clone()).cached(rail_style))
+            this.child(AnyView::from(left_rail.clone()).cached(left_style))
                 .child(render_resize_handle(palette, ResizeSide::Left, cx))
         })
         .child(viewport.clone())
         .when(sidebar.right_open, |this| {
             this.child(render_resize_handle(palette, ResizeSide::Right, cx))
-                .child(render_right_inspector(
-                    palette,
-                    sidebar.right_width,
-                    scene.map(Arc::as_ref),
-                    selected_id,
-                ))
+                .child(AnyView::from(inspector.clone()).cached(right_style))
+        })
+        .when_some(color_picker, |this, picker| {
+            let right_offset = if sidebar.right_open {
+                sidebar.right_width + 14.0
+            } else {
+                14.0
+            };
+            this.child(
+                div()
+                    .absolute()
+                    .top(px(54.0))
+                    .right(px(right_offset))
+                    .child(picker.clone()),
+            )
         })
         .into_any_element()
 }
@@ -1406,11 +2507,14 @@ fn render_resize_handle(
 pub fn render_layer_row(
     layer: &Layer,
     selected: bool,
+    has_children: bool,
+    collapsed: bool,
     palette: Palette,
     cx: &mut Context<LeftRailView>,
 ) -> AnyElement {
     let id = layer.node.id.clone();
-    let indent = 8.0 + (layer.depth.min(6) as f32) * 14.0;
+    let toggle_id = layer.node.id.clone();
+    let indent = 6.0 + (layer.depth.min(6) as f32) * 14.0;
     let icon_color = if selected {
         palette.accent_text
     } else {
@@ -1439,16 +2543,61 @@ pub fn render_layer_row(
         })
         .flex()
         .items_center()
-        .gap(px(6.0))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.selected_layer = Some(id.clone());
-            let app = this.app.clone();
-            let sel = Some(id.clone());
+        .gap(px(4.0))
+        .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+            if ev.click_count() >= 2 {
+                this.selected_layers = vec![id.clone()];
+                cx.notify();
+                cx.emit(LeftRailEvent::ZoomToLayer(id.clone()));
+                return;
+            }
+            if ev.modifiers().shift {
+                if let Some(pos) = this.selected_layers.iter().position(|x| x == &id) {
+                    this.selected_layers.remove(pos);
+                } else {
+                    this.selected_layers.push(id.clone());
+                }
+                let next = this.selected_layers.clone();
+                cx.notify();
+                cx.emit(LeftRailEvent::SelectLayers(next));
+                return;
+            }
+            this.selected_layers = vec![id.clone()];
             cx.notify();
-            let _ = app.update(cx, |app, cx| {
-                app.select_layer_from_rail(sel, cx);
-            });
+            cx.emit(LeftRailEvent::SelectLayers(vec![id.clone()]));
         }))
+        .child(if has_children {
+            let chevron_path = if collapsed {
+                ExtraIcon::ChevronRight.path()
+            } else {
+                ExtraIcon::ChevronDown.path()
+            };
+            div()
+                .id(format!("layer-toggle-{}", layer.node.id))
+                .test_support()
+                .size(px(16.0))
+                .flex_none()
+                .rounded(px(3.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|st| st.bg(palette.surface_3))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_layer_collapsed(&toggle_id, cx);
+                }))
+                .child(
+                    svg()
+                        .path(chevron_path)
+                        .size(px(12.0))
+                        .text_color(icon_color),
+                )
+                .into_any_element()
+        } else {
+            div().w(px(16.0)).h(px(16.0)).flex_none().into_any_element()
+        })
         .child(shape_icon(layer.shape, icon_color))
         .child(
             div()
@@ -1467,7 +2616,7 @@ pub fn render_layer_row(
         .into_any_element()
 }
 
-fn shape_icon(shape: Shape, color: Hsla) -> AnyElement {
+pub(crate) fn shape_icon(shape: Shape, color: Hsla) -> AnyElement {
     let path = match shape {
         Shape::Frame => IconName::Frame.path(),
         Shape::Rect => IconName::Square.path(),
@@ -1483,260 +2632,10 @@ fn shape_icon(shape: Shape, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-fn render_right_inspector(
-    palette: Palette,
-    width: f32,
-    scene: Option<&DesignScene>,
-    selected_id: Option<&str>,
-) -> AnyElement {
-    let layer = selected_id.and_then(|id| scene.and_then(|s| s.get(id)));
-
-    div()
-        .id("canvas-right-inspector")
-        .w(px(width))
-        .h_full()
-        .flex_none()
-        .bg(palette.surface_sidebar)
-        .flex()
-        .flex_col()
-        .overflow_y_scroll()
-        .child(
-            div()
-                .px(px(12.0))
-                .py(px(10.0))
-                .border_b_1()
-                .border_color(palette.border)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(palette.text_3)
-                        .child("PROPERTIES"),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(palette.text_3)
-                        .child("Read-only"),
-                ),
-        )
-        .child(match layer {
-            None => div()
-                .id("inspector-empty")
-                .p(px(16.0))
-                .text_size(px(12.5))
-                .text_color(palette.text_3)
-                .child("Select a layer on the canvas or in Layers to inspect its properties.")
-                .into_any_element(),
-            Some(l) => render_layer_properties(palette, l),
-        })
-        .into_any_element()
-}
-
-fn render_layer_properties(palette: Palette, layer: &Layer) -> AnyElement {
-    let fill_val = field_value(layer, "fill");
-    let stroke_val = field_value(layer, "stroke");
-    let fill_swatch = parse_css_color(&fill_val);
-    let stroke_swatch = parse_css_color(&stroke_val);
-
-    div()
-        .id("inspector-fields")
-        .p(px(12.0))
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(
-            div()
-                .pb(px(10.0))
-                .border_b_1()
-                .border_color(palette.border)
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(shape_icon(layer.shape, palette.accent_text))
-                .child(
-                    div()
-                        .id("inspector-layer-title")
-                        .test_support()
-                        .min_w_0()
-                        .text_size(px(13.5))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(palette.text)
-                        .truncate()
-                        .child(layer.label()),
-                ),
-        )
-        .child(prop_section(
-            palette,
-            "Position",
-            prop_pair(
-                palette,
-                ("X", &field_value(layer, "x")),
-                ("Y", &field_value(layer, "y")),
-            ),
-        ))
-        .child(prop_section(
-            palette,
-            "Size",
-            prop_pair(
-                palette,
-                ("W", &field_value(layer, "w")),
-                ("H", &field_value(layer, "h")),
-            ),
-        ))
-        .child(prop_section(
-            palette,
-            "Appearance",
-            prop_pair(
-                palette,
-                ("Radius", &field_value(layer, "radius")),
-                ("Opacity", &field_value(layer, "opacity")),
-            ),
-        ))
-        .child(prop_section(
-            palette,
-            "Fill & Stroke",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(swatch_row(palette, "Fill", &fill_val, fill_swatch))
-                .child(swatch_row(palette, "Stroke", &stroke_val, stroke_swatch))
-                .into_any_element(),
-        ))
-        .when(
-            layer.shape == Shape::Text && !layer.node.text.is_empty(),
-            |this| {
-                this.child(prop_section(
-                    palette,
-                    "Text",
-                    div()
-                        .p(px(8.0))
-                        .rounded(px(6.0))
-                        .bg(palette.surface_2)
-                        .border_1()
-                        .border_color(palette.border)
-                        .text_size(px(12.0))
-                        .text_color(palette.text)
-                        .child(layer.node.text.clone())
-                        .into_any_element(),
-                ))
-            },
-        )
-        .child(
-            div()
-                .pt(px(4.0))
-                .min_w_0()
-                .text_size(px(11.0))
-                .text_color(palette.text_3)
-                .truncate()
-                .child(format!("Node ID: {}", layer.node.id)),
-        )
-        .into_any_element()
-}
-
-fn prop_section(palette: Palette, title: &str, body: AnyElement) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .text_color(palette.text_2)
-                .child(title.to_owned()),
-        )
-        .child(body)
-        .into_any_element()
-}
-
-fn prop_pair(palette: Palette, a: (&str, &str), b: (&str, &str)) -> AnyElement {
-    div()
-        .flex()
-        .gap(px(6.0))
-        .child(prop_chip(palette, a.0, a.1))
-        .child(prop_chip(palette, b.0, b.1))
-        .into_any_element()
-}
-
-fn prop_chip(palette: Palette, label: &str, val: &str) -> AnyElement {
-    div()
-        .flex_1()
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(6.0))
-        .bg(palette.surface_2)
-        .border_1()
-        .border_color(palette.border)
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(palette.text_3)
-                .child(label.to_owned()),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(palette.text)
-                .child(val.to_owned()),
-        )
-        .into_any_element()
-}
-
-fn swatch_row(
-    palette: Palette,
-    label: &str,
-    val: &str,
-    swatch: Option<gpui_kit::Rgba>,
-) -> AnyElement {
-    div()
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(6.0))
-        .bg(palette.surface_2)
-        .border_1()
-        .border_color(palette.border)
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .child(
-                    div()
-                        .size(px(14.0))
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(palette.border_strong)
-                        .bg(swatch.map(Hsla::from).unwrap_or(palette.surface_3)),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(palette.text_2)
-                        .child(label.to_owned()),
-                ),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .text_size(px(12.0))
-                .text_color(palette.text)
-                .truncate()
-                .child(val.to_owned()),
-        )
-        .into_any_element()
+#[derive(Clone, Copy)]
+enum DragOverlay {
+    Create(CanvasTool, Aabb),
+    Marquee(Aabb),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1746,7 +2645,12 @@ fn paint_scene_canvas(
     is_dark: bool,
     scene: Option<&DesignScene>,
     scene_gen: u64,
-    selected_id: Option<&str>,
+    selected_ids: &[String],
+    preview_boxes: &HashMap<String, Aabb>,
+    preview_color: Option<&(String, ColorTarget, PaintColor)>,
+    guides: &[SnapGuide],
+    editing_node_id: Option<&str>,
+    drag_overlay: Option<DragOverlay>,
     camera: Camera,
     text_cache: &mut TextShapeCache,
     shape_calls: &mut usize,
@@ -1770,14 +2674,25 @@ fn paint_scene_canvas(
         let origin_x: f64 = f32::from(vp.origin.x).into();
         let origin_y: f64 = f32::from(vp.origin.y).into();
 
+        let has_previews = !preview_boxes.is_empty();
         for item in scene.index.visible(&view_world) {
             let Some(layer) = scene.get(&item.id) else {
                 continue;
             };
+            let world_box = if has_previews {
+                preview_boxes.get(&item.id).unwrap_or(&item.bounds)
+            } else {
+                &item.bounds
+            };
+            let color_override = preview_color
+                .filter(|(nid, _, _)| nid == &item.id)
+                .map(|(_, target, paint)| (*target, *paint));
+            let skip_text = editing_node_id == Some(item.id.as_str());
             paint_layer(
                 layer,
                 item.z as u32,
-                &item.bounds,
+                world_box,
+                color_override,
                 origin_x,
                 origin_y,
                 camera,
@@ -1785,6 +2700,7 @@ fn paint_scene_canvas(
                 is_dark,
                 palette,
                 scene_gen,
+                skip_text,
                 &font_family,
                 text_cache,
                 shape_calls,
@@ -1793,11 +2709,38 @@ fn paint_scene_canvas(
             );
         }
 
-        if let Some(sel_box) = selected_id
-            .and_then(|id| scene.get(id))
-            .and_then(|l| l.world)
-        {
-            paint_selection_box(sel_box, origin_x, origin_y, camera, palette, window);
+        if selected_ids.len() == 1 {
+            let id = &selected_ids[0];
+            if let Some(sel_box) = preview_boxes
+                .get(id)
+                .copied()
+                .or_else(|| scene.get(id).and_then(|l| l.world))
+            {
+                paint_selection_box(sel_box, origin_x, origin_y, camera, palette, true, window);
+            }
+        } else if selected_ids.len() > 1 {
+            let mut union: Option<Aabb> = None;
+            for id in selected_ids {
+                if let Some(b) = preview_boxes
+                    .get(id)
+                    .copied()
+                    .or_else(|| scene.get(id).and_then(|l| l.world))
+                {
+                    paint_selection_box(b, origin_x, origin_y, camera, palette, false, window);
+                    union = aabb_union(union.into_iter().chain([b]));
+                }
+            }
+            if let Some(ub) = union {
+                paint_selection_box(ub, origin_x, origin_y, camera, palette, false, window);
+            }
+        }
+
+        if let Some(overlay) = drag_overlay {
+            paint_drag_overlay(overlay, origin_x, origin_y, camera, palette, window);
+        }
+
+        if !guides.is_empty() {
+            paint_snap_guides(guides, origin_x, origin_y, camera, palette, window);
         }
     });
 }
@@ -1846,6 +2789,7 @@ fn paint_layer(
     layer: &Layer,
     layer_idx: u32,
     world_box: &Aabb,
+    color_override: Option<(ColorTarget, PaintColor)>,
     ox: f64,
     oy: f64,
     camera: Camera,
@@ -1853,6 +2797,7 @@ fn paint_layer(
     is_dark: bool,
     palette: Palette,
     scene_gen: u64,
+    skip_text: bool,
     font_family: &SharedString,
     text_cache: &mut TextShapeCache,
     shape_calls: &mut usize,
@@ -1878,6 +2823,15 @@ fn paint_layer(
     let node_bounds = bounds(point(px(sx), px(sy)), size(px(sw), px(sh)));
     let radius = layer.style.radius * (z as f32);
 
+    let effective_fill = match color_override {
+        Some((ColorTarget::Fill, p)) => p,
+        _ => layer.style.fill,
+    };
+    let effective_stroke = match color_override {
+        Some((ColorTarget::Stroke, p)) => p,
+        _ => layer.style.stroke,
+    };
+
     let (default_fill, default_stroke): (Hsla, Option<Hsla>) = match layer.shape {
         Shape::Frame => (
             if is_dark {
@@ -1896,34 +2850,43 @@ fn paint_layer(
         Shape::Text | Shape::Other => (rgba(0x0000_0000).into(), None),
     };
 
-    let mut fill_color: Hsla = match layer.style.fill {
+    let mut fill_color: Hsla = match effective_fill {
         PaintColor::None => rgba(0x0000_0000).into(),
         PaintColor::Fixed(c) => Hsla::from(c),
         PaintColor::Default => default_fill,
     };
     fill_color.a *= opacity;
 
-    let stroke_color: Option<Hsla> = match layer.style.stroke {
-        PaintColor::None => None,
-        PaintColor::Fixed(c) => {
-            let mut hs = Hsla::from(c);
-            hs.a *= opacity;
-            Some(hs)
+    let stroke_px = if layer.style.stroke_width > 0.0 {
+        (layer.style.stroke_width * z as f32).max(1.0)
+    } else {
+        0.0
+    };
+    let stroke_color: Option<Hsla> = if stroke_px <= 0.0 {
+        None
+    } else {
+        match effective_stroke {
+            PaintColor::None => None,
+            PaintColor::Fixed(c) => {
+                let mut hs = Hsla::from(c);
+                hs.a *= opacity;
+                Some(hs)
+            }
+            PaintColor::Default => default_stroke.map(|mut c| {
+                c.a *= opacity;
+                c
+            }),
         }
-        PaintColor::Default => default_stroke.map(|mut c| {
-            c.a *= opacity;
-            c
-        }),
     };
 
     match layer.shape {
         Shape::Ellipse => {
             if should_use_ellipse_path(sw, sh) {
-                paint_ellipse(node_bounds, fill_color, stroke_color, window);
+                paint_ellipse(node_bounds, fill_color, stroke_color, stroke_px, window);
             } else {
                 let mut quad = fill(node_bounds, fill_color).corner_radii(px(sw.min(sh) * 0.5));
                 if let Some(sc) = stroke_color {
-                    quad.border_widths = px(1.0).into();
+                    quad.border_widths = px(stroke_px).into();
                     quad.border_color = sc;
                 }
                 window.paint_quad(quad);
@@ -1932,7 +2895,7 @@ fn paint_layer(
         Shape::Text => {
             if let Some(sc) = stroke_color {
                 let mut q = fill(node_bounds, rgba(0x0000_0000));
-                q.border_widths = px(1.0).into();
+                q.border_widths = px(stroke_px).into();
                 q.border_color = sc;
                 window.paint_quad(q);
             }
@@ -1941,7 +2904,7 @@ fn paint_layer(
             let clamped_r = radius.min(sw * 0.5).min(sh * 0.5);
             let mut quad = fill(node_bounds, fill_color).corner_radii(px(clamped_r));
             if let Some(sc) = stroke_color {
-                quad.border_widths = px(1.0).into();
+                quad.border_widths = px(stroke_px).into();
                 quad.border_color = sc;
             }
             window.paint_quad(quad);
@@ -1997,7 +2960,7 @@ fn paint_layer(
         });
     }
 
-    if layer.shape == Shape::Text && !layer.node.text.is_empty() {
+    if !skip_text && layer.shape == Shape::Text && !layer.node.text.is_empty() {
         let default_ink: Hsla = if is_dark && !in_frame {
             palette.text
         } else if is_dark {
@@ -2005,13 +2968,13 @@ fn paint_layer(
         } else {
             hex(0x0f172a)
         };
-        let mut ink: Hsla = match layer.style.fill {
+        let mut ink: Hsla = match effective_fill {
             PaintColor::Fixed(c) => Hsla::from(c),
             PaintColor::None | PaintColor::Default => default_ink,
         };
         ink.a *= opacity;
 
-        let raw_font_px = 16.0 * z as f32;
+        let raw_font_px = layer.style.font_size * z as f32;
         match classify_text_lod(raw_font_px, sw, sh) {
             TextLod::Skip => {}
             TextLod::PlaceholderBar => {
@@ -2109,6 +3072,7 @@ fn paint_ellipse(
     b: Bounds<Pixels>,
     fill_color: Hsla,
     stroke_color: Option<Hsla>,
+    stroke_px: f32,
     window: &mut Window,
 ) {
     let rx = f32::from(b.size.width) * 0.5;
@@ -2150,7 +3114,7 @@ fn paint_ellipse(
     }
     if let Some(sc) = stroke_color {
         if sc.a > 0.0 {
-            if let Some(path) = build_ellipse(PathBuilder::stroke(px(1.5))) {
+            if let Some(path) = build_ellipse(PathBuilder::stroke(px(stroke_px.max(1.0)))) {
                 window.paint_path(path, sc);
             }
         }
@@ -2163,6 +3127,7 @@ fn paint_selection_box(
     oy: f64,
     camera: Camera,
     palette: Palette,
+    show_handles: bool,
     window: &mut Window,
 ) {
     let z = camera.zoom();
@@ -2179,6 +3144,10 @@ fn paint_selection_box(
     outline.border_color = palette.accent;
     window.paint_quad(outline);
 
+    if !show_handles {
+        return;
+    }
+
     let handle_half = 4.0f32;
     let white: Hsla = rgba(0xffff_ffff).into();
     for hd in HANDLES {
@@ -2193,6 +3162,106 @@ fn paint_selection_box(
         hq.border_widths = px(1.5).into();
         hq.border_color = palette.accent;
         window.paint_quad(hq);
+    }
+}
+
+fn paint_drag_overlay(
+    overlay: DragOverlay,
+    ox: f64,
+    oy: f64,
+    camera: Camera,
+    palette: Palette,
+    window: &mut Window,
+) {
+    let z = camera.zoom();
+    let rect = match overlay {
+        DragOverlay::Create(_, b) | DragOverlay::Marquee(b) => b,
+    };
+    let sp = camera.world_to_screen(rect.min);
+    let sw = (rect.width() * z).max(1.0) as f32;
+    let sh = (rect.height() * z).max(1.0) as f32;
+    let b = bounds(
+        point(px((ox + sp.x) as f32), px((oy + sp.y) as f32)),
+        size(px(sw), px(sh)),
+    );
+    let mut fill_col = palette.accent;
+    fill_col.a = 0.14;
+    match overlay {
+        DragOverlay::Create(CanvasTool::Ellipse, _) => {
+            paint_ellipse(b, fill_col, Some(palette.accent), 1.5, window);
+        }
+        _ => {
+            let mut quad = fill(b, fill_col);
+            quad.border_widths = px(1.5).into();
+            quad.border_color = palette.accent;
+            window.paint_quad(quad);
+        }
+    }
+}
+
+fn paint_snap_guides(
+    guides: &[SnapGuide],
+    ox: f64,
+    oy: f64,
+    camera: Camera,
+    palette: Palette,
+    window: &mut Window,
+) {
+    let mut color = palette.accent;
+    color.a = 0.95;
+    for g in guides {
+        match g.axis {
+            Axis::X => {
+                let p0 = camera.world_to_screen(Point::new(g.at, g.start));
+                let p1 = camera.world_to_screen(Point::new(g.at, g.end));
+                let x = (ox + p0.x) as f32;
+                let y0 = (oy + p0.y.min(p1.y)) as f32;
+                let y1 = (oy + p0.y.max(p1.y)) as f32;
+                let line_b = bounds(
+                    point(px(x - 0.5), px(y0)),
+                    size(px(1.0), px((y1 - y0).max(1.0))),
+                );
+                window.paint_quad(fill(line_b, color));
+                for ty in [y0, y1] {
+                    window.paint_quad(fill(
+                        bounds(point(px(x - 2.5), px(ty - 0.5)), size(px(5.0), px(1.0))),
+                        color,
+                    ));
+                }
+                if g.kind == SnapKind::Center {
+                    let mid_y = (y0 + y1) * 0.5;
+                    window.paint_quad(fill(
+                        bounds(point(px(x - 2.5), px(mid_y - 2.5)), size(px(5.0), px(5.0))),
+                        color,
+                    ));
+                }
+            }
+            Axis::Y => {
+                let p0 = camera.world_to_screen(Point::new(g.start, g.at));
+                let p1 = camera.world_to_screen(Point::new(g.end, g.at));
+                let y = (oy + p0.y) as f32;
+                let x0 = (ox + p0.x.min(p1.x)) as f32;
+                let x1 = (ox + p0.x.max(p1.x)) as f32;
+                let line_b = bounds(
+                    point(px(x0), px(y - 0.5)),
+                    size(px((x1 - x0).max(1.0)), px(1.0)),
+                );
+                window.paint_quad(fill(line_b, color));
+                for tx in [x0, x1] {
+                    window.paint_quad(fill(
+                        bounds(point(px(tx - 0.5), px(y - 2.5)), size(px(1.0), px(5.0))),
+                        color,
+                    ));
+                }
+                if g.kind == SnapKind::Center {
+                    let mid_x = (x0 + x1) * 0.5;
+                    window.paint_quad(fill(
+                        bounds(point(px(mid_x - 2.5), px(y - 2.5)), size(px(5.0), px(5.0))),
+                        color,
+                    ));
+                }
+            }
+        }
     }
 }
 
