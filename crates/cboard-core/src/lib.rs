@@ -17,3 +17,4 @@ pub mod scene;
 pub mod seams;
 pub mod text;
 pub mod time;
+pub mod undo;
