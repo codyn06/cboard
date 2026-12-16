@@ -16,6 +16,9 @@ path = "src/main.rs"
 gpui-kit = "1"
 cboard-core.workspace = true
 cboard-canvas.workspace = true
+cboard-server = { path = "../cboard-server" }
+cboard-storage = { path = "../cboard-storage" }
+getrandom.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
@@ -25,3 +28,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 gpui-kit = { version = "1", features = ["test-support"] }
+tempfile.workspace = true

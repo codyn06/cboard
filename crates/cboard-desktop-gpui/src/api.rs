@@ -1,22 +1,30 @@
 use crate::{
     model::{ConnState, ProjectEntry},
-    scene::SceneResponse,
+    scene::{SceneOpsReply, SceneResponse},
 };
 use futures_util::StreamExt;
 use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::Method;
 use serde::Deserialize;
-use std::sync::{Arc, Mutex};
+use serde_json::{json, Value};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    sync::{Arc, Mutex},
+};
 use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{client::IntoClientRequest, Message},
 };
 
+const CSRF_HEADER: &str = "x-cboard-csrf";
+
 #[derive(Debug, Clone)]
 pub struct SessionInfo {
     pub principal_id: String,
     pub display_name: String,
     pub cookie_pair: String,
+    pub csrf_token: String,
 }
 
 #[derive(Debug, Clone)]
@@ -30,12 +38,38 @@ struct SessionResponse {
     principal_id: String,
     #[serde(default)]
     display_name: String,
+    #[serde(default)]
+    csrf_token: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct ProjectsEnvelope {
     #[serde(default)]
     projects: Vec<ProjectEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MembersEnvelope {
+    #[serde(default)]
+    your_role: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkspaceEnvelope {
+    #[serde(default)]
+    root: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateProjectReply {
+    id: String,
+    title: String,
+    visibility: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RenameProjectReply {
+    title: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,11 +80,17 @@ struct WsFrame {
     mode: String,
 }
 
+#[derive(Clone, Default)]
+struct AuthState {
+    cookie_pair: Option<String>,
+    session: Option<SessionInfo>,
+}
+
 pub struct ApiClient {
     base_url: String,
     http: reqwest::Client,
     runtime: Option<tokio::runtime::Runtime>,
-    cookie_pair: Arc<Mutex<Option<String>>>,
+    auth: Arc<Mutex<AuthState>>,
     auth_lock: Arc<AsyncMutex<()>>,
     ws_cancel: Mutex<Option<watch::Sender<bool>>>,
 }
@@ -75,7 +115,7 @@ impl ApiClient {
             base_url,
             http,
             runtime: Some(runtime),
-            cookie_pair: Arc::new(Mutex::new(None)),
+            auth: Arc::new(Mutex::new(AuthState::default())),
             auth_lock: Arc::new(AsyncMutex::new(())),
             ws_cancel: Mutex::new(None),
         })
@@ -93,27 +133,53 @@ impl ApiClient {
         self.runtime.as_ref().map(|rt| rt.spawn(fut))
     }
 
+    pub async fn fetch_health(&self) -> Result<bool, String> {
+        let url = format!("{}/healthz", self.base_url);
+        let res = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("cannot reach {url}: {e}"))?;
+        Ok(res.status().is_success())
+    }
+
+    pub async fn fetch_session(&self) -> Result<SessionInfo, String> {
+        if let Some(info) = self.current_session() {
+            return Ok(info);
+        }
+        let _guard = self.auth_lock.lock().await;
+        if let Some(info) = self.current_session() {
+            return Ok(info);
+        }
+        fetch_session_cookie(&self.http, &self.base_url, &self.auth).await
+    }
+
     pub async fn bootstrap_session(&self) -> Result<SessionInfo, String> {
-        let _guard = self.auth_lock.lock().await;
-        let (info, _) = fetch_session_cookie(&self.http, &self.base_url, &self.cookie_pair).await?;
-        Ok(info)
+        self.fetch_session().await
     }
 
-    async fn ensure_cookie(&self) -> Result<(), String> {
-        if self.current_cookie().is_some() {
-            return Ok(());
-        }
-        let _guard = self.auth_lock.lock().await;
-        if self.current_cookie().is_some() {
-            return Ok(());
-        }
-        let _ = fetch_session_cookie(&self.http, &self.base_url, &self.cookie_pair).await?;
-        Ok(())
+    async fn ensure_session(&self) -> Result<SessionInfo, String> {
+        self.fetch_session().await
     }
 
-    pub async fn fetch_projects(&self) -> Result<Vec<ProjectEntry>, String> {
-        self.ensure_cookie().await?;
-        let url = format!("{}/v1/graph/projects", self.base_url);
+    fn clear_auth(&self) {
+        if let Ok(mut guard) = self.auth.lock() {
+            *guard = AuthState::default();
+        }
+    }
+
+    fn current_cookie(&self) -> Option<String> {
+        self.auth.lock().ok().and_then(|g| g.cookie_pair.clone())
+    }
+
+    fn current_session(&self) -> Option<SessionInfo> {
+        self.auth.lock().ok().and_then(|g| g.session.clone())
+    }
+
+    async fn send_get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        self.ensure_session().await?;
+        let url = format!("{}{path}", self.base_url);
         let mut req = self.http.get(&url);
         if let Some(cookie) = self.current_cookie() {
             req = req.header(COOKIE, cookie);
@@ -124,13 +190,189 @@ impl ApiClient {
             .map_err(|e| format!("cannot reach {url}: {e}"))?;
         let status = res.status();
         if !status.is_success() {
-            return Err(format!("GET /v1/graph/projects returned {status}"));
+            let msg = read_error_message(res, status).await;
+            return Err(format!("GET {path} failed: {msg}"));
         }
-        let env: ProjectsEnvelope = res
-            .json()
+        res.json::<T>()
             .await
-            .map_err(|e| format!("invalid /v1/graph/projects JSON: {e}"))?;
+            .map_err(|e| format!("invalid {path} JSON: {e}"))
+    }
+
+    async fn send_mutating_json(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        for attempt in 0..2 {
+            let sess = self.ensure_session().await?;
+            let url = format!("{}{path}", self.base_url);
+            let mut req = self
+                .http
+                .request(method.clone(), &url)
+                .header(ORIGIN, &self.base_url);
+            if !sess.cookie_pair.is_empty() {
+                req = req.header(COOKIE, &sess.cookie_pair);
+            }
+            if !sess.csrf_token.is_empty() {
+                req = req.header(CSRF_HEADER, &sess.csrf_token);
+            }
+            if let Some(ref payload) = body {
+                req = req.json(payload);
+            }
+            let res = req
+                .send()
+                .await
+                .map_err(|e| format!("cannot reach {url}: {e}"))?;
+            let status = res.status();
+            if status.is_success() {
+                return res
+                    .json::<Value>()
+                    .await
+                    .map_err(|e| format!("invalid {path} response JSON: {e}"));
+            }
+            if attempt == 0 && matches!(status.as_u16(), 401 | 403) {
+                let text = res.text().await.unwrap_or_default();
+                let is_csrf_or_auth = status.as_u16() == 401
+                    || text.contains("CSRF_REJECTED")
+                    || text.contains("UNAUTHENTICATED");
+                if is_csrf_or_auth {
+                    self.clear_auth();
+                    continue;
+                }
+                return Err(extract_error_from_text(status, &text));
+            }
+            return Err(read_error_message(res, status).await);
+        }
+        Err("session refresh failed".to_owned())
+    }
+
+    pub async fn fetch_projects(&self) -> Result<Vec<ProjectEntry>, String> {
+        let env: ProjectsEnvelope = self.send_get("/v1/graph/projects").await?;
         Ok(env.projects)
+    }
+
+    pub async fn fetch_project_role(&self, project_id: &str) -> Result<Option<String>, String> {
+        let pid = percent_encode_component(project_id);
+        let env: MembersEnvelope = self
+            .send_get(&format!("/v1/projects/{pid}/members"))
+            .await?;
+        Ok(env.your_role)
+    }
+
+    pub async fn set_active_project(&self, project_id: Option<&str>) -> Result<(), String> {
+        let body = json!({ "project_id": project_id });
+        self.send_mutating_json(Method::POST, "/v1/session/active-project", Some(body))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn create_project(
+        &self,
+        title: &str,
+        visibility: &str,
+    ) -> Result<ProjectEntry, String> {
+        let reply_val = self
+            .send_mutating_json(
+                Method::POST,
+                "/v1/projects",
+                Some(json!({ "title": title.trim(), "visibility": visibility })),
+            )
+            .await?;
+        let created: CreateProjectReply = serde_json::from_value(reply_val)
+            .map_err(|e| format!("invalid create project reply: {e}"))?;
+        let owner_id = self
+            .current_session()
+            .map(|s| s.principal_id)
+            .unwrap_or_default();
+        Ok(ProjectEntry {
+            id: created.id,
+            title: created.title,
+            visibility: created.visibility,
+            owner_id,
+            archived: false,
+        })
+    }
+
+    pub async fn rename_project(&self, project_id: &str, title: &str) -> Result<String, String> {
+        let pid = percent_encode_component(project_id);
+        let reply_val = self
+            .send_mutating_json(
+                Method::POST,
+                &format!("/v1/projects/{pid}/rename"),
+                Some(json!({ "title": title.trim() })),
+            )
+            .await?;
+        let reply: RenameProjectReply = serde_json::from_value(reply_val)
+            .map_err(|e| format!("invalid rename project reply: {e}"))?;
+        Ok(reply.title)
+    }
+
+    pub async fn archive_project(&self, project_id: &str) -> Result<(), String> {
+        let pid = percent_encode_component(project_id);
+        self.send_mutating_json(
+            Method::POST,
+            &format!("/v1/projects/{pid}/archive"),
+            Some(json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn restore_project(&self, project_id: &str) -> Result<(), String> {
+        let pid = percent_encode_component(project_id);
+        self.send_mutating_json(
+            Method::POST,
+            &format!("/v1/projects/{pid}/restore"),
+            Some(json!({})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_project(&self, project_id: &str, confirm_name: &str) -> Result<(), String> {
+        let pid = percent_encode_component(project_id);
+        self.send_mutating_json(
+            Method::DELETE,
+            &format!("/v1/projects/{pid}"),
+            Some(json!({ "confirmName": confirm_name })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn fetch_workspace_root(&self, project_id: &str) -> Result<Option<String>, String> {
+        let pid = percent_encode_component(project_id);
+        let env: WorkspaceEnvelope = self
+            .send_get(&format!("/v1/projects/{pid}/workspace"))
+            .await?;
+        Ok(env.root)
+    }
+
+    pub async fn set_workspace_root(&self, project_id: &str, root: &str) -> Result<String, String> {
+        let pid = percent_encode_component(project_id);
+        let reply_val = self
+            .send_mutating_json(
+                Method::PUT,
+                &format!("/v1/projects/{pid}/workspace"),
+                Some(json!({ "root": root.trim() })),
+            )
+            .await?;
+        let env: WorkspaceEnvelope = serde_json::from_value(reply_val)
+            .map_err(|e| format!("invalid workspace reply: {e}"))?;
+        env.root
+            .ok_or_else(|| "server did not return workspace root".to_owned())
+    }
+
+    pub async fn clear_workspace_root(&self, project_id: &str) -> Result<(), String> {
+        let pid = percent_encode_component(project_id);
+        self.send_mutating_json(
+            Method::DELETE,
+            &format!("/v1/projects/{pid}/workspace"),
+            None,
+        )
+        .await?;
+        Ok(())
     }
 
     pub async fn fetch_scene(
@@ -138,33 +380,31 @@ impl ApiClient {
         project_id: &str,
         root: Option<&str>,
     ) -> Result<SceneResponse, String> {
-        self.ensure_cookie().await?;
         let pid = percent_encode_component(project_id);
-        let url = match root {
+        let path = match root {
             Some(r) => format!(
-                "{}/v1/projects/{pid}/scene?root={}",
-                self.base_url,
+                "/v1/projects/{pid}/scene?root={}",
                 percent_encode_component(r)
             ),
-            None => format!("{}/v1/projects/{pid}/scene", self.base_url),
+            None => format!("/v1/projects/{pid}/scene"),
         };
-        let mut req = self.http.get(&url);
-        if let Some(cookie) = self.current_cookie() {
-            req = req.header(COOKIE, cookie);
-        }
-        let res = req
-            .send()
-            .await
-            .map_err(|e| format!("cannot reach {url}: {e}"))?;
-        let status = res.status();
-        if !status.is_success() {
-            return Err(format!(
-                "GET /v1/projects/{project_id}/scene returned {status}"
-            ));
-        }
-        res.json::<SceneResponse>()
-            .await
-            .map_err(|e| format!("invalid scene JSON: {e}"))
+        self.send_get(&path).await
+    }
+
+    pub async fn write_scene_ops(
+        &self,
+        project_id: &str,
+        ops: Value,
+    ) -> Result<SceneOpsReply, String> {
+        let pid = percent_encode_component(project_id);
+        let reply_val = self
+            .send_mutating_json(
+                Method::POST,
+                &format!("/v1/projects/{pid}/scene/ops"),
+                Some(ops),
+            )
+            .await?;
+        serde_json::from_value(reply_val).map_err(|e| format!("invalid scene ops reply: {e}"))
     }
 
     pub fn subscribe_scene_ws(&self, project_id: &str) -> mpsc::UnboundedReceiver<WsEvent> {
@@ -177,7 +417,7 @@ impl ApiClient {
 
         let base_url = self.base_url.clone();
         let project_id = project_id.to_owned();
-        let cookie_store = Arc::clone(&self.cookie_pair);
+        let auth_store = Arc::clone(&self.auth);
         let auth_lock = Arc::clone(&self.auth_lock);
         let http = self.http.clone();
 
@@ -190,16 +430,22 @@ impl ApiClient {
                 if *cancel_rx.borrow() {
                     break;
                 }
-                // Ensure a valid cboard_session cookie exists before upgrading /ws/scene/:id,
-                // otherwise launching straight into `--project` races `fetch_projects` and gets 4401.
-                let has_cookie = cookie_store.lock().ok().and_then(|g| g.clone()).is_some();
+                let has_cookie = auth_store
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.cookie_pair.clone())
+                    .is_some();
                 if !has_cookie {
                     let _guard = auth_lock.lock().await;
-                    let still_missing = cookie_store.lock().ok().and_then(|g| g.clone()).is_none();
+                    let still_missing = auth_store
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.cookie_pair.clone())
+                        .is_none();
                     if still_missing {
                         tokio::select! {
                             _ = cancel_rx.changed() => return,
-                            _ = fetch_session_cookie(&http, &base_url, &cookie_store) => {}
+                            _ = fetch_session_cookie(&http, &base_url, &auth_store) => {}
                         }
                     }
                 }
@@ -220,7 +466,7 @@ impl ApiClient {
                 if let Ok(origin_val) = base_url.parse() {
                     req.headers_mut().insert(ORIGIN, origin_val);
                 }
-                if let Some(cookie) = cookie_store.lock().ok().and_then(|g| g.clone()) {
+                if let Some(cookie) = auth_store.lock().ok().and_then(|g| g.cookie_pair.clone()) {
                     if let Ok(val) = cookie.parse() {
                         req.headers_mut().insert(COOKIE, val);
                     }
@@ -281,8 +527,8 @@ impl ApiClient {
                 }
 
                 if refresh_cookie {
-                    if let Ok(mut guard) = cookie_store.lock() {
-                        *guard = None;
+                    if let Ok(mut guard) = auth_store.lock() {
+                        *guard = AuthState::default();
                     }
                     continue;
                 }
@@ -308,10 +554,6 @@ impl ApiClient {
             }
         }
     }
-
-    fn current_cookie(&self) -> Option<String> {
-        self.cookie_pair.lock().ok().and_then(|g| g.clone())
-    }
 }
 
 impl Drop for ApiClient {
@@ -325,11 +567,34 @@ impl Drop for ApiClient {
     }
 }
 
+async fn read_error_message(res: reqwest::Response, status: reqwest::StatusCode) -> String {
+    let text = res.text().await.unwrap_or_default();
+    extract_error_from_text(status, &text)
+}
+
+fn extract_error_from_text(status: reqwest::StatusCode, text: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(text) {
+        if let Some(msg) = v["error"]["message"].as_str() {
+            if !msg.trim().is_empty() {
+                return msg.to_owned();
+            }
+        }
+        if let Some(code) = v["error"]["code"].as_str() {
+            return format!("{code} ({status})");
+        }
+    }
+    if text.trim().is_empty() {
+        format!("HTTP {status}")
+    } else {
+        format!("HTTP {status}: {}", text.trim())
+    }
+}
+
 async fn fetch_session_cookie(
     http: &reqwest::Client,
     base_url: &str,
-    cookie_store: &Arc<Mutex<Option<String>>>,
-) -> Result<(SessionInfo, Option<String>), String> {
+    auth_store: &Arc<Mutex<AuthState>>,
+) -> Result<SessionInfo, String> {
     let url = format!("{base_url}/v1/session");
     let res = http
         .get(&url)
@@ -346,22 +611,21 @@ async fn fetch_session_cookie(
         .await
         .map_err(|e| format!("invalid /v1/session JSON: {e}"))?;
     let cookie = cookie_pair
-        .clone()
-        .or_else(|| cookie_store.lock().ok().and_then(|g| g.clone()))
+        .or_else(|| auth_store.lock().ok().and_then(|g| g.cookie_pair.clone()))
         .unwrap_or_default();
-    if !cookie.is_empty() {
-        if let Ok(mut guard) = cookie_store.lock() {
-            *guard = Some(cookie.clone());
+    let info = SessionInfo {
+        principal_id: body.principal_id,
+        display_name: body.display_name,
+        cookie_pair: cookie.clone(),
+        csrf_token: body.csrf_token,
+    };
+    if let Ok(mut guard) = auth_store.lock() {
+        if !cookie.is_empty() {
+            guard.cookie_pair = Some(cookie);
         }
+        guard.session = Some(info.clone());
     }
-    Ok((
-        SessionInfo {
-            principal_id: body.principal_id,
-            display_name: body.display_name,
-            cookie_pair: cookie,
-        },
-        cookie_pair,
-    ))
+    Ok(info)
 }
 
 fn extract_session_cookie(headers: &reqwest::header::HeaderMap) -> Option<String> {
@@ -400,6 +664,25 @@ pub fn ws_url_for(base_url: &str, project_id: &str) -> Result<String, String> {
     }
 }
 
+pub fn is_loopback_base_url(base_url: &str) -> bool {
+    let after_scheme = base_url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| base_url.trim().strip_prefix("https://"))
+        .unwrap_or(base_url.trim());
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else if authority.matches(':').count() == 1 {
+        authority.split(':').next().unwrap_or("")
+    } else {
+        authority
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<Ipv4Addr>().is_ok_and(|a| a.is_loopback())
+        || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +698,14 @@ mod tests {
             "wss://cboard.example.com/ws/scene/abc-123"
         );
         assert!(ws_url_for("ftp://127.0.0.1", "abc").is_err());
+    }
+
+    #[test]
+    fn detects_loopback_base_urls() {
+        assert!(is_loopback_base_url("http://127.0.0.1:3847"));
+        assert!(is_loopback_base_url("http://localhost:5393/"));
+        assert!(is_loopback_base_url("http://[::1]:3847"));
+        assert!(!is_loopback_base_url("https://cboard.example.com"));
+        assert!(!is_loopback_base_url("http://192.168.1.10:3847"));
     }
 }

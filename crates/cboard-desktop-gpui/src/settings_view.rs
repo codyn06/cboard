@@ -1,0 +1,855 @@
+use crate::{
+    model::SettingsSection,
+    prefs::ThemePreference,
+    shell_view::CboardApp,
+    theme::{AppThemeMode, Palette},
+};
+use gpui_kit::{
+    assets::IconName as AssetIcon,
+    component::{
+        button::{Button, ButtonVariants as _},
+        input::{Input, InputState},
+        Disableable as _, Icon, IconName, Sizable as _,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px, AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
+};
+
+pub struct SettingsViewProps<'a> {
+    pub palette: Palette,
+    pub theme_pref: ThemePreference,
+    pub resolved_theme: AppThemeMode,
+    pub active_section: SettingsSection,
+    pub server_url: &'a str,
+    pub embedded_server: bool,
+    pub data_dir: Option<&'a str>,
+    pub server_healthy: Option<bool>,
+    pub session_name: &'a str,
+    pub project_role: Option<&'a str>,
+    pub active_project_id: Option<&'a str>,
+    pub active_project_title: Option<&'a str>,
+    pub workspace_root: Option<&'a Option<String>>,
+    pub workspace_loading: bool,
+    pub workspace_editing: bool,
+    pub workspace_error: Option<&'a str>,
+    pub workspace_input: &'a Entity<InputState>,
+    pub is_loopback: bool,
+    pub mcp_copied: bool,
+}
+
+pub fn new_workspace_input(window: &mut Window, cx: &mut Context<CboardApp>) -> Entity<InputState> {
+    cx.new(|cx| InputState::new(window, cx).placeholder("Absolute path to a git checkout…"))
+}
+
+pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>) -> AnyElement {
+    let p = props.palette;
+
+    div()
+        .id("settings-surface")
+        .flex_1()
+        .size_full()
+        .bg(p.bg_app)
+        .flex()
+        .overflow_hidden()
+        .child(render_settings_nav(p, props.active_section, cx))
+        .child(
+            div()
+                .id("settings-body")
+                .flex_1()
+                .h_full()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(760.0))
+                        .mx_auto()
+                        .px(px(28.0))
+                        .py(px(28.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(18.0))
+                        .child(render_settings_header(p, &props))
+                        .child(render_general_card(p, &props))
+                        .child(render_workspace_card(p, &props, cx))
+                        .child(render_appearance_card(p, &props, cx))
+                        .child(render_lan_card(p, &props))
+                        .child(render_relay_card(p, &props))
+                        .child(render_shortcuts_card(p, &props))
+                        .child(render_server_mcp_card(p, &props, cx)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_settings_nav(
+    p: Palette,
+    active: SettingsSection,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    div()
+        .w(px(220.0))
+        .h_full()
+        .flex_none()
+        .bg(p.surface_sidebar)
+        .border_r_1()
+        .border_color(p.border)
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .px(px(10.0))
+                .py(px(6.0))
+                .text_size(px(11.0))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(p.text_3)
+                .child("SETTINGS"),
+        )
+        .children(SettingsSection::ALL.into_iter().map(|(sec, label)| {
+            let is_active = sec == active;
+            div()
+                .id(format!("settings-nav-{label}"))
+                .test_support()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .bg(if is_active {
+                    p.accent_soft
+                } else {
+                    p.surface_sidebar
+                })
+                .hover(|st| if is_active { st } else { st.bg(p.surface_2) })
+                .text_size(px(13.0))
+                .font_weight(if is_active {
+                    gpui_kit::FontWeight::MEDIUM
+                } else {
+                    gpui_kit::FontWeight::NORMAL
+                })
+                .text_color(if is_active { p.accent_text } else { p.text_2 })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_settings_section(sec, cx);
+                }))
+                .child(label)
+        }))
+        .into_any_element()
+}
+
+fn render_settings_header(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
+    let lead = if props.is_loopback {
+        "Local-first: this machine owns the project. No sign-in on 127.0.0.1."
+    } else {
+        "Connected to a remote cboard server."
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(px(22.0))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(p.text)
+                .child("Settings"),
+        )
+        .child(div().text_size(px(13.0)).text_color(p.text_2).child(lead))
+        .into_any_element()
+}
+
+fn section_card(
+    p: Palette,
+    id: &'static str,
+    focused: bool,
+    title: impl IntoElement,
+    body: impl IntoElement,
+) -> AnyElement {
+    div()
+        .id(id)
+        .p(px(18.0))
+        .rounded(px(10.0))
+        .bg(p.surface)
+        .border_1()
+        .border_color(if focused { p.accent } else { p.border })
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(title)
+        .child(body)
+        .into_any_element()
+}
+
+fn card_title(p: Palette, icon: AssetIcon, text: &'static str) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(Icon::new(icon).small().text_color(p.accent_text))
+        .child(
+            div()
+                .text_size(px(15.0))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(p.text)
+                .child(text),
+        )
+        .into_any_element()
+}
+
+fn badge(p: Palette, label: impl Into<String>, tone: gpui_kit::Hsla) -> AnyElement {
+    div()
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(999.0))
+        .bg(p.surface_2)
+        .border_1()
+        .border_color(p.border)
+        .text_size(px(11.0))
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(tone)
+        .child(label.into())
+        .into_any_element()
+}
+
+fn render_general_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
+    let mode_label = if props.embedded_server {
+        "Standalone Single-Process (Embedded Server)"
+    } else if props.is_loopback {
+        "Local Mode (External Loopback Server)"
+    } else {
+        "Remote Mode"
+    };
+    let name = if props.session_name.trim().is_empty() {
+        "You"
+    } else {
+        props.session_name
+    };
+    let role_label = props
+        .project_role
+        .map(|r| {
+            let mut c = r.chars();
+            match c.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), c.as_str()),
+                None => String::new(),
+            }
+        })
+        .filter(|s| !s.is_empty());
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .size(px(32.0))
+                                .rounded(px(999.0))
+                                .bg(p.accent_soft)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(13.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(p.accent_text)
+                                .child(if props.is_loopback { "L" } else { "R" }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(p.text)
+                                        .child(format!("{mode_label} · {name}")),
+                                )
+                                .child(div().text_size(px(12.0)).text_color(p.text_3).child(
+                                    if props.is_loopback {
+                                        "Signed in automatically on loopback · no login gate"
+                                    } else {
+                                        "Authenticated session over network"
+                                    },
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when_some(role_label, |this, role| {
+                            this.child(badge(p, role, p.text_2))
+                        })
+                        .child(badge(
+                            p,
+                            if props.is_loopback {
+                                "Loopback"
+                            } else {
+                                "Network"
+                            },
+                            p.live,
+                        )),
+                ),
+        )
+        .when_some(props.data_dir, |this, dir| {
+            this.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .bg(p.surface_2)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_3)
+                            .child("Data dir:"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(p.text_2)
+                            .truncate()
+                            .child(dir.to_owned()),
+                    ),
+            )
+        });
+
+    section_card(
+        p,
+        "settings-sec-general",
+        props.active_section == SettingsSection::General,
+        card_title(p, AssetIcon::Monitor, "General"),
+        body,
+    )
+}
+
+fn render_workspace_card(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let body = if props.active_project_id.is_none() {
+        div()
+            .text_size(px(13.0))
+            .text_color(p.text_2)
+            .child("Open a project from Home to bind or unbind its workspace git repository.")
+            .into_any_element()
+    } else {
+        let project_name = props
+            .active_project_title
+            .unwrap_or("Active project")
+            .to_owned();
+        let bound_root = props.workspace_root.and_then(|opt| opt.as_deref());
+        let is_bound = bound_root.is_some();
+        let can_mutate = props.is_loopback && !props.workspace_loading;
+
+        let path_display = if props.workspace_loading {
+            div()
+                .text_size(px(12.5))
+                .text_color(p.text_3)
+                .child("Reading workspace binding…")
+                .into_any_element()
+        } else if let Some(root) = bound_root {
+            div()
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .bg(p.surface_2)
+                .border_1()
+                .border_color(p.border)
+                .text_size(px(12.5))
+                .text_color(p.text)
+                .truncate()
+                .child(root.to_owned())
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(12.5))
+                .text_color(p.text_3)
+                .child("Not bound")
+                .into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(p.text_2)
+                            .child(format!("Project: {project_name}")),
+                    )
+                    .when(is_bound, |this| this.child(badge(p, "Bound", p.live))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_w_0().child(path_display))
+                    .child(
+                        Button::new("ws-browse-btn")
+                            .secondary()
+                            .small()
+                            .icon(Icon::new(AssetIcon::FolderOpen))
+                            .label("Browse…")
+                            .disabled(!can_mutate)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_workspace_folder(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ws-edit-btn")
+                            .secondary()
+                            .small()
+                            .icon(Icon::new(AssetIcon::Pencil))
+                            .label("Edit path")
+                            .disabled(!can_mutate)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.begin_workspace_edit(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ws-unbind-btn")
+                            .danger()
+                            .small()
+                            .label("Unbind")
+                            .disabled(!can_mutate || !is_bound)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.unbind_workspace_root(cx);
+                            })),
+                    ),
+            )
+            .when(props.workspace_editing, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div().flex_1().child(
+                                Input::new(props.workspace_input)
+                                    .id("ws-path-input")
+                                    .aria_label("Workspace repo path"),
+                            ),
+                        )
+                        .child(
+                            Button::new("ws-save-btn")
+                                .primary()
+                                .small()
+                                .label("Save")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_workspace_edit(Some(window), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("ws-cancel-btn")
+                                .secondary()
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cancel_workspace_edit(Some(window), cx);
+                                })),
+                        ),
+                )
+            })
+            .when_some(props.workspace_error, |this, err| {
+                this.child(
+                    div()
+                        .id("ws-error-banner")
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(p.surface_2)
+                        .border_1()
+                        .border_color(p.danger)
+                        .text_size(px(12.0))
+                        .text_color(p.danger)
+                        .child(err.to_owned()),
+                )
+            })
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(p.text_3)
+                    .child(if props.is_loopback {
+                        "Only this computer can bind or unbind a local git checkout (loopback-only guard)."
+                    } else {
+                        "Workspace binding can only be changed from the computer running the server."
+                    }),
+            )
+            .into_any_element()
+    };
+
+    section_card(
+        p,
+        "settings-sec-workspace",
+        props.active_section == SettingsSection::Workspace,
+        card_title(p, AssetIcon::FolderOpen, "Workspace repo path"),
+        body,
+    )
+}
+
+fn render_appearance_card(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let body = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .child("Theme"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_3)
+                        .child(format!(
+                            "Active palette: {} (persisted locally)",
+                            props.resolved_theme.label()
+                        )),
+                ),
+        )
+        .child(div().flex().items_center().gap(px(6.0)).children(
+            ThemePreference::ALL.into_iter().map(|(pref, label)| {
+                let active = props.theme_pref == pref;
+                let id = match pref {
+                    ThemePreference::System => "theme-opt-system",
+                    ThemePreference::Light => "theme-opt-light",
+                    ThemePreference::Dark => "theme-opt-dark",
+                };
+                div()
+                    .id(id)
+                    .test_support()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .font_weight(if active {
+                        gpui_kit::FontWeight::MEDIUM
+                    } else {
+                        gpui_kit::FontWeight::NORMAL
+                    })
+                    .bg(if active { p.accent_soft } else { p.surface_2 })
+                    .border_1()
+                    .border_color(if active { p.accent } else { p.border })
+                    .text_color(if active { p.accent_text } else { p.text_2 })
+                    .hover(|st| {
+                        if active {
+                            st
+                        } else {
+                            st.bg(p.surface_3).border_color(p.border_strong)
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_theme_preference(pref, Some(window), cx);
+                    }))
+                    .child(label)
+            }),
+        ));
+
+    section_card(
+        p,
+        "settings-sec-appearance",
+        props.active_section == SettingsSection::Appearance,
+        card_title(p, IconName::Sun.into(), "Appearance"),
+        body,
+    )
+}
+
+fn render_lan_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
+    let title = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(card_title(p, AssetIcon::Wifi, "Mobile / LAN access"))
+        .child(badge(p, "Planned", p.warn));
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(p.text_2)
+                .child("Pair a tablet or phone with a single-use token once the server runs with --host on your network. Pairing, QR code, and device revocation are planned for a later milestone."),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(p.surface_2)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(12.5))
+                        .text_color(p.text_3)
+                        .child("•••-•••"),
+                )
+                .child(
+                    Button::new("lan-new-token-disabled")
+                        .secondary()
+                        .small()
+                        .label("New token")
+                        .disabled(true),
+                )
+                .child(
+                    Button::new("lan-devices-disabled")
+                        .secondary()
+                        .small()
+                        .label("Paired devices (0)")
+                        .disabled(true),
+                ),
+        );
+
+    section_card(
+        p,
+        "settings-sec-lan",
+        props.active_section == SettingsSection::MobileLan,
+        title,
+        body,
+    )
+}
+
+fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
+    let title = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(card_title(p, AssetIcon::Cloud, "Remote / Relay server"))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(badge(p, "Optional · not connected", p.text_3))
+                .child(badge(p, "Planned", p.warn)),
+        );
+
+    let body = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(12.5))
+                .text_color(p.text_2)
+                .child("Connect this machine to a relay or hosted server to sync with other people. cboard keeps working locally without it."),
+        )
+        .child(
+            Button::new("relay-connect-disabled")
+                .secondary()
+                .small()
+                .label("Connect…")
+                .disabled(true),
+        );
+
+    section_card(
+        p,
+        "settings-sec-relay",
+        props.active_section == SettingsSection::RemoteRelay,
+        title,
+        body,
+    )
+}
+
+fn render_shortcuts_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
+    let shortcuts = [
+        ("Ctrl+K", "Open command palette"),
+        ("Ctrl+\\", "Toggle left & right sidebars"),
+        ("Esc", "Close modal, palette, or clear selection"),
+        ("Ctrl++ / Ctrl+-", "Zoom in / out on Canvas"),
+        ("Ctrl+0", "Reset Canvas zoom to 100%"),
+        ("Shift+1", "Zoom Canvas to fit scene"),
+    ];
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .children(shortcuts.into_iter().map(|(keys, desc)| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .py(px(4.0))
+                .border_b_1()
+                .border_color(p.border)
+                .child(div().text_size(px(12.5)).text_color(p.text_2).child(desc))
+                .child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(5.0))
+                        .bg(p.surface_2)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(11.5))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .child(keys),
+                )
+        }));
+
+    section_card(
+        p,
+        "settings-sec-keys",
+        props.active_section == SettingsSection::Shortcuts,
+        card_title(p, AssetIcon::Keyboard, "Keyboard shortcuts"),
+        body,
+    )
+}
+
+fn render_server_mcp_card(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let mcp_url = format!("{}/mcp", props.server_url.trim_end_matches('/'));
+    let (health_label, health_color) = match props.server_healthy {
+        Some(true) => ("Healthy", p.live),
+        Some(false) => ("Offline", p.danger),
+        None => ("Checking…", p.warn),
+    };
+    let mode_tag = if props.embedded_server {
+        "Embedded"
+    } else {
+        "External"
+    };
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(74.0))
+                        .text_size(px(12.5))
+                        .text_color(p.text_3)
+                        .child("Server"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(p.surface_2)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(12.5))
+                        .text_color(p.text)
+                        .truncate()
+                        .child(props.server_url.to_owned()),
+                )
+                .child(badge(p, mode_tag, p.text_2))
+                .child(badge(p, health_label, health_color)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(74.0))
+                        .text_size(px(12.5))
+                        .text_color(p.text_3)
+                        .child("MCP URL"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(p.surface_2)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(12.5))
+                        .text_color(p.text)
+                        .truncate()
+                        .child(mcp_url.clone()),
+                )
+                .child(
+                    Button::new("copy-mcp-btn")
+                        .secondary()
+                        .small()
+                        .icon(Icon::new(if props.mcp_copied {
+                            AssetIcon::Check
+                        } else {
+                            AssetIcon::Copy
+                        }))
+                        .label(if props.mcp_copied { "Copied" } else { "Copy" })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(mcp_url.clone()));
+                            this.mark_mcp_copied(cx);
+                        })),
+                ),
+        );
+
+    section_card(
+        p,
+        "settings-sec-server",
+        props.active_section == SettingsSection::ServerMcp,
+        card_title(p, AssetIcon::Server, "Server & MCP"),
+        body,
+    )
+}

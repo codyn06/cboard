@@ -1,6 +1,7 @@
+use crate::prefs::ThemePreference;
 use gpui_kit::{
     component::theme::{Theme, ThemeMode},
-    rgb, App, Hsla, Window,
+    rgb, App, Hsla, Window, WindowAppearance,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -15,6 +16,17 @@ impl AppThemeMode {
         match self {
             Self::AshDark => Self::Light,
             Self::Light => Self::AshDark,
+        }
+    }
+
+    pub fn resolve(pref: ThemePreference, appearance: WindowAppearance) -> Self {
+        match pref {
+            ThemePreference::System => match appearance {
+                WindowAppearance::Light | WindowAppearance::VibrantLight => Self::Light,
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::AshDark,
+            },
+            ThemePreference::Light => Self::Light,
+            ThemePreference::Dark => Self::AshDark,
         }
     }
 
@@ -181,6 +193,10 @@ pub fn apply_theme(mode: AppThemeMode, window: Option<&mut Window>, cx: &mut App
         theme.colors.button_secondary_hover = p.surface_3;
         theme.colors.button_secondary_active = p.surface_3;
         theme.colors.button_secondary_foreground = p.text;
+        theme.colors.danger = p.danger;
+        theme.colors.danger_hover = p.danger;
+        theme.colors.danger_active = p.danger;
+        theme.colors.danger_foreground = p.on_accent;
         theme.radius = gpui_kit::px(6.0);
         theme.radius_lg = gpui_kit::px(10.0);
     });

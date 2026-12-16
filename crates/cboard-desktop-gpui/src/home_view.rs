@@ -4,15 +4,17 @@ use crate::{
     theme::Palette,
 };
 use gpui_kit::{
+    assets::IconName as AssetIcon,
     component::{
         button::{Button, ButtonVariants as _},
         input::{Input, InputState},
-        IconName, IconNamed as _, Sizable as _,
+        Icon, IconName, IconNamed as _, Sizable as _,
     },
     div,
     prelude::FluentBuilder as _,
     px, svg, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -115,14 +117,30 @@ fn render_header(
                 ),
         )
         .child(
-            Button::new("refresh-projects")
-                .secondary()
-                .small()
-                .icon(IconName::RefreshCw)
-                .label(if loading { "Refreshing…" } else { "Refresh" })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.refresh_projects(cx);
-                })),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    Button::new("refresh-projects")
+                        .secondary()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .label(if loading { "Refreshing…" } else { "Refresh" })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_projects(cx);
+                        })),
+                )
+                .child(
+                    Button::new("new-project-btn")
+                        .primary()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label("New Project")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_project_modal(Some(window), cx);
+                        })),
+                ),
         )
         .into_any_element()
 }
@@ -156,6 +174,7 @@ fn render_toolbar(
                 let active = scope == s;
                 div()
                     .id(format!("scope-{}", label))
+                    .test_support()
                     .px(px(12.0))
                     .py(px(6.0))
                     .rounded(px(6.0))
@@ -295,9 +314,16 @@ fn render_project_grid(
         .gap(px(14.0))
         .children(visible.iter().map(|project| {
             let pid = project.id.clone();
+            let pid_rename = project.id.clone();
+            let pid_archive = project.id.clone();
+            let pid_restore = project.id.clone();
+            let pid_delete = project.id.clone();
             let is_public = project.is_public();
             let archived = project.archived;
             let name = project.name().to_owned();
+            let title_for_rename = project.title.clone();
+            let title_for_archive = name.clone();
+            let title_for_delete = project.title.clone();
             let short_id = project.short_id().to_owned();
 
             div()
@@ -360,6 +386,7 @@ fn render_project_grid(
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(6.0))
                         .text_size(px(12.0))
                         .text_color(palette.text_3)
                         .child(format!("ID {short_id}"))
@@ -368,13 +395,72 @@ fn render_project_grid(
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
-                                .text_color(palette.accent_text)
-                                .child("Open Canvas")
-                                .child(
-                                    gpui_kit::component::Icon::new(IconName::ChevronRight)
-                                        .xsmall()
-                                        .text_color(palette.accent_text),
-                                ),
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .when(!archived, |row| {
+                                    row.child(card_action_btn(
+                                        format!("project-rename-{pid_rename}"),
+                                        palette,
+                                        AssetIcon::Pencil,
+                                        "Rename",
+                                        false,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_rename_project_modal(
+                                                pid_rename.clone(),
+                                                title_for_rename.clone(),
+                                                Some(window),
+                                                cx,
+                                            );
+                                        }),
+                                    ))
+                                    .child(card_action_btn(
+                                        format!("project-archive-{pid_archive}"),
+                                        palette,
+                                        AssetIcon::Archive,
+                                        "Archive",
+                                        false,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_archive_project_modal(
+                                                pid_archive.clone(),
+                                                title_for_archive.clone(),
+                                                Some(window),
+                                                cx,
+                                            );
+                                        }),
+                                    ))
+                                })
+                                .when(archived, |row| {
+                                    row.child(card_action_btn(
+                                        format!("project-restore-{pid_restore}"),
+                                        palette,
+                                        AssetIcon::ArchiveRestore,
+                                        "Restore",
+                                        false,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.restore_project(pid_restore.clone(), cx);
+                                        }),
+                                    ))
+                                    .child(card_action_btn(
+                                        format!("project-delete-{pid_delete}"),
+                                        palette,
+                                        AssetIcon::Trash,
+                                        "Delete",
+                                        true,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_delete_project_modal(
+                                                pid_delete.clone(),
+                                                title_for_delete.clone(),
+                                                Some(window),
+                                                cx,
+                                            );
+                                        }),
+                                    ))
+                                }),
                         ),
                 )
         }))
@@ -420,4 +506,38 @@ fn visibility_badge(palette: Palette, is_public: bool, archived: bool) -> AnyEle
 
 pub fn new_search_input(window: &mut Window, cx: &mut Context<CboardApp>) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).placeholder("Filter projects by name or ID…"))
+}
+
+fn card_action_btn(
+    id: String,
+    palette: Palette,
+    icon: AssetIcon,
+    label: &'static str,
+    danger: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let fg = if danger {
+        palette.danger
+    } else {
+        palette.text_2
+    };
+    div()
+        .id(id)
+        .test_support()
+        .px(px(7.0))
+        .py(px(3.0))
+        .rounded(px(5.0))
+        .cursor_pointer()
+        .bg(palette.surface_2)
+        .border_1()
+        .border_color(palette.border)
+        .hover(|st| st.bg(palette.surface_3).border_color(palette.border_strong))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
+        .child(Icon::new(icon).xsmall().text_color(fg))
+        .child(div().text_size(px(11.0)).text_color(fg).child(label))
+        .into_any_element()
 }

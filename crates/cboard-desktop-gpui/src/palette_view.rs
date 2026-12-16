@@ -115,7 +115,13 @@ pub fn render_palette(
                                     let kind = cmd.kind.clone();
                                     let icon = match &cmd.kind {
                                         CommandKind::OpenProject(_) => IconName::Folder,
+                                        CommandKind::GoSurface(crate::model::Surface::Settings) => {
+                                            IconName::Settings
+                                        }
                                         CommandKind::GoSurface(_) => IconName::LayoutDashboard,
+                                        CommandKind::NewProject | CommandKind::NewPage => {
+                                            IconName::Plus
+                                        }
                                         CommandKind::ToggleTheme => IconName::Sun,
                                         CommandKind::ToggleSidebars => IconName::PanelLeft,
                                         CommandKind::ZoomFit

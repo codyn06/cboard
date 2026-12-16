@@ -3,7 +3,7 @@ use cboard_canvas::{bounds_from_meta, Aabb, Camera, Item, Point, SceneIndex, MAX
 use cboard_core::scene::SceneNodeKind;
 use gpui_kit::{rgba, Rgba};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 pub const ZOOM_STEP: f64 = 1.25;
@@ -44,6 +44,22 @@ impl DesignPage {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+pub struct CreatedSceneNode {
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub node_id: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SceneOpsReply {
+    #[serde(default)]
+    pub applied: usize,
+    #[serde(default)]
+    pub created: Vec<CreatedSceneNode>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct SceneResponse {
     #[serde(default)]
     pub nodes: Vec<SceneNode>,
@@ -55,6 +71,76 @@ pub struct SceneResponse {
     pub designs: Vec<String>,
     #[serde(default)]
     pub design_pages: Vec<DesignPage>,
+}
+
+const NEW_PAGE_CLIENT_ID: &str = "new-page";
+
+/// Returns the first `"Page N"` title not already taken in `pages`.
+pub fn next_page_title(pages: &[DesignPage]) -> String {
+    (pages.len() + 1..)
+        .map(|n| format!("Page {n}"))
+        .find(|t| !pages.iter().any(|p| p.title == *t))
+        .unwrap_or_else(|| "Page 1".to_owned())
+}
+
+pub fn create_page_ops(title: &str) -> Value {
+    json!([{
+        "op": "create",
+        "kind": "SpatialCanvas",
+        "client_id": NEW_PAGE_CLIENT_ID,
+        "meta": {
+            "title": title.trim(),
+            "surface": "design"
+        }
+    }])
+}
+
+pub fn created_page_id(reply: &SceneOpsReply) -> Option<String> {
+    reply
+        .created
+        .iter()
+        .find(|c| c.client_id.as_deref() == Some(NEW_PAGE_CLIENT_ID))
+        .map(|c| c.node_id.clone())
+        .filter(|id| !id.is_empty())
+}
+
+pub fn rename_page_ops(page: &DesignPage, title: &str) -> Option<Value> {
+    let trimmed = title.trim();
+    (!trimmed.is_empty() && trimmed != page.title).then(|| {
+        json!([{
+            "op": "set_meta",
+            "node": page.id,
+            "key": "title",
+            "value": trimmed
+        }])
+    })
+}
+
+pub fn delete_page_ops(page_id: &str) -> Value {
+    json!([{ "op": "delete", "node": page_id }])
+}
+
+/// Computes the next active page id after deleting `deleted_id`.
+/// If the active page wasn't deleted, it remains active; otherwise prefers the
+/// next sibling (or previous if deleting the last entry), or `None` when empty.
+pub fn next_page_after_delete(
+    pages: &[DesignPage],
+    deleted_id: &str,
+    active_id: Option<&str>,
+) -> Option<String> {
+    if let Some(cur) = active_id {
+        if cur != deleted_id && pages.iter().any(|p| p.id == cur) {
+            return Some(cur.to_owned());
+        }
+    }
+    let idx = pages.iter().position(|p| p.id == deleted_id)?;
+    if idx + 1 < pages.len() {
+        Some(pages[idx + 1].id.clone())
+    } else if idx > 0 {
+        Some(pages[idx - 1].id.clone())
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -619,5 +705,69 @@ mod tests {
         assert!((before.x - after.x).abs() < 1e-6);
         assert!((before.y - after.y).abs() < 1e-6);
         assert_eq!(zoom_percent(&cam), 125);
+    }
+
+    #[test]
+    fn page_lifecycle_helpers_and_delete_fallback() {
+        let pages = vec![
+            DesignPage {
+                id: "p1".into(),
+                title: "Page 1".into(),
+            },
+            DesignPage {
+                id: "p2".into(),
+                title: "Page 2".into(),
+            },
+            DesignPage {
+                id: "p3".into(),
+                title: "Page 4".into(),
+            },
+        ];
+        assert_eq!(next_page_title(&pages), "Page 5");
+        assert_eq!(next_page_title(&[]), "Page 1");
+
+        let create = create_page_ops("  Specs ");
+        assert_eq!(create[0]["op"], "create");
+        assert_eq!(create[0]["kind"], "SpatialCanvas");
+        assert_eq!(create[0]["meta"]["title"], "Specs");
+        assert_eq!(create[0]["meta"]["surface"], "design");
+
+        let reply = SceneOpsReply {
+            applied: 1,
+            created: vec![CreatedSceneNode {
+                client_id: Some("new-page".into()),
+                node_id: "12@34".into(),
+            }],
+        };
+        assert_eq!(created_page_id(&reply).as_deref(), Some("12@34"));
+
+        assert!(rename_page_ops(&pages[0], "  ").is_none());
+        assert!(rename_page_ops(&pages[0], "Page 1").is_none());
+        let ren = rename_page_ops(&pages[0], " Overview ").unwrap();
+        assert_eq!(ren[0]["op"], "set_meta");
+        assert_eq!(ren[0]["node"], "p1");
+        assert_eq!(ren[0]["value"], "Overview");
+
+        let del = delete_page_ops("p2");
+        assert_eq!(del[0]["op"], "delete");
+        assert_eq!(del[0]["node"], "p2");
+
+        // Deleting inactive page keeps active page.
+        assert_eq!(
+            next_page_after_delete(&pages, "p2", Some("p1")).as_deref(),
+            Some("p1")
+        );
+        // Deleting active middle page picks next sibling.
+        assert_eq!(
+            next_page_after_delete(&pages, "p2", Some("p2")).as_deref(),
+            Some("p3")
+        );
+        // Deleting active last page picks previous sibling.
+        assert_eq!(
+            next_page_after_delete(&pages, "p3", Some("p3")).as_deref(),
+            Some("p2")
+        );
+        // Deleting sole page returns None.
+        assert_eq!(next_page_after_delete(&pages[..1], "p1", Some("p1")), None);
     }
 }

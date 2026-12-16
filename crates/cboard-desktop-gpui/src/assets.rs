@@ -2,7 +2,30 @@ use gpui_kit::assets::{icon_assets, Assets};
 use gpui_kit::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
 
-icon_assets!(ExtraIcons, [Circle, Type, Layers, Lock]);
+icon_assets!(
+    ExtraIcons,
+    [
+        Circle,
+        Type,
+        Layers,
+        Lock,
+        Pencil,
+        Archive,
+        ArchiveRestore,
+        Monitor,
+        Server,
+        Keyboard,
+        Wifi,
+        Cloud,
+        Trash,
+        FolderOpen,
+        Settings,
+        Plus,
+        Copy,
+        Check,
+        X
+    ]
+);
 
 /// Combined asset source: GPUI Component's default Lucide subset plus the four
 /// additional Lucide icons used by the Canvas layers/header (`Circle`, `Type`, `Layers`, `Lock`).

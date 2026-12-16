@@ -309,6 +309,37 @@ pub async fn set_root(call: &mut Call, project: &str) -> ApiResult<Reply> {
     Ok(Reply::ok(json!({ "root": display_root(Path::new(&root)) })))
 }
 
+/// `DELETE /v1/projects/:p/workspace`: unbinds the workspace root (owner + loopback only).
+pub async fn clear_root(call: &mut Call, project: &str) -> ApiResult<Reply> {
+    let project = uuid_segment(project, "project id")?;
+    // Fails closed: a request whose peer is unknown is treated as remote.
+    if !call.peer.is_some_and(|p: SocketAddr| is_loopback(p.ip())) {
+        return Err(ApiError::new(
+            403,
+            "LOOPBACK_ONLY",
+            "the workspace root can only be changed from this computer",
+        ));
+    }
+    let actor = call.actor();
+    blocking(&call.st, move |st| {
+        authorize(st, &actor, &project, true)?;
+        let owner =
+            st.read(|conn| Ok(member_role(conn, &project, &actor)? == Some(Role::Owner)))?;
+        if !owner {
+            return Err(ApiError::new(
+                403,
+                "FORBIDDEN",
+                "only the owner can unbind a workspace",
+            ));
+        }
+        st.db
+            .write(|conn| workspaces::clear_root(conn, &project).map_err(DbError::from))?;
+        Ok(())
+    })
+    .await?;
+    Ok(Reply::ok(json!({ "root": Value::Null })))
+}
+
 /// The first `# ` heading within the first bytes of a file, else the file name.
 fn title_of(file: &Path) -> String {
     let fallback = || {

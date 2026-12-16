@@ -1,0 +1,337 @@
+//! Embedded in-process `cboard-server` lifecycle and OS data/config directory resolution.
+//!
+//! This is the only module in `cboard-desktop-gpui` that touches `cboard-server` /
+//! `cboard-storage`; all GPUI views communicate with the server strictly over local HTTP/WS.
+
+use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
+use cboard_server::{build_app, ensure_local_user, migrate_all, serve, ServerConfig};
+use cboard_storage::Db;
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::sync::oneshot;
+
+pub const DEFAULT_MCP_PORT: u16 = 3847;
+const DB_FILE: &str = "cboard.db";
+const SESSION_KEY_FILE: &str = "session.key";
+const SERVER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Resolves the OS data directory using the same convention as `cboard-cli` and `cboard-desktop`.
+pub fn resolve_data_dir() -> PathBuf {
+    resolve_data_dir_with_env(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+}
+
+pub fn resolve_data_dir_with_env(env: impl Fn(&str) -> Option<String>) -> PathBuf {
+    if let Some(v) = env("CBOARD_DATA_DIR") {
+        return PathBuf::from(v);
+    }
+    os_default_data_dir(&env)
+}
+
+/// Resolves the OS config directory for `gpui-prefs.json`.
+pub fn resolve_config_dir() -> PathBuf {
+    resolve_config_dir_with_env(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+}
+
+pub fn resolve_config_dir_with_env(env: impl Fn(&str) -> Option<String>) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(roaming) = env("APPDATA") {
+            return PathBuf::from(roaming).join("cboard");
+        }
+        if let Some(local) = env("LOCALAPPDATA") {
+            return PathBuf::from(local).join("cboard");
+        }
+        if let Some(profile) = env("USERPROFILE") {
+            return PathBuf::from(profile).join(".cboard");
+        }
+        PathBuf::from("cboard-config")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = env("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("cboard");
+        }
+        PathBuf::from("cboard-config")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(xdg) = env("XDG_CONFIG_HOME") {
+            return PathBuf::from(xdg).join("cboard");
+        }
+        if let Some(home) = env("HOME") {
+            return PathBuf::from(home).join(".config").join("cboard");
+        }
+        PathBuf::from("cboard-config")
+    }
+}
+
+fn os_default_data_dir(env: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = env("LOCALAPPDATA") {
+            return PathBuf::from(local).join("cboard");
+        }
+        if let Some(roaming) = env("APPDATA") {
+            return PathBuf::from(roaming).join("cboard");
+        }
+        if let Some(profile) = env("USERPROFILE") {
+            return PathBuf::from(profile).join(".cboard");
+        }
+        PathBuf::from("cboard-data")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = env("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("cboard");
+        }
+        PathBuf::from("cboard-data")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(xdg) = env("XDG_DATA_HOME") {
+            return PathBuf::from(xdg).join("cboard");
+        }
+        if let Some(home) = env("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("cboard");
+        }
+        PathBuf::from("cboard-data")
+    }
+}
+
+/// Loads or creates the persistent 32-byte session signing key in `dir/session.key`.
+/// On Unix, the key file is created with mode `0600`.
+pub fn session_key(dir: &Path) -> Result<Vec<u8>, String> {
+    let path = dir.join(SESSION_KEY_FILE);
+    if let Ok(hex) = std::fs::read_to_string(&path) {
+        let trimmed = hex.trim();
+        if trimmed.len() >= 64 && trimmed.len() % 2 == 0 {
+            let bytes: Option<Vec<u8>> = (0..trimmed.len() / 2)
+                .map(|i| u8::from_str_radix(&trimmed[2 * i..2 * i + 2], 16).ok())
+                .collect();
+            if let Some(b) = bytes.filter(|b| b.len() >= 32) {
+                return Ok(b);
+            }
+        }
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("no system randomness: {e}"))?;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    write_secret_file(&path, hex.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(bytes.to_vec())
+}
+
+fn write_secret_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(contents)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        f.write_all(contents)
+    }
+}
+
+/// Binds a loopback listener. When `explicit_port` is `None`, tries `DEFAULT_MCP_PORT` (3847)
+/// first and falls back to an OS-assigned ephemeral port (`0`) if busy. When `Some(port)`,
+/// binds that exact port (`0` for ephemeral).
+pub async fn bind_loopback_listener(
+    explicit_port: Option<u16>,
+) -> Result<(tokio::net::TcpListener, u16), String> {
+    let listener = match explicit_port {
+        Some(port) => tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .map_err(|e| format!("cannot bind 127.0.0.1:{port}: {e}"))?,
+        None => match tokio::net::TcpListener::bind(("127.0.0.1", DEFAULT_MCP_PORT)).await {
+            Ok(l) => l,
+            Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .map_err(|e| format!("cannot bind loopback port: {e}"))?,
+        },
+    };
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("cannot read bound address: {e}"))?
+        .port();
+    Ok((listener, port))
+}
+
+pub struct EmbeddedServer {
+    pub base_url: String,
+    pub mcp_url: String,
+    pub port: u16,
+    pub data_dir: PathBuf,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl EmbeddedServer {
+    /// Initializes SQLite, runs migrations, ensures the local user and session key, binds the
+    /// loopback listener, and spawns the embedded Axum server on a background Tokio runtime.
+    pub fn start(data_dir: &Path, explicit_port: Option<u16>) -> Result<Self, String> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let dir = data_dir.to_path_buf();
+            return std::thread::spawn(move || Self::start_inner(&dir, explicit_port))
+                .join()
+                .map_err(|_| "embedded server startup thread panicked".to_owned())?;
+        }
+        Self::start_inner(data_dir, explicit_port)
+    }
+
+    fn start_inner(data_dir: &Path, explicit_port: Option<u16>) -> Result<Self, String> {
+        std::fs::create_dir_all(data_dir)
+            .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
+        let db = Db::open(data_dir.join(DB_FILE)).map_err(|e| e.to_string())?;
+        migrate_all(&db).map_err(|e| e.to_string())?;
+        let user = ensure_local_user(&db, &SystemIdGen as &dyn IdGen, SystemClock.now())
+            .map_err(|e| e.to_string())?;
+        let key = session_key(data_dir)?;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("cboard-gpui-server")
+            .build()
+            .map_err(|e| format!("cannot start async server runtime: {e}"))?;
+
+        let (listener, actual_port) = runtime.block_on(bind_loopback_listener(explicit_port))?;
+
+        let mut server_cfg = ServerConfig::new(Arc::new(db), key, user);
+        server_cfg.allowed_origins = ServerConfig::loopback_origins(actual_port);
+        server_cfg.embed_web = false;
+        let _rt_guard = runtime.enter();
+        let app = build_app(server_cfg).map_err(|e| e.to_string())?;
+        drop(_rt_guard);
+
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        runtime.spawn(async move {
+            let shutdown = async move {
+                let _ = shutdown_rx.await;
+            };
+            if let Err(e) = serve(listener, app, shutdown).await {
+                eprintln!("cboard-desktop-gpui: embedded server error: {e}");
+            }
+        });
+
+        Ok(Self {
+            base_url: format!("http://127.0.0.1:{actual_port}"),
+            mcp_url: format!("http://127.0.0.1:{actual_port}/mcp"),
+            port: actual_port,
+            data_dir: data_dir.to_path_buf(),
+            shutdown_tx: Some(shutdown_tx),
+            runtime: Some(runtime),
+        })
+    }
+
+    /// Deterministically shuts down the embedded server and waits up to `SERVER_SHUTDOWN_TIMEOUT`
+    /// so the bound loopback port is released cleanly before process exit or restart.
+    pub fn shutdown(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(rt) = self.runtime.take() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                let _ = std::thread::spawn(move || {
+                    rt.shutdown_timeout(SERVER_SHUTDOWN_TIMEOUT);
+                })
+                .join();
+            } else {
+                rt.shutdown_timeout(SERVER_SHUTDOWN_TIMEOUT);
+            }
+        }
+    }
+}
+
+impl Drop for EmbeddedServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::ApiClient;
+
+    #[test]
+    fn resolves_data_and_config_dirs_matching_cli_convention() {
+        let with_override = |k: &str| (k == "CBOARD_DATA_DIR").then(|| "/custom/cboard".to_owned());
+        assert_eq!(
+            resolve_data_dir_with_env(with_override),
+            PathBuf::from("/custom/cboard")
+        );
+
+        let os_env = |k: &str| match k {
+            "LOCALAPPDATA" => Some("C:\\Users\\test\\AppData\\Local".into()),
+            "APPDATA" => Some("C:\\Users\\test\\AppData\\Roaming".into()),
+            "XDG_DATA_HOME" => Some("/home/test/.local/share".into()),
+            "XDG_CONFIG_HOME" => Some("/home/test/.config".into()),
+            "HOME" => Some("/home/test".into()),
+            _ => None,
+        };
+        assert!(resolve_data_dir_with_env(os_env).ends_with("cboard"));
+        assert!(resolve_config_dir_with_env(os_env).ends_with("cboard"));
+    }
+
+    #[test]
+    fn embedded_server_serves_http_and_releases_port_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(dir.path(), Some(0)).unwrap();
+        let port = server.port;
+        assert_ne!(port, 0);
+
+        let client = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            assert!(client.fetch_health().await.unwrap());
+            let sess = client.fetch_session().await.unwrap();
+            assert!(!sess.principal_id.is_empty());
+            assert!(!sess.csrf_token.is_empty());
+            let created = client
+                .create_project("Runtime Test", "private")
+                .await
+                .unwrap();
+            assert_eq!(created.title, "Runtime Test");
+            let list = client.fetch_projects().await.unwrap();
+            assert!(list.iter().any(|p| p.id == created.id));
+        });
+        drop(client);
+
+        server.shutdown();
+
+        // Port must be cleanly released and immediately rebindable.
+        let mut restarted = EmbeddedServer::start(dir.path(), Some(port)).unwrap();
+        assert_eq!(restarted.port, port);
+        restarted.shutdown();
+    }
+}
