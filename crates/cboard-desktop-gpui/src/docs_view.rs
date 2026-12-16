@@ -1,5 +1,5 @@
 use crate::{
-    api::ApiClient,
+    api::{AbortOnDrop, ApiClient},
     markdown::markdown,
     theme::{palette, AppThemeMode},
 };
@@ -112,12 +112,6 @@ fn linked_node<'a>(text: &'a str, project: &str) -> Option<&'a str> {
     })
 }
 
-struct AbortOnDrop(tokio::task::AbortHandle);
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 pub struct DocsView {
     refresh_error: Option<String>,
     api: Arc<ApiClient>,
@@ -194,23 +188,21 @@ impl DocsView {
         let abort = AbortOnDrop(job.abort_handle());
         self.listing = Some(cx.spawn(async move |this, cx| {
             let _abort = abort;
-            let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            let result = job
+                .await
+                .unwrap_or_else(|e| Err(crate::api::ReadError::temporary(e.to_string())));
             let _ = this.update(cx, |view, cx| {
                 view.listing = None;
                 view.refresh_error = None;
                 if let Err(e) = &result {
-                    if matches!(view.list, Some(Ok(_)))
-                        && (e.starts_with("cannot reach")
-                            || e.contains("failed: 5")
-                            || e.contains("returned 5"))
-                    {
-                        view.refresh_error = Some(e.clone());
+                    if matches!(view.list, Some(Ok(_))) && e.transient {
+                        view.refresh_error = Some(e.message.clone());
                         cx.notify();
                         return;
                     }
                 }
                 let previous = view.current().map(|e| (e.mtime_ms, e.size));
-                view.list = Some(result.map(|mut list| {
+                view.list = Some(result.map_err(|e| e.message).map(|mut list| {
                     list.entries.sort_by_key(|e| {
                         if e.section == Section::Runs {
                             std::cmp::Reverse(e.mtime_ms)
@@ -545,6 +537,7 @@ mod tests {
     fn isolated_workspace_and_graph_transport() {
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
         for path in ["docs/guide.md", ".cboard/runs/build.md"] {
             let file = root.path().join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -618,18 +611,32 @@ mod tests {
         let result = jumped.clone();
         let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
             let view = cx.new(|_| {
-                let mut view = DocsView::empty(Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap()), "test".into());
-                view.list = Some(Ok(Listing { truncated:false, entries:vec![Entry {
-                    section:Section::Runs, path:".cboard/runs/check.md".into(),
-                    title:"Check".into(), size:42,mtime_ms:1
-                }]}));
-                view.selected = Some(".cboard/runs/check.md".into());
-                view.body = Some(Ok("# Check\nnode_id: 019a4000-0000-7000-8000-000000000013\n\n- [link](https://example.org)\n\n|a|b|\n|-|-|\n|1|2|\n\n```\nok\n```".into()));
+                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let mut view = DocsView::empty(api, "test".into());
+                let path = ".cboard/runs/check.md".to_string();
+                let entry = Entry {
+                    section: Section::Runs,
+                    path: path.clone(),
+                    title: "Check".into(),
+                    size: 42,
+                    mtime_ms: 1,
+                };
+                view.list = Some(Ok(Listing {
+                    truncated: false,
+                    entries: vec![entry],
+                }));
+                view.selected = Some(path);
+                let body = concat!(
+                    "# Check\nnode_id: 019a4000-0000-7000-8000-000000000013\n\n",
+                    "- [link](https://example.org)\n\n|a|b|\n|-|-|\n|1|2|\n\n```\nok\n```"
+                );
+                view.body = Some(Ok(body.into()));
                 view
             });
             cx.subscribe(&view, move |_, _, event: &JumpToNode, _| {
                 *result.borrow_mut() = event.0.clone();
-            }).detach();
+            })
+            .detach();
             Root::new(view, window, cx)
         });
         cx.update_window(window.into(), |_, window, cx| {

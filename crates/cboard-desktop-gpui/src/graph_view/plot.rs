@@ -72,41 +72,6 @@ impl Plot {
         self.selected = i;
         self.neighbors = i.map(|i| self.layout.neighborhood(i)).unwrap_or_default();
     }
-    pub fn include(&mut self, d: &cboard_graph_layout::GraphNodeDetail) {
-        let mut edges: Vec<_> = self
-            .layout
-            .edges
-            .iter()
-            .map(|&(a, b)| GraphSkeletonEdge {
-                id: String::new(),
-                from: self.layout.ids[a].clone(),
-                to: self.layout.ids[b].clone(),
-                edge_type: String::new(),
-                lifecycle: String::new(),
-            })
-            .collect();
-        edges.extend(d.edges.iter().map(|e| GraphSkeletonEdge {
-            id: e.id.clone(),
-            from: e.from.clone(),
-            to: e.to.clone(),
-            edge_type: e.edge_type.clone(),
-            lifecycle: e.lifecycle.clone(),
-        }));
-        self.nodes.push(GraphSkeletonNode {
-            id: d.id.clone(),
-            node_type: d.node_type.clone(),
-            title: d.title.clone(),
-            status: d.status.clone(),
-            layer: d.layer.clone(),
-            lifecycle: d.lifecycle.clone(),
-            revision: d.revision,
-            graph_revision: d.graph_revision,
-            derivation: d.derivation.clone(),
-            namespace: String::new(),
-        });
-        self.layout.sync(&self.nodes, &edges);
-        self.jump(&d.id);
-    }
     pub fn jump(&mut self, id: &str) {
         let i = self.layout.index_of(id);
         self.select(i);

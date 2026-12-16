@@ -170,7 +170,14 @@ impl ApiClient {
         &self,
         path: &str,
     ) -> Result<T, String> {
-        self.fetch_session().await?;
+        self.get_response(path).await.map_err(|e| e.message)
+    }
+
+    async fn get_response<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, ReadError> {
+        self.fetch_session().await.map_err(ReadError::temporary)?;
         let url = format!("{}{path}", self.base_url);
         let mut req = self.http.get(&url);
         if let Some(cookie) = self.current_cookie() {
@@ -179,15 +186,18 @@ impl ApiClient {
         let res = req
             .send()
             .await
-            .map_err(|e| format!("cannot reach {url}: {e}"))?;
+            .map_err(|e| ReadError::temporary(format!("cannot reach {url}: {e}")))?;
         let status = res.status();
         if !status.is_success() {
             let msg = read_error_message(res, status).await;
-            return Err(format!("GET {path} failed: {msg}"));
+            return Err(ReadError {
+                message: format!("GET {path} failed: {msg}"),
+                transient: status.is_server_error(),
+            });
         }
         res.json::<T>()
             .await
-            .map_err(|e| format!("invalid {path} JSON: {e}"))
+            .map_err(|e| ReadError::temporary(format!("invalid {path} JSON: {e}")))
     }
 
     async fn send_mutating_json(
@@ -336,9 +346,9 @@ impl ApiClient {
     pub(crate) async fn fetch_workspace_docs(
         &self,
         project: &str,
-    ) -> Result<crate::docs_view::Listing, String> {
+    ) -> Result<crate::docs_view::Listing, ReadError> {
         let pid = percent_encode_component(project);
-        self.send_get(&format!("/v1/projects/{pid}/workspace/docs"))
+        self.get_response(&format!("/v1/projects/{pid}/workspace/docs"))
             .await
     }
 
@@ -706,6 +716,26 @@ pub fn is_loopback_base_url(base_url: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
         || host.parse::<Ipv4Addr>().is_ok_and(|a| a.is_loopback())
         || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback())
+}
+
+#[derive(Debug)]
+pub(crate) struct ReadError {
+    pub message: String,
+    pub transient: bool,
+}
+impl ReadError {
+    pub fn temporary(message: String) -> Self {
+        Self {
+            message,
+            transient: true,
+        }
+    }
+}
+pub(crate) struct AbortOnDrop(pub tokio::task::AbortHandle);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[cfg(test)]

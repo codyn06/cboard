@@ -1,7 +1,7 @@
 mod plot;
 use self::plot::{Pick, Plot};
 use crate::{
-    api::ApiClient,
+    api::{AbortOnDrop, ApiClient},
     graph_api::Snapshot,
     markdown::markdown,
     theme::{palette, AppThemeMode},
@@ -31,6 +31,8 @@ pub(crate) struct GraphView {
     pending: bool,
     loaded: bool,
     request: u64,
+    snapshot_job: Option<AbortOnDrop>,
+    detail_job: Option<AbortOnDrop>,
     pages: [usize; 2],
 }
 
@@ -97,6 +99,8 @@ impl GraphView {
             pending: false,
             loaded: false,
             request: 0,
+            snapshot_job: None,
+            detail_job: None,
             pages: [0; 2],
         }
     }
@@ -130,6 +134,7 @@ impl GraphView {
         else {
             return;
         };
+        self.snapshot_job = Some(AbortOnDrop(job.abort_handle()));
         self.loading = true;
         cx.spawn(async move |this, cx| {
             let result = job.await.map_err(|e| e.to_string()).and_then(|r| r);
@@ -147,7 +152,7 @@ impl GraphView {
                                 if initial {
                                     v.jump(id, cx);
                                 } else {
-                                    v.inspect(Some(id), cx);
+                                    v.request_detail(id, false, cx);
                                 }
                             }
                         }
@@ -164,12 +169,38 @@ impl GraphView {
         .detach();
     }
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let (mut nodes, edges, _, _) =
+        let (mut nodes, mut edges, _, _) =
             filter_graph(&self.snapshot.nodes, &self.snapshot.edges, &self.filters);
         if let Some(kind) = &self.kind {
             nodes.retain(|n| n.node_type == *kind);
         }
         self.plot.update(cx, |p, cx| {
+            // Keep a linked node visible across refreshes even outside this filter or layer.
+            if let Some(d) = self
+                .detail
+                .as_ref()
+                .filter(|d| !nodes.iter().any(|n| n.id == d.id))
+            {
+                edges.extend(d.edges.iter().map(|e| GraphSkeletonEdge {
+                    id: e.id.clone(),
+                    from: e.from.clone(),
+                    to: e.to.clone(),
+                    edge_type: e.edge_type.clone(),
+                    lifecycle: e.lifecycle.clone(),
+                }));
+                nodes.push(GraphSkeletonNode {
+                    id: d.id.clone(),
+                    node_type: d.node_type.clone(),
+                    title: d.title.clone(),
+                    status: d.status.clone(),
+                    layer: d.layer.clone(),
+                    lifecycle: d.lifecycle.clone(),
+                    revision: d.revision,
+                    graph_revision: d.graph_revision,
+                    derivation: d.derivation.clone(),
+                    namespace: String::new(),
+                });
+            }
             p.sync(nodes, &edges, self.selected.as_deref());
             cx.notify()
         });
@@ -196,12 +227,18 @@ impl GraphView {
             self.pages = [0; 2];
         }
         self.selected = id.clone();
+        self.detail_job = None;
         self.detail = None;
         self.detail_error = None;
         self.request += 1;
-        let token = self.request;
+
         cx.notify();
         let Some(id) = id else { return };
+        self.request_detail(id, true, cx);
+    }
+    fn request_detail(&mut self, id: String, navigate: bool, cx: &mut Context<Self>) {
+        self.request += 1;
+        let token = self.request;
         let api = self.api.clone();
         let project = self.project.clone();
         let Some(job) = self
@@ -210,6 +247,7 @@ impl GraphView {
         else {
             return;
         };
+        self.detail_job = Some(AbortOnDrop(job.abort_handle()));
         cx.spawn(async move |this, cx| {
             let result = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = this.update(cx, |v, cx| {
@@ -218,16 +256,26 @@ impl GraphView {
                 }
                 match result {
                     Ok(detail) => {
-                        if v.plot.read(cx).layout.index_of(&detail.id).is_none() {
-                            // A link can cross a filter, layer or the skeleton client cap.
-                            v.plot.update(cx, |plot, cx| {
-                                plot.include(&detail);
+                        let outside = v.plot.read(cx).layout.index_of(&detail.id).is_none();
+                        let overlay = !v.snapshot.nodes.iter().any(|n| n.id == detail.id);
+                        let id = detail.id.clone();
+                        v.detail_error = None;
+                        v.detail = Some(detail);
+                        if outside || overlay {
+                            v.sync(cx);
+                        }
+                        if outside && navigate {
+                            v.plot.update(cx, |p, cx| {
+                                p.jump(&id);
                                 cx.notify();
                             });
                         }
-                        v.detail = Some(detail);
                     }
-                    Err(e) => v.detail_error = Some(e),
+                    Err(e) => {
+                        v.detail = None;
+                        v.detail_error = Some(e);
+                        v.sync(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -301,6 +349,9 @@ impl GraphView {
                 }
                 _ => {}
             }
+        }
+        if d.truncated_edges {
+            content = content.child("Some connections were omitted by the graph limit.");
         }
         let titles: std::collections::HashMap<_, _> = self
             .snapshot
@@ -500,19 +551,26 @@ mod tests {
     fn inspector_edge_and_search(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let mut graph = None;
-        let window=cx.open_window(size(px(1080.),px(700.)),|window,cx|{
- let view=cx.new(|cx|GraphView::empty(Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap()),"demo".into(),AppThemeMode::Light,window,cx));
- view.update(cx,|v,cx|{
- let val=json!({"node":{"id":"a","title":"Plan","type":"decision","body":"# Plan"},"edges":[{"id":"e","type":"implements","from":"b","to":"a"}]});
- v.snapshot.nodes=serde_json::from_value(json!([val["node"],{"id":"b","title":"Build","type":"task","status":"doing"}])).unwrap();
- v.snapshot.edges=serde_json::from_value(val["edges"].clone()).unwrap();
- v.detail=GraphNodeDetail::parse(&val);
- v.selected=Some("a".into());
- v.sync(cx);
- });
- graph=Some(view.clone());
- Root::new(view,window,cx)
- });
+        let window = cx.open_window(size(px(1080.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
+            });
+            view.update(cx, |v, cx| {
+                let val = json!({
+                    "node":{"id":"a","title":"Plan","type":"decision","body":"# Plan"},
+                    "edges":[{"id":"e","type":"implements","from":"b","to":"a"}]
+                });
+                let task = json!({"id":"b","title":"Build","type":"task","status":"doing"});
+                v.snapshot.nodes = serde_json::from_value(json!([val["node"], task])).unwrap();
+                v.snapshot.edges = serde_json::from_value(val["edges"].clone()).unwrap();
+                v.detail = GraphNodeDetail::parse(&val);
+                v.selected = Some("a".into());
+                v.sync(cx);
+            });
+            graph = Some(view.clone());
+            Root::new(view, window, cx)
+        });
         let graph = graph.unwrap();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);

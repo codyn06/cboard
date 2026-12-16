@@ -114,6 +114,10 @@ impl ApiClient {
             detail.edges.extend(more.edges);
             detail.truncated_edges = more.truncated_edges;
         }
+        if detail.edges.len() > MAX_LOADED_EDGES || v["nextEdgeCursor"].is_string() {
+            detail.edges.truncate(MAX_LOADED_EDGES);
+            detail.truncated_edges = true;
+        }
         Ok(detail)
     }
 }
