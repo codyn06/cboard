@@ -6,6 +6,7 @@ fn cursor_value(next: &str, seen: &mut HashSet<String>) -> Result<String, String
     }
     Ok(percent_encode_component(next))
 }
+use crate::api::ReadError;
 use cboard_graph_layout::{
     GraphEdgesPage, GraphNodeDetail, GraphSkeletonEdge, GraphSkeletonNode, GraphSkeletonPage,
     MAX_LOADED_EDGES, MAX_LOADED_NODES,
@@ -96,21 +97,25 @@ impl ApiClient {
         &self,
         project: &str,
         id: &str,
-    ) -> Result<GraphNodeDetail, String> {
+    ) -> Result<GraphNodeDetail, ReadError> {
         if !cboard_core::graph::documents::is_uuid_shape(id) {
-            return Err("Invalid graph node ID".into());
+            return Err(ReadError::invalid("Invalid graph node ID"));
         }
         let path = format!("/v1/graph/projects/{project}/nodes/{id}?include_inactive=true");
-        let mut v: Value = self.send_get(&path).await?;
-        let mut detail = GraphNodeDetail::parse(&v).ok_or("Invalid graph detail")?;
+        let mut v: Value = self.get_response(&path).await?;
+        let mut detail =
+            GraphNodeDetail::parse(&v).ok_or_else(|| ReadError::invalid("Invalid graph detail"))?;
         let mut seen = HashSet::new();
         while let Some(next) = v["nextEdgeCursor"].as_str() {
             if detail.edges.len() >= MAX_LOADED_EDGES {
                 break;
             }
-            let next = cursor_value(next, &mut seen)?;
-            v = self.send_get(&format!("{path}&edge_cursor={next}")).await?;
-            let more = GraphNodeDetail::parse(&v).ok_or("Invalid edge page")?;
+            let next = cursor_value(next, &mut seen).map_err(ReadError::invalid)?;
+            v = self
+                .get_response(&format!("{path}&edge_cursor={next}"))
+                .await?;
+            let more = GraphNodeDetail::parse(&v)
+                .ok_or_else(|| ReadError::invalid("Invalid edge page"))?;
             detail.edges.extend(more.edges);
             detail.truncated_edges = more.truncated_edges;
         }

@@ -167,7 +167,13 @@ impl GraphView {
                                 }
                             }
                         }
-                        Ok(None) => {}
+                        Ok(None) => {
+                            if v.navigation_pending && v.detail_error.is_some() {
+                                if let Some(id) = v.selected.clone() {
+                                    v.request_detail(id, cx);
+                                }
+                            }
+                        }
                         Err(e) => v.error = Some(e),
                     }
                 }
@@ -265,9 +271,13 @@ impl GraphView {
         else {
             return;
         };
+        self.detail_error = None;
         self.detail_job = Some(AbortOnDrop(job.abort_handle()));
         cx.spawn(async move |this, cx| {
-            let result = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let result = job
+                .await
+                .map_err(|e| crate::api::ReadError::temporary(e.to_string()))
+                .and_then(|r| r);
             let _ = this.update(cx, |v, cx| {
                 if token != v.request {
                     return;
@@ -292,8 +302,8 @@ impl GraphView {
                     }
                     Err(e) => {
                         v.detail = None;
-                        v.navigation_pending = false;
-                        v.detail_error = Some(e);
+                        v.navigation_pending &= e.transient;
+                        v.detail_error = Some(e.message);
                         v.sync(cx);
                     }
                 }

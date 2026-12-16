@@ -173,7 +173,7 @@ impl ApiClient {
         self.get_response(path).await.map_err(|e| e.message)
     }
 
-    async fn get_response<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn get_response<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
     ) -> Result<T, ReadError> {
@@ -725,6 +725,13 @@ pub(crate) struct ReadError {
     pub transient: bool,
 }
 impl ReadError {
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            transient: false,
+        }
+    }
+
     pub fn temporary(message: String) -> Self {
         Self {
             message,
