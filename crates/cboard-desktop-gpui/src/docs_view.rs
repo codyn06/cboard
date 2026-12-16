@@ -75,10 +75,21 @@ fn run_status(text: &str) -> Option<&str> {
     })
 }
 
-fn linked_node(text: &str) -> Option<&str> {
+fn linked_node<'a>(text: &'a str, project: &str) -> Option<&'a str> {
     text.lines().find_map(|line| {
         let line = line.trim().trim_start_matches(['-', '*', ' ']);
-        let raw = if let Some((_, id)) = line
+        let raw = if let Some((_, uri)) = line.split_once("cboard://projects/") {
+            let (pid, id) = uri.split_once("/graph/nodes/")?;
+            if pid != project {
+                return None;
+            }
+            id.get(..36)?
+        } else if let Some((_, token)) = line
+            .split_once("[[cite:")
+            .or_else(|| line.split_once("[[wikilink:"))
+        {
+            token.split_once("]]")?.0
+        } else if let Some((_, id)) = line
             .split_once("cboard://node/")
             .or_else(|| line.split_once("](/graph/nodes/"))
         {
@@ -97,16 +108,18 @@ fn linked_node(text: &str) -> Option<&str> {
             }
         };
         let id = raw.trim_matches([' ', '*', '`', '"', '\'']);
-        (!id.is_empty()
-            && id.len() <= 128
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
-        .then_some(id)
+        cboard_core::graph::documents::is_uuid_shape(id).then_some(id)
     })
 }
 
+struct AbortOnDrop(tokio::task::AbortHandle);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 pub struct DocsView {
+    refresh_error: Option<String>,
     api: Arc<ApiClient>,
     project: String,
     input: Option<Entity<InputState>>,
@@ -126,6 +139,7 @@ impl DocsView {
             input: None,
             query: String::new(),
             list: None,
+            refresh_error: None,
             selected: None,
             body: None,
             reading: None,
@@ -166,6 +180,9 @@ impl DocsView {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.listing.is_some() {
+            return;
+        }
         let api = self.api.clone();
         let project = self.project.clone();
         let Some(job) = self
@@ -174,10 +191,24 @@ impl DocsView {
         else {
             return;
         };
+        let abort = AbortOnDrop(job.abort_handle());
         self.listing = Some(cx.spawn(async move |this, cx| {
+            let _abort = abort;
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |view, cx| {
                 view.listing = None;
+                view.refresh_error = None;
+                if let Err(e) = &result {
+                    if matches!(view.list, Some(Ok(_)))
+                        && (e.starts_with("cannot reach")
+                            || e.contains("failed: 5")
+                            || e.contains("returned 5"))
+                    {
+                        view.refresh_error = Some(e.clone());
+                        cx.notify();
+                        return;
+                    }
+                }
                 let previous = view.current().map(|e| (e.mtime_ms, e.size));
                 view.list = Some(result.map(|mut list| {
                     list.entries.sort_by_key(|e| {
@@ -219,7 +250,9 @@ impl DocsView {
             return;
         };
         // Replacing the GPUI task drops the previous receiver on rapid selection.
+        let abort = AbortOnDrop(job.abort_handle());
         self.reading = Some(cx.spawn(async move |this, cx| {
+            let _abort = abort;
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |view, cx| {
                 view.body = Some(result);
@@ -296,6 +329,9 @@ impl Render for DocsView {
             .min_h_0()
             .overflow_y_scroll()
             .p_2();
+        if let Some(err) = &self.refresh_error {
+            rows = rows.child(div().text_color(p.warn).child(err.clone()));
+        }
         match &self.list {
             None => rows = rows.child("Loading workspace…"),
             Some(Err(err)) => {
@@ -461,7 +497,7 @@ impl Render for DocsView {
                             );
                         }
                     }
-                    if let Some(node) = linked_node(text).map(str::to_owned) {
+                    if let Some(node) = linked_node(text, &self.project).map(str::to_owned) {
                         header = header.child(
                             div()
                                 .id("docs-jump")
@@ -549,11 +585,14 @@ mod tests {
     fn reads_explicit_metadata_and_rejects_unrelated_links() {
         assert_eq!(run_status("- **Status:** complete"), Some("complete"));
         assert_eq!(
-            linked_node("[task](cboard://node/task-42)"),
-            Some("task-42")
+            linked_node(
+                "[task](cboard://projects/test/graph/nodes/019a4000-0000-7000-8000-000000000012)",
+                "test"
+            ),
+            Some("019a4000-0000-7000-8000-000000000012")
         );
-        assert_eq!(linked_node("node: ../other"), None);
-        assert_eq!(linked_node("[task](https://example.org)"), None);
+        assert_eq!(linked_node("node: ../other", "test"), None);
+        assert_eq!(linked_node("[task](https://example.org)", "test"), None);
     }
 
     #[test]
@@ -574,7 +613,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn rendered_run_jumps_to_node(cx: &mut TestAppContext) {
-        cx.update(|cx| gpui_kit::init(cx));
+        cx.update(gpui_kit::init);
         let jumped = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         let result = jumped.clone();
         let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
@@ -585,7 +624,7 @@ mod tests {
                     title:"Check".into(), size:42,mtime_ms:1
                 }]}));
                 view.selected = Some(".cboard/runs/check.md".into());
-                view.body = Some(Ok("# Check\nnode_id: task-123\n\n- [link](https://example.org)\n\n|a|b|\n|-|-|\n|1|2|\n\n```\nok\n```".into()));
+                view.body = Some(Ok("# Check\nnode_id: 019a4000-0000-7000-8000-000000000013\n\n- [link](https://example.org)\n\n|a|b|\n|-|-|\n|1|2|\n\n```\nok\n```".into()));
                 view
             });
             cx.subscribe(&view, move |_, _, event: &JumpToNode, _| {
@@ -595,9 +634,17 @@ mod tests {
         });
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
+            for mode in [AppThemeMode::Light, AppThemeMode::AshDark] {
+                crate::theme::apply_theme(mode, Some(window), cx);
+                window.render_frame(cx);
+                assert_eq!(Theme::global(cx).is_dark(), mode.is_dark());
+            }
             window.click("docs-jump", cx);
         })
         .unwrap();
-        assert_eq!(jumped.borrow().as_str(), "task-123");
+        assert_eq!(
+            jumped.borrow().as_str(),
+            "019a4000-0000-7000-8000-000000000013"
+        );
     }
 }

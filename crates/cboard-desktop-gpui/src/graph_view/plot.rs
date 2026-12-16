@@ -6,7 +6,12 @@ use crate::{
 };
 use cboard_canvas::{Camera, Point as World};
 use cboard_graph_layout::{node_radius, ForceLayout, GraphSkeletonEdge, GraphSkeletonNode};
-use gpui_kit::*;
+use gpui_kit::{
+    bounds, canvas, div, fill, font, point, px, size, App, Bounds, ContentMask, Context,
+    EventEmitter, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement as _, PathBuilder, Pixels, Point, Render, ScrollEvent,
+    Styled as _, TextAlign, TextRun, Window,
+};
 use std::{cell::Cell, collections::HashSet, rc::Rc};
 
 pub(super) struct Pick(pub Option<String>);
@@ -44,9 +49,22 @@ impl Plot {
         edges: &[GraphSkeletonEdge],
         selection: Option<&str>,
     ) {
-        self.drag = None;
-        self.focus = None;
+        let drag_id = self
+            .drag
+            .and_then(|(_, i)| i)
+            .map(|i| self.layout.ids[i].clone());
+        let focus_id = self.focus.map(|i| self.layout.ids[i].clone());
+        if !self.layout.is_empty() {
+            self.auto_fit = false;
+        }
         self.layout.sync(&nodes, edges);
+        self.focus = focus_id.and_then(|id| self.layout.index_of(&id));
+        if let Some(id) = drag_id {
+            self.drag = self
+                .layout
+                .index_of(&id)
+                .map(|i| (self.drag.unwrap().0, Some(i)));
+        }
         self.nodes = nodes;
         self.select(selection.and_then(|id| self.layout.index_of(id)));
     }
@@ -312,6 +330,8 @@ mod tests {
         assert_eq!(plot.neighbors, HashSet::from([0, 1]));
         let end = World::new(at.x + 25., at.y + 21.);
         plot.motion(end);
+        plot.sync(nodes.clone(), &edges, Some("a"));
+        assert_eq!(plot.drag, Some((end, Some(0))));
         plot.layout.step(Some(0));
         assert_eq!(plot.layout.pos[0], plot.camera.screen_to_world(end));
         plot.start(World::new(-500., -500.));

@@ -7,9 +7,11 @@ use crate::{
     theme::{palette, AppThemeMode},
 };
 use cboard_graph_layout::*;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     component::input::{Input, InputEvent, InputState},
-    *,
+    div, px, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -29,6 +31,7 @@ pub(crate) struct GraphView {
     pending: bool,
     loaded: bool,
     request: u64,
+    pages: [usize; 2],
 }
 
 impl GraphView {
@@ -94,6 +97,7 @@ impl GraphView {
             pending: false,
             loaded: false,
             request: 0,
+            pages: [0; 2],
         }
     }
     pub fn fit(&mut self, cx: &mut Context<Self>) {
@@ -188,6 +192,9 @@ impl GraphView {
         }
     }
     fn inspect(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.selected != id {
+            self.pages = [0; 2];
+        }
         self.selected = id.clone();
         self.detail = None;
         self.detail_error = None;
@@ -295,25 +302,36 @@ impl GraphView {
                 _ => {}
             }
         }
+        let titles: std::collections::HashMap<_, _> = self
+            .snapshot
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.display_title()))
+            .collect();
+        const PAGE: usize = 40;
         for outgoing in [true, false] {
+            let direction = usize::from(outgoing);
+            let total = d
+                .edges
+                .iter()
+                .filter(|e| (e.from == d.id) == outgoing)
+                .count();
+            let page = self.pages[direction].min(total.saturating_sub(1) / PAGE);
             let mut links = vec![];
             for (i, e) in d
                 .edges
                 .iter()
                 .enumerate()
                 .filter(|(_, e)| (e.from == d.id) == outgoing)
+                .skip(page * PAGE)
+                .take(PAGE)
             {
                 let id = if outgoing { &e.to } else { &e.from }.clone();
-                let title = self
-                    .snapshot
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == id)
-                    .map(|n| n.display_title())
-                    .unwrap_or(&id);
+                let title = titles.get(id.as_str()).copied().unwrap_or(&id);
                 links.push(
                     div()
                         .id(format!("graph-edge-{i}"))
+                        .test_support()
                         .cursor_pointer()
                         .rounded_md()
                         .p_2()
@@ -333,6 +351,23 @@ impl GraphView {
                 content = content
                     .child(if outgoing { "Outgoing" } else { "Incoming" })
                     .children(links);
+                if total > PAGE {
+                    content = content.child(
+                        div()
+                            .id(("edge-page", direction))
+                            .text_color(p.accent_text)
+                            .cursor_pointer()
+                            .child(format!(
+                                "Page {} of {} / Next",
+                                page + 1,
+                                total.div_ceil(PAGE)
+                            ))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.pages[direction] = (page + 1) % total.div_ceil(PAGE);
+                                cx.notify();
+                            })),
+                    );
+                }
             }
         }
         rail.child(content).into_any_element()
@@ -459,11 +494,11 @@ impl Render for GraphView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{base::Root, test::TestWindowExt};
+    use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
     use serde_json::json;
     #[gpui_kit::test]
     fn inspector_edge_and_search(cx: &mut TestAppContext) {
-        cx.update(|cx| gpui_kit::init(cx));
+        cx.update(gpui_kit::init);
         let mut graph = None;
         let window=cx.open_window(size(px(1080.),px(700.)),|window,cx|{
  let view=cx.new(|cx|GraphView::empty(Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap()),"demo".into(),AppThemeMode::Light,window,cx));

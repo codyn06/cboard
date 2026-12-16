@@ -390,6 +390,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn graph_invalidation_is_project_scoped_and_distinct_from_scene() {
+        let rooms = Rooms::default();
+        let mut reader = rooms.join("a").unwrap();
+        rooms.graph_changed("b");
+        assert!(reader.try_recv().is_err());
+        rooms.graph_changed("a");
+        rooms.changed("a");
+        assert_eq!(reader.try_recv().unwrap(), "graph_changed");
+        assert_eq!(reader.try_recv().unwrap(), "changed");
+    }
+    #[test]
     fn rooms_cap_and_release() {
         let rooms = Rooms::default();
         let subs: Vec<_> = (0..MAX_CONNECTIONS_PER_PROJECT)

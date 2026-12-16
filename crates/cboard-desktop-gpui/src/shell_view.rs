@@ -845,6 +845,9 @@ impl CboardApp {
                 }
                 let had_scene = self.scene.is_some();
                 if had_scene && (self.is_write_pending() || self.viewport.read(cx).is_dragging()) {
+                    if let Some(graph) = &self.graph {
+                        graph.update(cx, |g, cx| g.refresh(cx));
+                    }
                     self.pending_ws_refetch = true;
                     return;
                 }

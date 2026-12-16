@@ -1,4 +1,11 @@
-use crate::api::ApiClient;
+use crate::api::{percent_encode_component, ApiClient};
+use std::collections::HashSet;
+fn cursor_value(next: &str, seen: &mut HashSet<String>) -> Result<String, String> {
+    if next.is_empty() || !seen.insert(next.to_owned()) {
+        return Err("Graph pagination did not advance".into());
+    }
+    Ok(percent_encode_component(next))
+}
 use cboard_graph_layout::{
     GraphEdgesPage, GraphNodeDetail, GraphSkeletonEdge, GraphSkeletonNode, GraphSkeletonPage,
     MAX_LOADED_EDGES, MAX_LOADED_NODES,
@@ -36,6 +43,7 @@ impl ApiClient {
         };
         let mut data = Snapshot::default();
         let mut cursor = String::new();
+        let mut seen = HashSet::new();
         loop {
             let page: GraphSkeletonPage = self
                 .send_get(&format!(
@@ -51,24 +59,36 @@ impl ApiClient {
                 data.nodes.truncate(MAX_LOADED_NODES);
                 break;
             }
-            let Some(next) = page.next_cursor else { break };
-            cursor = format!("&cursor={next}");
+            let Some(next) = page.next_cursor else {
+                data.truncated |= page.truncated;
+                break;
+            };
+            cursor = format!("&cursor={}", cursor_value(&next, &mut seen)?);
         }
         cursor.clear();
+        seen.clear();
+        let ids: HashSet<_> = data.nodes.iter().map(|n| n.id.as_str()).collect();
         loop {
             let page: GraphEdgesPage = self
                 .send_get(&format!(
                     "{root}/edges?fields=skeleton&layers={layers}&limit=5000{cursor}"
                 ))
                 .await?;
-            data.edges.extend(page.edges);
+            data.edges.extend(
+                page.edges
+                    .into_iter()
+                    .filter(|e| ids.contains(e.from.as_str()) && ids.contains(e.to.as_str())),
+            );
             if data.edges.len() >= MAX_LOADED_EDGES {
                 data.truncated |= data.edges.len() > MAX_LOADED_EDGES || page.truncated;
                 data.edges.truncate(MAX_LOADED_EDGES);
                 break;
             }
-            let Some(next) = page.next_cursor else { break };
-            cursor = format!("&cursor={next}");
+            let Some(next) = page.next_cursor else {
+                data.truncated |= page.truncated;
+                break;
+            };
+            cursor = format!("&cursor={}", cursor_value(&next, &mut seen)?);
         }
         Ok(Some(data))
     }
@@ -77,16 +97,18 @@ impl ApiClient {
         project: &str,
         id: &str,
     ) -> Result<GraphNodeDetail, String> {
-        if id.is_empty() || !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+        if !cboard_core::graph::documents::is_uuid_shape(id) {
             return Err("Invalid graph node ID".into());
         }
         let path = format!("/v1/graph/projects/{project}/nodes/{id}?include_inactive=true");
         let mut v: Value = self.send_get(&path).await?;
         let mut detail = GraphNodeDetail::parse(&v).ok_or("Invalid graph detail")?;
+        let mut seen = HashSet::new();
         while let Some(next) = v["nextEdgeCursor"].as_str() {
             if detail.edges.len() >= MAX_LOADED_EDGES {
                 break;
             }
+            let next = cursor_value(next, &mut seen)?;
             v = self.send_get(&format!("{path}&edge_cursor={next}")).await?;
             let more = GraphNodeDetail::parse(&v).ok_or("Invalid edge page")?;
             detail.edges.extend(more.edges);

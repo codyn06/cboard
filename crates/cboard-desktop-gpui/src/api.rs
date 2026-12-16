@@ -665,7 +665,7 @@ fn extract_session_cookie(headers: &reqwest::header::HeaderMap) -> Option<String
     None
 }
 
-fn percent_encode_component(raw: &str) -> String {
+pub(crate) fn percent_encode_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.as_bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'@') {

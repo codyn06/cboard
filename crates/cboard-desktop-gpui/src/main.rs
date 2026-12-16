@@ -165,6 +165,7 @@ fn main() {
 
             let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
             let opts = WindowOptions {
+                focus: launch_cfg.bench_zoom_steps.is_none(),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..TitleBar::window_options()
             };
