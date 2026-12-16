@@ -1,0 +1,97 @@
+use crate::api::ApiClient;
+use cboard_graph_layout::{
+    GraphEdgesPage, GraphNodeDetail, GraphSkeletonEdge, GraphSkeletonNode, GraphSkeletonPage,
+    MAX_LOADED_EDGES, MAX_LOADED_NODES,
+};
+use serde_json::Value;
+
+#[derive(Default)]
+pub(crate) struct Snapshot {
+    pub nodes: Vec<GraphSkeletonNode>,
+    pub edges: Vec<GraphSkeletonEdge>,
+    pub revision: i64,
+    pub truncated: bool,
+}
+
+impl ApiClient {
+    pub(crate) async fn graph_snapshot(
+        &self,
+        project: &str,
+        code: bool,
+        since: Option<i64>,
+    ) -> Result<Option<Snapshot>, String> {
+        let root = format!("/v1/graph/projects/{project}");
+        if let Some(rev) = since {
+            let v: Value = self
+                .send_get(&format!("{root}/query?since={rev}&limit=1"))
+                .await?;
+            if v["revision"].as_i64() == Some(rev) {
+                return Ok(None);
+            }
+        }
+        let layers = if code {
+            "project_context"
+        } else {
+            "research,planning,handoff,whiteboard"
+        };
+        let mut data = Snapshot::default();
+        let mut cursor = String::new();
+        loop {
+            let page: GraphSkeletonPage = self
+                .send_get(&format!(
+                    "{root}/query?fields=skeleton&layers={layers}&limit=2000{cursor}"
+                ))
+                .await?;
+            if data.nodes.is_empty() {
+                data.revision = page.revision;
+            }
+            data.nodes.extend(page.nodes);
+            if data.nodes.len() >= MAX_LOADED_NODES {
+                data.truncated = data.nodes.len() > MAX_LOADED_NODES || page.truncated;
+                data.nodes.truncate(MAX_LOADED_NODES);
+                break;
+            }
+            let Some(next) = page.next_cursor else { break };
+            cursor = format!("&cursor={next}");
+        }
+        cursor.clear();
+        loop {
+            let page: GraphEdgesPage = self
+                .send_get(&format!(
+                    "{root}/edges?fields=skeleton&layers={layers}&limit=5000{cursor}"
+                ))
+                .await?;
+            data.edges.extend(page.edges);
+            if data.edges.len() >= MAX_LOADED_EDGES {
+                data.truncated |= data.edges.len() > MAX_LOADED_EDGES || page.truncated;
+                data.edges.truncate(MAX_LOADED_EDGES);
+                break;
+            }
+            let Some(next) = page.next_cursor else { break };
+            cursor = format!("&cursor={next}");
+        }
+        Ok(Some(data))
+    }
+    pub(crate) async fn graph_detail(
+        &self,
+        project: &str,
+        id: &str,
+    ) -> Result<GraphNodeDetail, String> {
+        if id.is_empty() || !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+            return Err("Invalid graph node ID".into());
+        }
+        let path = format!("/v1/graph/projects/{project}/nodes/{id}?include_inactive=true");
+        let mut v: Value = self.send_get(&path).await?;
+        let mut detail = GraphNodeDetail::parse(&v).ok_or("Invalid graph detail")?;
+        while let Some(next) = v["nextEdgeCursor"].as_str() {
+            if detail.edges.len() >= MAX_LOADED_EDGES {
+                break;
+            }
+            v = self.send_get(&format!("{path}&edge_cursor={next}")).await?;
+            let more = GraphNodeDetail::parse(&v).ok_or("Invalid edge page")?;
+            detail.edges.extend(more.edges);
+            detail.truncated_edges = more.truncated_edges;
+        }
+        Ok(detail)
+    }
+}

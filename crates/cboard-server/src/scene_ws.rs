@@ -59,7 +59,7 @@ pub const FRAME_RATE: Rate = Rate {
 const MAX_DROPS_PER_SECOND: u32 = 120;
 
 struct Room {
-    changed: broadcast::Sender<()>,
+    changed: broadcast::Sender<&'static str>,
     sockets: usize,
 }
 
@@ -72,7 +72,7 @@ pub struct Rooms {
 
 impl Rooms {
     /// A "changed" subscription, or None when the project already has the maximum of sockets.
-    fn join(&self, project: &str) -> Option<broadcast::Receiver<()>> {
+    fn join(&self, project: &str) -> Option<broadcast::Receiver<&'static str>> {
         let mut rooms = lock(&self.rooms);
         let room = rooms.entry(project.to_owned()).or_insert_with(|| Room {
             changed: broadcast::channel(16).0,
@@ -97,8 +97,17 @@ impl Rooms {
 
     /// Tells the project's open sockets that the scene changed.
     pub fn changed(&self, project: &str) {
+        self.notify(project, "changed");
+    }
+
+    /// A graph invalidation carries no node data. Readers refetch with their own permissions.
+    pub fn graph_changed(&self, project: &str) {
+        self.notify(project, "graph_changed");
+    }
+
+    fn notify(&self, project: &str, kind: &'static str) {
         if let Some(room) = lock(&self.rooms).get(&project.to_ascii_lowercase()) {
-            let _ = room.changed.send(());
+            let _ = room.changed.send(kind);
         }
     }
 }
@@ -268,7 +277,7 @@ async fn serve(
     stream: &mut SplitStream<WebSocket>,
     project: &str,
     a: Admitted,
-    mut changed: broadcast::Receiver<()>,
+    mut changed: broadcast::Receiver<&'static str>,
 ) {
     let opts = &st.boards.opts;
     let hub = st.sync.scene_hub(project);
@@ -324,7 +333,11 @@ async fn serve(
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             r = changed.recv() => match r {
-                Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => c.text(json!({"type": "changed"})),
+                Ok(kind) => c.text(json!({"type": kind})),
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    c.text(json!({"type": "changed"}));
+                    c.text(json!({"type": "graph_changed"}));
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             _ = poll.tick() => {

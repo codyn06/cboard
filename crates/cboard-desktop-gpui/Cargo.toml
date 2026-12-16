@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit = "1"
 cboard-core.workspace = true
+cboard-graph-layout.workspace = true
 cboard-canvas.workspace = true
 cboard-server = { path = "../cboard-server" }
 cboard-storage = { path = "../cboard-storage" }

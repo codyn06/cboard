@@ -1471,6 +1471,7 @@ version = "0.3.0"
 dependencies = [
  "cboard-canvas",
  "cboard-core",
+ "cboard-graph-layout",
  "cboard-server",
  "cboard-storage",
  "futures-util",

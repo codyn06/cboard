@@ -31,6 +31,7 @@ pub struct SessionInfo {
 pub enum WsEvent {
     Conn(ConnState),
     SceneChanged,
+    GraphChanged,
 }
 
 #[derive(Debug, Deserialize)]
@@ -165,7 +166,10 @@ impl ApiClient {
         self.auth.lock().ok().and_then(|g| g.session.clone())
     }
 
-    async fn send_get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+    pub(crate) async fn send_get<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, String> {
         self.fetch_session().await?;
         let url = format!("{}{path}", self.base_url);
         let mut req = self.http.get(&url);
@@ -516,6 +520,9 @@ impl ApiClient {
                                                         ConnState::ReadOnly
                                                     };
                                                     let _ = tx.send(WsEvent::Conn(state));
+                                                }
+                                                "graph_changed" => {
+                                                    let _ = tx.send(WsEvent::GraphChanged);
                                                 }
                                                 "changed" => {
                                                     let _ = tx.send(WsEvent::SceneChanged);

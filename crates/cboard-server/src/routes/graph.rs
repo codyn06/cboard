@@ -551,6 +551,7 @@ pub(crate) fn submit(
         submit_contribution(&st.db, now, st.ids.as_ref(), &who, raw).map_err(SubmitFail::Graph)?;
     if receipt["status"].as_str() == Some("applied") {
         st.sync.notify_local_change(project);
+        st.scene_rooms.graph_changed(project);
     }
     Ok(receipt)
 }

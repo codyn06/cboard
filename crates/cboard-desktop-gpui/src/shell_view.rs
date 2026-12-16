@@ -5,6 +5,8 @@ use crate::{
         LeftRailView, ZoomBenchState,
     },
     color_picker::{ColorPickerEvent, ColorPickerView},
+    docs_view::{DocsView, JumpToNode},
+    graph_view::GraphView,
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
     modal_view::{new_modal_input, render_modal, AppModal},
@@ -259,6 +261,9 @@ pub struct CboardApp {
     projects_loading: bool,
     projects_error: Option<String>,
     project_scope: ProjectScope,
+    graph: Option<Entity<GraphView>>,
+    docs: Option<Entity<DocsView>>,
+    jump: Option<String>,
     search_input: Entity<InputState>,
     search_query: String,
     pending_restore_project: Option<String>,
@@ -527,6 +532,9 @@ impl CboardApp {
             projects_loading: false,
             projects_error: None,
             project_scope: ProjectScope::All,
+            graph: None,
+            docs: None,
+            jump: None,
             search_input,
             search_query: String::new(),
             pending_restore_project,
@@ -874,6 +882,11 @@ impl CboardApp {
                             self.maybe_flush_ws_refetch(cx);
                         }
                     }
+                    WsEvent::GraphChanged => {
+                        if let Some(graph) = &self.graph {
+                            graph.update(cx, |g, cx| g.refresh(cx));
+                        }
+                    }
                     WsEvent::SceneChanged => {
                         if self.is_write_pending() || self.viewport.read(cx).is_dragging() {
                             self.pending_ws_refetch = true;
@@ -1136,6 +1149,9 @@ impl CboardApp {
     }
 
     fn reset_project_workspace_state(&mut self) {
+        self.graph = None;
+        self.docs = None;
+        self.jump = None;
         self.close_nudge_group();
         self.close_open_undo_group();
         self.undo_histories.clear();
@@ -3091,6 +3107,37 @@ impl Render for CboardApp {
             .map(|d| d.to_string_lossy().into_owned());
         let is_loopback = is_loopback_base_url(&self.server_url);
 
+        if self.surface != Surface::Graph {
+            self.graph = None;
+        }
+        if self.surface != Surface::Documents {
+            self.docs = None;
+        }
+        if let (Some(api), Some(project)) = (self.api.clone(), self.active_project_id.clone()) {
+            match self.surface {
+                Surface::Graph => {
+                    let graph = self.graph.get_or_insert_with(|| {
+                        cx.new(|cx| GraphView::new(api, project, self.theme_mode, window, cx))
+                    });
+                    graph.update(cx, |g, cx| {
+                        g.set_mode(self.theme_mode, cx);
+                        if let Some(id) = self.jump.take() {
+                            g.jump(id, cx);
+                        }
+                    });
+                }
+                Surface::Documents if self.docs.is_none() => {
+                    let docs = cx.new(|cx| DocsView::new(api, project, cx));
+                    cx.subscribe(&docs, |this, _, ev: &JumpToNode, cx| {
+                        this.jump = Some(ev.0.clone());
+                        this.switch_surface(Surface::Graph, None, cx);
+                    })
+                    .detach();
+                    self.docs = Some(docs);
+                }
+                _ => {}
+            }
+        }
         let body: AnyElement = match self.surface {
             Surface::Home => render_home(
                 p,
@@ -3138,9 +3185,25 @@ impl Render for CboardApp {
                 },
                 cx,
             ),
-            Surface::Notebooks | Surface::Documents | Surface::Graph => {
-                render_stub_surface(p, self.surface, active_title.as_deref(), cx)
-            }
+            Surface::Graph => self
+                .graph
+                .clone()
+                .map(|v| v.into_any_element())
+                .unwrap_or_else(|| {
+                    div()
+                        .child("Open a project to explore its graph")
+                        .into_any_element()
+                }),
+            Surface::Documents => self
+                .docs
+                .clone()
+                .map(|v| v.into_any_element())
+                .unwrap_or_else(|| {
+                    div()
+                        .child("Open a project to read workspace documents")
+                        .into_any_element()
+                }),
+            Surface::Notebooks => render_stub_surface(p, self.surface, active_title.as_deref(), cx),
         };
 
         let window_title = match active_title.as_deref() {
@@ -3154,7 +3217,9 @@ impl Render for CboardApp {
             .id("cboard-root")
             .track_focus(&self.focus_handle)
             .when(
-                self.surface == Surface::Canvas && !self.palette_open && !modal_open,
+                matches!(self.surface, Surface::Canvas | Surface::Graph)
+                    && !self.palette_open
+                    && !modal_open,
                 |this| this.key_context("CanvasWorkspace"),
             )
             .size_full()
@@ -3303,6 +3368,8 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
                 if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
                     this.viewport.update(cx, |vp, cx| vp.zoom_reset(cx));
+                } else if let Some(graph) = &this.graph {
+                    graph.update(cx, |g, cx| g.fit(cx));
                 } else {
                     cx.propagate();
                 }

@@ -506,6 +506,46 @@ mod tests {
     use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
 
     #[test]
+    fn isolated_workspace_and_graph_transport() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        for path in ["docs/guide.md", ".cboard/runs/build.md"] {
+            let file = root.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "# Guide").unwrap();
+        }
+        let mut server = crate::runtime::EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let api = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let project = api.create_project("Reader", "private").await.unwrap().id;
+            api.set_workspace_root(&project, root.path().to_str().unwrap())
+                .await
+                .unwrap();
+            let listing = api.fetch_workspace_docs(&project).await.unwrap();
+            assert_eq!(listing.entries.len(), 2);
+            for e in listing.entries {
+                assert_eq!(
+                    api.fetch_workspace_file(&project, &e.path).await.unwrap(),
+                    "# Guide"
+                );
+            }
+            for code in [false, true] {
+                let graph = api
+                    .graph_snapshot(&project, code, None)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(graph.nodes.is_empty());
+            }
+        });
+        drop(api);
+        server.shutdown();
+    }
+    #[test]
     fn reads_explicit_metadata_and_rejects_unrelated_links() {
         assert_eq!(run_status("- **Status:** complete"), Some("complete"));
         assert_eq!(

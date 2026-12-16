@@ -1,0 +1,498 @@
+mod plot;
+use self::plot::{Pick, Plot};
+use crate::{
+    api::ApiClient,
+    graph_api::Snapshot,
+    markdown::markdown,
+    theme::{palette, AppThemeMode},
+};
+use cboard_graph_layout::*;
+use gpui_kit::{
+    component::input::{Input, InputEvent, InputState},
+    *,
+};
+use std::{sync::Arc, time::Duration};
+
+pub(crate) struct GraphView {
+    api: Arc<ApiClient>,
+    project: String,
+    snapshot: Snapshot,
+    plot: Entity<Plot>,
+    input: Entity<InputState>,
+    filters: GraphFilters,
+    kind: Option<String>,
+    selected: Option<String>,
+    detail: Option<GraphNodeDetail>,
+    error: Option<String>,
+    detail_error: Option<String>,
+    loading: bool,
+    pending: bool,
+    loaded: bool,
+    request: u64,
+}
+
+impl GraphView {
+    pub fn new(
+        api: Arc<ApiClient>,
+        project: String,
+        mode: AppThemeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::empty(api, project, mode, window, cx);
+        view.refresh(cx);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| loop {
+            executor.timer(Duration::from_secs(12)).await;
+            if this.update(cx, |v, cx| v.refresh(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+        view
+    }
+    fn empty(
+        api: Arc<ApiClient>,
+        project: String,
+        mode: AppThemeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a node..."));
+        cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
+            InputEvent::Change => {
+                this.filters.search = input.read(cx).value().to_string();
+                this.refilter(cx);
+            }
+            InputEvent::PressEnter { .. } => {
+                let first = this.plot.read(cx).layout.ids.first().cloned();
+                if let Some(id) = first {
+                    this.jump(id, cx);
+                }
+            }
+            _ => {}
+        })
+        .detach();
+        let plot = cx.new(|_| Plot::new(mode));
+        cx.subscribe(&plot, |this, _, pick: &Pick, cx| {
+            this.inspect(pick.0.clone(), cx)
+        })
+        .detach();
+        Self {
+            api,
+            project,
+            snapshot: Snapshot::default(),
+            plot,
+            input,
+            filters: GraphFilters::default(),
+            kind: None,
+            selected: None,
+            detail: None,
+            error: None,
+            detail_error: None,
+            loading: false,
+            pending: false,
+            loaded: false,
+            request: 0,
+        }
+    }
+    pub fn fit(&mut self, cx: &mut Context<Self>) {
+        self.plot.update(cx, |p, cx| {
+            p.fit();
+            cx.notify()
+        });
+    }
+    pub fn set_mode(&mut self, mode: AppThemeMode, cx: &mut Context<Self>) {
+        if self.plot.read(cx).mode != mode {
+            self.plot.update(cx, |p, cx| {
+                p.mode = mode;
+                cx.notify()
+            });
+            cx.notify();
+        }
+    }
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.pending = true;
+            return;
+        }
+        let api = self.api.clone();
+        let project = self.project.clone();
+        let code = self.filters.include_code;
+        let rev = self.loaded.then_some(self.snapshot.revision);
+        let Some(job) = self
+            .api
+            .spawn_future(async move { api.graph_snapshot(&project, code, rev).await })
+        else {
+            return;
+        };
+        self.loading = true;
+        cx.spawn(async move |this, cx| {
+            let result = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = this.update(cx, |v, cx| {
+                v.loading = false;
+                if code == v.filters.include_code {
+                    v.error = None;
+                    match result {
+                        Ok(Some(data)) => {
+                            let initial = !v.loaded;
+                            v.snapshot = data;
+                            v.loaded = true;
+                            v.sync(cx);
+                            if let Some(id) = v.selected.clone() {
+                                if initial {
+                                    v.jump(id, cx);
+                                } else {
+                                    v.inspect(Some(id), cx);
+                                }
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => v.error = Some(e),
+                    }
+                }
+                if std::mem::take(&mut v.pending) {
+                    v.refresh(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let (mut nodes, edges, _, _) =
+            filter_graph(&self.snapshot.nodes, &self.snapshot.edges, &self.filters);
+        if let Some(kind) = &self.kind {
+            nodes.retain(|n| n.node_type == *kind);
+        }
+        self.plot.update(cx, |p, cx| {
+            p.sync(nodes, &edges, self.selected.as_deref());
+            cx.notify()
+        });
+    }
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        self.inspect(None, cx);
+        self.sync(cx);
+        self.fit(cx);
+        cx.notify();
+    }
+    pub fn jump(&mut self, id: String, cx: &mut Context<Self>) {
+        self.plot.update(cx, |p, cx| {
+            p.jump(&id);
+            cx.notify();
+        });
+        if self.loaded {
+            self.inspect(Some(id), cx);
+        } else {
+            self.selected = Some(id);
+        }
+    }
+    fn inspect(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.selected = id.clone();
+        self.detail = None;
+        self.detail_error = None;
+        self.request += 1;
+        let token = self.request;
+        cx.notify();
+        let Some(id) = id else { return };
+        let api = self.api.clone();
+        let project = self.project.clone();
+        let Some(job) = self
+            .api
+            .spawn_future(async move { api.graph_detail(&project, &id).await })
+        else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = this.update(cx, |v, cx| {
+                if token != v.request {
+                    return;
+                }
+                match result {
+                    Ok(detail) => {
+                        if v.plot.read(cx).layout.index_of(&detail.id).is_none() {
+                            // A link can cross a filter, layer or the skeleton client cap.
+                            v.plot.update(cx, |plot, cx| {
+                                plot.include(&detail);
+                                cx.notify();
+                            });
+                        }
+                        v.detail = Some(detail);
+                    }
+                    Err(e) => v.detail_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn inspector(&self, mode: AppThemeMode, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(mode);
+        let rail = div()
+            .id("graph-inspector")
+            .w(px(320.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(p.surface)
+            .border_l_1()
+            .border_color(p.border)
+            .overflow_y_scroll()
+            .p_4()
+            .text_sm()
+            .text_color(p.text);
+        let Some(d) = &self.detail else {
+            return rail
+                .child(self.detail_error.clone().unwrap_or_else(|| {
+                    if self.selected.is_some() {
+                        "Loading node...".into()
+                    } else {
+                        "Select a node to inspect its details and connections.".into()
+                    }
+                }))
+                .into_any_element();
+        };
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.text_2)
+                    .child(format!("{} / {}", d.layer, d.node_type)),
+            )
+            .child(div().text_lg().child(d.title.clone()))
+            .child(
+                div()
+                    .px_2()
+                    .rounded_md()
+                    .bg(p.accent_soft)
+                    .text_color(p.accent_text)
+                    .child(d.status.clone().unwrap_or_else(|| d.lifecycle.clone())),
+            )
+            .child(markdown(&d.body, cx))
+            .child(div().text_xs().text_color(p.text_2).child(format!(
+                "Created {}  /  revision {}",
+                d.created_at, d.revision
+            )));
+        for (i, item) in d.provenance.iter().enumerate() {
+            match item {
+                ProvenanceItem::Repo { commit, path, .. } => {
+                    content = content.child(format!("{path} @ {commit}"))
+                }
+                ProvenanceItem::Url { url } if is_safe_http_url(url) => {
+                    let url = url.clone();
+                    content = content.child(
+                        div()
+                            .id(("source", i))
+                            .cursor_pointer()
+                            .text_color(p.accent_text)
+                            .child(url_label(&url))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    );
+                }
+                _ => {}
+            }
+        }
+        for outgoing in [true, false] {
+            let mut links = vec![];
+            for (i, e) in d
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| (e.from == d.id) == outgoing)
+            {
+                let id = if outgoing { &e.to } else { &e.from }.clone();
+                let title = self
+                    .snapshot
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .map(|n| n.display_title())
+                    .unwrap_or(&id);
+                links.push(
+                    div()
+                        .id(format!("graph-edge-{i}"))
+                        .cursor_pointer()
+                        .rounded_md()
+                        .p_2()
+                        .bg(p.surface_2)
+                        .hover(move |s| s.bg(p.accent_soft))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.text_2)
+                                .child(e.edge_type.clone()),
+                        )
+                        .child(title.to_owned())
+                        .on_click(cx.listener(move |this, _, _, cx| this.jump(id.clone(), cx))),
+                );
+            }
+            if !links.is_empty() {
+                content = content
+                    .child(if outgoing { "Outgoing" } else { "Incoming" })
+                    .children(links);
+            }
+        }
+        rail.child(content).into_any_element()
+    }
+}
+
+impl Render for GraphView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let plot = self.plot.read(cx);
+        let mode = plot.mode;
+        let p = palette(mode);
+        let count = plot.layout.len();
+        let button = |id: &'static str, title: String| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .bg(p.surface_2)
+                .rounded_md()
+                .px_3()
+                .py_1()
+                .hover(move |s| s.bg(p.accent_soft))
+                .child(title)
+        };
+        let status = if let Some(err) = &self.error {
+            err.clone()
+        } else if self.loading && !self.loaded {
+            "Loading graph...".into()
+        } else {
+            format!(
+                "{count} nodes / {} edges{}",
+                plot.layout.edges.len(),
+                if self.snapshot.truncated {
+                    " (limited)"
+                } else {
+                    ""
+                }
+            )
+        };
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .text_color(p.text)
+            .bg(p.surface)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .p_2()
+                    .text_sm()
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(div().w(px(210.)).child(Input::new(&self.input)))
+                    .child(
+                        button(
+                            "graph-kind",
+                            self.kind.clone().unwrap_or_else(|| "All kinds".into()),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let kinds: std::collections::BTreeSet<_> =
+                                this.snapshot.nodes.iter().map(|n| &n.node_type).collect();
+                            this.kind = kinds
+                                .into_iter()
+                                .find(|k| Some(*k) > this.kind.as_ref())
+                                .cloned();
+                            this.refilter(cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            "graph-status",
+                            format!("Status: {}", self.filters.status_bucket.as_str()),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            use StatusBucket::*;
+                            this.filters.status_bucket = match this.filters.status_bucket {
+                                All => OpenActive,
+                                OpenActive => DecidedDone,
+                                DecidedDone => BlockedRisk,
+                                BlockedRisk => All,
+                            };
+                            this.refilter(cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            "graph-code",
+                            if self.filters.include_code {
+                                "Code nodes"
+                            } else {
+                                "Knowledge"
+                            }
+                            .into(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.filters.include_code = !this.filters.include_code;
+                            this.kind = None;
+                            this.snapshot = Snapshot::default();
+                            this.loaded = false;
+                            this.refilter(cx);
+                            this.refresh(cx);
+                        })),
+                    )
+                    .child(
+                        button("graph-fit", "Fit".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
+                    )
+                    .child(div().text_xs().text_color(p.text_2).child(status)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex_1().min_w_0().h_full().child(self.plot.clone()))
+                    .child(self.inspector(mode, cx)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{base::Root, test::TestWindowExt};
+    use serde_json::json;
+    #[gpui_kit::test]
+    fn inspector_edge_and_search(cx: &mut TestAppContext) {
+        cx.update(|cx| gpui_kit::init(cx));
+        let mut graph = None;
+        let window=cx.open_window(size(px(1080.),px(700.)),|window,cx|{
+ let view=cx.new(|cx|GraphView::empty(Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap()),"demo".into(),AppThemeMode::Light,window,cx));
+ view.update(cx,|v,cx|{
+ let val=json!({"node":{"id":"a","title":"Plan","type":"decision","body":"# Plan"},"edges":[{"id":"e","type":"implements","from":"b","to":"a"}]});
+ v.snapshot.nodes=serde_json::from_value(json!([val["node"],{"id":"b","title":"Build","type":"task","status":"doing"}])).unwrap();
+ v.snapshot.edges=serde_json::from_value(val["edges"].clone()).unwrap();
+ v.detail=GraphNodeDetail::parse(&val);
+ v.selected=Some("a".into());
+ v.sync(cx);
+ });
+ graph=Some(view.clone());
+ Root::new(view,window,cx)
+ });
+        let graph = graph.unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("graph-edge-0", cx);
+            graph.update(cx, |v, cx| {
+                assert_eq!(v.selected.as_deref(), Some("b"));
+                v.filters.search = "build".into();
+                v.filters.status_bucket = StatusBucket::OpenActive;
+                v.refilter(cx);
+                assert_eq!(v.plot.read(cx).layout.ids, ["b"]);
+                v.kind = Some("decision".into());
+                v.refilter(cx);
+                assert!(v.plot.read(cx).layout.is_empty());
+            });
+        })
+        .unwrap();
+    }
+}
