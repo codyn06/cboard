@@ -1,0 +1,27 @@
+[package]
+name = "cboard-desktop-gpui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "cboard_desktop_gpui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cboard-desktop-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "1"
+cboard-core.workspace = true
+cboard-canvas.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+gpui-kit = { version = "1", features = ["test-support"] }

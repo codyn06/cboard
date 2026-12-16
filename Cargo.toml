@@ -9,6 +9,7 @@ members = [
     "crates/cboard-cli",
     "crates/cboard-context",
     "crates/cboard-desktop",
+    "crates/cboard-desktop-gpui",
     "crates/cboard-canvas",
     "crates/cboard-web",
 ]

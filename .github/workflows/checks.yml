@@ -80,10 +80,10 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Build web bundle for rust-embed
         run: npm run build:web
-      - name: Install Linux Tauri/WebKit dependencies
+      - name: Install Linux desktop dependencies (Tauri + GPUI)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
+          sudo apt-get install -yq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libasound2-dev libzstd-dev libssl-dev
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -148,11 +148,11 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Build web bundle for rust-embed
         run: npm run build:web
-      - name: Install Linux Tauri/WebKit dependencies
+      - name: Install Linux desktop dependencies (Tauri + GPUI)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
+          sudo apt-get install -yq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libasound2-dev libzstd-dev libssl-dev
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:

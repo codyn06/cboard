@@ -1001,7 +1001,10 @@ mod tests {
         assert!(rx.try_recv().is_err());
         assert!(apply_mode(&c, Some(Mode::Edit)));
         match rx.try_recv() {
-            Ok(Out::Text(t)) => assert_eq!(t, r#"{"mode":"edit","type":"perm"}"#),
+            Ok(Out::Text(t)) => assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&t).unwrap(),
+                json!({"type": "perm", "mode": "edit"}),
+            ),
             _ => panic!("perm expected"),
         }
         assert!(!apply_mode(&c, None));

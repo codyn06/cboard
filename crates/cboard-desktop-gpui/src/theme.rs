@@ -1,0 +1,224 @@
+use gpui_kit::{
+    component::theme::{Theme, ThemeMode},
+    rgb, App, Hsla, Window,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppThemeMode {
+    #[default]
+    AshDark,
+    Light,
+}
+
+impl AppThemeMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::AshDark => Self::Light,
+            Self::Light => Self::AshDark,
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::AshDark)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AshDark => "Ash Dark",
+            Self::Light => "Light",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "dark" | "ash" | "ash-dark" => Some(Self::AshDark),
+            "light" => Some(Self::Light),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub bg_app: Hsla,
+    pub surface: Hsla,
+    pub surface_sidebar: Hsla,
+    pub surface_2: Hsla,
+    pub surface_3: Hsla,
+    pub border: Hsla,
+    pub border_strong: Hsla,
+    pub text: Hsla,
+    pub text_2: Hsla,
+    pub text_3: Hsla,
+    pub accent: Hsla,
+    pub accent_hover: Hsla,
+    pub accent_soft: Hsla,
+    pub accent_text: Hsla,
+    pub on_accent: Hsla,
+    pub live: Hsla,
+    pub warn: Hsla,
+    pub danger: Hsla,
+    pub offline: Hsla,
+    pub canvas: Hsla,
+    pub notebooks: Hsla,
+    pub documents: Hsla,
+    pub graph: Hsla,
+}
+
+pub fn hex(v: u32) -> Hsla {
+    rgb(v).into()
+}
+
+pub fn palette(mode: AppThemeMode) -> Palette {
+    match mode {
+        // Discord "Ash" neutral charcoal dark theme (strictly neutral, zero navy/blue cast)
+        AppThemeMode::AshDark => Palette {
+            bg_app: hex(0x1a1a1e),
+            surface: hex(0x202024),
+            surface_sidebar: hex(0x1c1c20),
+            surface_2: hex(0x27272c),
+            surface_3: hex(0x313138),
+            border: hex(0x2e2e35),
+            border_strong: hex(0x3f3f48),
+            text: hex(0xf2f2f5),
+            text_2: hex(0xb5b5bf),
+            text_3: hex(0x9898a6),
+            accent: hex(0x60a5fa),
+            accent_hover: hex(0x93c5fd),
+            accent_soft: hex(0x253247),
+            accent_text: hex(0x93c5fd),
+            on_accent: hex(0x111114),
+            live: hex(0x4ade80),
+            warn: hex(0xfbbf24),
+            danger: hex(0xf87171),
+            offline: hex(0x888894),
+            canvas: hex(0xa78bfa),
+            notebooks: hex(0x22d3ee),
+            documents: hex(0x60a5fa),
+            graph: hex(0xfb923c),
+        },
+        AppThemeMode::Light => Palette {
+            bg_app: hex(0xf4f4f5),
+            surface: hex(0xffffff),
+            surface_sidebar: hex(0xfafafa),
+            surface_2: hex(0xf4f4f5),
+            surface_3: hex(0xe4e4e7),
+            border: hex(0xe4e4e7),
+            border_strong: hex(0xd4d4d8),
+            text: hex(0x18181b),
+            text_2: hex(0x52525b),
+            text_3: hex(0x5c5c66),
+            accent: hex(0x2563eb),
+            accent_hover: hex(0x1d4ed8),
+            accent_soft: hex(0xdbeafe),
+            accent_text: hex(0x1d4ed8),
+            on_accent: hex(0xffffff),
+            live: hex(0x15803d),
+            warn: hex(0xb45309),
+            danger: hex(0xdc2626),
+            offline: hex(0x71717a),
+            canvas: hex(0x7c3aed),
+            notebooks: hex(0x0891b2),
+            documents: hex(0x2563eb),
+            graph: hex(0xea580c),
+        },
+    }
+}
+
+/// Synchronize `gpui-component`'s global `Theme` with our Ash Dark or Neutral Light palette.
+pub fn apply_theme(mode: AppThemeMode, window: Option<&mut Window>, cx: &mut App) {
+    let gpui_mode = match mode {
+        AppThemeMode::AshDark => ThemeMode::Dark,
+        AppThemeMode::Light => ThemeMode::Light,
+    };
+    Theme::change(gpui_mode, window, cx);
+    let p = palette(mode);
+    Theme::update(cx, |theme| {
+        theme.colors.background = p.surface;
+        theme.colors.foreground = p.text;
+        theme.colors.border = p.border;
+        theme.colors.input = p.border_strong;
+        theme.colors.ring = p.accent;
+        theme.colors.accent = p.surface_3;
+        theme.colors.accent_foreground = p.text;
+        theme.colors.primary = p.accent;
+        theme.colors.primary_hover = p.accent_hover;
+        theme.colors.primary_active = p.accent_hover;
+        theme.colors.primary_foreground = p.on_accent;
+        theme.colors.secondary = p.surface_2;
+        theme.colors.secondary_hover = p.surface_3;
+        theme.colors.secondary_active = p.surface_3;
+        theme.colors.secondary_foreground = p.text;
+        theme.colors.muted = p.surface_2;
+        theme.colors.muted_foreground = p.text_2;
+        theme.colors.popover = p.surface;
+        theme.colors.popover_foreground = p.text;
+        theme.colors.list = p.surface;
+        theme.colors.list_hover = p.surface_2;
+        theme.colors.list_active = p.accent_soft;
+        theme.colors.list_active_border = p.accent;
+        theme.colors.sidebar = p.surface_sidebar;
+        theme.colors.sidebar_border = p.border;
+        theme.colors.sidebar_foreground = p.text;
+        theme.colors.sidebar_accent = p.surface_3;
+        theme.colors.sidebar_accent_foreground = p.text;
+        theme.colors.scrollbar = p.surface_sidebar;
+        theme.colors.scrollbar_thumb = p.border_strong;
+        theme.colors.scrollbar_thumb_hover = p.text_3;
+        theme.colors.title_bar = p.surface;
+        theme.colors.title_bar_border = p.border;
+        theme.colors.caret = p.accent;
+        theme.colors.selection = p.accent_soft;
+        theme.colors.button = p.surface_2;
+        theme.colors.button_hover = p.surface_3;
+        theme.colors.button_active = p.surface_3;
+        theme.colors.button_foreground = p.text;
+        theme.colors.button_primary = p.accent;
+        theme.colors.button_primary_hover = p.accent_hover;
+        theme.colors.button_primary_active = p.accent_hover;
+        theme.colors.button_primary_foreground = p.on_accent;
+        theme.colors.button_secondary = p.surface_2;
+        theme.colors.button_secondary_hover = p.surface_3;
+        theme.colors.button_secondary_active = p.surface_3;
+        theme.colors.button_secondary_foreground = p.text;
+        theme.radius = gpui_kit::px(6.0);
+        theme.radius_lg = gpui_kit::px(10.0);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_mode_toggles_and_parses() {
+        assert_eq!(AppThemeMode::AshDark.toggle(), AppThemeMode::Light);
+        assert_eq!(AppThemeMode::Light.toggle(), AppThemeMode::AshDark);
+        assert_eq!(AppThemeMode::parse("dark"), Some(AppThemeMode::AshDark));
+        assert_eq!(AppThemeMode::parse("ash"), Some(AppThemeMode::AshDark));
+        assert_eq!(AppThemeMode::parse("LIGHT"), Some(AppThemeMode::Light));
+        assert_eq!(AppThemeMode::parse("unknown"), None);
+    }
+
+    #[test]
+    fn ash_dark_surfaces_are_neutral_charcoal() {
+        let p = palette(AppThemeMode::AshDark);
+        for (name, c) in [
+            ("bg_app", p.bg_app),
+            ("surface", p.surface),
+            ("surface_sidebar", p.surface_sidebar),
+            ("surface_2", p.surface_2),
+            ("surface_3", p.surface_3),
+        ] {
+            let rgba = c.to_rgb();
+            let spread = (rgba.b - rgba.r).abs();
+            assert!(
+                spread < 0.03,
+                "{name} should be neutral charcoal (no navy cast), got rgb=({}, {}, {})",
+                rgba.r,
+                rgba.g,
+                rgba.b
+            );
+        }
+    }
+}
