@@ -858,3 +858,45 @@ fn undo_during_a_gesture_does_not_end_the_group() {
     l.undo().unwrap();
     assert_eq!(l.meta(&f, "x"), json!(1));
 }
+
+#[test]
+fn a_group_that_creates_and_then_edits_the_new_node_coalesces_without_panicking() {
+    let mut l = Local::new(UndoHistory::new());
+    let (p, _, g) = scene(&l);
+    l.hist.begin_group();
+    let c = l.edit(json!([
+        {"op":"create","kind":"Frame","parent":p,"client_id":"a","meta":{"x":0}},
+        set("$a", "x", json!(1)),
+        {"op":"move","node":"$a","parent":g}
+    ]));
+    let a = c[0].node_id.clone();
+    l.edit(json!([set(&a, "x", json!(2)), {"op":"move","node":a,"parent":p}]));
+    l.hist.end_group();
+    l.undo().unwrap();
+    assert!(
+        l.row(&a).is_none(),
+        "the whole gesture, creation included, is one undo"
+    );
+    l.redo().unwrap();
+    let again = project(&l.doc)
+        .0
+        .into_iter()
+        .find(|r| r.kind == "Frame" && r.meta["x"] == json!(2))
+        .unwrap();
+    assert_eq!(again.parent_id.as_deref(), Some(p.as_str()));
+}
+
+#[test]
+fn undoing_a_create_that_was_edited_in_the_same_batch_removes_it() {
+    let mut l = Local::new(UndoHistory::new());
+    let (p, ..) = scene(&l);
+    let c = l.edit(json!([
+        {"op":"create","kind":"RichBlock","parent":p,"client_id":"a","text":"hi"},
+        {"op":"edit_text","node":"$a","pos":2,"insert":"!"}
+    ]));
+    let a = c[0].node_id.clone();
+    assert_eq!(l.text(&a), "hi!");
+    let r = l.undo().unwrap();
+    assert_eq!(r.skipped, 0);
+    assert!(l.row(&a).is_none());
+}

@@ -21,6 +21,7 @@
 //! delete does restore them); an IME composition must be recorded as one edit after it commits;
 //! typing is not coalesced by groups (only SetMeta and Move are), so record keystrokes batched;
 //! a mark edit is skipped once anyone else typed in the same block (marks are tied to the text);
+//! coalescing a gesture can skip a move whose old parent was deleted in the middle of it;
 //! when characters repeat so a text change could sit in two places ("ab" to "abb"), the edit is
 //! skipped rather than guessed.
 //!
@@ -764,6 +765,9 @@ impl UndoHistory {
         let mut step = Step::default();
         let mut creates = Vec::new();
         let mut renamed: HashMap<String, String> = HashMap::new();
+        // What each created node held the moment it was created (later edits in the batch are
+        // undone before its delete runs).
+        let mut created_text: HashMap<String, Option<String>> = HashMap::new();
         for op in ops {
             let mut op = op.clone();
             // Fresh client ids, so steps replayed together never collide.
@@ -782,6 +786,14 @@ impl UndoHistory {
             }
             let (undo, redo) = self.invert(&mut ov, &op)?;
             ov.apply(&op)?;
+            if let SceneOp::Create {
+                client_id: Some(c), ..
+            } = &op
+            {
+                let key = format!("${c}");
+                let text = ov.get(&key).and_then(|n| n.text.clone());
+                created_text.insert(key, text);
+            }
             self.counter += 1;
             let pair = self.counter;
             step.undo.insert(0, Item { pair, ..undo });
@@ -792,7 +804,7 @@ impl UndoHistory {
         // (moved back before it) are gone, so it has to be empty and hold its own text.
         for item in &mut step.undo {
             if let [SceneOp::Delete { node }] = item.ops.as_slice() {
-                let text = ov.get(node).and_then(|n| n.text.clone());
+                let text = created_text.get(node).cloned().flatten();
                 item.expect.push(Expect::Contained {
                     nodes: vec![(node.clone(), Vec::new(), text)],
                 });
@@ -1102,7 +1114,6 @@ impl UndoHistory {
         if step.undo.is_empty() && step.redo.is_empty() {
             return Ok(());
         }
-        self.redo.clear();
         if self.group > 0 {
             self.open
                 .get_or_insert_with(Entry::default)
@@ -1261,35 +1272,55 @@ fn play(entry: &Entry, now: &dyn SceneSnapshot, undoing: bool) -> Replay {
 /// operations. Other items stay where they are.
 fn coalesce(e: &mut Entry) {
     type Key = (String, Option<String>);
-    fn key_of(i: &Item) -> Option<Key> {
+    // A node a batch created is "$cid" in its redo items and the real id in its undo items.
+    let alias: HashMap<String, String> = e
+        .steps
+        .iter()
+        .flat_map(|s| &s.redo)
+        .flat_map(|i| &i.ids)
+        .filter(|(_, id)| !id.is_empty())
+        .map(|(cid, id)| (format!("${cid}"), id.clone()))
+        .collect();
+    let raw_key = |i: &Item| -> Option<Key> {
+        let real = |n: &String| alias.get(n).unwrap_or(n).clone();
         match (i.ops.as_slice(), i.expect.first()) {
             ([SceneOp::SetMeta { .. }], Some(Expect::Meta { node, key, .. })) => {
-                Some((node.clone(), Some(key.clone())))
+                Some((real(node), Some(key.clone())))
             }
-            ([SceneOp::Move { .. }], Some(Expect::Parent { node, .. })) => {
-                Some((node.clone(), None))
-            }
+            ([SceneOp::Move { .. }], Some(Expect::Parent { node, .. })) => Some((real(node), None)),
             _ => None,
         }
-    }
-    let mut oldest_undo: HashMap<Key, Item> = HashMap::new();
+    };
     let mut newest_undo: HashMap<Key, (usize, usize)> = HashMap::new();
-    let mut oldest_pre: HashMap<Key, Expect> = HashMap::new();
     let mut newest_redo: HashMap<Key, (usize, usize, u64)> = HashMap::new();
     for (si, s) in e.steps.iter().enumerate() {
-        // Undo items run newest first inside a step, so walk them backwards for time order.
         for (ii, i) in s.undo.iter().enumerate().rev() {
-            if let Some(k) = key_of(i) {
-                oldest_undo.entry(k.clone()).or_insert_with(|| i.clone());
+            if let Some(k) = raw_key(i) {
                 newest_undo.insert(k, (si, ii));
             }
         }
         for (ii, i) in s.redo.iter().enumerate() {
-            if let Some(k) = key_of(i) {
-                oldest_pre
-                    .entry(k.clone())
-                    .or_insert_with(|| i.expect[0].clone());
+            if let Some(k) = raw_key(i) {
                 newest_redo.insert(k, (si, ii, i.pair));
+            }
+        }
+    }
+    // Only keys with both directions are merged; anything else stays as recorded.
+    let key_of = |i: &Item| {
+        raw_key(i).filter(|k| newest_undo.contains_key(k) && newest_redo.contains_key(k))
+    };
+    let mut oldest_undo: HashMap<Key, Item> = HashMap::new();
+    let mut oldest_pre: HashMap<Key, Expect> = HashMap::new();
+    for s in &e.steps {
+        // Undo items run newest first inside a step, so walk them backwards for time order.
+        for i in s.undo.iter().rev() {
+            if let Some(k) = key_of(i) {
+                oldest_undo.entry(k).or_insert_with(|| i.clone());
+            }
+        }
+        for i in &s.redo {
+            if let Some(k) = key_of(i) {
+                oldest_pre.entry(k).or_insert_with(|| i.expect[0].clone());
             }
         }
     }

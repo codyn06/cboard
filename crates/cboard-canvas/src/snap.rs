@@ -153,6 +153,8 @@ fn best_delta(sources: &[f64], targets: &[Aabb], axis: Axis, thr: f64) -> Option
                         .abs()
                         .total_cmp(&b.delta.abs())
                         .then(delta.total_cmp(&b.delta))
+                        .then(src.cmp(&b.src))
+                        .then(line.total_cmp(&b.line))
                         .is_lt()
                 });
                 if better {
