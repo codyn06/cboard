@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 cboard-canvas.workspace = true
 cboard-core.workspace = true
+cboard-graph-layout.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 

@@ -1255,8 +1255,7 @@ mod tests {
         assert!(!is_safe_http_url("data:text/html,<script>"));
     }
 
-    #[test]
-    fn force_layout_converges_without_nan_and_supports_hit_test_and_neighborhood() {
+    fn tree_layout() -> ForceLayout {
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
         for i in 0..40 {
@@ -1278,10 +1277,41 @@ mod tests {
         }
         let mut layout = ForceLayout::default();
         layout.sync(&nodes, &edges);
+        layout
+    }
+
+    #[test]
+    fn force_layout_is_deterministic_for_identical_inputs() {
+        let mut first = tree_layout();
+        let mut second = tree_layout();
+        first.warm_start(200);
+        second.warm_start(200);
+        assert_eq!(first.pos, second.pos);
+    }
+
+    #[test]
+    fn pinned_node_stays_fixed_while_neighbors_move() {
+        let mut layout = tree_layout();
+        let anchor = Point::new(300.0, -120.0);
+        layout.set_position(1, anchor);
+        let neighbor = layout.pos[0];
+        for _ in 0..20 {
+            assert!(layout.step(Some(1)));
+            assert_eq!(layout.pos[1], anchor);
+        }
+        assert_ne!(layout.pos[0], neighbor);
+    }
+
+    #[test]
+    fn force_layout_converges_without_nan_and_supports_hit_test_and_neighborhood() {
+        let mut layout = tree_layout();
         assert_eq!(layout.len(), 40);
         assert!(layout.is_active());
         layout.warm_start(200);
         assert!(!layout.is_active(), "alpha should settle below ALPHA_MIN");
+        let settled = layout.pos.clone();
+        assert!(!layout.step(None));
+        assert_eq!(layout.pos, settled);
         for p in &layout.pos {
             assert!(p.x.is_finite() && p.y.is_finite());
         }

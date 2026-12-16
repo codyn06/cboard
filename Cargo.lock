@@ -1485,6 +1485,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cboard-graph-layout"
+version = "0.3.0"
+dependencies = [
+ "cboard-canvas",
+ "cboard-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cboard-relay"
 version = "0.3.0"
 dependencies = [
@@ -1573,6 +1583,7 @@ version = "0.3.0"
 dependencies = [
  "cboard-canvas",
  "cboard-core",
+ "cboard-graph-layout",
  "js-sys",
  "leptos",
  "serde",

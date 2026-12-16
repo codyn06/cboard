@@ -11,6 +11,7 @@ members = [
     "crates/cboard-desktop",
     "crates/cboard-desktop-gpui",
     "crates/cboard-canvas",
+    "crates/cboard-graph-layout",
     "crates/cboard-web",
 ]
 
@@ -30,6 +31,7 @@ publish = false
 [workspace.dependencies]
 cboard-core = { path = "crates/cboard-core" }
 cboard-canvas = { path = "crates/cboard-canvas" }
+cboard-graph-layout = { path = "crates/cboard-graph-layout" }
 thiserror = "2"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v7"] }

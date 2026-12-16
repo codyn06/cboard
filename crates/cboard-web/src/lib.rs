@@ -4,7 +4,7 @@
 //! [`model`] is plain Rust and tested natively; the browser code is wasm32-only.
 
 pub mod design;
-pub mod graph;
+pub use cboard_graph_layout as graph;
 pub mod icons;
 pub mod model;
 pub mod notes;
