@@ -73,6 +73,20 @@ impl SettingsSection {
         (SettingsSection::Shortcuts, "Keyboard shortcuts"),
         (SettingsSection::ServerMcp, "Server & MCP"),
     ];
+
+    /// Direct-child index inside `settings-body` so sidebar clicks scroll to
+    /// the corresponding section (`General` includes the top header at 0).
+    pub const fn scroll_index(self) -> usize {
+        match self {
+            Self::General => 0,
+            Self::Workspace => 2,
+            Self::Appearance => 3,
+            Self::MobileLan => 4,
+            Self::RemoteRelay => 5,
+            Self::Shortcuts => 6,
+            Self::ServerMcp => 7,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

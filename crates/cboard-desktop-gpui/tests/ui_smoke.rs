@@ -149,12 +149,18 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).theme_mode(), AppThemeMode::Light);
         assert!(!Theme::global(cx).is_dark());
 
-        // Click project card on Home -> navigates to Canvas (both sidebar toggles present)
+        // Click project card on Home -> navigates to Canvas (both sidebar toggles at outer top-bar ends)
         window.click(format!("project-card-{project_id}"), cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
         window.render_frame(cx);
-        assert!(window.try_find("toggle-left-sidebar-btn").is_some());
-        assert!(window.try_find("toggle-right-sidebar-btn").is_some());
+        assert!(
+            window.find("toggle-left-sidebar-btn").bounds().origin.x
+                < window.find("brand-home-btn").bounds().origin.x
+        );
+        assert!(
+            window.find("toggle-right-sidebar-btn").bounds().origin.x
+                > window.find("theme-toggle-btn").bounds().origin.x
+        );
 
         // Switch across Notebooks (none), Documents (left only), Graph (right only), Settings (none), Home (none)
         window.click("nav-tab-Notebooks", cx);
@@ -179,6 +185,21 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
 
         window.click("settings-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
+        window.render_frame(cx);
+
+        // Remote/Relay Connect button stays aligned inside its section card bounds
+        let relay_card = window.find("settings-sec-relay").bounds();
+        let relay_btn = window.find("relay-connect-disabled").bounds();
+        assert!(relay_btn.left() >= relay_card.left());
+        assert!(relay_btn.right() <= relay_card.right());
+
+        // Clicking Settings nav items scrolls settings-body to that section and back
+        window.click("settings-nav-Server & MCP", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).settings_scroll_offset_y() < px(0.0));
+        window.click("settings-nav-General", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).settings_scroll_offset_y(), px(0.0));
         window.render_frame(cx);
         assert!(window.try_find("toggle-left-sidebar-btn").is_none());
         assert!(window.try_find("toggle-right-sidebar-btn").is_none());
@@ -330,6 +351,21 @@ fn settings_theme_persistence_and_workspace_edit_round_trip(cx: &mut TestAppCont
 
         window.click("settings-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
+        window.render_frame(cx);
+
+        // Remote/Relay Connect button stays aligned inside its section card bounds
+        let relay_card = window.find("settings-sec-relay").bounds();
+        let relay_btn = window.find("relay-connect-disabled").bounds();
+        assert!(relay_btn.left() >= relay_card.left());
+        assert!(relay_btn.right() <= relay_card.right());
+
+        // Clicking Settings nav items scrolls settings-body to that section and back
+        window.click("settings-nav-Server & MCP", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).settings_scroll_offset_y() < px(0.0));
+        window.click("settings-nav-General", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).settings_scroll_offset_y(), px(0.0));
 
         // Switch 3-way theme preferences and confirm persistence on disk
         window.click("theme-opt-light", cx);

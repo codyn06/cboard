@@ -47,7 +47,7 @@ use gpui_kit::{
     px, quad, size, AnyElement, App, AppContext as _, BorderStyle, Bounds, Context, Entity,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
     KeyUpEvent, MouseButton, MouseMoveEvent, ParentElement as _, PathBuilder, PathPromptOptions,
-    Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Pixels, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TestSupportExt as _, Window,
 };
 use gpui_kit::{canvas, fill, point};
@@ -316,6 +316,7 @@ pub struct CboardApp {
     pending_root_focus: bool,
 
     settings_section: SettingsSection,
+    settings_scroll: ScrollHandle,
     server_healthy: Option<bool>,
     session_name: String,
     project_role: Option<String>,
@@ -590,6 +591,7 @@ impl CboardApp {
             pending_modal_input_init: None,
             pending_root_focus: false,
             settings_section: SettingsSection::General,
+            settings_scroll: ScrollHandle::new(),
             server_healthy: None,
             session_name: "You".to_owned(),
             project_role: None,
@@ -806,7 +808,13 @@ impl CboardApp {
 
     pub fn set_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.settings_section = section;
+        self.settings_scroll
+            .scroll_to_top_of_item(section.scroll_index());
         cx.notify();
+    }
+
+    pub fn settings_scroll_offset_y(&self) -> Pixels {
+        self.settings_scroll.offset().y
     }
 
     pub fn mark_mcp_copied(&mut self, cx: &mut Context<Self>) {
@@ -3414,6 +3422,7 @@ impl Render for CboardApp {
                     workspace_input: &self.workspace_input,
                     is_loopback,
                     mcp_copied: self.mcp_copied,
+                    scroll_handle: &self.settings_scroll,
                 },
                 cx,
             ),
@@ -3796,6 +3805,46 @@ impl CboardApp {
                     .items_center()
                     .gap(px(8.0))
                     .min_w_0()
+                    .when(self.surface.has_left_sidebar(), |this| {
+                        let open = self.sidebar.left_open;
+                        this.child(
+                            div()
+                                .id("toggle-left-sidebar-btn")
+                                .test_support()
+                                .size(px(28.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(if open { p.border_strong } else { p.border })
+                                .bg(if open {
+                                    p.surface_2
+                                } else if self.theme_mode.is_dark() {
+                                    p.bg_app
+                                } else {
+                                    p.surface
+                                })
+                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_left_sidebar(cx);
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::PanelLeft
+                                    } else {
+                                        IconName::PanelLeftOpen
+                                    })
+                                    .xsmall()
+                                    .text_color(if open {
+                                        p.text
+                                    } else {
+                                        p.text_3
+                                    }),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .id("brand-home-btn")
@@ -3886,86 +3935,6 @@ impl CboardApp {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .when(self.surface.has_left_sidebar(), |this| {
-                        let open = self.sidebar.left_open;
-                        this.child(
-                            div()
-                                .id("toggle-left-sidebar-btn")
-                                .test_support()
-                                .size(px(28.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .border_1()
-                                .border_color(if open { p.border_strong } else { p.border })
-                                .bg(if open {
-                                    p.surface_2
-                                } else if self.theme_mode.is_dark() {
-                                    p.bg_app
-                                } else {
-                                    p.surface
-                                })
-                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_left_sidebar(cx);
-                                }))
-                                .child(
-                                    Icon::new(if open {
-                                        IconName::PanelLeft
-                                    } else {
-                                        IconName::PanelLeftOpen
-                                    })
-                                    .xsmall()
-                                    .text_color(if open {
-                                        p.text
-                                    } else {
-                                        p.text_3
-                                    }),
-                                ),
-                        )
-                    })
-                    .when(self.surface.has_right_sidebar(), |this| {
-                        let open = self.sidebar.right_open;
-                        this.child(
-                            div()
-                                .id("toggle-right-sidebar-btn")
-                                .test_support()
-                                .size(px(28.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .border_1()
-                                .border_color(if open { p.border_strong } else { p.border })
-                                .bg(if open {
-                                    p.surface_2
-                                } else if self.theme_mode.is_dark() {
-                                    p.bg_app
-                                } else {
-                                    p.surface
-                                })
-                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_right_sidebar(cx);
-                                }))
-                                .child(
-                                    Icon::new(if open {
-                                        IconName::PanelRight
-                                    } else {
-                                        IconName::PanelRightOpen
-                                    })
-                                    .xsmall()
-                                    .text_color(if open {
-                                        p.text
-                                    } else {
-                                        p.text_3
-                                    }),
-                                ),
-                        )
-                    })
                     .child(
                         div()
                             .id("palette-trigger")
@@ -4042,7 +4011,47 @@ impl CboardApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_theme(window, cx);
                             })),
-                    ),
+                    )
+                    .when(self.surface.has_right_sidebar(), |this| {
+                        let open = self.sidebar.right_open;
+                        this.child(
+                            div()
+                                .id("toggle-right-sidebar-btn")
+                                .test_support()
+                                .size(px(28.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(if open { p.border_strong } else { p.border })
+                                .bg(if open {
+                                    p.surface_2
+                                } else if self.theme_mode.is_dark() {
+                                    p.bg_app
+                                } else {
+                                    p.surface
+                                })
+                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_right_sidebar(cx);
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::PanelRight
+                                    } else {
+                                        IconName::PanelRightOpen
+                                    })
+                                    .xsmall()
+                                    .text_color(if open {
+                                        p.text
+                                    } else {
+                                        p.text_3
+                                    }),
+                                ),
+                        )
+                    }),
             )
             .into_any_element()
     }

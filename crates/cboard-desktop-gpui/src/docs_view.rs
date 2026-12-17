@@ -727,8 +727,9 @@ impl Render for DocsView {
                         div()
                             .id("docs-filter-ext")
                             .test_support()
+                            .w(px(74.))
                             .h(px(24.))
-                            .px(px(8.))
+                            .px(px(6.))
                             .rounded(px(6.))
                             .cursor_pointer()
                             .flex_none()
@@ -746,6 +747,7 @@ impl Render for DocsView {
                             .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
                             .flex()
                             .items_center()
+                            .justify_center()
                             .text_size(px(11.))
                             .font_weight(if active_ext.is_some() {
                                 FontWeight::SEMIBOLD
@@ -774,7 +776,11 @@ impl Render for DocsView {
                                 }
                                 cx.notify();
                             }))
-                            .child(active_ext.as_deref().unwrap_or("All types").to_owned()),
+                            .child(
+                                div()
+                                    .truncate()
+                                    .child(active_ext.as_deref().unwrap_or("All types").to_owned()),
+                            ),
                     )
                     .child(
                         div()
@@ -1349,9 +1355,14 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(view_entity.read(cx).sort_dir, SortDir::Asc);
 
+            let ext_size_before = window.find("docs-filter-ext").bounds().size;
             window.click("docs-filter-ext", cx);
             window.render_frame(cx);
             assert_eq!(view_entity.read(cx).ext_filter.as_deref(), Some(".md"));
+            assert_eq!(
+                window.find("docs-filter-ext").bounds().size,
+                ext_size_before
+            );
 
             window.click("docs-refresh", cx);
             assert!(view_entity.read(cx).is_refresh_spinning());

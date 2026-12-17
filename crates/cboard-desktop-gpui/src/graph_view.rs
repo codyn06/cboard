@@ -14,7 +14,6 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         select::{SearchableVec, Select, SelectEvent, SelectState},
         slider::{Slider, SliderEvent, SliderState},
-        switch::Switch,
         Icon, IndexPath, Sizable as _,
     },
     div,
@@ -243,7 +242,7 @@ impl GraphView {
     fn set_node_size_scale(&mut self, scale: f64, cx: &mut Context<Self>) {
         self.filters.node_size_scale = scale.clamp(0.5, 2.0);
         self.plot.update(cx, |p, cx| {
-            p.node_size_scale = self.filters.node_size_scale;
+            p.set_node_size_scale(self.filters.node_size_scale);
             cx.notify();
         });
         cx.notify();
@@ -340,13 +339,15 @@ impl GraphView {
                             let initial = !v.loaded;
                             v.snapshot = data;
                             v.loaded = true;
-                            v.sync(cx);
+                            v.sync_with_layout(initial || force_full, cx);
                             if let Some(id) = v.selected.clone() {
                                 if initial {
                                     v.jump(id, cx);
                                 } else {
                                     v.request_detail(id, cx);
                                 }
+                            } else if initial {
+                                v.fit(cx);
                             }
                         }
                         Ok(None) => {
@@ -380,6 +381,10 @@ impl GraphView {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
+        self.sync_with_layout(false, cx);
+    }
+
+    fn sync_with_layout(&mut self, full_layout: bool, cx: &mut Context<Self>) {
         let (mut nodes, mut edges, counts, matches) =
             filter_graph(&self.snapshot.nodes, &self.snapshot.edges, &self.filters);
         self.kind_counts = counts;
@@ -416,7 +421,7 @@ impl GraphView {
                     namespace: String::new(),
                 });
             }
-            p.sync(nodes, &edges, self.selected.as_deref());
+            p.sync_with_layout(nodes, &edges, self.selected.as_deref(), full_layout);
             cx.notify()
         });
     }
@@ -646,7 +651,9 @@ impl GraphView {
         on_change: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let entity = cx.entity().downgrade();
+        let dark = p.bg_app.to_rgb().r < 0.5;
+        let off_bg = if dark { hex(0x33333a) } else { hex(0xd4d4d8) };
+        let off_thumb = if dark { hex(0xc4c4cc) } else { hex(0xffffff) };
         div()
             .flex()
             .items_center()
@@ -654,14 +661,29 @@ impl GraphView {
             .gap(px(8.))
             .child(div().text_size(px(12.5)).text_color(p.text_2).child(label))
             .child(
-                Switch::new(id)
-                    .small()
-                    .checked(checked)
-                    .accessibility_label(label)
-                    .on_change(move |next, _, cx| {
-                        let value = *next;
-                        let _ = entity.update(cx, |this, cx| on_change(this, value, cx));
-                    }),
+                div()
+                    .id(id)
+                    .test_support()
+                    .w(px(30.))
+                    .h(px(16.))
+                    .p(px(2.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if checked { p.accent } else { p.border_strong })
+                    .bg(if checked { p.accent } else { off_bg })
+                    .flex()
+                    .items_center()
+                    .when(checked, |this| this.justify_end())
+                    .when(!checked, |this| this.justify_start())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        on_change(this, !checked, cx);
+                    }))
+                    .child(div().size(px(10.)).rounded_full().bg(if checked {
+                        hex(0xffffff)
+                    } else {
+                        off_thumb
+                    })),
             )
     }
 

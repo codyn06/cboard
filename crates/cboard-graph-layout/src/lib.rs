@@ -618,6 +618,7 @@ pub struct ForceLayout {
     pub edges: Vec<(usize, usize)>,
     pub adj: Vec<Vec<usize>>,
     pub alpha: f64,
+    node_scale: f64,
     saved: HashMap<String, Point>,
 }
 
@@ -632,6 +633,7 @@ impl Default for ForceLayout {
             edges: Vec::new(),
             adj: Vec::new(),
             alpha: 0.0,
+            node_scale: 1.0,
             saved: HashMap::new(),
         }
     }
@@ -742,11 +744,122 @@ impl ForceLayout {
         }
     }
 
+    pub fn set_node_scale(&mut self, scale: f64) {
+        self.node_scale = if scale.is_finite() {
+            scale.clamp(0.4, 5.0)
+        } else {
+            1.0
+        };
+    }
+
+    pub fn node_scale(&self) -> f64 {
+        self.node_scale
+    }
+
     pub fn set_position(&mut self, idx: usize, p: Point) {
         if idx < self.pos.len() && p.x.is_finite() && p.y.is_finite() {
             self.pos[idx] = p;
             self.vel[idx] = Point::new(0.0, 0.0);
             self.saved.insert(self.ids[idx].clone(), p);
+        }
+    }
+
+    /// Pushes overlapping nodes apart using a spatial-hash grid scaled by
+    /// `node_radius(deg, self.node_scale)` plus uniform padding.
+    pub fn resolve_collisions(&mut self, pinned: Option<usize>, iterations: usize, strength: f64) {
+        let n = self.pos.len();
+        if n <= 1 || iterations == 0 {
+            return;
+        }
+        let s = if strength.is_finite() {
+            strength.clamp(0.1, 1.0)
+        } else {
+            0.85
+        };
+        let pad = 6.0 + 2.5 * self.node_scale;
+        let radii: Vec<f64> = self
+            .degrees
+            .iter()
+            .map(|&d| node_radius(d, self.node_scale))
+            .collect();
+        let max_r = radii.iter().copied().fold(0.0_f64, f64::max);
+        let cell = (2.0 * max_r + pad).max(24.0);
+        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::with_capacity(n);
+
+        for _ in 0..iterations {
+            grid.clear();
+            for (i, p) in self.pos.iter().enumerate() {
+                if p.x.is_finite() && p.y.is_finite() {
+                    let gx = (p.x / cell).floor() as i64;
+                    let gy = (p.y / cell).floor() as i64;
+                    grid.entry((gx, gy)).or_default().push(i);
+                }
+            }
+            for i in 0..n {
+                let pi = self.pos[i];
+                if !pi.x.is_finite() || !pi.y.is_finite() {
+                    continue;
+                }
+                let gx = (pi.x / cell).floor() as i64;
+                let gy = (pi.y / cell).floor() as i64;
+                for ox in -1..=1 {
+                    for oy in -1..=1 {
+                        let Some(bucket) = grid.get(&(gx + ox, gy + oy)) else {
+                            continue;
+                        };
+                        for &j in bucket {
+                            if j <= i {
+                                continue;
+                            }
+                            let dx = self.pos[j].x - self.pos[i].x;
+                            let dy = self.pos[j].y - self.pos[i].y;
+                            let min_dist = radii[i] + radii[j] + pad;
+                            let dist2 = dx * dx + dy * dy;
+                            if dist2 < min_dist * min_dist {
+                                let (ux, uy, dist) = if dist2 < 1e-6 {
+                                    let angle = ((i * 7 + j * 13) as f64) + 0.37;
+                                    (angle.cos(), angle.sin(), 0.0)
+                                } else {
+                                    let d = dist2.sqrt();
+                                    (dx / d, dy / d, d)
+                                };
+                                let overlap = (min_dist - dist) * s;
+                                if pinned == Some(i) {
+                                    self.pos[j].x += ux * overlap;
+                                    self.pos[j].y += uy * overlap;
+                                } else if pinned == Some(j) {
+                                    self.pos[i].x -= ux * overlap;
+                                    self.pos[i].y -= uy * overlap;
+                                } else {
+                                    let half = 0.5 * overlap;
+                                    self.pos[i].x -= ux * half;
+                                    self.pos[i].y -= uy * half;
+                                    self.pos[j].x += ux * half;
+                                    self.pos[j].y += uy * half;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs a two-pass warm convergence and final collision pass so newly loaded
+    /// graphs open organized and non-overlapping.
+    pub fn converge_full(&mut self) {
+        if self.ids.is_empty() {
+            return;
+        }
+        let n = self.pos.len();
+        self.alpha = 1.0;
+        self.warm_start(if n > 250 { 130 } else { 150 });
+        self.reheat(0.85);
+        self.warm_start(if n > 250 { 110 } else { 140 });
+        self.resolve_collisions(None, 8, 1.0);
+        self.alpha = 0.0;
+        for (id, p) in self.ids.iter().zip(&self.pos) {
+            self.saved.insert(id.clone(), *p);
         }
     }
 
@@ -767,7 +880,8 @@ impl ForceLayout {
             return false;
         }
         let mut forces = vec![Point::new(0.0, 0.0); n];
-        let repulse_strength = -320.0 * self.alpha;
+        let sf = self.node_scale.max(1.0);
+        let repulse_strength = -320.0 * sf.powf(1.35) * self.alpha;
 
         // 1. Barnes-Hut O(N log N) pairwise repulsion.
         if n > 1 {
@@ -779,10 +893,15 @@ impl ForceLayout {
             }
         }
 
-        // 2. Edge springs (pull connected nodes to ~85px rest distance).
+        // 2. Edge springs (pull connected nodes to scale-aware rest distance).
         let spring_k = 0.14 * self.alpha;
-        let rest_len = 84.0;
+        let base_rest = 84.0 * sf.powf(0.55);
+        let edge_pad = 14.0 * sf.sqrt();
         for &(a, b) in &self.edges {
+            let min_edge = node_radius(self.degrees[a], self.node_scale)
+                + node_radius(self.degrees[b], self.node_scale)
+                + edge_pad;
+            let rest_len = base_rest.max(min_edge);
             let dx = self.pos[b].x - self.pos[a].x;
             let dy = self.pos[b].y - self.pos[a].y;
             let dist = dx.hypot(dy).max(1.0);
@@ -804,7 +923,7 @@ impl ForceLayout {
 
         // 4. Velocity integration with damping and clamped step.
         let damping = 0.62;
-        let max_step = 26.0;
+        let max_step = 26.0 * sf.sqrt();
         for i in 0..n {
             if pinned == Some(i) {
                 self.vel[i] = Point::new(0.0, 0.0);
@@ -824,9 +943,16 @@ impl ForceLayout {
             self.pos[i].y += vy;
         }
 
+        if n > 1 {
+            self.resolve_collisions(pinned, 2, 0.85);
+        }
+
         self.alpha *= ALPHA_DECAY;
         if self.alpha < ALPHA_MIN {
             self.alpha = 0.0;
+            if n > 1 {
+                self.resolve_collisions(pinned, 4, 1.0);
+            }
             for (id, p) in self.ids.iter().zip(&self.pos) {
                 self.saved.insert(id.clone(), *p);
             }
@@ -1370,5 +1496,35 @@ mod tests {
         let (_, ve, _, _) = filter_graph(&nodes, &edges, &filters);
         assert_eq!(ve.len(), 1);
         assert_eq!(ve[0].id, "e-arch");
+    }
+
+    #[test]
+    fn dense_cluster_has_no_node_overlap_at_2x_scale() {
+        let mut nodes = vec![node("hub", "decision", "Hub", None, "active")];
+        let mut edges = Vec::new();
+        for i in 0..15 {
+            let id = format!("spoke-{i}");
+            nodes.push(node(&id, "task", &id, None, "doing"));
+            edges.push(edge(&format!("e-{i}"), &id, "hub", "implements"));
+        }
+        let mut layout = ForceLayout::default();
+        layout.sync(&nodes, &edges);
+        layout.set_node_scale(4.0);
+        layout.converge_full();
+
+        for i in 0..layout.pos.len() {
+            assert!(layout.pos[i].x.is_finite() && layout.pos[i].y.is_finite());
+            for j in (i + 1)..layout.pos.len() {
+                let dx = layout.pos[j].x - layout.pos[i].x;
+                let dy = layout.pos[j].y - layout.pos[i].y;
+                let dist = dx.hypot(dy);
+                let min_r =
+                    node_radius(layout.degrees[i], 4.0) + node_radius(layout.degrees[j], 4.0);
+                assert!(
+                    dist >= min_r - 0.5,
+                    "nodes {i} and {j} overlapped at 2.0x scale: dist={dist} < min_r={min_r}"
+                );
+            }
+        }
     }
 }

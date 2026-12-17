@@ -77,24 +77,43 @@ impl Plot {
             mode,
         }
     }
+    #[cfg(test)]
     pub fn sync(
         &mut self,
         nodes: Vec<GraphSkeletonNode>,
         edges: &[GraphSkeletonEdge],
         selection: Option<&str>,
     ) {
+        self.sync_with_layout(nodes, edges, selection, false);
+    }
+
+    pub fn sync_with_layout(
+        &mut self,
+        nodes: Vec<GraphSkeletonNode>,
+        edges: &[GraphSkeletonEdge],
+        selection: Option<&str>,
+        full_layout: bool,
+    ) {
         let drag_id = self
             .drag
             .and_then(|drag| drag.node)
             .map(|i| self.layout.ids[i].clone());
+        let was_empty = self.layout.is_empty();
         // Live snapshots must never resume camera tracking after an explicit jump.
-        if !self.layout.is_empty() {
+        if !was_empty {
             self.auto_fit = false;
         }
         self.layout.sync(&nodes, edges);
-        if self.layout.is_active() {
+        self.layout.set_node_scale(self.effective_node_scale());
+        if (full_layout || was_empty) && !nodes.is_empty() {
+            self.layout.converge_full();
+            if was_empty {
+                self.auto_fit = true;
+            }
+        } else if self.layout.is_active() {
             self.layout
                 .warm_start(if nodes.len() > 250 { 130 } else { 180 });
+            self.layout.resolve_collisions(None, 4, 1.0);
         }
         self.focus = None;
         self.hovered = None;
@@ -161,7 +180,17 @@ impl Plot {
         f32::from(self.bounds.get().size.height)
     }
     pub fn rerun_layout(&mut self) {
+        self.layout.set_node_scale(self.effective_node_scale());
         self.layout.reheat(1.);
+    }
+    pub fn set_node_size_scale(&mut self, scale: f64) {
+        self.node_size_scale = scale.clamp(0.5, 2.0);
+        self.layout.set_node_scale(self.effective_node_scale());
+        if !self.layout.is_empty() {
+            let pinned = self.drag.and_then(|drag| drag.node);
+            self.layout.resolve_collisions(pinned, 2, 0.75);
+            self.layout.reheat(0.42);
+        }
     }
     pub fn effective_node_scale(&self) -> f64 {
         self.node_size_scale * BASE_NODE_SIZE_MULTIPLIER
@@ -772,12 +801,22 @@ mod tests {
             .layout
             .should_show_label(1, 0.3, 0.9, None, &HashSet::new(), false));
 
-        // Node size scale expands bounds and hit radius (1.0x equals prior 2.0x).
+        // Node size scale expands bounds, hit radius, and collision spacing cleanly.
         let base_bounds = plot.layout.bounds(plot.effective_node_scale()).unwrap();
-        plot.node_size_scale = 2.0;
+        plot.set_node_size_scale(2.0);
         assert_eq!(plot.effective_node_scale(), 4.0);
+        assert_eq!(plot.layout.node_scale(), 4.0);
+        assert!(plot.layout.is_active());
+        plot.layout.converge_full();
         let scaled_bounds = plot.layout.bounds(plot.effective_node_scale()).unwrap();
         assert!(scaled_bounds.width() > base_bounds.width());
+        let dist = (plot.layout.pos[1].x - plot.layout.pos[0].x)
+            .hypot(plot.layout.pos[1].y - plot.layout.pos[0].y);
+        assert!(
+            dist >= node_radius(plot.layout.degrees[0], 4.0)
+                + node_radius(plot.layout.degrees[1], 4.0)
+                - 0.5
+        );
         let edge_pt = World::new(
             plot.layout.pos[1].x + node_radius(1, 3.0),
             plot.layout.pos[1].y,
