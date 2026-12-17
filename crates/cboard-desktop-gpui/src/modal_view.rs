@@ -266,7 +266,7 @@ pub fn render_modal(
                                                 Button::new("project-settings-rename-btn")
                                                     .primary()
                                                     .small()
-                                                    .label(if busy { "Saving…" } else { "Save Name" })
+                                                    .label(if busy { "Saving…" } else { "Save" })
                                                     .disabled(busy || !can_submit || !rename_changed)
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.submit_modal(Some(window), cx);
@@ -315,28 +315,71 @@ pub fn render_modal(
                                             ),
                                     )
                                     .child(if proj_archived {
-                                        Button::new("project-settings-restore-btn")
-                                            .secondary()
-                                            .small()
-                                            .label("Restore")
-                                            .disabled(busy)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.restore_project(archive_id.clone(), cx);
-                                            }))
+                                        div()
+                                            .id("project-settings-restore-btn")
+                                            .test_support()
+                                            .h(px(28.0))
+                                            .px(px(12.0))
+                                            .rounded(px(6.0))
+                                            .bg(p.surface_3)
+                                            .border_1()
+                                            .border_color(p.border_strong)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .when(busy, |this| this.opacity(0.5))
+                                            .when(!busy, |this| {
+                                                this.cursor_pointer()
+                                                    .hover(|st| {
+                                                        st.bg(p.surface).border_color(p.text_3)
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.restore_project(
+                                                            archive_id.clone(),
+                                                            cx,
+                                                        );
+                                                    }))
+                                            })
+                                            .child("Restore")
+                                            .into_any_element()
                                     } else {
-                                        Button::new("project-settings-archive-btn")
-                                            .secondary()
-                                            .small()
-                                            .label("Archive")
-                                            .disabled(busy)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_archive_project_modal(
-                                                    archive_id.clone(),
-                                                    archive_title.clone(),
-                                                    Some(window),
-                                                    cx,
-                                                );
-                                            }))
+                                        div()
+                                            .id("project-settings-archive-btn")
+                                            .test_support()
+                                            .h(px(28.0))
+                                            .px(px(12.0))
+                                            .rounded(px(6.0))
+                                            .bg(p.surface_3)
+                                            .border_1()
+                                            .border_color(p.border_strong)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .when(busy, |this| this.opacity(0.5))
+                                            .when(!busy, |this| {
+                                                this.cursor_pointer()
+                                                    .hover(|st| {
+                                                        st.bg(p.surface).border_color(p.text_3)
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.open_archive_project_modal(
+                                                                archive_id.clone(),
+                                                                archive_title.clone(),
+                                                                Some(window),
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                            })
+                                            .child("Archive")
+                                            .into_any_element()
                                     }),
                             )
                             .child(

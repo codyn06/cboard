@@ -2746,6 +2746,7 @@ fn render_resize_handle(
     };
     div()
         .id(id)
+        .test_support()
         .w(px(5.0))
         .h_full()
         .flex_none()

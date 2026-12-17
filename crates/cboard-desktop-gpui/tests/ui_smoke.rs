@@ -137,27 +137,52 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).current_surface(), Surface::Home);
         assert_eq!(app.read(cx).theme_mode(), AppThemeMode::AshDark);
         assert!(Theme::global(cx).is_dark());
+        assert!(window.try_find("toggle-left-sidebar-btn").is_none());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_none());
+
+        // Clicking Projects refresh starts at least a 1-rotation spin even without live API
+        window.click("refresh-projects", cx);
+        assert!(app.read(cx).is_projects_refresh_spinning());
 
         // Toggle Ash Dark -> Neutral Light
         window.click("theme-toggle-btn", cx);
         assert_eq!(app.read(cx).theme_mode(), AppThemeMode::Light);
         assert!(!Theme::global(cx).is_dark());
 
-        // Click project card on Home -> navigates to Canvas
+        // Click project card on Home -> navigates to Canvas (both sidebar toggles present)
         window.click(format!("project-card-{project_id}"), cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-left-sidebar-btn").is_some());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_some());
 
-        // Switch across stub surfaces, Settings, and back to Home
+        // Switch across Notebooks (none), Documents (left only), Graph (right only), Settings (none), Home (none)
         window.click("nav-tab-Notebooks", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-left-sidebar-btn").is_none());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_none());
+
         window.click("nav-tab-Documents", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Documents);
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-left-sidebar-btn").is_some());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_none());
+
         window.click("nav-tab-Graph", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Graph);
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-left-sidebar-btn").is_none());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_some());
         assert!(window.try_find("nav-tab-graph-readonly").is_none());
         assert!(window.try_find("palette-trigger").is_some());
+
         window.click("settings-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-left-sidebar-btn").is_none());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_none());
+
         window.click("brand-home-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Home);
     })
@@ -175,13 +200,33 @@ fn canvas_sidebars_palette_zoom_and_layer_selection(cx: &mut TestAppContext) {
         assert!(app.read(cx).sidebar_state().left_open);
         assert!(app.read(cx).sidebar_state().right_open);
 
-        // Collapse and restore sidebars via topbar button (same action as Ctrl+\)
-        window.click("toggle-sidebars-btn", cx);
+        // Collapse and restore left & right sidebars independently via topbar toggles
+        window.click("toggle-left-sidebar-btn", cx);
+        assert!(!app.read(cx).sidebar_state().left_open);
+        assert!(app.read(cx).sidebar_state().right_open);
+        window.click("toggle-right-sidebar-btn", cx);
         assert!(!app.read(cx).sidebar_state().left_open);
         assert!(!app.read(cx).sidebar_state().right_open);
-        window.click("toggle-sidebars-btn", cx);
+        window.click("toggle-left-sidebar-btn", cx);
+        window.click("toggle-right-sidebar-btn", cx);
         assert!(app.read(cx).sidebar_state().left_open);
         assert!(app.read(cx).sidebar_state().right_open);
+
+        // Dragging the left resize handle past < 120px collapses it closed while preserving open width
+        window.render_frame(cx);
+        let saved_left_width = app.read(cx).sidebar_state().left_width;
+        let handle = window.find("resize-left-rail").bounds();
+        let start = handle.center();
+        window.drag(start, point(px(60.0), start.y), cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).sidebar_state().left_open);
+        assert_eq!(app.read(cx).sidebar_state().left_width, saved_left_width);
+
+        // Toggle reopens left rail at the saved width
+        window.click("toggle-left-sidebar-btn", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).sidebar_state().left_open);
+        assert_eq!(app.read(cx).sidebar_state().left_width, saved_left_width);
 
         // Select a layer from the left Layers panel (expand frame-hero first, LeftRailEvent flushes on step boundary)
         window.click("layer-toggle-frame-hero", cx);

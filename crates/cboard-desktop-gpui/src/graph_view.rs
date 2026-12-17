@@ -20,13 +20,16 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
     px, AnyElement, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, TextAlign, Window,
 };
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
 pub struct OpenWorkspaceDoc(pub String);
 impl EventEmitter<OpenWorkspaceDoc> for GraphView {}
+
+pub struct StartGraphSidebarResize(pub f32);
+impl EventEmitter<StartGraphSidebarResize> for GraphView {}
 
 const STATUS_OPTIONS: [&str; 4] = [
     "All statuses",
@@ -75,6 +78,8 @@ pub(crate) struct GraphView {
     snapshot_job: Option<AbortOnDrop>,
     detail_job: Option<AbortOnDrop>,
     pages: [usize; 2],
+    inspector_open: bool,
+    inspector_width: f32,
 }
 
 impl GraphView {
@@ -212,6 +217,17 @@ impl GraphView {
             snapshot_job: None,
             detail_job: None,
             pages: [0; 2],
+            inspector_open: true,
+            inspector_width: 320.0,
+        }
+    }
+
+    pub fn set_inspector_sidebar(&mut self, open: bool, width: f32, cx: &mut Context<Self>) {
+        let width = if width.is_finite() { width } else { 320.0 };
+        if self.inspector_open != open || (self.inspector_width - width).abs() > 0.5 {
+            self.inspector_open = open;
+            self.inspector_width = width;
+            cx.notify();
         }
     }
 
@@ -1218,12 +1234,11 @@ impl GraphView {
         let dark = mode.is_dark();
         let rail = div()
             .id("graph-inspector")
-            .w(px(320.))
+            .test_support()
+            .w(px(self.inspector_width))
             .h_full()
             .flex_shrink_0()
-            .bg(p.surface)
-            .border_l_1()
-            .border_color(p.border);
+            .bg(p.surface);
 
         let Some(selected_id) = self.selected.clone() else {
             return rail
@@ -1911,7 +1926,26 @@ impl Render for GraphView {
                     .child(self.render_rev_pill(p, cx))
                     .child(self.render_settings_drawer(mode, p, cx)),
             )
-            .child(self.inspector(mode, cx))
+            .when(self.inspector_open, |this| {
+                this.child(
+                    div()
+                        .id("resize-right-rail")
+                        .test_support()
+                        .w(px(5.0))
+                        .h_full()
+                        .flex_none()
+                        .cursor_col_resize()
+                        .bg(p.border)
+                        .hover(|st| st.bg(p.accent))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, ev: &MouseDownEvent, _, cx| {
+                                cx.emit(StartGraphSidebarResize(ev.position.x.into()));
+                            }),
+                        ),
+                )
+                .child(self.inspector(mode, cx))
+            })
     }
 }
 
@@ -2107,6 +2141,18 @@ mod tests {
             assert_eq!(graph.read(cx).plot.read(cx).zoom_percent(), 100);
             window.click("graph-fit", cx);
             assert_eq!(graph.read(cx).plot.read(cx).zoom_percent(), start_zoom);
+
+            // Inspector right-rail toggle & width sync
+            assert!(window.try_find("graph-inspector").is_some());
+            assert!(window.try_find("resize-right-rail").is_some());
+            graph.update(cx, |v, cx| v.set_inspector_sidebar(false, 260.0, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("graph-inspector").is_none());
+            assert!(window.try_find("resize-right-rail").is_none());
+            graph.update(cx, |v, cx| v.set_inspector_sidebar(true, 300.0, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("graph-inspector").is_some());
+            assert!(window.try_find("resize-right-rail").is_some());
         })
         .unwrap();
     }

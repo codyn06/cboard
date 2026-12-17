@@ -5,14 +5,15 @@ use crate::{
         LeftRailView, ZoomBenchState,
     },
     color_picker::{ColorPickerEvent, ColorPickerView},
-    docs_view::{DocsView, JumpToNode},
-    graph_view::{GraphView, OpenWorkspaceDoc},
+    docs_view::{DocsView, JumpToNode, StartDocsSidebarResize},
+    graph_view::{GraphView, OpenWorkspaceDoc, StartGraphSidebarResize},
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
     modal_view::{new_modal_input, render_modal, AppModal},
     model::{
-        build_commands, filter_commands, step_selection, CommandKind, ConnState, ProjectEntry,
-        ProjectScope, SettingsSection, SidebarState, Surface,
+        build_commands, filter_commands, remaining_spin_duration, step_selection, CommandKind,
+        ConnState, ProjectEntry, ProjectScope, SettingsSection, SidebarState, Surface,
+        REFRESH_SPIN_PERIOD,
     },
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
@@ -46,7 +47,7 @@ use gpui_kit::{
     px, quad, size, AnyElement, App, AppContext as _, BorderStyle, Bounds, Context, Entity,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
     KeyUpEvent, MouseButton, MouseMoveEvent, ParentElement as _, PathBuilder, PathPromptOptions,
-    Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TestSupportExt as _, Window,
 };
 use gpui_kit::{canvas, fill, point};
@@ -89,8 +90,8 @@ pub fn register_keybindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-k", TogglePalette, None),
         KeyBinding::new("cmd-k", TogglePalette, None),
-        KeyBinding::new("ctrl-\\", ToggleSidebars, Some("CanvasWorkspace")),
-        KeyBinding::new("cmd-\\", ToggleSidebars, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-\\", ToggleSidebars, None),
+        KeyBinding::new("cmd-\\", ToggleSidebars, None),
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("ctrl-=", ZoomIn, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-+", ZoomIn, Some("CanvasWorkspace")),
@@ -261,6 +262,9 @@ pub struct CboardApp {
 
     projects: Vec<ProjectEntry>,
     projects_loading: bool,
+    projects_spin_started: Option<Instant>,
+    projects_spin_gen: u64,
+    projects_spin_stop_task: Option<Task<()>>,
     projects_error: Option<String>,
     project_scope: ProjectScope,
     graph: Option<Entity<GraphView>>,
@@ -533,6 +537,9 @@ impl CboardApp {
             event_tx,
             projects: Vec::new(),
             projects_loading: false,
+            projects_spin_started: None,
+            projects_spin_gen: 0,
+            projects_spin_stop_task: None,
             projects_error: None,
             project_scope: ProjectScope::All,
             graph: None,
@@ -812,6 +819,7 @@ impl CboardApp {
             AppEvent::ProjectsLoaded(Ok(list)) => {
                 self.projects = list;
                 self.projects_loading = false;
+                self.finish_projects_refresh_spin(cx);
                 self.projects_error = None;
                 if self.active_project_id.is_none() {
                     self.conn = ConnState::Live;
@@ -831,6 +839,7 @@ impl CboardApp {
             }
             AppEvent::ProjectsLoaded(Err(err)) => {
                 self.projects_loading = false;
+                self.finish_projects_refresh_spin(cx);
                 self.projects_error = Some(err);
                 if self.active_project_id.is_none() {
                     self.conn = ConnState::Offline;
@@ -1266,8 +1275,47 @@ impl CboardApp {
         }
     }
 
+    pub fn is_projects_refresh_spinning(&self) -> bool {
+        self.projects_loading || self.projects_spin_started.is_some()
+    }
+
+    fn start_projects_refresh_spin(&mut self, cx: &mut Context<Self>) {
+        if self.projects_spin_started.is_none() {
+            self.projects_spin_gen = self.projects_spin_gen.wrapping_add(1);
+            self.projects_spin_started = Some(Instant::now());
+        }
+        self.projects_spin_stop_task = None;
+        cx.notify();
+    }
+
+    fn finish_projects_refresh_spin(&mut self, cx: &mut Context<Self>) {
+        let Some(started) = self.projects_spin_started else {
+            return;
+        };
+        let rem = remaining_spin_duration(started.elapsed(), REFRESH_SPIN_PERIOD);
+        if rem.is_zero() {
+            self.projects_spin_started = None;
+            self.projects_spin_stop_task = None;
+            return;
+        }
+        let expected_gen = self.projects_spin_gen;
+        let executor = cx.background_executor().clone();
+        self.projects_spin_stop_task = Some(cx.spawn(async move |this, cx| {
+            executor.timer(rem).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.projects_spin_gen == expected_gen && !app.projects_loading {
+                    app.projects_spin_started = None;
+                    app.projects_spin_stop_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub fn refresh_projects(&mut self, cx: &mut Context<Self>) {
+        self.start_projects_refresh_spin(cx);
         let Some(api) = self.api.clone() else {
+            self.finish_projects_refresh_spin(cx);
             return;
         };
         self.projects_loading = true;
@@ -1515,10 +1563,45 @@ impl CboardApp {
     }
 
     pub fn toggle_sidebars(&mut self, cx: &mut Context<Self>) {
-        self.sidebar.toggle_both();
+        match self.surface {
+            Surface::Canvas => self.sidebar.toggle_both(),
+            Surface::Documents => self.sidebar.toggle_left(),
+            Surface::Graph => self.sidebar.toggle_right(),
+            _ => return,
+        }
+        self.sync_sidebar_entities(cx);
         self.prefs.apply_sidebar(self.sidebar);
         self.persist_prefs();
         cx.notify();
+    }
+
+    pub fn toggle_left_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.toggle_left();
+        self.sync_sidebar_entities(cx);
+        self.prefs.apply_sidebar(self.sidebar);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    pub fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.toggle_right();
+        self.sync_sidebar_entities(cx);
+        self.prefs.apply_sidebar(self.sidebar);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    fn sync_sidebar_entities(&self, cx: &mut Context<Self>) {
+        if let Some(docs) = &self.docs {
+            docs.update(cx, |d, cx| {
+                d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+            });
+        }
+        if let Some(graph) = &self.graph {
+            graph.update(cx, |g, cx| {
+                g.set_inspector_sidebar(self.sidebar.right_open, self.sidebar.right_width, cx);
+            });
+        }
     }
 
     pub fn select_layer(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -2996,10 +3079,20 @@ impl CboardApp {
             }
             let cur_x: f32 = ev.position.x.into();
             let delta = cur_x - drag.start_x;
-            match drag.side {
-                ResizeSide::Left => self.sidebar.set_left_width(drag.start_width + delta),
-                ResizeSide::Right => self.sidebar.set_right_width(drag.start_width - delta),
+            let collapsed = match drag.side {
+                ResizeSide::Left => self.sidebar.drag_left_width(drag.start_width + delta),
+                ResizeSide::Right => self.sidebar.drag_right_width(drag.start_width - delta),
+            };
+            if collapsed {
+                match drag.side {
+                    ResizeSide::Left => self.sidebar.left_width = drag.start_width,
+                    ResizeSide::Right => self.sidebar.right_width = drag.start_width,
+                }
+                self.sidebar_drag = None;
+                self.prefs.apply_sidebar(self.sidebar);
+                self.persist_prefs();
             }
+            self.sync_sidebar_entities(cx);
             cx.notify();
             return;
         }
@@ -3231,10 +3324,19 @@ impl Render for CboardApp {
                             this.switch_surface(Surface::Documents, None, cx);
                         })
                         .detach();
+                        cx.subscribe(&view, |this, _, ev: &StartGraphSidebarResize, cx| {
+                            this.start_sidebar_resize(ResizeSide::Right, ev.0, cx);
+                        })
+                        .detach();
                         view
                     });
                     graph.update(cx, |g, cx| {
                         g.set_mode(self.theme_mode, cx);
+                        g.set_inspector_sidebar(
+                            self.sidebar.right_open,
+                            self.sidebar.right_width,
+                            cx,
+                        );
                         if let Some(id) = self.jump.take() {
                             g.jump(id, cx);
                         }
@@ -3248,12 +3350,19 @@ impl Render for CboardApp {
                             this.switch_surface(Surface::Graph, None, cx);
                         })
                         .detach();
+                        cx.subscribe(&docs, |this, _, ev: &StartDocsSidebarResize, cx| {
+                            this.start_sidebar_resize(ResizeSide::Left, ev.0, cx);
+                        })
+                        .detach();
                         self.docs = Some(docs);
                     }
-                    if let (Some(docs), Some(path)) =
-                        (self.docs.as_ref(), self.open_doc_path.take())
-                    {
-                        docs.update(cx, |d, cx| d.open_path(path, cx));
+                    if let Some(docs) = self.docs.as_ref() {
+                        docs.update(cx, |d, cx| {
+                            d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                            if let Some(path) = self.open_doc_path.take() {
+                                d.open_path(path, cx);
+                            }
+                        });
                     }
                 }
                 _ => {}
@@ -3264,6 +3373,8 @@ impl Render for CboardApp {
                 p,
                 &self.projects,
                 self.projects_loading,
+                self.is_projects_refresh_spinning(),
+                self.projects_spin_gen,
                 self.projects_error.as_deref(),
                 &self.server_url,
                 self.project_scope,
@@ -3360,7 +3471,10 @@ impl Render for CboardApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebars, _, cx| {
-                if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
+                if (this.surface.has_left_sidebar() || this.surface.has_right_sidebar())
+                    && !this.palette_open
+                    && this.modal.is_none()
+                {
                     this.toggle_sidebars(cx);
                 } else {
                     cx.propagate();
@@ -3772,16 +3886,84 @@ impl CboardApp {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .when(self.surface == Surface::Canvas, |this| {
+                    .when(self.surface.has_left_sidebar(), |this| {
+                        let open = self.sidebar.left_open;
                         this.child(
-                            Button::new("toggle-sidebars-btn")
-                                .ghost()
-                                .small()
-                                .icon(IconName::PanelLeft)
-                                .tooltip("Toggle sidebars (Ctrl+\\)")
+                            div()
+                                .id("toggle-left-sidebar-btn")
+                                .test_support()
+                                .size(px(28.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(if open { p.border_strong } else { p.border })
+                                .bg(if open {
+                                    p.surface_2
+                                } else if self.theme_mode.is_dark() {
+                                    p.bg_app
+                                } else {
+                                    p.surface
+                                })
+                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_sidebars(cx);
-                                })),
+                                    this.toggle_left_sidebar(cx);
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::PanelLeft
+                                    } else {
+                                        IconName::PanelLeftOpen
+                                    })
+                                    .xsmall()
+                                    .text_color(if open {
+                                        p.text
+                                    } else {
+                                        p.text_3
+                                    }),
+                                ),
+                        )
+                    })
+                    .when(self.surface.has_right_sidebar(), |this| {
+                        let open = self.sidebar.right_open;
+                        this.child(
+                            div()
+                                .id("toggle-right-sidebar-btn")
+                                .test_support()
+                                .size(px(28.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(if open { p.border_strong } else { p.border })
+                                .bg(if open {
+                                    p.surface_2
+                                } else if self.theme_mode.is_dark() {
+                                    p.bg_app
+                                } else {
+                                    p.surface
+                                })
+                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_right_sidebar(cx);
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::PanelRight
+                                    } else {
+                                        IconName::PanelRightOpen
+                                    })
+                                    .xsmall()
+                                    .text_color(if open {
+                                        p.text
+                                    } else {
+                                        p.text_3
+                                    }),
+                                ),
                         )
                     })
                     .child(

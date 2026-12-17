@@ -1,30 +1,37 @@
 use crate::{
     api::{AbortOnDrop, ApiClient},
     markdown::markdown,
+    model::{remaining_spin_duration, REFRESH_SPIN_PERIOD},
     theme::{palette, AppThemeMode},
 };
 use gpui_kit::{
     assets::IconName as AssetIcon,
     component::{
         input::{Input, InputEvent, InputState},
-        spinner::Spinner,
+        select::{SearchableVec, Select, SelectEvent, SelectState},
         theme::Theme,
-        Icon, Sizable as _,
+        Icon, IndexPath, Sizable as _,
     },
-    div, px, AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window,
+    div, percentage,
+    prelude::FluentBuilder as _,
+    px, Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Transformation,
+    Window,
 };
 use serde::Deserialize;
 use std::{
     cmp::Ordering,
     collections::BTreeSet,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub struct JumpToNode(pub String);
 impl EventEmitter<JumpToNode> for DocsView {}
+
+pub struct StartDocsSidebarResize(pub f32);
+impl EventEmitter<StartDocsSidebarResize> for DocsView {}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum DocSortBy {
@@ -32,6 +39,17 @@ enum DocSortBy {
     Name,
     FileType,
     Size,
+}
+
+const DOC_SORT_OPTIONS: [&str; 4] = ["Sort: Date", "Sort: Name", "Sort: Type", "Sort: Size"];
+
+fn doc_sort_from_label(label: &str) -> DocSortBy {
+    match label {
+        "Sort: Name" => DocSortBy::Name,
+        "Sort: Type" => DocSortBy::FileType,
+        "Sort: Size" => DocSortBy::Size,
+        _ => DocSortBy::Date,
+    }
 }
 
 impl DocSortBy {
@@ -264,16 +282,22 @@ pub struct DocsView {
     api: Arc<ApiClient>,
     project: String,
     input: Option<Entity<InputState>>,
+    sort_select: Option<Entity<SelectState<SearchableVec<&'static str>>>>,
     query: String,
     sort_by: DocSortBy,
     sort_dir: SortDir,
     section_filter: DocSectionFilter,
     ext_filter: Option<String>,
+    sidebar_open: bool,
+    sidebar_width: f32,
     list: Option<Result<Listing, String>>,
     selected: Option<String>,
     body: Option<Result<String, String>>,
     reading: Option<Task<()>>,
     listing: Option<Task<()>>,
+    spin_started: Option<Instant>,
+    spin_gen: u64,
+    spin_stop_task: Option<Task<()>>,
 }
 
 impl DocsView {
@@ -282,11 +306,14 @@ impl DocsView {
             api,
             project,
             input: None,
+            sort_select: None,
             query: String::new(),
             sort_by: DocSortBy::Date,
             sort_dir: SortDir::Desc,
             section_filter: DocSectionFilter::All,
             ext_filter: None,
+            sidebar_open: true,
+            sidebar_width: 280.0,
             list: None,
             refresh_error: None,
             file_warning: None,
@@ -294,6 +321,63 @@ impl DocsView {
             body: None,
             reading: None,
             listing: None,
+            spin_started: None,
+            spin_gen: 0,
+            spin_stop_task: None,
+        }
+    }
+
+    pub fn set_sidebar(&mut self, open: bool, width: f32, cx: &mut Context<Self>) {
+        let width = if width.is_finite() { width } else { 280.0 };
+        if self.sidebar_open != open || (self.sidebar_width - width).abs() > 0.5 {
+            self.sidebar_open = open;
+            self.sidebar_width = width;
+            cx.notify();
+        }
+    }
+
+    pub fn is_refresh_spinning(&self) -> bool {
+        self.listing.is_some() || self.spin_started.is_some()
+    }
+
+    fn start_refresh_spin(&mut self, cx: &mut Context<Self>) {
+        if self.spin_started.is_none() {
+            self.spin_gen = self.spin_gen.wrapping_add(1);
+            self.spin_started = Some(Instant::now());
+        }
+        self.spin_stop_task = None;
+        cx.notify();
+    }
+
+    fn finish_refresh_spin(&mut self, cx: &mut Context<Self>) {
+        let Some(started) = self.spin_started else {
+            return;
+        };
+        let rem = remaining_spin_duration(started.elapsed(), REFRESH_SPIN_PERIOD);
+        if rem.is_zero() {
+            self.spin_started = None;
+            self.spin_stop_task = None;
+            return;
+        }
+        let expected_gen = self.spin_gen;
+        let executor = cx.background_executor().clone();
+        self.spin_stop_task = Some(cx.spawn(async move |this, cx| {
+            executor.timer(rem).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.spin_gen == expected_gen && view.listing.is_none() {
+                    view.spin_started = None;
+                    view.spin_stop_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn refresh_manual(&mut self, cx: &mut Context<Self>) {
+        self.start_refresh_spin(cx);
+        self.refresh(cx);
+        if self.listing.is_none() {
+            self.finish_refresh_spin(cx);
         }
     }
 
@@ -349,6 +433,7 @@ impl DocsView {
                 .unwrap_or_else(|e| Err(crate::api::ReadError::temporary(e.to_string())));
             let _ = this.update(cx, |view, cx| {
                 view.listing = None;
+                view.finish_refresh_spin(cx);
                 view.refresh_error = None;
                 if let Err(e) = &result {
                     if matches!(view.list, Some(Ok(_))) && e.transient {
@@ -440,18 +525,48 @@ impl Render for DocsView {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let input = self.input.get_or_insert_with(|| {
-            let input =
-                cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and paths"));
-            cx.subscribe(&input, |view, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.query = input.read(cx).value().trim().to_lowercase();
-                    cx.notify();
-                }
+        let input = self
+            .input
+            .get_or_insert_with(|| {
+                let input =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and paths"));
+                cx.subscribe(&input, |view, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        view.query = input.read(cx).value().trim().to_lowercase();
+                        cx.notify();
+                    }
+                })
+                .detach();
+                input
             })
-            .detach();
-            input
-        });
+            .clone();
+        let sort_select = self
+            .sort_select
+            .get_or_insert_with(|| {
+                let select = cx.new(|cx| {
+                    SelectState::new(
+                        SearchableVec::new(DOC_SORT_OPTIONS.to_vec()),
+                        Some(IndexPath::default()),
+                        window,
+                        cx,
+                    )
+                });
+                cx.subscribe(
+                    &select,
+                    |view, _, event: &SelectEvent<SearchableVec<&'static str>>, cx| {
+                        let SelectEvent::Confirm(choice) = event;
+                        let by = choice.map(doc_sort_from_label).unwrap_or(DocSortBy::Date);
+                        if view.sort_by != by {
+                            view.sort_by = by;
+                            view.sort_dir = by.default_dir();
+                            cx.notify();
+                        }
+                    },
+                )
+                .detach();
+                select
+            })
+            .clone();
         let exts = match &self.list {
             Some(Ok(list)) => available_extensions(&list.entries),
             _ => Vec::new(),
@@ -465,17 +580,17 @@ impl Render for DocsView {
         let sort_by = self.sort_by;
         let sort_dir = self.sort_dir;
         let section_filter = self.section_filter;
-        let refreshing = self.listing.is_some();
+        let refreshing = self.is_refresh_spinning();
+        let spin_gen = self.spin_gen;
 
         let mut sidebar = div()
             .flex()
             .flex_col()
-            .w(px(280.))
+            .flex_none()
+            .w(px(self.sidebar_width))
             .max_w_full()
             .h_full()
             .bg(p.surface_sidebar)
-            .border_r_1()
-            .border_color(p.border)
             .child(
                 div()
                     .flex()
@@ -504,10 +619,18 @@ impl Render for DocsView {
                             .items_center()
                             .justify_center()
                             .child(if refreshing {
-                                Spinner::new()
-                                    .icon(Icon::new(AssetIcon::RefreshCw))
+                                Icon::new(AssetIcon::RefreshCw)
                                     .xsmall()
-                                    .color(p.accent_text)
+                                    .text_color(p.accent_text)
+                                    .with_animation(
+                                        ("docs-refresh-spin", spin_gen),
+                                        Animation::new(REFRESH_SPIN_PERIOD).repeat(),
+                                        |this, delta| {
+                                            this.transform(Transformation::rotate(percentage(
+                                                delta.clamp(0., 1.),
+                                            )))
+                                        },
+                                    )
                                     .into_any_element()
                             } else {
                                 Icon::new(AssetIcon::RefreshCw)
@@ -515,70 +638,72 @@ impl Render for DocsView {
                                     .text_color(p.text_2)
                                     .into_any_element()
                             })
-                            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                            .on_click(cx.listener(|view, _, _, cx| view.refresh_manual(cx))),
                     ),
             )
             .child(
                 div().px_3().child(
-                    Input::new(input)
+                    Input::new(&input)
                         .id("docs-search")
                         .aria_label("Search documents and runs"),
                 ),
             )
             .child(
-                div()
-                    .px_3()
-                    .pt(px(8.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(4.))
-                    .children(
-                        [
-                            (DocSectionFilter::All, "docs-filter-all", "All"),
-                            (DocSectionFilter::Docs, "docs-filter-docs", "Docs"),
-                            (DocSectionFilter::Runs, "docs-filter-runs", "Runs"),
-                            (DocSectionFilter::Live, "docs-filter-live", "Live"),
-                        ]
-                        .into_iter()
-                        .map(|(filter_kind, id, label)| {
-                            let active = section_filter == filter_kind;
-                            doc_chip(
-                                p,
-                                id,
-                                label,
-                                active,
-                                cx.listener(move |view, _, _, cx| {
-                                    view.section_filter = filter_kind;
-                                    cx.notify();
-                                }),
-                            )
-                        }),
-                    )
-                    .child(doc_chip(
-                        p,
-                        "docs-filter-ext",
-                        active_ext.as_deref().unwrap_or("All types"),
-                        active_ext.is_some(),
-                        cx.listener(move |view, _, _, cx| {
-                            if exts_for_cycle.is_empty() {
-                                view.ext_filter = None;
-                            } else {
-                                let next =
-                                    match view.ext_filter.as_deref().and_then(|cur| {
-                                        exts_for_cycle.iter().position(|e| e == cur)
-                                    }) {
-                                        None => Some(exts_for_cycle[0].clone()),
-                                        Some(idx) if idx + 1 < exts_for_cycle.len() => {
-                                            Some(exts_for_cycle[idx + 1].clone())
-                                        }
-                                        Some(_) => None,
-                                    };
-                                view.ext_filter = next;
-                            }
-                            cx.notify();
-                        }),
-                    )),
+                div().px_3().pt(px(8.)).child(
+                    div()
+                        .p(px(2.))
+                        .rounded(px(7.))
+                        .bg(p.bg_app)
+                        .border_1()
+                        .border_color(p.border)
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .children(
+                            [
+                                (DocSectionFilter::All, "docs-filter-all", "All"),
+                                (DocSectionFilter::Docs, "docs-filter-docs", "Docs"),
+                                (DocSectionFilter::Runs, "docs-filter-runs", "Runs"),
+                                (DocSectionFilter::Live, "docs-filter-live", "Live"),
+                            ]
+                            .into_iter()
+                            .map(|(filter_kind, id, label)| {
+                                let active = section_filter == filter_kind;
+                                div()
+                                    .id(id)
+                                    .test_support()
+                                    .flex_1()
+                                    .h(px(22.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .border_1()
+                                    .border_color(if active {
+                                        p.border_strong
+                                    } else {
+                                        gpui_kit::rgba(0x0000_0000).into()
+                                    })
+                                    .when(active, |this| {
+                                        this.bg(p.surface_3)
+                                            .text_color(p.text)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                    })
+                                    .when(!active, |this| {
+                                        this.text_color(p.text_3)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .hover(|st| st.bg(p.surface_2).text_color(p.text_2))
+                                    })
+                                    .text_size(px(11.))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.section_filter = filter_kind;
+                                        cx.notify();
+                                    }))
+                                    .child(label)
+                            }),
+                        ),
+                ),
             )
             .child(
                 div()
@@ -589,57 +714,83 @@ impl Render for DocsView {
                     .border_color(p.border)
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(4.))
+                    .gap(px(6.))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Select::new(&sort_select)
+                                .id("docs-sort-select")
+                                .xsmall()
+                                .menu_width(px(128.)),
+                        ),
+                    )
                     .child(
                         div()
+                            .id("docs-filter-ext")
+                            .test_support()
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .flex_none()
+                            .bg(if active_ext.is_some() {
+                                p.accent_soft
+                            } else {
+                                p.surface_2
+                            })
+                            .border_1()
+                            .border_color(if active_ext.is_some() {
+                                p.accent
+                            } else {
+                                p.border
+                            })
+                            .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .gap(px(3.))
-                            .children(
-                                [
-                                    (DocSortBy::Date, "docs-sort-date", "Date"),
-                                    (DocSortBy::Name, "docs-sort-name", "Name"),
-                                    (DocSortBy::FileType, "docs-sort-type", "Type"),
-                                    (DocSortBy::Size, "docs-sort-size", "Size"),
-                                ]
-                                .into_iter()
-                                .map(|(by, id, label)| {
-                                    let active = sort_by == by;
-                                    doc_chip(
-                                        p,
-                                        id,
-                                        label,
-                                        active,
-                                        cx.listener(move |view, _, _, cx| {
-                                            if view.sort_by == by {
-                                                view.sort_dir = view.sort_dir.toggle();
-                                            } else {
-                                                view.sort_by = by;
-                                                view.sort_dir = by.default_dir();
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                }),
-                            ),
+                            .text_size(px(11.))
+                            .font_weight(if active_ext.is_some() {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if active_ext.is_some() {
+                                p.accent_text
+                            } else {
+                                p.text_2
+                            })
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if exts_for_cycle.is_empty() {
+                                    view.ext_filter = None;
+                                } else {
+                                    let next = match view.ext_filter.as_deref().and_then(|cur| {
+                                        exts_for_cycle.iter().position(|e| e == cur)
+                                    }) {
+                                        None => Some(exts_for_cycle[0].clone()),
+                                        Some(idx) if idx + 1 < exts_for_cycle.len() => {
+                                            Some(exts_for_cycle[idx + 1].clone())
+                                        }
+                                        Some(_) => None,
+                                    };
+                                    view.ext_filter = next;
+                                }
+                                cx.notify();
+                            }))
+                            .child(active_ext.as_deref().unwrap_or("All types").to_owned()),
                     )
                     .child(
                         div()
                             .id("docs-sort-dir")
                             .test_support()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(4.))
+                            .size(px(24.))
+                            .rounded(px(6.))
                             .cursor_pointer()
+                            .flex_none()
                             .bg(p.surface_2)
                             .border_1()
                             .border_color(p.border)
                             .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
                             .flex()
                             .items_center()
-                            .gap(px(3.))
+                            .justify_center()
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.sort_dir = view.sort_dir.toggle();
                                 cx.notify();
@@ -651,17 +802,12 @@ impl Render for DocsView {
                                 })
                                 .xsmall()
                                 .text_color(p.text_2),
-                            )
-                            .child(div().text_size(px(10.5)).text_color(p.text_2).child(
-                                match sort_dir {
-                                    SortDir::Asc => "Asc",
-                                    SortDir::Desc => "Desc",
-                                },
-                            )),
+                            ),
                     ),
             );
         let mut rows = div()
             .id("docs-list")
+            .test_support()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -887,39 +1033,27 @@ impl Render for DocsView {
             .overflow_hidden()
             .text_sm()
             .text_color(p.text)
-            .child(sidebar)
+            .when(self.sidebar_open, |this| {
+                this.child(sidebar).child(
+                    div()
+                        .id("resize-left-rail")
+                        .test_support()
+                        .w(px(5.0))
+                        .h_full()
+                        .flex_none()
+                        .cursor_col_resize()
+                        .bg(p.border)
+                        .hover(|st| st.bg(p.accent))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, ev: &MouseDownEvent, _, cx| {
+                                cx.emit(StartDocsSidebarResize(ev.position.x.into()));
+                            }),
+                        ),
+                )
+            })
             .child(reader)
     }
-}
-
-fn doc_chip(
-    p: crate::theme::Palette,
-    id: &'static str,
-    label: &str,
-    active: bool,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .test_support()
-        .px(px(6.))
-        .py(px(2.))
-        .rounded(px(4.))
-        .cursor_pointer()
-        .bg(if active { p.accent_soft } else { p.surface_2 })
-        .border_1()
-        .border_color(if active { p.accent } else { p.border })
-        .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
-        .text_size(px(10.5))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(if active { p.accent_text } else { p.text_2 })
-        .on_click(on_click)
-        .child(label.to_owned())
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -1197,8 +1331,10 @@ mod tests {
             }
             assert!(window.try_find("docs-refresh").is_some());
             assert!(window.try_find("docs-filter-runs").is_some());
-            assert!(window.try_find("docs-sort-name").is_some());
+            assert!(window.try_find("docs-sort-select").is_some());
+            assert!(window.try_find("docs-filter-ext").is_some());
             assert!(window.try_find("docs-sort-dir").is_some());
+            assert!(window.try_find("resize-left-rail").is_some());
 
             window.click("docs-filter-docs", cx);
             window.render_frame(cx);
@@ -1208,15 +1344,27 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("docs-row-.cboard/runs/check.md").is_some());
 
-            window.click("docs-sort-name", cx);
-            window.render_frame(cx);
             let view_entity = view_holder.borrow().as_ref().unwrap().clone();
-            assert_eq!(view_entity.read(cx).sort_by, DocSortBy::Name);
-            assert_eq!(view_entity.read(cx).sort_dir, SortDir::Asc);
-
             window.click("docs-sort-dir", cx);
             window.render_frame(cx);
-            assert_eq!(view_entity.read(cx).sort_dir, SortDir::Desc);
+            assert_eq!(view_entity.read(cx).sort_dir, SortDir::Asc);
+
+            window.click("docs-filter-ext", cx);
+            window.render_frame(cx);
+            assert_eq!(view_entity.read(cx).ext_filter.as_deref(), Some(".md"));
+
+            window.click("docs-refresh", cx);
+            assert!(view_entity.read(cx).is_refresh_spinning());
+
+            view_entity.update(cx, |v, cx| v.set_sidebar(false, 280.0, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("docs-list").is_none());
+            assert!(window.try_find("resize-left-rail").is_none());
+
+            view_entity.update(cx, |v, cx| v.set_sidebar(true, 300.0, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("docs-list").is_some());
+            assert!(window.try_find("resize-left-rail").is_some());
 
             window.click("docs-jump", cx);
         })

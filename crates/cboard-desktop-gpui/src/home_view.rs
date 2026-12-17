@@ -1,5 +1,5 @@
 use crate::{
-    model::{filter_projects, ProjectEntry, ProjectScope},
+    model::{filter_projects, ProjectEntry, ProjectScope, REFRESH_SPIN_PERIOD},
     shell_view::CboardApp,
     theme::Palette,
 };
@@ -8,14 +8,13 @@ use gpui_kit::{
     component::{
         button::{Button, ButtonVariants as _},
         input::{Input, InputState},
-        spinner::Spinner,
         Icon, IconName, IconNamed as _, Sizable as _,
     },
-    div,
+    div, percentage,
     prelude::FluentBuilder as _,
-    px, svg, AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
+    px, svg, Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Entity,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Transformation, Window,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -23,6 +22,8 @@ pub fn render_home(
     palette: Palette,
     projects: &[ProjectEntry],
     loading: bool,
+    refresh_spinning: bool,
+    refresh_spin_gen: u64,
     error: Option<&str>,
     server_url: &str,
     scope: ProjectScope,
@@ -51,7 +52,14 @@ pub fn render_home(
                 .flex()
                 .flex_col()
                 .gap(px(20.0))
-                .child(render_header(palette, total, server_url, loading, cx))
+                .child(render_header(
+                    palette,
+                    total,
+                    server_url,
+                    refresh_spinning,
+                    refresh_spin_gen,
+                    cx,
+                ))
                 .child(render_toolbar(palette, scope, search_input, cx))
                 .when_some(error, |this, err| {
                     this.child(render_error_banner(palette, err, server_url, cx))
@@ -72,7 +80,8 @@ fn render_header(
     palette: Palette,
     total: usize,
     server_url: &str,
-    loading: bool,
+    refresh_spinning: bool,
+    refresh_spin_gen: u64,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     div()
@@ -140,11 +149,19 @@ fn render_header(
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.refresh_projects(cx);
                         }))
-                        .child(if loading {
-                            Spinner::new()
-                                .icon(Icon::new(AssetIcon::RefreshCw))
+                        .child(if refresh_spinning {
+                            Icon::new(AssetIcon::RefreshCw)
                                 .xsmall()
-                                .color(palette.text_2)
+                                .text_color(palette.accent_text)
+                                .with_animation(
+                                    ("projects-refresh-spin", refresh_spin_gen),
+                                    Animation::new(REFRESH_SPIN_PERIOD).repeat(),
+                                    |this, delta| {
+                                        this.transform(Transformation::rotate(percentage(
+                                            delta.clamp(0., 1.),
+                                        )))
+                                    },
+                                )
                                 .into_any_element()
                         } else {
                             Icon::new(AssetIcon::RefreshCw)
