@@ -6,7 +6,7 @@ use crate::{
     },
     color_picker::{ColorPickerEvent, ColorPickerView},
     docs_view::{DocsView, JumpToNode},
-    graph_view::GraphView,
+    graph_view::{GraphView, OpenWorkspaceDoc},
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
     modal_view::{new_modal_input, render_modal, AppModal},
@@ -264,6 +264,7 @@ pub struct CboardApp {
     graph: Option<Entity<GraphView>>,
     docs: Option<Entity<DocsView>>,
     jump: Option<String>,
+    open_doc_path: Option<String>,
     search_input: Entity<InputState>,
     search_query: String,
     pending_restore_project: Option<String>,
@@ -535,6 +536,7 @@ impl CboardApp {
             graph: None,
             docs: None,
             jump: None,
+            open_doc_path: None,
             search_input,
             search_query: String::new(),
             pending_restore_project,
@@ -1155,6 +1157,7 @@ impl CboardApp {
         self.graph = None;
         self.docs = None;
         self.jump = None;
+        self.open_doc_path = None;
         self.close_nudge_group();
         self.close_open_undo_group();
         self.undo_histories.clear();
@@ -3120,7 +3123,14 @@ impl Render for CboardApp {
             match self.surface {
                 Surface::Graph => {
                     let graph = self.graph.get_or_insert_with(|| {
-                        cx.new(|cx| GraphView::new(api, project, self.theme_mode, window, cx))
+                        let view =
+                            cx.new(|cx| GraphView::new(api, project, self.theme_mode, window, cx));
+                        cx.subscribe(&view, |this, _, ev: &OpenWorkspaceDoc, cx| {
+                            this.open_doc_path = Some(ev.0.clone());
+                            this.switch_surface(Surface::Documents, None, cx);
+                        })
+                        .detach();
+                        view
                     });
                     graph.update(cx, |g, cx| {
                         g.set_mode(self.theme_mode, cx);
@@ -3129,14 +3139,21 @@ impl Render for CboardApp {
                         }
                     });
                 }
-                Surface::Documents if self.docs.is_none() => {
-                    let docs = cx.new(|cx| DocsView::new(api, project, cx));
-                    cx.subscribe(&docs, |this, _, ev: &JumpToNode, cx| {
-                        this.jump = Some(ev.0.clone());
-                        this.switch_surface(Surface::Graph, None, cx);
-                    })
-                    .detach();
-                    self.docs = Some(docs);
+                Surface::Documents => {
+                    if self.docs.is_none() {
+                        let docs = cx.new(|cx| DocsView::new(api, project, cx));
+                        cx.subscribe(&docs, |this, _, ev: &JumpToNode, cx| {
+                            this.jump = Some(ev.0.clone());
+                            this.switch_surface(Surface::Graph, None, cx);
+                        })
+                        .detach();
+                        self.docs = Some(docs);
+                    }
+                    if let (Some(docs), Some(path)) =
+                        (self.docs.as_ref(), self.open_doc_path.take())
+                    {
+                        docs.update(cx, |d, cx| d.open_path(path, cx));
+                    }
                 }
                 _ => {}
             }
@@ -3270,6 +3287,14 @@ impl Render for CboardApp {
                     }
                 } else if this.surface == Surface::Settings && this.workspace_editing {
                     this.cancel_workspace_edit(Some(window), cx);
+                } else if this.surface == Surface::Graph {
+                    if let Some(graph) = &this.graph {
+                        if !graph.update(cx, |g, cx| g.clear_selection(cx)) {
+                            cx.propagate();
+                        }
+                    } else {
+                        cx.propagate();
+                    }
                 } else if !this.selected_layers.is_empty() {
                     this.select_layer(None, cx);
                 } else {
@@ -3356,6 +3381,13 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
                     this.viewport.update(cx, |vp, cx| vp.zoom_by_step(true, cx));
+                } else if this.surface == Surface::Graph
+                    && !this.palette_open
+                    && this.modal.is_none()
+                {
+                    if let Some(graph) = &this.graph {
+                        graph.update(cx, |g, cx| g.zoom_in(cx));
+                    }
                 } else {
                     cx.propagate();
                 }
@@ -3364,6 +3396,13 @@ impl Render for CboardApp {
                 if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
                     this.viewport
                         .update(cx, |vp, cx| vp.zoom_by_step(false, cx));
+                } else if this.surface == Surface::Graph
+                    && !this.palette_open
+                    && this.modal.is_none()
+                {
+                    if let Some(graph) = &this.graph {
+                        graph.update(cx, |g, cx| g.zoom_out(cx));
+                    }
                 } else {
                     cx.propagate();
                 }
@@ -3371,8 +3410,13 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
                 if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
                     this.viewport.update(cx, |vp, cx| vp.zoom_reset(cx));
-                } else if let Some(graph) = &this.graph {
-                    graph.update(cx, |g, cx| g.fit(cx));
+                } else if this.surface == Surface::Graph
+                    && !this.palette_open
+                    && this.modal.is_none()
+                {
+                    if let Some(graph) = &this.graph {
+                        graph.update(cx, |g, cx| g.zoom_reset(cx));
+                    }
                 } else {
                     cx.propagate();
                 }
@@ -3380,6 +3424,11 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &ZoomFit, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.viewport.update(cx, |vp, cx| vp.zoom_fit(cx));
+                } else if this.surface == Surface::Graph && !this.is_text_input_focused(window, cx)
+                {
+                    if let Some(graph) = &this.graph {
+                        graph.update(cx, |g, cx| g.fit(cx));
+                    }
                 } else {
                     cx.propagate();
                 }
@@ -3626,6 +3675,20 @@ impl CboardApp {
                                 .text_color(if active { p.accent_text } else { p.text_2 })
                                 .child(label),
                         )
+                        .when(s == Surface::Graph, |this| {
+                            this.child(
+                                div()
+                                    .id("nav-tab-graph-readonly")
+                                    .test_support()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded_full()
+                                    .bg(if active { p.surface } else { p.surface_2 })
+                                    .text_size(px(10.5))
+                                    .text_color(p.text_3)
+                                    .child("Read-only"),
+                            )
+                        })
                 }),
             ))
             .child(

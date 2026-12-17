@@ -4,29 +4,63 @@ use crate::{
     api::{AbortOnDrop, ApiClient},
     graph_api::Snapshot,
     markdown::markdown,
-    theme::{palette, AppThemeMode},
+    theme::{hex, palette, AppThemeMode, Palette},
 };
 use cboard_graph_layout::*;
-use gpui_kit::{base::Selectable as _, prelude::FluentBuilder as _, TestSupportExt as _};
 use gpui_kit::{
+    assets::IconName as AssetIcon,
     component::{
         button::{Button, ButtonVariants as _},
         input::{Input, InputEvent, InputState},
-        Sizable as _,
+        select::{SearchableVec, Select, SelectEvent, SelectState},
+        slider::{Slider, SliderEvent, SliderState},
+        switch::Switch,
+        Icon, IndexPath, Sizable as _,
     },
-    div, px, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window,
+    div,
+    prelude::FluentBuilder as _,
+    px, AnyElement, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, TextAlign, Window,
 };
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+
+pub struct OpenWorkspaceDoc(pub String);
+impl EventEmitter<OpenWorkspaceDoc> for GraphView {}
+
+const STATUS_OPTIONS: [&str; 4] = [
+    "All statuses",
+    "Open / Active",
+    "Decided / Done",
+    "Blocked / Risk",
+];
+
+fn status_bucket_from_label(label: &str) -> StatusBucket {
+    match label {
+        "Open / Active" => StatusBucket::OpenActive,
+        "Decided / Done" => StatusBucket::DecidedDone,
+        "Blocked / Risk" => StatusBucket::BlockedRisk,
+        _ => StatusBucket::All,
+    }
+}
 
 pub(crate) struct GraphView {
     api: Arc<ApiClient>,
+    connect_live: bool,
     project: String,
     snapshot: Snapshot,
     plot: Entity<Plot>,
     input: Entity<InputState>,
+    status_select: Entity<SelectState<SearchableVec<&'static str>>>,
+    label_slider: Entity<SliderState>,
+    size_slider: Entity<SliderState>,
     filters: GraphFilters,
-    filters_open: bool,
+    kind_counts: [usize; 6],
+    drawer_open: bool,
+    drawer_collapsed: bool,
+    sec_filters_open: bool,
+    sec_groups_open: bool,
+    sec_display_open: bool,
     selected: Option<String>,
     detail: Option<GraphNodeDetail>,
     error: Option<String>,
@@ -52,6 +86,7 @@ impl GraphView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::empty(api, project, mode, window, cx);
+        view.connect_live = true;
         view.refresh(cx);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| loop {
@@ -63,6 +98,7 @@ impl GraphView {
         .detach();
         view
     }
+
     fn empty(
         api: Arc<ApiClient>,
         project: String,
@@ -70,11 +106,11 @@ impl GraphView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a node..."));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search nodes…"));
         cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
             InputEvent::Change => {
                 this.filters.search = input.read(cx).value().to_string();
-                this.refilter(cx);
+                this.refilter(false, cx);
             }
             InputEvent::PressEnter { .. } => {
                 let first = this.plot.read(cx).layout.ids.first().cloned();
@@ -85,19 +121,83 @@ impl GraphView {
             _ => {}
         })
         .detach();
+
+        let status_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(STATUS_OPTIONS.to_vec()),
+                Some(IndexPath::default()),
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(
+            &status_select,
+            |this, _, event: &SelectEvent<SearchableVec<&'static str>>, cx| {
+                let SelectEvent::Confirm(choice) = event;
+                let bucket = choice
+                    .map(status_bucket_from_label)
+                    .unwrap_or(StatusBucket::All);
+                if this.filters.status_bucket != bucket {
+                    this.filters.status_bucket = bucket;
+                    this.refilter(false, cx);
+                }
+            },
+        )
+        .detach();
+
+        let label_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(60.0)
+        });
+        cx.subscribe(&label_slider, |this, _, event: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = event else {
+                return;
+            };
+            this.set_label_threshold((f64::from(val.start()) / 100.0).clamp(0.0, 1.0), cx);
+        })
+        .detach();
+
+        let size_slider = cx.new(|_| {
+            SliderState::new()
+                .min(50.0)
+                .max(200.0)
+                .step(5.0)
+                .default_value(100.0)
+        });
+        cx.subscribe(&size_slider, |this, _, event: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = event else {
+                return;
+            };
+            this.set_node_size_scale((f64::from(val.start()) / 100.0).clamp(0.5, 2.0), cx);
+        })
+        .detach();
+
         let plot = cx.new(|_| Plot::new(mode));
         cx.subscribe(&plot, |this, _, pick: &Pick, cx| {
             this.inspect(pick.0.clone(), cx)
         })
         .detach();
+
         Self {
             api,
+            connect_live: false,
             project,
             snapshot: Snapshot::default(),
             plot,
             input,
+            status_select,
+            label_slider,
+            size_slider,
             filters: GraphFilters::default(),
-            filters_open: false,
+            kind_counts: [0; 6],
+            drawer_open: true,
+            drawer_collapsed: false,
+            sec_filters_open: true,
+            sec_groups_open: true,
+            sec_display_open: true,
             selected: None,
             detail: None,
             error: None,
@@ -114,12 +214,65 @@ impl GraphView {
             pages: [0; 2],
         }
     }
+
+    fn set_label_threshold(&mut self, threshold: f64, cx: &mut Context<Self>) {
+        self.filters.label_threshold = threshold.clamp(0.0, 1.0);
+        self.plot.update(cx, |p, cx| {
+            p.label_threshold = self.filters.label_threshold;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn set_node_size_scale(&mut self, scale: f64, cx: &mut Context<Self>) {
+        self.filters.node_size_scale = scale.clamp(0.5, 2.0);
+        self.plot.update(cx, |p, cx| {
+            p.node_size_scale = self.filters.node_size_scale;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     pub fn fit(&mut self, cx: &mut Context<Self>) {
         self.plot.update(cx, |p, cx| {
             p.fit();
             cx.notify()
         });
     }
+
+    pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        self.plot.update(cx, |p, cx| {
+            p.zoom_in();
+            cx.notify()
+        });
+    }
+
+    pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.plot.update(cx, |p, cx| {
+            p.zoom_out();
+            cx.notify()
+        });
+    }
+
+    pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
+        self.plot.update(cx, |p, cx| {
+            p.zoom_reset();
+            cx.notify()
+        });
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.selected.is_none() {
+            return false;
+        }
+        self.plot.update(cx, |p, cx| {
+            p.clear_selection();
+            cx.notify();
+        });
+        self.inspect(None, cx);
+        true
+    }
+
     pub fn set_mode(&mut self, mode: AppThemeMode, cx: &mut Context<Self>) {
         if self.plot.read(cx).mode != mode {
             self.plot.update(cx, |p, cx| {
@@ -129,7 +282,15 @@ impl GraphView {
             cx.notify();
         }
     }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_with_force(false, cx);
+    }
+
+    fn refresh_with_force(&mut self, force_full: bool, cx: &mut Context<Self>) {
+        if !self.connect_live {
+            return;
+        }
         if self.loading {
             self.pending = true;
             return;
@@ -137,10 +298,11 @@ impl GraphView {
         let api = self.api.clone();
         let project = self.project.clone();
         let code = self.filters.include_code;
-        let rev = self.loaded.then_some(self.snapshot.revision);
+        let inactive = self.filters.needs_inactive();
+        let rev = (!force_full && self.loaded).then_some(self.snapshot.revision);
         let Some(job) = self
             .api
-            .spawn_future(async move { api.graph_snapshot(&project, code, rev).await })
+            .spawn_future(async move { api.graph_snapshot(&project, code, inactive, rev).await })
         else {
             return;
         };
@@ -155,7 +317,7 @@ impl GraphView {
                     return;
                 }
                 v.loading = false;
-                if code == v.filters.include_code {
+                if (code, inactive) == (v.filters.include_code, v.filters.needs_inactive()) {
                     v.error = None;
                     match result {
                         Ok(Some(data)) => {
@@ -189,11 +351,27 @@ impl GraphView {
         })
         .detach();
     }
+
+    fn reload_snapshot(&mut self, cx: &mut Context<Self>) {
+        self.snapshot_job = None;
+        self.loading = false;
+        self.pending = false;
+        self.error = None;
+        self.generation += 1;
+        self.sync(cx);
+        self.refresh_with_force(true, cx);
+        cx.notify();
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let (mut nodes, mut edges, _, matches) =
+        let (mut nodes, mut edges, counts, matches) =
             filter_graph(&self.snapshot.nodes, &self.snapshot.edges, &self.filters);
+        self.kind_counts = counts;
         self.plot.update(cx, |p, cx| {
             p.search_matches = matches;
+            p.arrows = self.filters.show_arrows;
+            p.label_threshold = self.filters.label_threshold;
+            p.node_size_scale = self.filters.node_size_scale;
             self.overlay = false;
             // Keep a linked node visible across refreshes even outside this filter or layer.
             if let Some(d) = self
@@ -226,12 +404,36 @@ impl GraphView {
             cx.notify()
         });
     }
-    fn refilter(&mut self, cx: &mut Context<Self>) {
-        self.inspect(None, cx);
+
+    fn refilter(&mut self, reset_fit: bool, cx: &mut Context<Self>) {
+        self.overlay = false;
         self.sync(cx);
-        self.fit(cx);
+        if let Some(id) = self.selected.as_deref() {
+            if self.plot.read(cx).layout.index_of(id).is_none() {
+                self.inspect(None, cx);
+            }
+        }
+        if reset_fit {
+            self.fit(cx);
+        }
         cx.notify();
     }
+
+    fn reset_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before_inactive = self.filters.needs_inactive();
+        self.filters.reset_filters();
+        self.input
+            .update(cx, |inp, cx| inp.set_value("", window, cx));
+        self.status_select.update(cx, |sel, cx| {
+            sel.set_selected_index(Some(IndexPath::default()), window, cx)
+        });
+        if self.filters.needs_inactive() != before_inactive {
+            self.reload_snapshot(cx);
+        } else {
+            self.refilter(true, cx);
+        }
+    }
+
     pub fn jump(&mut self, id: String, cx: &mut Context<Self>) {
         if self.loaded {
             self.inspect(Some(id.clone()), cx);
@@ -244,6 +446,7 @@ impl GraphView {
             self.selected = Some(id);
         }
     }
+
     fn inspect(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.selected != id {
             self.pages = [0; 2];
@@ -262,7 +465,11 @@ impl GraphView {
         let Some(id) = id else { return };
         self.request_detail(id, cx);
     }
+
     fn request_detail(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.connect_live {
+            return;
+        }
         self.request += 1;
         let token = self.request;
         let api = self.api.clone();
@@ -314,128 +521,739 @@ impl GraphView {
         })
         .detach();
     }
-    fn filter_panel(&self, mode: AppThemeMode, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(mode);
-        let kind_buttons =
-            KindGroup::ALL
-                .into_iter()
-                .map(|group| {
-                    let index = group.index();
-                    let active = self.filters.kinds[index];
-                    let dot = div().size(px(8.)).rounded_full().bg(plot::kind_color(
-                        group,
-                        mode.is_dark(),
-                    )
-                    .opacity(if active { 1. } else { 0.3 }));
-                    Button::new(("graph-kind", index))
-                        .small()
-                        .outline()
-                        .selected(active)
-                        .label(group.label())
-                        .child(dot)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.filters.kinds[index] = !this.filters.kinds[index];
-                            this.refilter(cx);
-                        }))
-                })
-                .collect::<Vec<_>>();
-        let statuses = [
-            (StatusBucket::All, "All"),
-            (StatusBucket::OpenActive, "Open"),
-            (StatusBucket::DecidedDone, "Done"),
-            (StatusBucket::BlockedRisk, "Blocked"),
-        ];
+
+    fn toggle_kind(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.filters.kinds.len() {
+            self.filters.kinds[index] = !self.filters.kinds[index];
+            self.refilter(false, cx);
+        }
+    }
+
+    fn render_banner(
+        &self,
+        mode: AppThemeMode,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let plot = self.plot.read(cx);
+        let dark = mode.is_dark();
+        let banner_bg = hex(if dark { 0x25225e } else { 0xe0e7ff });
+        let banner_fg = hex(if dark { 0xa5b4fc } else { 0x3730a3 });
+        let (chip_text, chip_color) = if let Some(err) = &self.error {
+            if self.snapshot.nodes.is_empty() {
+                (err.clone(), p.danger)
+            } else {
+                (
+                    format!(
+                        "rev {} · {} nodes · {} edges",
+                        self.snapshot.revision,
+                        plot.layout.len(),
+                        plot.layout.edges.len(),
+                    ),
+                    p.text_2,
+                )
+            }
+        } else if self.loading && !self.loaded {
+            ("Loading graph…".to_owned(), p.text_2)
+        } else {
+            let cap_note = if self.snapshot.truncated {
+                format!(" (capped at {MAX_LOADED_NODES})")
+            } else {
+                String::new()
+            };
+            (
+                format!(
+                    "rev {} · {} nodes · {} edges{cap_note}",
+                    self.snapshot.revision,
+                    plot.layout.len(),
+                    plot.layout.edges.len()
+                ),
+                p.text_2,
+            )
+        };
+
         div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_2()
-            .py_2()
-            .bg(p.surface_sidebar)
+            .id("graph-banner")
+            .test_support()
+            .min_h(px(36.))
+            .flex_none()
+            .px(px(16.))
+            .py(px(6.))
+            .bg(banner_bg)
             .border_b_1()
             .border_color(p.border)
-            .text_sm()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(div().w(px(52.)).text_color(p.text_2).child("Kind"))
-                    .children(kind_buttons),
+                    .gap(px(8.))
+                    .flex_1()
+                    .min_w_0()
+                    .child(Icon::new(AssetIcon::Lock).xsmall().text_color(banner_fg))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(banner_fg)
+                            .child(
+                                "Read-only: people never write graph nodes (D-17). Agents contribute with provenance.",
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("graph-rev-chip")
+                    .test_support()
+                    .flex_none()
+                    .px(px(10.))
+                    .py(px(2.))
+                    .rounded_full()
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .text_size(px(11.))
+                    .text_color(chip_color)
+                    .child(chip_text),
+            )
+    }
+
+    fn render_section_header(
+        id: &'static str,
+        label: &'static str,
+        open: bool,
+        p: Palette,
+        on_click: impl Fn(&mut Self, &gpui_kit::ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .test_support()
+            .w_full()
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .on_click(cx.listener(on_click))
+            .child(
+                Icon::new(if open {
+                    AssetIcon::ChevronDown
+                } else {
+                    AssetIcon::ChevronRight
+                })
+                .xsmall()
+                .text_color(p.text_2),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(label),
+            )
+    }
+
+    fn render_switch_row(
+        id: &'static str,
+        label: &'static str,
+        checked: bool,
+        p: Palette,
+        on_change: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let entity = cx.entity().downgrade();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(div().text_size(px(12.5)).text_color(p.text_2).child(label))
+            .child(
+                Switch::new(id)
+                    .small()
+                    .checked(checked)
+                    .accessibility_label(label)
+                    .on_change(move |next, _, cx| {
+                        let value = *next;
+                        let _ = entity.update(cx, |this, cx| on_change(this, value, cx));
+                    }),
+            )
+    }
+
+    fn render_settings_drawer(
+        &self,
+        mode: AppThemeMode,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.drawer_open {
+            return div()
+                .id("graph-drawer-open")
+                .test_support()
+                .absolute()
+                .top(px(16.))
+                .right(px(16.))
+                .h(px(32.))
+                .px(px(12.))
+                .rounded(px(10.))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
+                .shadow_md()
+                .cursor_pointer()
+                .hover(|st| st.bg(p.surface_2))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.drawer_open = true;
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(AssetIcon::SlidersHorizontal)
+                        .xsmall()
+                        .text_color(p.text_2),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .child("Graph settings"),
+                )
+                .into_any_element();
+        }
+
+        let dark = mode.is_dark();
+        let stage_h = self.plot.read(cx).viewport_height();
+        let max_body_h = if stage_h > 0. {
+            (stage_h - 120.).clamp(180., 700.)
+        } else {
+            480.
+        };
+
+        let mut kind_rows = Vec::with_capacity(3);
+        let mut group_rows = Vec::with_capacity(3);
+        for pair in KindGroup::ALL.chunks(2) {
+            let k_cells = pair.iter().map(|&group| {
+                let idx = group.index();
+                let on = self.filters.kinds[idx];
+                div()
+                    .id(("graph-kind", idx))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if on { p.border_strong } else { p.border })
+                    .bg(if on { p.surface } else { p.surface_sidebar })
+                    .opacity(if on { 1.0 } else { 0.48 })
+                    .cursor_pointer()
+                    .hover(|st| st.bg(p.surface_2))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_kind(idx, cx)))
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(plot::kind_color(group, dark)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(if on {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if on { p.text } else { p.text_2 })
+                            .truncate()
+                            .child(group.label()),
+                    )
+            });
+            kind_rows.push(div().flex().gap(px(6.)).children(k_cells));
+
+            let g_cells = pair.iter().map(|&group| {
+                let idx = group.index();
+                let on = self.filters.kinds[idx];
+                let count = self.kind_counts[idx];
+                div()
+                    .id(("graph-group", idx))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(4.))
+                    .py(px(3.))
+                    .rounded(px(4.))
+                    .opacity(if on { 1.0 } else { 0.45 })
+                    .cursor_pointer()
+                    .hover(|st| st.bg(p.surface_2))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_kind(idx, cx)))
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(plot::kind_color(group, dark)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(p.text_2)
+                            .child(group.label()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_3)
+                            .child(count.to_string()),
+                    )
+            });
+            group_rows.push(div().flex().gap(px(6.)).children(g_cells));
+        }
+
+        let thresh_pct = format!("{:.0}%", self.filters.label_threshold * 100.);
+        let size_lbl = if (self.filters.node_size_scale - 1.0).abs() < 0.05 {
+            "by degree".to_owned()
+        } else {
+            format!("{:.1}×", self.filters.node_size_scale)
+        };
+
+        let header = div()
+            .px(px(12.))
+            .py(px(8.))
+            .when(!self.drawer_collapsed, |this| {
+                this.border_b_1().border_color(p.border)
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child("Graph settings"),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(div().w(px(52.)).text_color(p.text_2).child("Status"))
-                    .children(statuses.into_iter().map(|(status, label)| {
-                        Button::new(format!("graph-status-{}", status.as_str()))
-                            .small()
-                            .outline()
-                            .label(label)
-                            .selected(self.filters.status_bucket == status)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.filters.status_bucket = status;
-                                this.refilter(cx);
-                            }))
-                    }))
+                    .gap(px(2.))
                     .child(
-                        Button::new("graph-code")
+                        Button::new("graph-drawer-collapse")
                             .small()
-                            .outline()
-                            .label(if self.filters.include_code {
-                                "Code layer"
+                            .ghost()
+                            .icon(Icon::new(if self.drawer_collapsed {
+                                AssetIcon::ChevronDown
                             } else {
-                                "Knowledge layers"
+                                AssetIcon::ChevronUp
+                            }))
+                            .tooltip(if self.drawer_collapsed {
+                                "Expand drawer"
+                            } else {
+                                "Collapse drawer"
                             })
-                            .tooltip("Switch between knowledge and code layers")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.filters.include_code = !this.filters.include_code;
-                                this.snapshot = Snapshot::default();
-                                this.loaded = false;
-                                this.snapshot_job = None;
-                                this.loading = false;
-                                this.pending = false;
-                                this.generation += 1;
-                                this.refilter(cx);
-                                this.refresh(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("graph-arrows")
-                            .small()
-                            .outline()
-                            .label("Arrows")
-                            .selected(self.filters.show_arrows)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.filters.show_arrows = !this.filters.show_arrows;
-                                this.plot.update(cx, |plot, cx| {
-                                    plot.arrows = this.filters.show_arrows;
-                                    cx.notify();
-                                });
+                                this.drawer_collapsed = !this.drawer_collapsed;
                                 cx.notify();
                             })),
                     )
                     .child(
-                        Button::new("graph-relayout")
+                        Button::new("graph-drawer-close")
                             .small()
                             .ghost()
-                            .label("Re-run layout")
+                            .icon(Icon::new(AssetIcon::X))
+                            .tooltip("Close drawer")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.plot.update(cx, |plot, cx| {
-                                    plot.layout.reheat(1.);
-                                    cx.notify();
-                                });
+                                this.drawer_open = false;
+                                cx.notify();
                             })),
                     ),
+            );
+
+        let body = div()
+            .id("graph-drawer-body")
+            .overflow_y_scroll()
+            .max_h(px(max_body_h))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(Self::render_section_header(
+                        "graph-sec-filters",
+                        "Filters",
+                        self.sec_filters_open,
+                        p,
+                        |this, _, _, cx| {
+                            this.sec_filters_open = !this.sec_filters_open;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .when(self.sec_filters_open, |this| {
+                        this.child(Input::new(&self.input).small())
+                            .child(Self::render_switch_row(
+                                "graph-flag-hide-superseded",
+                                "Hide superseded",
+                                self.filters.hide_superseded,
+                                p,
+                                |this, checked, cx| {
+                                    let before = this.filters.needs_inactive();
+                                    this.filters.hide_superseded = checked;
+                                    if this.filters.needs_inactive() != before {
+                                        this.reload_snapshot(cx);
+                                    } else {
+                                        this.refilter(false, cx);
+                                    }
+                                },
+                                cx,
+                            ))
+                            .child(Self::render_switch_row(
+                                "graph-flag-hide-archived",
+                                "Hide archived",
+                                self.filters.hide_archived,
+                                p,
+                                |this, checked, cx| {
+                                    let before = this.filters.needs_inactive();
+                                    this.filters.hide_archived = checked;
+                                    if this.filters.needs_inactive() != before {
+                                        this.reload_snapshot(cx);
+                                    } else {
+                                        this.refilter(false, cx);
+                                    }
+                                },
+                                cx,
+                            ))
+                            .child(Self::render_switch_row(
+                                "graph-flag-include-code",
+                                "Show code layer",
+                                self.filters.include_code,
+                                p,
+                                |this, checked, cx| {
+                                    this.filters.include_code = checked;
+                                    this.reload_snapshot(cx);
+                                },
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(p.text_2)
+                                            .child("Status"),
+                                    )
+                                    .child(
+                                        div().w(px(142.)).child(
+                                            Select::new(&self.status_select)
+                                                .id("graph-status-select")
+                                                .small()
+                                                .menu_width(px(156.)),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .pt(px(2.))
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text_3)
+                                    .child("KINDS"),
+                            )
+                            .child(div().flex().flex_col().gap(px(6.)).children(kind_rows))
+                    }),
             )
+            .child(
+                div()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(Self::render_section_header(
+                        "graph-sec-groups",
+                        "Groups",
+                        self.sec_groups_open,
+                        p,
+                        |this, _, _, cx| {
+                            this.sec_groups_open = !this.sec_groups_open;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .when(self.sec_groups_open, |this| {
+                        this.child(div().flex().flex_col().gap(px(4.)).children(group_rows))
+                    }),
+            )
+            .child(
+                div()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(Self::render_section_header(
+                        "graph-sec-display",
+                        "Display",
+                        self.sec_display_open,
+                        p,
+                        |this, _, _, cx| {
+                            this.sec_display_open = !this.sec_display_open;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .when(self.sec_display_open, |this| {
+                        this.child(Self::render_switch_row(
+                            "graph-flag-show-arrows",
+                            "Arrows",
+                            self.filters.show_arrows,
+                            p,
+                            |this, checked, cx| {
+                                this.filters.show_arrows = checked;
+                                this.plot.update(cx, |plot, cx| {
+                                    plot.arrows = checked;
+                                    cx.notify();
+                                });
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(p.text_2)
+                                        .child("Label threshold"),
+                                )
+                                .child(
+                                    div()
+                                        .id("graph-thresh-val")
+                                        .test_support()
+                                        .text_size(px(11.5))
+                                        .text_color(p.text_3)
+                                        .child(thresh_pct),
+                                ),
+                        )
+                        .child(
+                            Slider::new(&self.label_slider)
+                                .horizontal()
+                                .accessibility_label("Label threshold"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(p.text_2)
+                                        .child("Node size"),
+                                )
+                                .child(
+                                    div()
+                                        .id("graph-size-val")
+                                        .test_support()
+                                        .text_size(px(11.5))
+                                        .text_color(p.text_3)
+                                        .child(size_lbl),
+                                ),
+                        )
+                        .child(
+                            Slider::new(&self.size_slider)
+                                .horizontal()
+                                .accessibility_label("Node size"),
+                        )
+                        .child(
+                            Button::new("graph-relayout")
+                                .small()
+                                .outline()
+                                .w_full()
+                                .icon(Icon::new(AssetIcon::RefreshCw))
+                                .label("Re-run layout")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.plot.update(cx, |plot, cx| {
+                                        plot.rerun_layout();
+                                        cx.notify();
+                                    });
+                                })),
+                        )
+                    }),
+            );
+
+        div()
+            .id("graph-drawer")
+            .test_support()
+            .absolute()
+            .top(px(16.))
+            .right(px(16.))
+            .w(px(268.))
+            .rounded(px(10.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(header)
+            .when(!self.drawer_collapsed, |this| this.child(body))
+            .into_any_element()
+    }
+
+    fn render_stage_overlay(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let layout_empty = self.plot.read(cx).layout.is_empty();
+        let (icon, title, body, action) = if self.loading && self.snapshot.nodes.is_empty() {
+            (
+                AssetIcon::Network,
+                "Loading graph…",
+                "Fetching project knowledge nodes and edges.".to_owned(),
+                None,
+            )
+        } else if let Some(err) = self
+            .error
+            .as_ref()
+            .filter(|_| self.snapshot.nodes.is_empty())
+        {
+            (
+                AssetIcon::TriangleAlert,
+                "Could not load graph",
+                err.clone(),
+                Some(("graph-retry", "Try again", true)),
+            )
+        } else if self.loaded && self.snapshot.nodes.is_empty() {
+            (
+                AssetIcon::Network,
+                "No graph nodes yet",
+                "Agents contribute decisions, tasks, specs, and status notes to this graph over MCP.".to_owned(),
+                None,
+            )
+        } else if self.loaded && !self.snapshot.nodes.is_empty() && layout_empty {
+            (
+                AssetIcon::Search,
+                "No nodes match these filters",
+                "Adjust search, status, or kind toggles in Graph settings.".to_owned(),
+                Some(("graph-reset-filters", "Reset filters", false)),
+            )
+        } else {
+            return None;
+        };
+
+        let mut card = div()
+            .id("graph-stage-empty")
+            .w(px(340.))
+            .p(px(24.))
+            .rounded(px(12.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .size(px(42.))
+                    .rounded(px(10.))
+                    .bg(p.surface_2)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(icon).text_color(p.text_2)),
+            )
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .text_align(TextAlign::Center)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(p.text_2)
+                    .text_align(TextAlign::Center)
+                    .child(body),
+            );
+
+        if let Some((btn_id, btn_label, is_retry)) = action {
+            card = card.child(
+                Button::new(btn_id)
+                    .small()
+                    .primary()
+                    .label(btn_label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if is_retry {
+                            this.refresh(cx);
+                        } else {
+                            this.reset_filters(window, cx);
+                        }
+                    })),
+            );
+        }
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     fn inspector(&self, mode: AppThemeMode, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(mode);
+        let dark = mode.is_dark();
         let rail = div()
             .id("graph-inspector")
             .w(px(320.))
@@ -443,95 +1261,516 @@ impl GraphView {
             .flex_shrink_0()
             .bg(p.surface)
             .border_l_1()
-            .border_color(p.border)
-            .overflow_y_scroll()
-            .p_4()
-            .text_sm()
-            .text_color(p.text);
-        let close = div().flex().justify_end().child(
-            Button::new("graph-inspector-close")
-                .small()
-                .ghost()
-                .label("Close")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.plot.update(cx, |plot, cx| {
-                        plot.clear_selection();
-                        cx.notify();
-                    });
-                    this.inspect(None, cx);
-                })),
-        );
-        let rail = rail.child(close);
-        let Some(d) = &self.detail else {
+            .border_color(p.border);
+
+        let Some(selected_id) = self.selected.clone() else {
             return rail
-                .child(self.detail_error.clone().unwrap_or_else(|| {
-                    if self.selected.is_some() {
-                        "Loading node...".into()
-                    } else {
-                        "Select a node to inspect its details and connections.".into()
-                    }
-                }))
+                .child(
+                    div()
+                        .id("graph-inspector-empty")
+                        .test_support()
+                        .size_full()
+                        .px(px(24.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .size(px(44.))
+                                .rounded(px(12.))
+                                .bg(p.surface_2)
+                                .border_1()
+                                .border_color(p.border)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(AssetIcon::Network).text_color(p.text_2)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .text_align(TextAlign::Center)
+                                .child("Select a node"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(p.text_2)
+                                .text_align(TextAlign::Center)
+                                .child("Click any node on the graph to inspect its body, provenance, linked docs, and 1-hop neighbors."),
+                        )
+                        .child(
+                            div()
+                                .pt(px(4.))
+                                .text_size(px(11.5))
+                                .text_color(p.text_3)
+                                .text_align(TextAlign::Center)
+                                .child("Read-only · Structurally checked, not verified."),
+                        ),
+                )
                 .into_any_element();
         };
+
+        let rail = rail.overflow_y_scroll().p_4().text_sm().text_color(p.text);
+        let skel = self.snapshot.nodes.iter().find(|n| n.id == selected_id);
+        let detail = self.detail.as_ref().filter(|d| d.id == selected_id);
+        let group = detail
+            .map(GraphNodeDetail::kind_group)
+            .or_else(|| skel.map(GraphSkeletonNode::kind_group))
+            .unwrap_or(KindGroup::Spec);
+        let (badge_bg_hex, badge_fg_hex) = group.badge_colors(dark);
+        let badge_bg = hex(u32::from_str_radix(&badge_bg_hex[1..], 16).unwrap_or_default());
+        let badge_fg = hex(u32::from_str_radix(&badge_fg_hex[1..], 16).unwrap_or_default());
+
+        let node_type = detail
+            .map(|d| d.node_type.as_str())
+            .or_else(|| skel.map(|n| n.node_type.as_str()))
+            .unwrap_or("node");
+        let raw_title = detail
+            .map(|d| d.title.as_str())
+            .or_else(|| skel.map(GraphSkeletonNode::display_title))
+            .unwrap_or("");
+        let title = if raw_title.trim().is_empty() {
+            selected_id.clone()
+        } else {
+            raw_title.to_owned()
+        };
+        let status = detail
+            .and_then(|d| d.status.as_deref())
+            .or_else(|| skel.and_then(|n| n.status.as_deref()))
+            .unwrap_or("active");
+        let rev = detail
+            .map(|d| d.revision)
+            .or_else(|| skel.map(|n| n.revision))
+            .unwrap_or(1);
+        let layer = detail
+            .map(|d| d.layer.as_str())
+            .or_else(|| skel.map(|n| n.layer.as_str()))
+            .unwrap_or("");
+        let derivation = detail
+            .map(|d| d.derivation.as_str())
+            .or_else(|| skel.map(|n| n.derivation.as_str()))
+            .unwrap_or("");
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .px(px(10.))
+                            .py(px(3.))
+                            .rounded_full()
+                            .bg(badge_bg)
+                            .text_color(badge_fg)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(group.label()),
+                    )
+                    .when(node_type != group.label(), |this| {
+                        this.child(
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(p.surface_2)
+                                .text_color(p.text_2)
+                                .text_size(px(11.))
+                                .child(node_type.to_owned()),
+                        )
+                    }),
+            )
+            .child(
+                Button::new("graph-inspector-close")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(AssetIcon::X))
+                    .tooltip("Close inspector")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.clear_selection(cx);
+                    })),
+            );
+
+        let mut meta_parts = vec![status.to_owned(), format!("rev {rev}")];
+        if !derivation.is_empty() {
+            meta_parts.push(derivation.to_owned());
+        }
+        if !layer.is_empty() {
+            meta_parts.push(layer.to_owned());
+        }
+
         let mut content = div()
             .flex()
             .flex_col()
             .gap_3()
+            .child(header)
             .child(
                 div()
-                    .text_xs()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
                     .text_color(p.text_2)
-                    .child(format!("{} / {}", d.layer, d.node_type)),
-            )
-            .child(div().text_lg().child(d.title.clone()))
+                    .child(meta_parts.join(" · ")),
+            );
+
+        let Some(d) = detail else {
+            content = content.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(if self.detail_error.is_some() {
+                        p.danger
+                    } else {
+                        p.text_2
+                    })
+                    .child(
+                        self.detail_error
+                            .clone()
+                            .unwrap_or_else(|| "Loading details…".to_owned()),
+                    ),
+            );
+            return rail.child(content).into_any_element();
+        };
+
+        let body_text = d.body.trim();
+        let body_el: AnyElement = if body_text.is_empty() {
+            div()
+                .text_size(px(12.5))
+                .text_color(p.text_3)
+                .child("No body recorded.")
+                .into_any_element()
+        } else {
+            markdown(body_text, cx).into_any_element()
+        };
+        content = content
             .child(
                 div()
-                    .px_2()
-                    .rounded_md()
-                    .bg(p.accent_soft)
-                    .text_color(p.accent_text)
-                    .child(d.status.clone().unwrap_or_else(|| d.lifecycle.clone())),
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_3)
+                    .child("BODY"),
             )
-            .child(markdown(&d.body, cx))
-            .child(div().text_xs().text_color(p.text_2).child(format!(
-                "Created {}  /  revision {}",
-                d.created_at, d.revision
-            )));
-        for (i, item) in d.provenance.iter().enumerate() {
-            match item {
-                ProvenanceItem::Repo { commit, path, .. } => {
-                    content = content.child(format!("{path} @ {commit}"))
-                }
-                ProvenanceItem::Url { url } if is_safe_http_url(url) => {
-                    let url = url.clone();
-                    content = content.child(
-                        div()
-                            .id(("source", i))
-                            .cursor_pointer()
-                            .text_color(p.accent_text)
-                            .child(url_label(&url))
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    );
-                }
-                _ => {}
-            }
-        }
-        if d.truncated_edges {
-            content = content.child("Some connections were omitted by the graph limit.");
-        }
-        let titles: std::collections::HashMap<_, _> = self
+            .child(body_el);
+
+        let node_map: std::collections::HashMap<_, _> = self
             .snapshot
             .nodes
             .iter()
-            .map(|n| (n.id.as_str(), n.display_title()))
+            .map(|n| (n.id.as_str(), n))
             .collect();
+
+        let mut prov_rows: Vec<AnyElement> = Vec::new();
+        for (i, item) in d.provenance.iter().enumerate() {
+            match item {
+                ProvenanceItem::Repo {
+                    path,
+                    commit,
+                    start_line,
+                    end_line,
+                    ..
+                } => {
+                    let sha = short_sha(commit).to_owned();
+                    let loc = if *start_line > 0 {
+                        if *end_line > *start_line {
+                            format!("{path}:L{start_line}-{end_line}")
+                        } else {
+                            format!("{path}:L{start_line}")
+                        }
+                    } else {
+                        path.clone()
+                    };
+                    if let Some(ws_path) = item.workspace_doc_path() {
+                        let ws_path = ws_path.to_owned();
+                        prov_rows.push(
+                            div()
+                                .id(("graph-prov-ws", i))
+                                .cursor_pointer()
+                                .rounded_md()
+                                .p_2()
+                                .bg(p.surface_2)
+                                .hover(|st| st.bg(p.accent_soft))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(OpenWorkspaceDoc(ws_path.clone()));
+                                }))
+                                .child(
+                                    Icon::new(AssetIcon::FileText)
+                                        .xsmall()
+                                        .text_color(p.accent_text),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(p.accent_text)
+                                        .child(loc),
+                                )
+                                .child(div().text_size(px(11.)).text_color(p.text_3).child(sha))
+                                .into_any_element(),
+                        );
+                    } else {
+                        prov_rows.push(
+                            div()
+                                .rounded_md()
+                                .p_2()
+                                .bg(p.surface_2)
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(Icon::new(AssetIcon::Code).xsmall().text_color(p.text_2))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(p.text_2)
+                                        .child(loc),
+                                )
+                                .child(div().text_size(px(11.)).text_color(p.text_3).child(sha))
+                                .into_any_element(),
+                        );
+                    }
+                }
+                ProvenanceItem::Url { url } if is_safe_http_url(url) => {
+                    let url_open = url.clone();
+                    prov_rows.push(
+                        div()
+                            .id(("source", i))
+                            .cursor_pointer()
+                            .rounded_md()
+                            .p_2()
+                            .bg(p.surface_2)
+                            .hover(|st| st.bg(p.accent_soft))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .on_click(move |_, _, cx| cx.open_url(&url_open))
+                            .child(
+                                Icon::new(AssetIcon::ExternalLink)
+                                    .xsmall()
+                                    .text_color(p.accent_text),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(p.accent_text)
+                                    .child(url_label(url)),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                ProvenanceItem::Node { node_ref } | ProvenanceItem::Excerpt { node_ref } => {
+                    let lbl = node_map
+                        .get(node_ref.as_str())
+                        .map(|n| n.display_title().to_owned())
+                        .unwrap_or_else(|| node_ref.chars().take(8).collect());
+                    let target = node_ref.clone();
+                    prov_rows.push(
+                        div()
+                            .id(("graph-prov-node", i))
+                            .cursor_pointer()
+                            .rounded_md()
+                            .p_2()
+                            .bg(p.surface_2)
+                            .hover(|st| st.bg(p.accent_soft))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.jump(target.clone(), cx);
+                            }))
+                            .child(
+                                Icon::new(AssetIcon::Link)
+                                    .xsmall()
+                                    .text_color(p.accent_text),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(p.accent_text)
+                                    .child(lbl),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                ProvenanceItem::Contribution { id: cid } => {
+                    prov_rows.push(
+                        div()
+                            .rounded_md()
+                            .p_2()
+                            .bg(p.surface_2)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(Icon::new(AssetIcon::Info).xsmall().text_color(p.text_2))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(p.text_2)
+                                    .child(format!("contribution {cid}")),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                ProvenanceItem::BoardElement {
+                    board_id,
+                    element_id,
+                    ..
+                } => {
+                    let b: String = board_id.chars().take(8).collect();
+                    let e: String = element_id.chars().take(8).collect();
+                    prov_rows.push(
+                        div()
+                            .rounded_md()
+                            .p_2()
+                            .bg(p.surface_2)
+                            .text_size(px(12.))
+                            .text_color(p.text_2)
+                            .child(format!("board {b} · {e}"))
+                            .into_any_element(),
+                    );
+                }
+                ProvenanceItem::Url { .. } => {}
+            }
+        }
+
+        content = content.child(
+            div()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_3)
+                .child("LINKED & EVIDENCE"),
+        );
+        if prov_rows.is_empty() {
+            content = content.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.text_3)
+                    .child("No external links or file provenance."),
+            );
+        } else {
+            content = content.child(div().flex().flex_col().gap(px(4.)).children(prov_rows));
+        }
+
+        let (sup, sup_by) = d.supersede_links();
+        if !sup.is_empty() || !sup_by.is_empty() || d.merged_into.is_some() {
+            let mut sup_rows = Vec::new();
+            let items = sup
+                .into_iter()
+                .map(|id| ("supersedes", id))
+                .chain(sup_by.into_iter().map(|id| ("superseded by", id)))
+                .chain(d.merged_into.as_deref().map(|id| ("merged into", id)));
+            for (idx, (rel, target_id)) in items.enumerate() {
+                let lbl = node_map
+                    .get(target_id)
+                    .map(|n| n.display_title().to_owned())
+                    .unwrap_or_else(|| target_id.chars().take(8).collect());
+                let jump_id = target_id.to_owned();
+                sup_rows.push(
+                    div()
+                        .id(("graph-sup", idx))
+                        .cursor_pointer()
+                        .rounded_md()
+                        .p_2()
+                        .bg(p.surface_2)
+                        .hover(|st| st.bg(p.accent_soft))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.jump(jump_id.clone(), cx);
+                        }))
+                        .child(div().text_size(px(11.)).text_color(p.text_3).child(rel))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(p.text)
+                                .child(lbl),
+                        ),
+                );
+            }
+            content = content
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_3)
+                        .child("SUPERSEDE HISTORY"),
+                )
+                .child(div().flex().flex_col().gap(px(4.)).children(sup_rows));
+        }
+
+        if d.truncated_edges {
+            content = content.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.text_3)
+                    .child("Some connections were omitted by the graph limit."),
+            );
+        }
+
+        let neighbor_total = {
+            let mut seen = HashSet::new();
+            d.edges
+                .iter()
+                .filter(|e| {
+                    let (other, dir) = if e.from == d.id {
+                        (&e.to, "out")
+                    } else {
+                        (&e.from, "in")
+                    };
+                    other != &d.id && seen.insert((other.as_str(), e.edge_type.as_str(), dir))
+                })
+                .count()
+        };
+        content = content.child(
+            div()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_3)
+                .child(format!("NEIGHBORS ({neighbor_total})")),
+        );
+
         const PAGE: usize = 40;
+        let mut any_neighbor = false;
         for outgoing in [true, false] {
             let direction = usize::from(outgoing);
             let total = d
                 .edges
                 .iter()
-                .filter(|e| (e.from == d.id) == outgoing)
+                .filter(|e| (e.from == d.id) == outgoing && e.from != e.to)
                 .count();
             let page = self.pages[direction].min(total.saturating_sub(1) / PAGE);
             let mut links = vec![];
@@ -539,12 +1778,17 @@ impl GraphView {
                 .edges
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| (e.from == d.id) == outgoing)
+                .filter(|(_, e)| (e.from == d.id) == outgoing && e.from != e.to)
                 .skip(page * PAGE)
                 .take(PAGE)
             {
+                any_neighbor = true;
                 let id = if outgoing { &e.to } else { &e.from }.clone();
-                let title = titles.get(id.as_str()).copied().unwrap_or(&id);
+                let nb = node_map.get(id.as_str()).copied();
+                let title = nb.map(GraphSkeletonNode::display_title).unwrap_or(&id);
+                let nb_group = nb
+                    .map(GraphSkeletonNode::kind_group)
+                    .unwrap_or(KindGroup::Spec);
                 links.push(
                     div()
                         .id(format!("graph-edge-{i}"))
@@ -554,24 +1798,54 @@ impl GraphView {
                         .p_2()
                         .bg(p.surface_2)
                         .hover(move |s| s.bg(p.accent_soft))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(p.text_2)
-                                .child(e.edge_type.clone()),
+                                .size(px(8.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(plot::kind_color(nb_group, dark)),
                         )
-                        .child(title.to_owned())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .text_color(p.text)
+                                        .child(title.to_owned()),
+                                )
+                                .child(div().text_size(px(11.)).text_color(p.text_2).child(
+                                    format!(
+                                        "{} · {}",
+                                        e.edge_type.replace('_', " "),
+                                        nb_group.label()
+                                    ),
+                                )),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| this.jump(id.clone(), cx))),
                 );
             }
             if !links.is_empty() {
                 content = content
-                    .child(if outgoing { "Outgoing" } else { "Incoming" })
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_2)
+                            .child(if outgoing { "Outgoing" } else { "Incoming" }),
+                    )
                     .children(links);
                 if total > PAGE {
                     content = content.child(
                         div()
                             .id(("edge-page", direction))
+                            .text_size(px(12.))
                             .text_color(p.accent_text)
                             .cursor_pointer()
                             .child(format!(
@@ -587,31 +1861,76 @@ impl GraphView {
                 }
             }
         }
+        if !any_neighbor {
+            content = content.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.text_3)
+                    .child("No connected neighbors."),
+            );
+        }
+
+        let primary_doc = d.primary_workspace_doc().map(str::to_owned);
+        let copy_id = d.id.clone();
+        let focus_id = d.id.clone();
+        let mut actions = div().pt(px(4.)).flex().flex_wrap().gap(px(6.));
+        if let Some(doc_path) = primary_doc {
+            actions = actions.child(
+                Button::new("graph-open-doc")
+                    .small()
+                    .primary()
+                    .w_full()
+                    .icon(Icon::new(AssetIcon::ExternalLink))
+                    .label("Open linked doc")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(OpenWorkspaceDoc(doc_path.clone()));
+                    })),
+            );
+        }
+        actions = actions
+            .child(
+                Button::new("graph-copy-id")
+                    .small()
+                    .outline()
+                    .flex_1()
+                    .icon(Icon::new(AssetIcon::Copy))
+                    .label("Copy id")
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_id.clone()));
+                    }),
+            )
+            .child(
+                Button::new("graph-focus-node")
+                    .small()
+                    .outline()
+                    .flex_1()
+                    .icon(Icon::new(AssetIcon::Crosshair))
+                    .label("Focus node")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.plot.update(cx, |plot, cx| {
+                            plot.center_on(&focus_id);
+                            cx.notify();
+                        });
+                    })),
+            );
+
+        content = content.child(actions).child(
+            div()
+                .pt(px(2.))
+                .text_size(px(11.))
+                .text_color(p.text_3)
+                .child("Read-only: agents write via MCP · Structurally checked, not verified."),
+        );
+
         rail.child(content).into_any_element()
     }
 }
 
 impl Render for GraphView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let plot = self.plot.read(cx);
-        let mode = plot.mode;
+        let mode = self.plot.read(cx).mode;
         let p = palette(mode);
-        let count = plot.layout.len();
-        let status = if let Some(err) = &self.error {
-            err.clone()
-        } else if self.loading && !self.loaded {
-            "Loading graph...".into()
-        } else {
-            format!(
-                "{count} nodes / {} edges{}",
-                plot.layout.edges.len(),
-                if self.snapshot.truncated {
-                    " (limited)"
-                } else {
-                    ""
-                }
-            )
-        };
+        let stage_overlay = self.render_stage_overlay(p, cx);
         div()
             .size_full()
             .min_h_0()
@@ -619,44 +1938,24 @@ impl Render for GraphView {
             .flex_col()
             .text_color(p.text)
             .bg(p.surface)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
-                    .p_2()
-                    .text_sm()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(div().w(px(210.)).child(Input::new(&self.input).small()))
-                    .child(
-                        Button::new("graph-filters")
-                            .small()
-                            .label(if self.filters_open {
-                                "Hide filters"
-                            } else {
-                                "Filters"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.filters_open = !this.filters_open;
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().text_xs().text_color(p.text_2).child(status)),
-            )
-            .when(self.filters_open, |this| {
-                this.child(self.filter_panel(mode, cx))
-            })
+            .child(self.render_banner(mode, p, cx))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(div().flex_1().min_w_0().h_full().child(self.plot.clone()))
-                    .when(self.selected.is_some(), |this| {
-                        this.child(self.inspector(mode, cx))
-                    }),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(self.plot.clone())
+                            .when_some(stage_overlay, |this, overlay| this.child(overlay))
+                            .child(self.render_settings_drawer(mode, p, cx)),
+                    )
+                    .child(self.inspector(mode, cx)),
             )
     }
 }
@@ -666,6 +1965,7 @@ mod tests {
     use super::*;
     use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
     use serde_json::json;
+
     #[gpui_kit::test]
     fn inspector_edge_and_search(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -683,6 +1983,7 @@ mod tests {
                 let task = json!({"id":"b","title":"Build","type":"task","status":"doing"});
                 v.snapshot.nodes = serde_json::from_value(json!([val["node"], task])).unwrap();
                 v.snapshot.edges = serde_json::from_value(val["edges"].clone()).unwrap();
+                v.loaded = true;
                 v.detail = GraphNodeDetail::parse(&val);
                 v.selected = Some("a".into());
                 v.sync(cx);
@@ -698,10 +1999,10 @@ mod tests {
                 assert_eq!(v.selected.as_deref(), Some("b"));
                 v.filters.search = "build".into();
                 v.filters.status_bucket = StatusBucket::OpenActive;
-                v.refilter(cx);
+                v.refilter(false, cx);
                 assert_eq!(v.plot.read(cx).layout.ids, ["b"]);
                 v.filters.kinds[KindGroup::Task.index()] = false;
-                v.refilter(cx);
+                v.refilter(false, cx);
                 assert!(v.plot.read(cx).layout.is_empty());
                 v.detail = GraphNodeDetail::parse(
                     &json!({"node":{"id":"a","type":"decision","title":"Linked"}}),
@@ -713,6 +2014,138 @@ mod tests {
                 v.inspect(None, cx);
                 assert!(v.plot.read(cx).layout.is_empty());
             });
+            window.render_frame(cx);
+            assert!(window.find("graph-inspector-empty").bounds().size.width > px(0.));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn settings_drawer_controls_and_zoom_pill(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut graph = None;
+        let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
+            });
+            view.update(cx, |v, cx| {
+                v.snapshot.revision = 42;
+                v.snapshot.nodes = serde_json::from_value(json!([
+                    {"id":"n1","title":"Decide layout","type":"decision","status":"decided","lifecycle":"active"},
+                    {"id":"n2","title":"Build drawer","type":"task","status":"doing","lifecycle":"active"},
+                    {"id":"n3","title":"Old decision","type":"decision","status":"superseded","lifecycle":"superseded"},
+                    {"id":"n4","title":"Dropped bug","type":"open_issue","status":"wontfix","lifecycle":"withdrawn"}
+                ]))
+                .unwrap();
+                v.snapshot.edges = serde_json::from_value(json!([
+                    {"id":"e1","from":"n2","to":"n1","type":"implements","lifecycle":"active"}
+                ]))
+                .unwrap();
+                v.loaded = true;
+                v.sync(cx);
+                v.fit(cx);
+            });
+            graph = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let graph = graph.unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("graph-banner").bounds().size.width > px(0.));
+            assert!(window.find("graph-rev-chip").bounds().size.width > px(0.));
+            assert!(window.find("graph-inspector-empty").bounds().size.width > px(0.));
+            assert!(window.find("graph-drawer").bounds().size.width > px(0.));
+
+            graph.update(cx, |v, cx| {
+                assert!(v.drawer_open);
+                assert!(!v.drawer_collapsed);
+                assert_eq!(v.kind_counts[KindGroup::Decision.index()], 1);
+                assert_eq!(v.kind_counts[KindGroup::Task.index()], 1);
+                assert_eq!(v.plot.read(cx).layout.len(), 2);
+            });
+
+            // Collapse & expand drawer
+            window.click("graph-drawer-collapse", cx);
+            assert!(graph.read(cx).drawer_collapsed);
+            window.click("graph-drawer-collapse", cx);
+            assert!(!graph.read(cx).drawer_collapsed);
+
+            // Close & reopen drawer
+            window.click("graph-drawer-close", cx);
+            assert!(!graph.read(cx).drawer_open);
+            assert!(window.find("graph-drawer-open").bounds().size.width > px(0.));
+            window.click("graph-drawer-open", cx);
+            assert!(graph.read(cx).drawer_open);
+
+            // Toggle collapsible sections (collapse Filters & Groups so Display & Re-run layout are in view)
+            window.click("graph-sec-filters", cx);
+            assert!(!graph.read(cx).sec_filters_open);
+            window.click("graph-sec-filters", cx);
+            assert!(graph.read(cx).sec_filters_open);
+            window.click("graph-sec-groups", cx);
+            assert!(!graph.read(cx).sec_groups_open);
+            window.click("graph-sec-groups", cx);
+            assert!(graph.read(cx).sec_groups_open);
+            window.click("graph-sec-display", cx);
+            assert!(!graph.read(cx).sec_display_open);
+            window.click("graph-sec-display", cx);
+            assert!(graph.read(cx).sec_display_open);
+
+            // Kind pill hides task nodes while keeping live kind_counts; Groups row restores it
+            window.click(("graph-kind", KindGroup::Task.index()), cx);
+            graph.update(cx, |v, cx| {
+                assert!(!v.filters.kinds[KindGroup::Task.index()]);
+                assert_eq!(v.kind_counts[KindGroup::Task.index()], 1);
+                assert_eq!(v.plot.read(cx).layout.ids, ["n1"]);
+            });
+            window.click(("graph-group", KindGroup::Task.index()), cx);
+            graph.update(cx, |v, cx| {
+                assert!(v.filters.kinds[KindGroup::Task.index()]);
+                assert_eq!(v.plot.read(cx).layout.len(), 2);
+            });
+
+            // Switches: Hide superseded, Hide archived, Arrows
+            window.click("graph-flag-hide-superseded", cx);
+            assert!(!graph.read(cx).filters.hide_superseded);
+            assert_eq!(graph.read(cx).plot.read(cx).layout.len(), 3);
+            window.click("graph-flag-hide-archived", cx);
+            assert!(!graph.read(cx).filters.hide_archived);
+            assert_eq!(graph.read(cx).plot.read(cx).layout.len(), 4);
+            window.click("graph-sec-filters", cx);
+            window.click("graph-sec-groups", cx);
+            window.click("graph-flag-show-arrows", cx);
+            assert!(graph.read(cx).filters.show_arrows);
+            assert!(graph.read(cx).plot.read(cx).arrows);
+
+            // Sliders: Label threshold & Node size
+            graph.update(cx, |v, cx| {
+                v.label_slider
+                    .update(cx, |s, cx| s.set_value(25.0, window, cx));
+                v.set_label_threshold(0.25, cx);
+                v.size_slider
+                    .update(cx, |s, cx| s.set_value(150.0, window, cx));
+                v.set_node_size_scale(1.5, cx);
+                assert!((v.plot.read(cx).label_threshold - 0.25).abs() < 1e-6);
+                assert!((v.plot.read(cx).node_size_scale - 1.5).abs() < 1e-6);
+            });
+
+            // Re-run layout button reheats alpha
+            window.click("graph-relayout", cx);
+            assert!(graph.read(cx).plot.read(cx).layout.alpha >= 0.9);
+
+            // Floating zoom pill controls
+            let start_zoom = graph.read(cx).plot.read(cx).zoom_percent();
+            window.click("graph-zoom-in", cx);
+            assert!(graph.read(cx).plot.read(cx).zoom_percent() > start_zoom);
+            window.click("graph-zoom-out", cx);
+            assert_eq!(graph.read(cx).plot.read(cx).zoom_percent(), start_zoom);
+            window.click("graph-zoom-out", cx);
+            assert!(graph.read(cx).plot.read(cx).zoom_percent() < start_zoom);
+            window.click("graph-zoom-reset", cx);
+            assert_eq!(graph.read(cx).plot.read(cx).zoom_percent(), 100);
+            window.click("graph-fit", cx);
+            assert_eq!(graph.read(cx).plot.read(cx).zoom_percent(), start_zoom);
         })
         .unwrap();
     }

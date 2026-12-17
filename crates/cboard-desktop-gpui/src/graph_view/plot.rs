@@ -5,15 +5,18 @@ use crate::{
 };
 use cboard_canvas::{Camera, Point as World};
 use cboard_graph_layout::{
-    node_radius, ForceLayout, GraphSkeletonEdge, GraphSkeletonNode, KindGroup,
-};
-use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    Sizable as _,
+    is_archived_node, is_superseded_node, node_radius, ForceLayout, GraphSkeletonEdge,
+    GraphSkeletonNode, KindGroup,
 };
 use gpui_kit::{
-    bounds, canvas, div, fill, font, point, px, quad, size, App, BorderStyle, Bounds, ContentMask,
-    Context, CursorStyle, DispatchPhase, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
+    assets::IconName as AssetIcon,
+    bounds, canvas,
+    component::{
+        button::{Button, ButtonVariants as _},
+        Icon, Sizable as _,
+    },
+    div, fill, font, point, px, quad, size, App, BorderStyle, Bounds, ContentMask, Context,
+    CursorStyle, DispatchPhase, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, PathBuilder, Pixels, Point,
     Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _, TextAlign,
     TextRun, Window,
@@ -44,6 +47,8 @@ pub(super) struct Plot {
     dashed_edges: Vec<bool>,
     pub search_matches: HashSet<String>,
     pub arrows: bool,
+    pub label_threshold: f64,
+    pub node_size_scale: f64,
     selected: Option<usize>,
     neighbors: HashSet<usize>,
     focus: Option<usize>,
@@ -63,6 +68,8 @@ impl Plot {
             dashed_edges: Vec::new(),
             search_matches: HashSet::new(),
             arrows: false,
+            label_threshold: 0.60,
+            node_size_scale: 1.0,
             selected: None,
             neighbors: HashSet::new(),
             focus: None,
@@ -83,9 +90,8 @@ impl Plot {
         if !self.layout.is_empty() {
             self.auto_fit = false;
         }
-        let initial = self.layout.is_empty();
         self.layout.sync(&nodes, edges);
-        if initial && self.layout.is_active() {
+        if self.layout.is_active() {
             self.layout
                 .warm_start(if nodes.len() > 250 { 45 } else { 70 });
         }
@@ -127,10 +133,34 @@ impl Plot {
         self.focus = i;
         self.frame();
     }
+    pub fn center_on(&mut self, id: &str) {
+        if let Some(i) = self.layout.index_of(id) {
+            self.focus = Some(i);
+            self.frame();
+        }
+    }
     pub fn fit(&mut self) {
         self.focus = None;
         self.auto_fit = true;
         self.frame();
+    }
+    pub fn zoom_in(&mut self) {
+        self.zoom_center(1.25);
+    }
+    pub fn zoom_out(&mut self) {
+        self.zoom_center(0.8);
+    }
+    pub fn zoom_reset(&mut self) {
+        self.zoom_center(1. / self.camera.zoom());
+    }
+    pub fn zoom_percent(&self) -> i64 {
+        (self.camera.zoom() * 100.).round() as i64
+    }
+    pub fn viewport_height(&self) -> f32 {
+        f32::from(self.bounds.get().size.height)
+    }
+    pub fn rerun_layout(&mut self) {
+        self.layout.reheat(1.);
     }
     fn frame(&mut self) {
         let b = self.bounds.get();
@@ -142,10 +172,10 @@ impl Plot {
         if let Some(i) = self.focus.take() {
             self.auto_fit = false;
             let at = self.layout.pos[i];
-            let z = self.camera.zoom().max(1.);
+            let z = self.camera.zoom().max(0.95);
             self.camera = Camera::new(World::new(at.x - w / (2. * z), at.y - h / (2. * z)), z);
         } else if self.auto_fit {
-            self.camera = fit_camera(self.layout.bounds(1.), w, h, 56.);
+            self.camera = fit_camera(self.layout.bounds(self.node_size_scale), w, h, 56.);
             self.auto_fit = self.layout.is_empty();
         }
     }
@@ -154,8 +184,11 @@ impl Plot {
         World::new(f32::from(v.x).into(), f32::from(v.y).into())
     }
     fn hit(&self, point: World) -> Option<usize> {
-        self.layout
-            .hit_test(self.camera.screen_to_world(point), self.camera.zoom(), 1.)
+        self.layout.hit_test(
+            self.camera.screen_to_world(point),
+            self.camera.zoom(),
+            self.node_size_scale,
+        )
     }
 
     fn start(&mut self, point: World, button: MouseButton) {
@@ -265,7 +298,7 @@ impl Plot {
             .layout
             .degrees
             .iter()
-            .map(|&degree| px((node_radius(degree, 1.) * zoom).max(2.5) as f32))
+            .map(|&degree| px((node_radius(degree, self.node_size_scale) * zoom).max(2.5) as f32))
             .collect();
 
         let edge_view = bounds.dilate(px(80.));
@@ -362,6 +395,16 @@ impl Plot {
                     ring.opacity(if focused { 0.28 } else { 0.18 }),
                     BorderStyle::Solid,
                 ));
+            } else if is_superseded_node(&self.nodes[i]) || is_archived_node(&self.nodes[i]) {
+                let inactive_radius = radius + px(3.);
+                window.paint_quad(quad(
+                    bounds_at(at, inactive_radius),
+                    inactive_radius,
+                    ring.opacity(0.),
+                    px(1.2),
+                    hex(if dark { 0x94a3b8 } else { 0x64748b }).opacity(alpha * 0.75),
+                    BorderStyle::Dashed,
+                ));
             }
             window.paint_quad(quad(
                 bounds_at(at, radius),
@@ -379,9 +422,14 @@ impl Plot {
                 BorderStyle::Solid,
             ));
             if selected
-                || self
-                    .layout
-                    .should_show_label(i, zoom, 0.60, focus, neighbors, matched)
+                || self.layout.should_show_label(
+                    i,
+                    zoom,
+                    self.label_threshold,
+                    focus,
+                    neighbors,
+                    matched,
+                )
             {
                 let priority = if focused || selected {
                     0
@@ -451,12 +499,12 @@ fn bounds_at(at: Point<Pixels>, radius: Pixels) -> Bounds<Pixels> {
 
 fn truncate_label(title: &str) -> String {
     let mut chars = title.chars();
-    let mut label: String = chars.by_ref().take(26).collect();
+    let head: String = chars.by_ref().take(26).collect();
     if chars.next().is_some() {
-        label.pop();
-        label.push('?');
+        format!("{head}…")
+    } else {
+        head
     }
-    label
 }
 
 impl Render for Plot {
@@ -558,67 +606,71 @@ impl Render for Plot {
                 );
         }
         let p = palette(self.mode);
-        let zoom = format!("{:.0}%", self.camera.zoom() * 100.);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child(plot))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .items_center()
-                    .px_2()
-                    .py_1()
-                    .bg(p.surface)
-                    .border_t_1()
-                    .border_color(p.border)
-                    .child(
-                        Button::new("graph-zoom-out")
-                            .small()
-                            .ghost()
-                            .label("?")
-                            .tooltip("Zoom out")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.zoom_center(0.8);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("graph-zoom-reset")
-                            .small()
-                            .ghost()
-                            .label(zoom)
-                            .tooltip("Reset zoom to 100%")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.zoom_center(1. / this.camera.zoom());
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("graph-zoom-in")
-                            .small()
-                            .ghost()
-                            .label("+")
-                            .tooltip("Zoom in")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.zoom_center(1.25);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("graph-fit")
-                            .small()
-                            .ghost()
-                            .label("Fit")
-                            .tooltip("Fit graph (Ctrl+0)")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.fit();
-                                cx.notify();
-                            })),
-                    ),
-            )
+        let zoom = self.zoom_percent();
+        div().relative().size_full().child(plot).child(
+            div()
+                .id("graph-zoom-controls")
+                .absolute()
+                .bottom(px(16.))
+                .right(px(16.))
+                .p(px(4.))
+                .rounded(px(10.))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
+                .shadow_md()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(
+                    Button::new("graph-zoom-out")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(AssetIcon::Minus))
+                        .tooltip("Zoom out")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.zoom_out();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("graph-zoom-reset")
+                        .small()
+                        .ghost()
+                        .label(format!("{zoom}%"))
+                        .tooltip("Reset zoom to 100%")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.zoom_reset();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("graph-zoom-in")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(AssetIcon::Plus))
+                        .tooltip("Zoom in")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.zoom_in();
+                            cx.notify();
+                        })),
+                )
+                .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.border))
+                .child(
+                    Button::new("graph-fit")
+                        .small()
+                        .ghost()
+                        .label("Fit")
+                        .tooltip("Zoom to fit (Shift+1)")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fit();
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 }
 
@@ -677,5 +729,64 @@ mod tests {
         plot.layout.set_position(1, World::new(25., 30.));
         plot.frame();
         assert_eq!(plot.camera, camera);
+    }
+
+    #[test]
+    fn label_threshold_node_size_and_zoom_controls() {
+        let mut plot = Plot::new(AppThemeMode::Light);
+        plot.bounds
+            .set(bounds(point(px(0.), px(0.)), size(px(800.), px(600.))));
+        let nodes: Vec<GraphSkeletonNode> = serde_json::from_value(json!([
+            {"id":"hub","type":"decision","title":"Hub node"},
+            {"id":"leaf","type":"task","title":"A very long task title exceeding twenty six characters"}
+        ]))
+        .unwrap();
+        let edges: Vec<GraphSkeletonEdge> = serde_json::from_value(
+            json!([{"id":"e","from":"leaf","to":"hub","type":"implements"}]),
+        )
+        .unwrap();
+        plot.sync(nodes, &edges, None);
+        plot.layout.degrees[0] = 10;
+        plot.fit();
+
+        assert_eq!(
+            truncate_label("A very long task title exceeding twenty six characters"),
+            "A very long task title exc…"
+        );
+
+        // Low threshold shows leaf at moderate zoom; high threshold suppresses it.
+        assert!(plot
+            .layout
+            .should_show_label(1, 0.5, 0.1, None, &HashSet::new(), false));
+        assert!(!plot
+            .layout
+            .should_show_label(1, 0.3, 0.9, None, &HashSet::new(), false));
+
+        // Node size scale expands bounds and hit radius.
+        let base_bounds = plot.layout.bounds(1.0).unwrap();
+        plot.node_size_scale = 2.0;
+        let scaled_bounds = plot.layout.bounds(plot.node_size_scale).unwrap();
+        assert!(scaled_bounds.width() > base_bounds.width());
+        let edge_pt = World::new(
+            plot.layout.pos[1].x + node_radius(1, 1.5),
+            plot.layout.pos[1].y,
+        );
+        assert_eq!(
+            plot.hit(plot.camera.world_to_screen(edge_pt)),
+            Some(1),
+            "node_size_scale should expand hit target"
+        );
+
+        // Zoom controls adjust zoom_percent and reset/fit cleanly.
+        let initial_pct = plot.zoom_percent();
+        plot.zoom_out();
+        assert!(plot.zoom_percent() < initial_pct);
+        plot.zoom_in();
+        assert_eq!(plot.zoom_percent(), initial_pct);
+        plot.zoom_out();
+        plot.zoom_reset();
+        assert_eq!(plot.zoom_percent(), 100);
+        plot.fit();
+        assert_eq!(plot.zoom_percent(), initial_pct);
     }
 }

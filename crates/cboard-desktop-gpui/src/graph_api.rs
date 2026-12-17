@@ -25,7 +25,8 @@ impl ApiClient {
     pub(crate) async fn graph_snapshot(
         &self,
         project: &str,
-        code: bool,
+        include_code: bool,
+        include_inactive: bool,
         since: Option<i64>,
     ) -> Result<Option<Snapshot>, String> {
         let root = format!("/v1/graph/projects/{project}");
@@ -37,10 +38,15 @@ impl ApiClient {
                 return Ok(None);
             }
         }
-        let layers = if code {
-            "project_context"
+        let layer_q = if include_code {
+            ""
         } else {
-            "research,planning,handoff,whiteboard"
+            "&layers=research,planning,handoff,whiteboard"
+        };
+        let inactive_q = if include_inactive {
+            "&include_inactive=true"
+        } else {
+            ""
         };
         let mut data = Snapshot::default();
         let mut cursor = String::new();
@@ -48,12 +54,10 @@ impl ApiClient {
         loop {
             let page: GraphSkeletonPage = self
                 .send_get(&format!(
-                    "{root}/query?fields=skeleton&layers={layers}&limit=2000{cursor}"
+                    "{root}/query?fields=skeleton&limit=2000{layer_q}{inactive_q}{cursor}"
                 ))
                 .await?;
-            if data.nodes.is_empty() {
-                data.revision = page.revision;
-            }
+            data.revision = data.revision.max(page.revision);
             data.nodes.extend(page.nodes);
             if data.nodes.len() >= MAX_LOADED_NODES {
                 data.truncated = data.nodes.len() > MAX_LOADED_NODES || page.truncated;
@@ -72,9 +76,10 @@ impl ApiClient {
         loop {
             let page: GraphEdgesPage = self
                 .send_get(&format!(
-                    "{root}/edges?fields=skeleton&layers={layers}&limit=5000{cursor}"
+                    "{root}/edges?fields=skeleton&limit=5000{layer_q}{inactive_q}{cursor}"
                 ))
                 .await?;
+            data.revision = data.revision.max(page.revision);
             data.edges.extend(
                 page.edges
                     .into_iter()

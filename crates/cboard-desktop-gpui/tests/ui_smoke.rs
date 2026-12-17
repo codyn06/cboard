@@ -154,6 +154,7 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).current_surface(), Surface::Documents);
         window.click("nav-tab-Graph", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Graph);
+        assert!(window.find("nav-tab-graph-readonly").bounds().size.width > px(0.));
         window.click("settings-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
         window.click("brand-home-btn", cx);

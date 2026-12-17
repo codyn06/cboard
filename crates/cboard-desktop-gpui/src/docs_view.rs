@@ -231,6 +231,11 @@ impl DocsView {
         }));
     }
 
+    pub fn open_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.open(path, cx);
+        cx.notify();
+    }
+
     fn received(&mut self, result: Result<String, crate::api::ReadError>) {
         self.file_warning = None;
         match result {
@@ -586,12 +591,14 @@ mod tests {
                 );
             }
             for code in [false, true] {
-                let graph = api
-                    .graph_snapshot(&project, code, None)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert!(graph.nodes.is_empty());
+                for inactive in [false, true] {
+                    let graph = api
+                        .graph_snapshot(&project, code, inactive, None)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(graph.nodes.is_empty());
+                }
             }
         });
         drop(api);
