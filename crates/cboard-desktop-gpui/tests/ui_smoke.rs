@@ -154,7 +154,8 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).current_surface(), Surface::Documents);
         window.click("nav-tab-Graph", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Graph);
-        assert!(window.find("nav-tab-graph-readonly").bounds().size.width > px(0.));
+        assert!(window.try_find("nav-tab-graph-readonly").is_none());
+        assert!(window.try_find("palette-trigger").is_some());
         window.click("settings-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
         window.click("brand-home-btn", cx);
@@ -182,7 +183,9 @@ fn canvas_sidebars_palette_zoom_and_layer_selection(cx: &mut TestAppContext) {
         assert!(app.read(cx).sidebar_state().left_open);
         assert!(app.read(cx).sidebar_state().right_open);
 
-        // Select a layer from the left Layers panel (LeftRailEvent flushes on step boundary)
+        // Select a layer from the left Layers panel (expand frame-hero first, LeftRailEvent flushes on step boundary)
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         window.click("layer-row-rect-card", cx);
     });
 
@@ -355,19 +358,25 @@ fn home_project_create_rename_archive_restore_and_safe_delete(cx: &mut TestAppCo
             .id
             .clone();
 
-        // Back to Home -> click card Rename button (must NOT open Canvas)
+        // Back to Home -> click card Settings gear button (must NOT open Canvas)
         window.click("brand-home-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Home);
-        window.click(format!("project-rename-{created_id}"), cx);
+        assert!(window
+            .try_find(format!("project-rename-{created_id}"))
+            .is_none());
+        assert!(window
+            .try_find(format!("project-archive-{created_id}"))
+            .is_none());
+        window.click(format!("project-settings-{created_id}"), cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Home);
         assert!(matches!(
             app.read(cx).active_modal(),
-            Some(AppModal::RenameProject { .. })
+            Some(AppModal::ProjectSettings { .. })
         ));
         window.click("modal-input", cx);
         window.press("ctrl-a", cx);
         window.input("Alpha Renamed", cx);
-        window.click("modal-confirm-btn", cx);
+        window.click("project-settings-rename-btn", cx);
         assert!(app.read(cx).active_modal().is_none());
         assert!(app
             .read(cx)
@@ -375,8 +384,9 @@ fn home_project_create_rename_archive_restore_and_safe_delete(cx: &mut TestAppCo
             .iter()
             .any(|p| p.id == created_id && p.title == "Alpha Renamed"));
 
-        // Archive with confirmation modal, then view Archived tab and Restore
-        window.click(format!("project-archive-{created_id}"), cx);
+        // Archive via Project Settings -> confirmation modal, then view Archived tab and Restore
+        window.click(format!("project-settings-{created_id}"), cx);
+        window.click("project-settings-archive-btn", cx);
         assert!(matches!(
             app.read(cx).active_modal(),
             Some(AppModal::ArchiveProjectConfirm { .. })
@@ -392,7 +402,9 @@ fn home_project_create_rename_archive_restore_and_safe_delete(cx: &mut TestAppCo
         );
 
         window.click("scope-Archived", cx);
-        window.click(format!("project-restore-{created_id}"), cx);
+        window.click(format!("project-settings-{created_id}"), cx);
+        window.click("project-settings-restore-btn", cx);
+        assert!(app.read(cx).active_modal().is_none());
         assert!(
             !app.read(cx)
                 .projects()
@@ -402,12 +414,14 @@ fn home_project_create_rename_archive_restore_and_safe_delete(cx: &mut TestAppCo
                 .archived
         );
 
-        // Archive again, then test typed-name guard on Delete modal
+        // Archive again via Project Settings, then test typed-name guard on Delete modal
         window.click("scope-All", cx);
-        window.click(format!("project-archive-{created_id}"), cx);
+        window.click(format!("project-settings-{created_id}"), cx);
+        window.click("project-settings-archive-btn", cx);
         window.click("modal-confirm-btn", cx);
         window.click("scope-Archived", cx);
-        window.click(format!("project-delete-{created_id}"), cx);
+        window.click(format!("project-settings-{created_id}"), cx);
+        window.click("project-settings-delete-btn", cx);
         assert!(matches!(
             app.read(cx).active_modal(),
             Some(AppModal::DeleteProjectConfirm { .. })
@@ -469,8 +483,12 @@ fn canvas_page_create_rename_delete_and_last_page_fallback(cx: &mut TestAppConte
         window.press("escape", cx);
         assert!(app.read(cx).active_modal().is_none());
 
-        // Rename via row action button
-        window.click("page-rename-page-1", cx);
+        // Inline rename/delete buttons are removed; use right-click context menu instead
+        assert!(window.try_find("page-rename-page-1").is_none());
+        assert!(window.try_find("page-delete-page-1").is_none());
+        window.right_click("page-page-1", cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-rename", cx);
     });
 
     step(cx, window, |window, cx| {
@@ -481,8 +499,10 @@ fn canvas_page_create_rename_delete_and_last_page_fallback(cx: &mut TestAppConte
         window.click("modal-confirm-btn", cx);
         assert_eq!(app.read(cx).pages()[0].title, "System Map");
 
-        // Delete active page (p3_id) -> falls back cleanly to sibling
-        window.click(format!("page-delete-{p3_id}"), cx);
+        // Delete active page (p3_id) via right-click -> falls back cleanly to sibling
+        window.right_click(format!("page-{p3_id}"), cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-delete", cx);
     });
 
     step(cx, window, |window, cx| {
@@ -499,7 +519,9 @@ fn canvas_page_create_rename_delete_and_last_page_fallback(cx: &mut TestAppConte
         assert!(app.read(cx).active_page_id().is_some());
 
         // Delete remaining pages down to 0 -> empty canvas state with '+ New Page' CTA
-        window.click("page-delete-page-2", cx);
+        window.right_click("page-page-2", cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-delete", cx);
     });
 
     step(cx, window, |window, cx| {
@@ -507,7 +529,9 @@ fn canvas_page_create_rename_delete_and_last_page_fallback(cx: &mut TestAppConte
         window.click("modal-confirm-btn", cx);
         assert_eq!(app.read(cx).pages().len(), 1);
 
-        window.click("page-delete-page-1", cx);
+        window.right_click("page-page-1", cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-delete", cx);
     });
 
     step(cx, window, |window, cx| {
@@ -900,6 +924,8 @@ fn canvas_undo_redo_coalescing_and_delete_remap(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(!app.read(cx).can_undo());
         assert!(!app.read(cx).can_redo());
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         window.click("layer-row-rect-card", cx);
     });
 
@@ -987,16 +1013,27 @@ fn collapsible_layer_tree_and_double_click_zoom_to_frame(cx: &mut TestAppContext
     let (rail, z_out) = step(cx, window, |window, cx| {
         window.render_frame(cx);
         let rail = app.read(cx).left_rail().clone();
+        // Containers start folded/collapsed by default
+        assert!(rail.read(cx).is_layer_collapsed("frame-hero"));
+        assert_eq!(rail.read(cx).visible_row_count(), 1);
+        assert!(window.try_find("layer-row-rect-card").is_none());
+
+        // Expand frame-hero -> reveals all 4 rows
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
+        assert!(!rail.read(cx).is_layer_collapsed("frame-hero"));
         assert_eq!(rail.read(cx).visible_row_count(), 4);
 
         // Collapse frame-hero -> hides 3 children
         window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         assert!(rail.read(cx).is_layer_collapsed("frame-hero"));
         assert_eq!(rail.read(cx).visible_row_count(), 1);
         assert!(window.try_find("layer-row-rect-card").is_none());
 
         // Expand back -> restores all 4 rows
         window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         assert!(!rail.read(cx).is_layer_collapsed("frame-hero"));
         assert_eq!(rail.read(cx).visible_row_count(), 4);
 
@@ -1036,6 +1073,8 @@ fn editable_inspector_and_reusable_color_picker(cx: &mut TestAppContext) {
     seed_canvas(cx, window, &app, &project_id);
 
     step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
         window.render_frame(cx);
         window.click("layer-row-rect-card", cx);
     });
@@ -1321,6 +1360,8 @@ fn eyedropper_button_hover_click_applies_undoable_fill(cx: &mut TestAppContext) 
         window.render_frame(cx);
         window.click("zoom-reset", cx);
         window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         window.click("layer-row-rect-card", cx);
     });
     step(cx, window, |window, cx| {
@@ -1410,6 +1451,8 @@ fn eyedropper_i_shortcut_and_escape_cancel(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(!app.read(cx).viewport().read(cx).is_eyedropper_armed());
         assert!(!app.read(cx).is_color_picker_open());
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         window.click("layer-row-rect-card", cx);
     });
     step(cx, window, |window, cx| {
@@ -1458,5 +1501,49 @@ fn eyedropper_i_shortcut_and_escape_cancel(cx: &mut TestAppContext) {
             fill_of(&app, cx, "ellipse-badge").as_deref(),
             Some("#22c55e")
         );
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_layer_right_click_rename_and_delete(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.right_click("layer-row-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-rename", cx);
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(
+            app.read(cx).active_modal(),
+            Some(AppModal::RenameLayer { .. })
+        ));
+        window.click("modal-input", cx);
+        window.press("ctrl-a", cx);
+        window.input("Hero Renamed", cx);
+        window.click("modal-confirm-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .scene()
+                .unwrap()
+                .get("frame-hero")
+                .unwrap()
+                .name(),
+            "Hero Renamed"
+        );
+
+        window.right_click("layer-row-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-delete", cx);
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(app.read(cx).scene().unwrap().get("frame-hero").is_none());
     });
 }

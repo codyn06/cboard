@@ -600,7 +600,7 @@ pub fn filter_graph(
 /// Circle radius in world pixels for a node of `degree` scaled by `scale`.
 pub fn node_radius(degree: usize, scale: f64) -> f64 {
     let s = if scale.is_finite() {
-        scale.clamp(0.4, 2.5)
+        scale.clamp(0.4, 5.0)
     } else {
         1.0
     };

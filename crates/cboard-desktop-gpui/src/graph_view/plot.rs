@@ -24,6 +24,7 @@ use gpui_kit::{
 use std::{cell::Cell, cmp::Reverse, collections::HashSet, rc::Rc};
 
 pub(super) struct Pick(pub Option<String>);
+pub const BASE_NODE_SIZE_MULTIPLIER: f64 = 2.0;
 const NODE_DRAG_THRESHOLD: f64 = 4.0;
 const BACKGROUND_CLICK_THRESHOLD: f64 = 5.0;
 
@@ -93,7 +94,7 @@ impl Plot {
         self.layout.sync(&nodes, edges);
         if self.layout.is_active() {
             self.layout
-                .warm_start(if nodes.len() > 250 { 45 } else { 70 });
+                .warm_start(if nodes.len() > 250 { 130 } else { 180 });
         }
         self.focus = None;
         self.hovered = None;
@@ -162,6 +163,9 @@ impl Plot {
     pub fn rerun_layout(&mut self) {
         self.layout.reheat(1.);
     }
+    pub fn effective_node_scale(&self) -> f64 {
+        self.node_size_scale * BASE_NODE_SIZE_MULTIPLIER
+    }
     fn frame(&mut self) {
         let b = self.bounds.get();
         let w = f64::from(f32::from(b.size.width));
@@ -175,7 +179,7 @@ impl Plot {
             let z = self.camera.zoom().max(0.95);
             self.camera = Camera::new(World::new(at.x - w / (2. * z), at.y - h / (2. * z)), z);
         } else if self.auto_fit {
-            self.camera = fit_camera(self.layout.bounds(self.node_size_scale), w, h, 56.);
+            self.camera = fit_camera(self.layout.bounds(self.effective_node_scale()), w, h, 56.);
             self.auto_fit = self.layout.is_empty();
         }
     }
@@ -187,7 +191,7 @@ impl Plot {
         self.layout.hit_test(
             self.camera.screen_to_world(point),
             self.camera.zoom(),
-            self.node_size_scale,
+            self.effective_node_scale(),
         )
     }
 
@@ -278,13 +282,14 @@ impl Plot {
         let dark = self.mode.is_dark();
         let zoom = self.camera.zoom();
         let background = graph_background(dark);
-        let border = hex(if dark { 0x0b1220 } else { 0xffffff });
+        let border = hex(if dark { 0x1a1a1e } else { 0xffffff });
         let ring = hex(if dark { 0x93c5fd } else { 0x1d4ed8 });
         let match_ring = hex(if dark { 0xfbbf24 } else { 0xd97706 });
         let text = hex(if dark { 0xe5e7eb } else { 0x0f172a });
         let focus = self.hovered.or(self.selected);
         let hover_neighbors = self.hovered.map(|i| self.layout.neighborhood(i));
         let neighbors = hover_neighbors.as_ref().unwrap_or(&self.neighbors);
+        let effective_scale = self.effective_node_scale();
         let coords: Vec<_> = self
             .layout
             .pos
@@ -298,7 +303,7 @@ impl Plot {
             .layout
             .degrees
             .iter()
-            .map(|&degree| px((node_radius(degree, self.node_size_scale) * zoom).max(2.5) as f32))
+            .map(|&degree| px((node_radius(degree, effective_scale) * zoom).max(2.5) as f32))
             .collect();
 
         let edge_view = bounds.dilate(px(80.));
@@ -313,7 +318,7 @@ impl Plot {
             let color = hex(match (dark, active) {
                 (true, true) => 0x60a5fa,
                 (false, true) => 0x2563eb,
-                (true, false) => 0x475569,
+                (true, false) => 0x484852,
                 (false, false) => 0xcbd5e1,
             })
             .opacity(alpha);
@@ -402,7 +407,7 @@ impl Plot {
                     inactive_radius,
                     ring.opacity(0.),
                     px(1.2),
-                    hex(if dark { 0x94a3b8 } else { 0x64748b }).opacity(alpha * 0.75),
+                    hex(if dark { 0x888894 } else { 0x64748b }).opacity(alpha * 0.75),
                     BorderStyle::Dashed,
                 ));
             }
@@ -486,7 +491,7 @@ impl Plot {
 }
 
 fn graph_background(dark: bool) -> Hsla {
-    hex(if dark { 0x0b1220 } else { 0xf8fafc })
+    hex(if dark { 0x1a1a1e } else { 0xf8fafc })
 }
 
 pub(super) fn kind_color(group: KindGroup, dark: bool) -> Hsla {
@@ -754,6 +759,11 @@ mod tests {
             "A very long task title exc…"
         );
 
+        assert_eq!(graph_background(true), hex(0x1a1a1e));
+        assert_eq!(graph_background(false), hex(0xf8fafc));
+        assert!(!plot.layout.is_active());
+        assert_eq!(plot.effective_node_scale(), 2.0);
+
         // Low threshold shows leaf at moderate zoom; high threshold suppresses it.
         assert!(plot
             .layout
@@ -762,13 +772,14 @@ mod tests {
             .layout
             .should_show_label(1, 0.3, 0.9, None, &HashSet::new(), false));
 
-        // Node size scale expands bounds and hit radius.
-        let base_bounds = plot.layout.bounds(1.0).unwrap();
+        // Node size scale expands bounds and hit radius (1.0x equals prior 2.0x).
+        let base_bounds = plot.layout.bounds(plot.effective_node_scale()).unwrap();
         plot.node_size_scale = 2.0;
-        let scaled_bounds = plot.layout.bounds(plot.node_size_scale).unwrap();
+        assert_eq!(plot.effective_node_scale(), 4.0);
+        let scaled_bounds = plot.layout.bounds(plot.effective_node_scale()).unwrap();
         assert!(scaled_bounds.width() > base_bounds.width());
         let edge_pt = World::new(
-            plot.layout.pos[1].x + node_radius(1, 1.5),
+            plot.layout.pos[1].x + node_radius(1, 3.0),
             plot.layout.pos[1].y,
         );
         assert_eq!(

@@ -18,6 +18,7 @@ use cboard_canvas::snap::{
 use cboard_canvas::{Aabb, Camera, Point};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
+    anchored,
     assets::IconName as ExtraIcon,
     bounds, canvas,
     component::{
@@ -26,7 +27,7 @@ use gpui_kit::{
         theme::Theme,
         Disableable as _, Icon, IconName, IconNamed as _, Sizable as _,
     },
-    div, fill, font, point,
+    deferred, div, fill, font, point,
     prelude::FluentBuilder as _,
     px, relative, rgba, size, svg, uniform_list, AnyElement, AnyView, AppContext as _, Bounds,
     ContentMask, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
@@ -183,9 +184,23 @@ pub enum LeftRailEvent {
     CreatePage,
     RenamePage(DesignPage),
     DeletePage(DesignPage),
+    RenameLayer { id: String, current_name: String },
+    DeleteLayer(String),
 }
 
 impl EventEmitter<LeftRailEvent> for LeftRailView {}
+
+#[derive(Clone, Debug)]
+enum RailContextTarget {
+    Page(DesignPage),
+    Layer { id: String, current_name: String },
+}
+
+#[derive(Clone, Debug)]
+struct RailContextMenu {
+    target: RailContextTarget,
+    position: gpui_kit::Point<Pixels>,
+}
 
 /// Cached sibling entity for the left Pages + virtualized `LAYERS` rail so pan/zoom on
 /// `CanvasViewportView` skips rebuilding or laying out the sidebar completely.
@@ -198,6 +213,8 @@ pub struct LeftRailView {
     layers_scroll: UniformListScrollHandle,
     selected_layers: Vec<String>,
     collapsed_layers: HashSet<String>,
+    known_containers: HashSet<String>,
+    context_menu: Option<RailContextMenu>,
     frames_only: bool,
     editable: bool,
     renders: Rc<Cell<usize>>,
@@ -214,9 +231,20 @@ impl LeftRailView {
             layers_scroll: UniformListScrollHandle::new(),
             selected_layers: Vec::new(),
             collapsed_layers: HashSet::new(),
+            known_containers: HashSet::new(),
+            context_menu: None,
             frames_only: false,
             editable: true,
             renders,
+        }
+    }
+
+    pub fn close_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+            true
+        } else {
+            false
         }
     }
 
@@ -249,18 +277,31 @@ impl LeftRailView {
         self.active_page_id = active_page;
         self.selected_layers.clear();
         self.collapsed_layers.clear();
+        self.known_containers.clear();
+        self.context_menu = None;
         cx.notify();
     }
 
     pub fn set_scene(&mut self, scene: Option<Arc<DesignScene>>, cx: &mut Context<Self>) {
         self.scene = scene;
+        self.context_menu = None;
         if let Some(s) = self.scene.as_ref() {
             self.selected_layers = s.keep_selection(&self.selected_layers);
             self.collapsed_layers
                 .retain(|id| s.get(id).is_some() && s.has_children(id));
+            self.known_containers
+                .retain(|id| s.get(id).is_some() && s.has_children(id));
+            // Fold newly discovered container nodes by default while preserving user expansions.
+            for layer in s.layers() {
+                let id = &layer.node.id;
+                if s.has_children(id) && self.known_containers.insert(id.clone()) {
+                    self.collapsed_layers.insert(id.clone());
+                }
+            }
         } else {
             self.selected_layers.clear();
             self.collapsed_layers.clear();
+            self.known_containers.clear();
         }
         self.rebuild_layer_rows();
         cx.notify();
@@ -302,6 +343,8 @@ impl LeftRailView {
         self.pages.clear();
         self.active_page_id = None;
         self.collapsed_layers.clear();
+        self.known_containers.clear();
+        self.context_menu = None;
         self.set_scene(None, cx);
     }
 
@@ -467,8 +510,7 @@ impl Render for LeftRailView {
                                     self.active_page_id.as_deref() == Some(page.id.as_str());
                                 let page_id = page.id.clone();
                                 let page_for_dbl = page.clone();
-                                let page_for_rename = page.clone();
-                                let page_for_delete = page.clone();
+                                let page_for_ctx = page.clone();
                                 div()
                                     .id(format!("page-{}", page.id))
                                     .test_support()
@@ -486,8 +528,25 @@ impl Render for LeftRailView {
                                     .items_center()
                                     .justify_between()
                                     .gap(px(4.0))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            if !editable {
+                                                return;
+                                            }
+                                            cx.stop_propagation();
+                                            this.context_menu = Some(RailContextMenu {
+                                                target: RailContextTarget::Page(
+                                                    page_for_ctx.clone(),
+                                                ),
+                                                position: ev.position,
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
                                     .on_click(cx.listener(
-                                        move |_, ev: &gpui_kit::ClickEvent, _, cx| {
+                                        move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+                                            this.context_menu = None;
                                             if editable && ev.click_count() >= 2 {
                                                 cx.emit(LeftRailEvent::RenamePage(
                                                     page_for_dbl.clone(),
@@ -520,64 +579,6 @@ impl Render for LeftRailView {
                                                     .child(page.display_title().to_owned()),
                                             ),
                                     )
-                                    .when(editable, |row| {
-                                        let rid = page_for_rename.id.clone();
-                                        let did = page_for_delete.id.clone();
-                                        row.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(2.0))
-                                                .flex_none()
-                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                })
-                                                .child(
-                                                    div()
-                                                        .id(format!("page-rename-{rid}"))
-                                                        .test_support()
-                                                        .p(px(3.0))
-                                                        .rounded(px(4.0))
-                                                        .cursor_pointer()
-                                                        .hover(|st| st.bg(p.surface_3))
-                                                        .on_click(cx.listener(
-                                                            move |_, _, _, cx| {
-                                                                cx.stop_propagation();
-                                                                cx.emit(LeftRailEvent::RenamePage(
-                                                                    page_for_rename.clone(),
-                                                                ));
-                                                            },
-                                                        ))
-                                                        .child(
-                                                            Icon::new(ExtraIcon::Pencil)
-                                                                .xsmall()
-                                                                .text_color(p.text_3),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id(format!("page-delete-{did}"))
-                                                        .test_support()
-                                                        .p(px(3.0))
-                                                        .rounded(px(4.0))
-                                                        .cursor_pointer()
-                                                        .hover(|st| st.bg(p.surface_3))
-                                                        .on_click(cx.listener(
-                                                            move |_, _, _, cx| {
-                                                                cx.stop_propagation();
-                                                                cx.emit(LeftRailEvent::DeletePage(
-                                                                    page_for_delete.clone(),
-                                                                ));
-                                                            },
-                                                        ))
-                                                        .child(
-                                                            Icon::new(ExtraIcon::Trash)
-                                                                .xsmall()
-                                                                .text_color(p.danger),
-                                                        ),
-                                                ),
-                                        )
-                                    })
                                     .into_any_element()
                             })
                             .collect()
@@ -662,6 +663,130 @@ impl Render for LeftRailView {
                         .into_any_element()
                     }),
             )
+            .when_some(self.context_menu.clone(), |this, menu| {
+                this.child(self.render_context_menu(p, menu, cx))
+            })
+    }
+}
+
+impl LeftRailView {
+    fn render_context_menu(
+        &self,
+        p: Palette,
+        menu: RailContextMenu,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rename_target = menu.target.clone();
+        let delete_target = menu.target;
+        deferred(
+            div()
+                .id("rail-context-overlay")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                    }),
+                )
+                .child(
+                    anchored().position(menu.position).child(
+                        div()
+                            .id("rail-context-menu")
+                            .test_support()
+                            .w(px(148.0))
+                            .p(px(4.0))
+                            .rounded(px(8.0))
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(p.border_strong)
+                            .shadow_lg()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                div()
+                                    .id("rail-ctx-rename")
+                                    .test_support()
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(5.0))
+                                    .cursor_pointer()
+                                    .hover(|st| st.bg(p.surface_2))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.context_menu = None;
+                                        cx.notify();
+                                        match &rename_target {
+                                            RailContextTarget::Page(page) => {
+                                                cx.emit(LeftRailEvent::RenamePage(page.clone()));
+                                            }
+                                            RailContextTarget::Layer { id, current_name } => {
+                                                cx.emit(LeftRailEvent::RenameLayer {
+                                                    id: id.clone(),
+                                                    current_name: current_name.clone(),
+                                                });
+                                            }
+                                        }
+                                    }))
+                                    .child(
+                                        Icon::new(ExtraIcon::Pencil).xsmall().text_color(p.text_2),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(p.text)
+                                            .child("Rename"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("rail-ctx-delete")
+                                    .test_support()
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(5.0))
+                                    .cursor_pointer()
+                                    .hover(|st| st.bg(p.surface_2))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.context_menu = None;
+                                        cx.notify();
+                                        match &delete_target {
+                                            RailContextTarget::Page(page) => {
+                                                cx.emit(LeftRailEvent::DeletePage(page.clone()));
+                                            }
+                                            RailContextTarget::Layer { id, .. } => {
+                                                cx.emit(LeftRailEvent::DeleteLayer(id.clone()));
+                                            }
+                                        }
+                                    }))
+                                    .child(
+                                        Icon::new(ExtraIcon::Trash).xsmall().text_color(p.danger),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(p.danger)
+                                            .child("Delete"),
+                                    ),
+                            ),
+                    ),
+                ),
+        )
+        .into_any_element()
     }
 }
 
@@ -2645,6 +2770,8 @@ pub fn render_layer_row(
     cx: &mut Context<LeftRailView>,
 ) -> AnyElement {
     let id = layer.node.id.clone();
+    let ctx_id = layer.node.id.clone();
+    let ctx_name = layer.name();
     let toggle_id = layer.node.id.clone();
     let indent = 6.0 + (layer.depth.min(6) as f32) * 14.0;
     let icon_color = if selected {
@@ -2676,7 +2803,29 @@ pub fn render_layer_row(
         .flex()
         .items_center()
         .gap(px(4.0))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if !this.editable {
+                    return;
+                }
+                cx.stop_propagation();
+                if !this.selected_layers.iter().any(|s| s == &ctx_id) {
+                    this.selected_layers = vec![ctx_id.clone()];
+                    cx.emit(LeftRailEvent::SelectLayers(vec![ctx_id.clone()]));
+                }
+                this.context_menu = Some(RailContextMenu {
+                    target: RailContextTarget::Layer {
+                        id: ctx_id.clone(),
+                        current_name: ctx_name.clone(),
+                    },
+                    position: ev.position,
+                });
+                cx.notify();
+            }),
+        )
         .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+            this.context_menu = None;
             if ev.click_count() >= 2 {
                 this.selected_layers = vec![id.clone()];
                 cx.notify();

@@ -181,6 +181,10 @@ pub fn apply_theme(mode: AppThemeMode, window: Option<&mut Window>, cx: &mut App
         theme.colors.title_bar_border = p.border;
         theme.colors.caret = p.accent;
         theme.colors.selection = p.accent_soft;
+        theme.colors.slider_bar = p.accent;
+        theme.colors.slider_thumb = hex(0xffffff);
+        theme.tokens.slider_bar = p.accent.into();
+        theme.tokens.slider_thumb = hex(0xffffff).into();
         theme.colors.button = p.surface_2;
         theme.colors.button_hover = p.surface_3;
         theme.colors.button_active = p.surface_3;

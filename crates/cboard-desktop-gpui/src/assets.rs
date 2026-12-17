@@ -5,6 +5,8 @@ use std::borrow::Cow;
 icon_assets!(
     ExtraIcons,
     [
+        ArrowDown,
+        ArrowUp,
         Circle,
         Type,
         Layers,

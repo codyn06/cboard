@@ -193,7 +193,7 @@ impl GraphView {
             size_slider,
             filters: GraphFilters::default(),
             kind_counts: [0; 6],
-            drawer_open: true,
+            drawer_open: false,
             drawer_collapsed: false,
             sec_filters_open: true,
             sec_groups_open: true,
@@ -529,16 +529,8 @@ impl GraphView {
         }
     }
 
-    fn render_banner(
-        &self,
-        mode: AppThemeMode,
-        p: Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    fn render_rev_pill(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement {
         let plot = self.plot.read(cx);
-        let dark = mode.is_dark();
-        let banner_bg = hex(if dark { 0x25225e } else { 0xe0e7ff });
-        let banner_fg = hex(if dark { 0xa5b4fc } else { 0x3730a3 });
         let (chip_text, chip_color) = if let Some(err) = &self.error {
             if self.snapshot.nodes.is_empty() {
                 (err.clone(), p.danger)
@@ -573,54 +565,26 @@ impl GraphView {
         };
 
         div()
-            .id("graph-banner")
+            .id("graph-rev-chip")
             .test_support()
-            .min_h(px(36.))
-            .flex_none()
-            .px(px(16.))
-            .py(px(6.))
-            .bg(banner_bg)
-            .border_b_1()
+            .absolute()
+            .bottom(px(16.))
+            .left(px(16.))
+            .h(px(32.))
+            .px(px(12.))
+            .rounded(px(10.))
+            .bg(p.surface)
+            .border_1()
             .border_color(p.border)
+            .shadow_md()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .flex_1()
-                    .min_w_0()
-                    .child(Icon::new(AssetIcon::Lock).xsmall().text_color(banner_fg))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(banner_fg)
-                            .child(
-                                "Read-only: people never write graph nodes (D-17). Agents contribute with provenance.",
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("graph-rev-chip")
-                    .test_support()
-                    .flex_none()
-                    .px(px(10.))
-                    .py(px(2.))
-                    .rounded_full()
-                    .bg(p.surface)
-                    .border_1()
-                    .border_color(p.border)
-                    .text_size(px(11.))
-                    .text_color(chip_color)
-                    .child(chip_text),
-            )
+            .text_size(px(11.5))
+            .text_color(chip_color)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(chip_text)
     }
 
     fn render_section_header(
@@ -832,11 +796,7 @@ impl GraphView {
         }
 
         let thresh_pct = format!("{:.0}%", self.filters.label_threshold * 100.);
-        let size_lbl = if (self.filters.node_size_scale - 1.0).abs() < 0.05 {
-            "by degree".to_owned()
-        } else {
-            format!("{:.1}×", self.filters.node_size_scale)
-        };
+        let size_lbl = format!("{:.1}×", self.filters.node_size_scale);
 
         let header = div()
             .px(px(12.))
@@ -1075,6 +1035,7 @@ impl GraphView {
                         .child(
                             Slider::new(&self.label_slider)
                                 .horizontal()
+                                .bg(p.accent)
                                 .accessibility_label("Label threshold"),
                         )
                         .child(
@@ -1100,6 +1061,7 @@ impl GraphView {
                         .child(
                             Slider::new(&self.size_slider)
                                 .horizontal()
+                                .bg(p.accent)
                                 .accessibility_label("Node size"),
                         )
                         .child(
@@ -1935,28 +1897,21 @@ impl Render for GraphView {
             .size_full()
             .min_h_0()
             .flex()
-            .flex_col()
             .text_color(p.text)
-            .bg(p.surface)
-            .child(self.render_banner(mode, p, cx))
+            .bg(p.bg_app)
             .child(
                 div()
-                    .flex()
+                    .relative()
                     .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_hidden()
-                            .child(self.plot.clone())
-                            .when_some(stage_overlay, |this, overlay| this.child(overlay))
-                            .child(self.render_settings_drawer(mode, p, cx)),
-                    )
-                    .child(self.inspector(mode, cx)),
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(self.plot.clone())
+                    .when_some(stage_overlay, |this, overlay| this.child(overlay))
+                    .child(self.render_rev_pill(p, cx))
+                    .child(self.render_settings_drawer(mode, p, cx)),
             )
+            .child(self.inspector(mode, cx))
     }
 }
 
@@ -2052,18 +2007,24 @@ mod tests {
         let graph = graph.unwrap();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("graph-banner").bounds().size.width > px(0.));
+            assert!(window.try_find("graph-banner").is_none());
             assert!(window.find("graph-rev-chip").bounds().size.width > px(0.));
             assert!(window.find("graph-inspector-empty").bounds().size.width > px(0.));
-            assert!(window.find("graph-drawer").bounds().size.width > px(0.));
+            assert!(window.find("graph-drawer-open").bounds().size.width > px(0.));
+            assert!(window.try_find("graph-drawer").is_none());
 
             graph.update(cx, |v, cx| {
-                assert!(v.drawer_open);
+                assert!(!v.drawer_open);
                 assert!(!v.drawer_collapsed);
                 assert_eq!(v.kind_counts[KindGroup::Decision.index()], 1);
                 assert_eq!(v.kind_counts[KindGroup::Task.index()], 1);
                 assert_eq!(v.plot.read(cx).layout.len(), 2);
             });
+
+            // Open drawer from closed default state
+            window.click("graph-drawer-open", cx);
+            assert!(graph.read(cx).drawer_open);
+            assert!(window.find("graph-drawer").bounds().size.width > px(0.));
 
             // Collapse & expand drawer
             window.click("graph-drawer-collapse", cx);
