@@ -5,6 +5,8 @@ use std::borrow::Cow;
 icon_assets!(
     ExtraIcons,
     [
+        ArrowDown,
+        ArrowUp,
         Circle,
         Type,
         Layers,
@@ -30,13 +32,25 @@ icon_assets!(
         Redo2,
         ChevronDown,
         ChevronRight,
+        ChevronUp,
+        Code,
+        ExternalLink,
+        FileText,
+        Info,
+        Link,
+        Minus,
+        Network,
         Palette,
-        Pipette
+        Pipette,
+        RefreshCw,
+        Search,
+        SlidersHorizontal,
+        TriangleAlert
     ]
 );
 
-/// Combined asset source: GPUI Component's default Lucide subset plus the four
-/// additional Lucide icons used by the Canvas layers/header (`Circle`, `Type`, `Layers`, `Lock`).
+/// Combined asset source: GPUI Component's default Lucide subset plus additional
+/// Lucide icons used by the Canvas, Settings, and Graph surfaces.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AppAssets;
 

@@ -340,34 +340,68 @@ impl InspectorView {
             .p(px(12.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .child(
                 div()
-                    .pb(px(10.0))
-                    .border_b_1()
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(p.surface_2)
+                    .border_1()
                     .border_color(p.border)
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(shape_icon(layer.shape, p.accent_text))
+                    .gap(px(10.0))
                     .child(
                         div()
-                            .id("inspector-layer-title")
-                            .test_support()
+                            .size(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(p.border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_none()
+                            .child(shape_icon(layer.shape, p.accent_text)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
                             .min_w_0()
-                            .text_size(px(13.5))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .truncate()
-                            .child(layer.label()),
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .id("inspector-layer-title")
+                                    .test_support()
+                                    .min_w_0()
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .truncate()
+                                    .child(layer.label()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(10.5))
+                                    .text_color(p.text_3)
+                                    .truncate()
+                                    .child(format!(
+                                        "{} · {}",
+                                        shape_display_name(layer.shape),
+                                        layer.node.id
+                                    )),
+                            ),
                     ),
             )
             .child(prop_section(
                 p,
-                "Position",
+                "POSITION",
                 div()
                     .flex()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .child(labeled_input(
                         p,
                         "inspector-x",
@@ -386,10 +420,10 @@ impl InspectorView {
             ))
             .child(prop_section(
                 p,
-                "Size",
+                "SIZE",
                 div()
                     .flex()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .child(labeled_input(
                         p,
                         "inspector-w",
@@ -408,10 +442,10 @@ impl InspectorView {
             ))
             .child(prop_section(
                 p,
-                "Appearance",
+                "APPEARANCE",
                 div()
                     .flex()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .child(labeled_input(
                         p,
                         "inspector-radius",
@@ -430,11 +464,11 @@ impl InspectorView {
             ))
             .child(prop_section(
                 p,
-                "Fill & Stroke",
+                "FILL & STROKE",
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(px(7.0))
                     .child(self.color_row(
                         p,
                         &node_id,
@@ -467,11 +501,11 @@ impl InspectorView {
             .when(layer.shape == Shape::Text, |this| {
                 this.child(prop_section(
                     p,
-                    "Text",
+                    "TEXT",
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap(px(7.0))
                         .child(labeled_input(
                             p,
                             "inspector-font-size",
@@ -491,25 +525,24 @@ impl InspectorView {
             })
             .when(editable, |this| {
                 this.child(
-                    Button::new("inspector-delete-btn")
-                        .danger()
-                        .small()
-                        .icon(Icon::new(AssetIcon::Trash))
-                        .label("Delete Layer")
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(InspectorEvent::DeleteSelection);
-                        })),
+                    div()
+                        .pt(px(10.0))
+                        .border_t_1()
+                        .border_color(p.border)
+                        .flex()
+                        .flex_col()
+                        .child(
+                            Button::new("inspector-delete-btn")
+                                .danger()
+                                .small()
+                                .icon(Icon::new(AssetIcon::Trash))
+                                .label("Delete Layer")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(InspectorEvent::DeleteSelection);
+                                })),
+                        ),
                 )
             })
-            .child(
-                div()
-                    .pt(px(2.0))
-                    .min_w_0()
-                    .text_size(px(11.0))
-                    .text_color(p.text_3)
-                    .truncate()
-                    .child(format!("Node ID: {}", layer.node.id)),
-            )
             .into_any_element()
     }
 
@@ -577,8 +610,8 @@ impl InspectorView {
                             .gap(px(7.0))
                             .child(
                                 div()
-                                    .size(px(14.0))
-                                    .rounded(px(3.0))
+                                    .size(px(16.0))
+                                    .rounded(px(4.0))
                                     .border_1()
                                     .border_color(p.border_strong)
                                     .bg(swatch.map(Hsla::from).unwrap_or(p.surface_3)),
@@ -593,8 +626,8 @@ impl InspectorView {
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(px(12.0))
-                            .text_color(p.text)
+                            .text_size(px(11.5))
+                            .text_color(if has_custom { p.text } else { p.text_3 })
                             .truncate()
                             .child(display_val.to_owned()),
                     ),
@@ -645,7 +678,7 @@ impl Render for InspectorView {
             .child(
                 div()
                     .px(px(12.0))
-                    .py(px(10.0))
+                    .py(px(9.0))
                     .border_b_1()
                     .border_color(p.border)
                     .flex()
@@ -653,15 +686,30 @@ impl Render for InspectorView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(10.5))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(p.text_3)
                             .child("PROPERTIES"),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .text_color(if self.editable { p.accent_text } else { p.text_3 })
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(999.0))
+                            .bg(if self.editable {
+                                p.accent_soft
+                            } else {
+                                p.surface_2
+                            })
+                            .border_1()
+                            .border_color(if self.editable { p.accent } else { p.border })
+                            .text_size(px(10.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(if self.editable {
+                                p.accent_text
+                            } else {
+                                p.text_3
+                            })
                             .child(if self.editable {
                                 "Editable"
                             } else {
@@ -707,10 +755,56 @@ impl Render for InspectorView {
                 match single_layer {
                     None => div()
                         .id("inspector-empty")
+                        .flex_1()
                         .p(px(16.0))
-                        .text_size(px(12.5))
-                        .text_color(p.text_3)
-                        .child("Select a layer on the canvas or in Layers to inspect and edit its properties.")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .p(px(16.0))
+                                .rounded(px(10.0))
+                                .bg(p.surface_2)
+                                .border_1()
+                                .border_color(p.border)
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .size(px(32.0))
+                                        .rounded(px(8.0))
+                                        .bg(p.surface)
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            Icon::new(AssetIcon::Layers)
+                                                .small()
+                                                .text_color(p.text_3),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .text_color(p.text)
+                                        .child("No layer selected"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(p.text_3)
+                                        .text_center()
+                                        .child(
+                                            "Select a layer on the canvas or in Layers to inspect and edit its properties.",
+                                        ),
+                                ),
+                        )
                         .into_any_element(),
                     Some(layer) => self.render_single_layer(p, &layer, cx),
                 }
@@ -719,16 +813,29 @@ impl Render for InspectorView {
     }
 }
 
+fn shape_display_name(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Frame => "Frame",
+        Shape::Rect => "Rectangle",
+        Shape::Ellipse => "Ellipse",
+        Shape::Text => "Text",
+        Shape::Other => "Layer",
+    }
+}
+
 fn prop_section(p: Palette, title: &str, body: AnyElement) -> AnyElement {
     div()
+        .pt(px(10.0))
+        .border_t_1()
+        .border_color(p.border)
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(7.0))
         .child(
             div()
-                .text_size(px(11.0))
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .text_color(p.text_2)
+                .text_size(px(10.0))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(p.text_3)
                 .child(title.to_owned()),
         )
         .child(body)
@@ -742,15 +849,22 @@ fn labeled_input(
     state: &Entity<InputState>,
     enabled: bool,
 ) -> AnyElement {
+    let prefix_w = if prefix_label.len() <= 2 {
+        px(16.0)
+    } else {
+        px(36.0)
+    };
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(5.0))
         .child(
             div()
+                .w(prefix_w)
                 .text_size(px(11.0))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .text_color(p.text_3)
                 .flex_none()
                 .child(prefix_label),

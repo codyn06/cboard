@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
@@ -40,6 +41,14 @@ impl Surface {
             _ => None,
         }
     }
+
+    pub fn has_left_sidebar(self) -> bool {
+        matches!(self, Self::Canvas | Self::Documents)
+    }
+
+    pub fn has_right_sidebar(self) -> bool {
+        matches!(self, Self::Canvas | Self::Graph)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,6 +73,20 @@ impl SettingsSection {
         (SettingsSection::Shortcuts, "Keyboard shortcuts"),
         (SettingsSection::ServerMcp, "Server & MCP"),
     ];
+
+    /// Direct-child index inside `settings-body` so sidebar clicks scroll to
+    /// the corresponding section (`General` includes the top header at 0).
+    pub const fn scroll_index(self) -> usize {
+        match self {
+            Self::General => 0,
+            Self::Workspace => 2,
+            Self::Appearance => 3,
+            Self::MobileLan => 4,
+            Self::RemoteRelay => 5,
+            Self::Shortcuts => 6,
+            Self::ServerMcp => 7,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -182,12 +205,21 @@ impl SidebarState {
     pub const LEFT_MAX: f32 = 420.0;
     pub const RIGHT_MIN: f32 = 200.0;
     pub const RIGHT_MAX: f32 = 420.0;
+    pub const COLLAPSE_THRESHOLD: f32 = 120.0;
 
     /// `Ctrl+\`: if either sidebar is open, collapse both; otherwise open both.
     pub fn toggle_both(&mut self) {
         let open = !(self.left_open || self.right_open);
         self.left_open = open;
         self.right_open = open;
+    }
+
+    pub fn toggle_left(&mut self) {
+        self.left_open = !self.left_open;
+    }
+
+    pub fn toggle_right(&mut self) {
+        self.right_open = !self.right_open;
     }
 
     pub fn set_left_width(&mut self, w: f32) {
@@ -200,6 +232,62 @@ impl SidebarState {
         if w.is_finite() {
             self.right_width = w.clamp(Self::RIGHT_MIN, Self::RIGHT_MAX);
         }
+    }
+
+    /// Applies an interactive left-rail drag width, collapsing closed below
+    /// `COLLAPSE_THRESHOLD` without overwriting the saved open width. Returns
+    /// `true` when the drag collapsed the sidebar.
+    pub fn drag_left_width(&mut self, raw_w: f32) -> bool {
+        if !raw_w.is_finite() {
+            return false;
+        }
+        if raw_w < Self::COLLAPSE_THRESHOLD {
+            self.left_open = false;
+            return true;
+        }
+        self.left_open = true;
+        self.left_width = raw_w.clamp(Self::LEFT_MIN, Self::LEFT_MAX);
+        false
+    }
+
+    /// Applies an interactive right-rail drag width, collapsing closed below
+    /// `COLLAPSE_THRESHOLD` without overwriting the saved open width. Returns
+    /// `true` when the drag collapsed the sidebar.
+    pub fn drag_right_width(&mut self, raw_w: f32) -> bool {
+        if !raw_w.is_finite() {
+            return false;
+        }
+        if raw_w < Self::COLLAPSE_THRESHOLD {
+            self.right_open = false;
+            return true;
+        }
+        self.right_open = true;
+        self.right_width = raw_w.clamp(Self::RIGHT_MIN, Self::RIGHT_MAX);
+        false
+    }
+}
+
+pub const REFRESH_SPIN_PERIOD: Duration = Duration::from_millis(600);
+
+/// Returns how long to keep a refresh icon spinning after completion so it
+/// always completes at least one full `period` rotation and lands cleanly at
+/// 0°/360°.
+pub fn remaining_spin_duration(elapsed: Duration, period: Duration) -> Duration {
+    let period_ms = period.as_millis();
+    if period_ms == 0 {
+        return Duration::ZERO;
+    }
+    if elapsed.is_zero() {
+        return period;
+    }
+    if elapsed < period {
+        return period - elapsed;
+    }
+    let rem = elapsed.as_millis() % period_ms;
+    if rem == 0 {
+        Duration::ZERO
+    } else {
+        Duration::from_millis((period_ms - rem) as u64)
     }
 }
 
@@ -471,5 +559,71 @@ mod tests {
         assert!(!proj_hits
             .iter()
             .any(|c| c.kind == CommandKind::OpenProject(list[2].id.clone())));
+    }
+
+    #[test]
+    fn surface_sidebar_capabilities_and_drag_collapse() {
+        assert!(!Surface::Home.has_left_sidebar());
+        assert!(!Surface::Home.has_right_sidebar());
+        assert!(Surface::Canvas.has_left_sidebar());
+        assert!(Surface::Canvas.has_right_sidebar());
+        assert!(Surface::Documents.has_left_sidebar());
+        assert!(!Surface::Documents.has_right_sidebar());
+        assert!(!Surface::Graph.has_left_sidebar());
+        assert!(Surface::Graph.has_right_sidebar());
+        assert!(!Surface::Notebooks.has_left_sidebar());
+        assert!(!Surface::Notebooks.has_right_sidebar());
+        assert!(!Surface::Settings.has_left_sidebar());
+        assert!(!Surface::Settings.has_right_sidebar());
+
+        let mut s = SidebarState {
+            left_width: 310.0,
+            right_width: 295.0,
+            ..SidebarState::default()
+        };
+        s.toggle_left();
+        assert!(!s.left_open && s.right_open);
+        s.toggle_right();
+        assert!(!s.left_open && !s.right_open);
+        s.toggle_left();
+        assert!(s.left_open && !s.right_open);
+
+        assert!(!s.drag_left_width(250.0));
+        assert_eq!(s.left_width, 250.0);
+        assert!(s.drag_left_width(119.0));
+        assert!(!s.left_open);
+        assert_eq!(s.left_width, 250.0);
+
+        assert!(!s.drag_right_width(300.0));
+        assert_eq!(s.right_width, 300.0);
+        assert!(s.drag_right_width(100.0));
+        assert!(!s.right_open);
+        assert_eq!(s.right_width, 300.0);
+    }
+
+    #[test]
+    fn remaining_spin_duration_enforces_full_rotations() {
+        let period = Duration::from_millis(600);
+        assert_eq!(remaining_spin_duration(Duration::ZERO, period), period);
+        assert_eq!(
+            remaining_spin_duration(Duration::from_millis(5), period),
+            Duration::from_millis(595)
+        );
+        assert_eq!(
+            remaining_spin_duration(Duration::from_millis(599), period),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            remaining_spin_duration(Duration::from_millis(600), period),
+            Duration::ZERO
+        );
+        assert_eq!(
+            remaining_spin_duration(Duration::from_millis(850), period),
+            Duration::from_millis(350)
+        );
+        assert_eq!(
+            remaining_spin_duration(Duration::from_millis(1200), period),
+            Duration::ZERO
+        );
     }
 }

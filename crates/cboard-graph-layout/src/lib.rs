@@ -600,7 +600,7 @@ pub fn filter_graph(
 /// Circle radius in world pixels for a node of `degree` scaled by `scale`.
 pub fn node_radius(degree: usize, scale: f64) -> f64 {
     let s = if scale.is_finite() {
-        scale.clamp(0.4, 2.5)
+        scale.clamp(0.4, 5.0)
     } else {
         1.0
     };
@@ -618,6 +618,7 @@ pub struct ForceLayout {
     pub edges: Vec<(usize, usize)>,
     pub adj: Vec<Vec<usize>>,
     pub alpha: f64,
+    node_scale: f64,
     saved: HashMap<String, Point>,
 }
 
@@ -632,6 +633,7 @@ impl Default for ForceLayout {
             edges: Vec::new(),
             adj: Vec::new(),
             alpha: 0.0,
+            node_scale: 1.0,
             saved: HashMap::new(),
         }
     }
@@ -742,11 +744,123 @@ impl ForceLayout {
         }
     }
 
+    pub fn set_node_scale(&mut self, scale: f64) {
+        self.node_scale = if scale.is_finite() {
+            scale.clamp(0.4, 5.0)
+        } else {
+            1.0
+        };
+    }
+
+    pub fn node_scale(&self) -> f64 {
+        self.node_scale
+    }
+
     pub fn set_position(&mut self, idx: usize, p: Point) {
         if idx < self.pos.len() && p.x.is_finite() && p.y.is_finite() {
             self.pos[idx] = p;
             self.vel[idx] = Point::new(0.0, 0.0);
             self.saved.insert(self.ids[idx].clone(), p);
+        }
+    }
+
+    /// Pushes only directly overlapping nodes apart using a spatial-hash grid
+    /// (`min_dist = r_a(scale) + r_b(scale) + pad`), leaving pairs already
+    /// separated by `>= min_dist` untouched so global cluster spacing stays compact.
+    pub fn resolve_collisions(&mut self, pinned: Option<usize>, iterations: usize, strength: f64) {
+        const COLLISION_PAD: f64 = 3.0;
+        let n = self.pos.len();
+        if n <= 1 || iterations == 0 {
+            return;
+        }
+        let s = if strength.is_finite() {
+            strength.clamp(0.1, 1.0)
+        } else {
+            1.0
+        };
+        let radii: Vec<f64> = self
+            .degrees
+            .iter()
+            .map(|&d| node_radius(d, self.node_scale))
+            .collect();
+        let max_r = radii.iter().copied().fold(0.0_f64, f64::max);
+        let cell = (2.0 * max_r + COLLISION_PAD).max(24.0);
+        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::with_capacity(n);
+
+        for _ in 0..iterations {
+            grid.clear();
+            for (i, p) in self.pos.iter().enumerate() {
+                if p.x.is_finite() && p.y.is_finite() {
+                    let gx = (p.x / cell).floor() as i64;
+                    let gy = (p.y / cell).floor() as i64;
+                    grid.entry((gx, gy)).or_default().push(i);
+                }
+            }
+            for i in 0..n {
+                let pi = self.pos[i];
+                if !pi.x.is_finite() || !pi.y.is_finite() {
+                    continue;
+                }
+                let gx = (pi.x / cell).floor() as i64;
+                let gy = (pi.y / cell).floor() as i64;
+                for ox in -1..=1 {
+                    for oy in -1..=1 {
+                        let Some(bucket) = grid.get(&(gx + ox, gy + oy)) else {
+                            continue;
+                        };
+                        for &j in bucket {
+                            if j <= i {
+                                continue;
+                            }
+                            let dx = self.pos[j].x - self.pos[i].x;
+                            let dy = self.pos[j].y - self.pos[i].y;
+                            let min_dist = radii[i] + radii[j] + COLLISION_PAD;
+                            let dist2 = dx * dx + dy * dy;
+                            if dist2 < min_dist * min_dist {
+                                let (ux, uy, dist) = if dist2 < 1e-6 {
+                                    let angle = ((i * 7 + j * 13) as f64) + 0.37;
+                                    (angle.cos(), angle.sin(), 0.0)
+                                } else {
+                                    let d = dist2.sqrt();
+                                    (dx / d, dy / d, d)
+                                };
+                                let overlap = (min_dist - dist) * s;
+                                if pinned == Some(i) {
+                                    self.pos[j].x += ux * overlap;
+                                    self.pos[j].y += uy * overlap;
+                                } else if pinned == Some(j) {
+                                    self.pos[i].x -= ux * overlap;
+                                    self.pos[i].y -= uy * overlap;
+                                } else {
+                                    let half = 0.5 * overlap;
+                                    self.pos[i].x -= ux * half;
+                                    self.pos[i].y -= uy * half;
+                                    self.pos[j].x += ux * half;
+                                    self.pos[j].y += uy * half;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs a two-pass warm convergence and final overlap-only collision pass so
+    /// newly loaded graphs open organized without inflating global cluster spacing.
+    pub fn converge_full(&mut self) {
+        if self.ids.is_empty() {
+            return;
+        }
+        let n = self.pos.len();
+        self.alpha = 1.0;
+        self.warm_start(if n > 250 { 130 } else { 150 });
+        self.reheat(0.85);
+        self.warm_start(if n > 250 { 110 } else { 140 });
+        self.resolve_collisions(None, 4, 1.0);
+        self.alpha = 0.0;
+        for (id, p) in self.ids.iter().zip(&self.pos) {
+            self.saved.insert(id.clone(), *p);
         }
     }
 
@@ -767,6 +881,7 @@ impl ForceLayout {
             return false;
         }
         let mut forces = vec![Point::new(0.0, 0.0); n];
+        // Global forces stay pinned to baseline 1.0x spacing regardless of node_scale.
         let repulse_strength = -320.0 * self.alpha;
 
         // 1. Barnes-Hut O(N log N) pairwise repulsion.
@@ -779,7 +894,7 @@ impl ForceLayout {
             }
         }
 
-        // 2. Edge springs (pull connected nodes to ~85px rest distance).
+        // 2. Edge springs (pull connected nodes to ~84px rest distance).
         let spring_k = 0.14 * self.alpha;
         let rest_len = 84.0;
         for &(a, b) in &self.edges {
@@ -824,9 +939,16 @@ impl ForceLayout {
             self.pos[i].y += vy;
         }
 
+        if n > 1 {
+            self.resolve_collisions(pinned, 2, 1.0);
+        }
+
         self.alpha *= ALPHA_DECAY;
         if self.alpha < ALPHA_MIN {
             self.alpha = 0.0;
+            if n > 1 {
+                self.resolve_collisions(pinned, 4, 1.0);
+            }
             for (id, p) in self.ids.iter().zip(&self.pos) {
                 self.saved.insert(id.clone(), *p);
             }
@@ -1255,8 +1377,7 @@ mod tests {
         assert!(!is_safe_http_url("data:text/html,<script>"));
     }
 
-    #[test]
-    fn force_layout_converges_without_nan_and_supports_hit_test_and_neighborhood() {
+    fn tree_layout() -> ForceLayout {
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
         for i in 0..40 {
@@ -1278,10 +1399,41 @@ mod tests {
         }
         let mut layout = ForceLayout::default();
         layout.sync(&nodes, &edges);
+        layout
+    }
+
+    #[test]
+    fn force_layout_is_deterministic_for_identical_inputs() {
+        let mut first = tree_layout();
+        let mut second = tree_layout();
+        first.warm_start(200);
+        second.warm_start(200);
+        assert_eq!(first.pos, second.pos);
+    }
+
+    #[test]
+    fn pinned_node_stays_fixed_while_neighbors_move() {
+        let mut layout = tree_layout();
+        let anchor = Point::new(300.0, -120.0);
+        layout.set_position(1, anchor);
+        let neighbor = layout.pos[0];
+        for _ in 0..20 {
+            assert!(layout.step(Some(1)));
+            assert_eq!(layout.pos[1], anchor);
+        }
+        assert_ne!(layout.pos[0], neighbor);
+    }
+
+    #[test]
+    fn force_layout_converges_without_nan_and_supports_hit_test_and_neighborhood() {
+        let mut layout = tree_layout();
         assert_eq!(layout.len(), 40);
         assert!(layout.is_active());
         layout.warm_start(200);
         assert!(!layout.is_active(), "alpha should settle below ALPHA_MIN");
+        let settled = layout.pos.clone();
+        assert!(!layout.step(None));
+        assert_eq!(layout.pos, settled);
         for p in &layout.pos {
             assert!(p.x.is_finite() && p.y.is_finite());
         }
@@ -1340,5 +1492,51 @@ mod tests {
         let (_, ve, _, _) = filter_graph(&nodes, &edges, &filters);
         assert_eq!(ve.len(), 1);
         assert_eq!(ve[0].id, "e-arch");
+    }
+
+    #[test]
+    fn dense_cluster_has_no_node_overlap_at_2x_scale() {
+        let mut nodes = vec![node("hub", "decision", "Hub", None, "active")];
+        let mut edges = Vec::new();
+        for i in 0..15 {
+            let id = format!("spoke-{i}");
+            nodes.push(node(&id, "task", &id, None, "doing"));
+            edges.push(edge(&format!("e-{i}"), &id, "hub", "implements"));
+        }
+        let mut layout = ForceLayout::default();
+        layout.sync(&nodes, &edges);
+        layout.set_node_scale(4.0);
+        layout.converge_full();
+
+        for i in 0..layout.pos.len() {
+            assert!(layout.pos[i].x.is_finite() && layout.pos[i].y.is_finite());
+            for j in (i + 1)..layout.pos.len() {
+                let dx = layout.pos[j].x - layout.pos[i].x;
+                let dy = layout.pos[j].y - layout.pos[i].y;
+                let dist = dx.hypot(dy);
+                let min_r =
+                    node_radius(layout.degrees[i], 4.0) + node_radius(layout.degrees[j], 4.0);
+                assert!(
+                    dist >= min_r - 0.5,
+                    "nodes {i} and {j} overlapped at 2.0x scale: dist={dist} < min_r={min_r}"
+                );
+            }
+        }
+
+        // Separated nodes with d >= min_dist remain completely untouched by collision resolution.
+        let mut isolated = ForceLayout::default();
+        isolated.sync(
+            &[
+                node("a", "decision", "A", None, "active"),
+                node("b", "task", "B", None, "doing"),
+            ],
+            &[],
+        );
+        isolated.set_node_scale(4.0);
+        isolated.set_position(0, Point::new(0.0, 0.0));
+        isolated.set_position(1, Point::new(300.0, 0.0));
+        isolated.resolve_collisions(None, 4, 1.0);
+        assert_eq!(isolated.pos[0], Point::new(0.0, 0.0));
+        assert_eq!(isolated.pos[1], Point::new(300.0, 0.0));
     }
 }

@@ -31,6 +31,7 @@ pub struct SessionInfo {
 pub enum WsEvent {
     Conn(ConnState),
     SceneChanged,
+    GraphChanged,
 }
 
 #[derive(Debug, Deserialize)]
@@ -165,8 +166,18 @@ impl ApiClient {
         self.auth.lock().ok().and_then(|g| g.session.clone())
     }
 
-    async fn send_get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
-        self.fetch_session().await?;
+    pub(crate) async fn send_get<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, String> {
+        self.get_response(path).await.map_err(|e| e.message)
+    }
+
+    pub(crate) async fn get_response<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, ReadError> {
+        self.fetch_session().await.map_err(ReadError::temporary)?;
         let url = format!("{}{path}", self.base_url);
         let mut req = self.http.get(&url);
         if let Some(cookie) = self.current_cookie() {
@@ -175,15 +186,18 @@ impl ApiClient {
         let res = req
             .send()
             .await
-            .map_err(|e| format!("cannot reach {url}: {e}"))?;
+            .map_err(|e| ReadError::temporary(format!("cannot reach {url}: {e}")))?;
         let status = res.status();
         if !status.is_success() {
             let msg = read_error_message(res, status).await;
-            return Err(format!("GET {path} failed: {msg}"));
+            return Err(ReadError {
+                message: format!("GET {path} failed: {msg}"),
+                transient: status.is_server_error(),
+            });
         }
         res.json::<T>()
             .await
-            .map_err(|e| format!("invalid {path} JSON: {e}"))
+            .map_err(|e| ReadError::temporary(format!("invalid {path} JSON: {e}")))
     }
 
     async fn send_mutating_json(
@@ -327,6 +341,32 @@ impl ApiClient {
         )
         .await?;
         Ok(())
+    }
+
+    pub(crate) async fn fetch_workspace_docs(
+        &self,
+        project: &str,
+    ) -> Result<crate::docs_view::Listing, ReadError> {
+        let pid = percent_encode_component(project);
+        self.get_response(&format!("/v1/projects/{pid}/workspace/docs"))
+            .await
+    }
+
+    pub(crate) async fn fetch_workspace_file(
+        &self,
+        project: &str,
+        path: &str,
+    ) -> Result<String, ReadError> {
+        #[derive(Deserialize)]
+        struct FileReply {
+            text: String,
+        }
+        let pid = percent_encode_component(project);
+        let path = percent_encode_component(path);
+        let reply: FileReply = self
+            .get_response(&format!("/v1/projects/{pid}/workspace/file?path={path}"))
+            .await?;
+        Ok(reply.text)
     }
 
     pub async fn fetch_workspace_root(&self, project_id: &str) -> Result<Option<String>, String> {
@@ -491,6 +531,9 @@ impl ApiClient {
                                                     };
                                                     let _ = tx.send(WsEvent::Conn(state));
                                                 }
+                                                "graph_changed" => {
+                                                    let _ = tx.send(WsEvent::GraphChanged);
+                                                }
                                                 "changed" => {
                                                     let _ = tx.send(WsEvent::SceneChanged);
                                                 }
@@ -519,6 +562,7 @@ impl ApiClient {
                 }
 
                 if refresh_cookie {
+                    let _ = tx.send(WsEvent::Conn(ConnState::Reconnecting));
                     if let Ok(mut guard) = auth_store.lock() {
                         *guard = AuthState::default();
                     }
@@ -632,7 +676,7 @@ fn extract_session_cookie(headers: &reqwest::header::HeaderMap) -> Option<String
     None
 }
 
-fn percent_encode_component(raw: &str) -> String {
+pub(crate) fn percent_encode_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.as_bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'@') {
@@ -673,6 +717,33 @@ pub fn is_loopback_base_url(base_url: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
         || host.parse::<Ipv4Addr>().is_ok_and(|a| a.is_loopback())
         || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback())
+}
+
+#[derive(Debug)]
+pub(crate) struct ReadError {
+    pub message: String,
+    pub transient: bool,
+}
+impl ReadError {
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            transient: false,
+        }
+    }
+
+    pub fn temporary(message: String) -> Self {
+        Self {
+            message,
+            transient: true,
+        }
+    }
+}
+pub(crate) struct AbortOnDrop(pub tokio::task::AbortHandle);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[cfg(test)]

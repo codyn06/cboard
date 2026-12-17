@@ -14,7 +14,7 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
     px, AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    IntoElement, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
 };
 
@@ -38,6 +38,7 @@ pub struct SettingsViewProps<'a> {
     pub workspace_input: &'a Entity<InputState>,
     pub is_loopback: bool,
     pub mcp_copied: bool,
+    pub scroll_handle: &'a ScrollHandle,
 }
 
 pub fn new_workspace_input(window: &mut Window, cx: &mut Context<CboardApp>) -> Entity<InputState> {
@@ -58,29 +59,46 @@ pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>
         .child(
             div()
                 .id("settings-body")
+                .test_support()
                 .flex_1()
+                .min_h_0()
                 .h_full()
                 .overflow_y_scroll()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(760.0))
-                        .mx_auto()
-                        .px(px(28.0))
-                        .py(px(28.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(18.0))
-                        .child(render_settings_header(p, &props))
-                        .child(render_general_card(p, &props))
-                        .child(render_workspace_card(p, &props, cx))
-                        .child(render_appearance_card(p, &props, cx))
-                        .child(render_lan_card(p, &props))
-                        .child(render_relay_card(p, &props))
-                        .child(render_shortcuts_card(p, &props))
-                        .child(render_server_mcp_card(p, &props, cx)),
-                ),
+                .track_scroll(props.scroll_handle)
+                .flex()
+                .flex_col()
+                .child(settings_row(render_settings_header(p, &props), 28.0, 0.0))
+                .child(settings_row(render_general_card(p, &props), 18.0, 0.0))
+                .child(settings_row(
+                    render_workspace_card(p, &props, cx),
+                    18.0,
+                    0.0,
+                ))
+                .child(settings_row(
+                    render_appearance_card(p, &props, cx),
+                    18.0,
+                    0.0,
+                ))
+                .child(settings_row(render_lan_card(p, &props), 18.0, 0.0))
+                .child(settings_row(render_relay_card(p, &props), 18.0, 0.0))
+                .child(settings_row(render_shortcuts_card(p, &props), 18.0, 0.0))
+                .child(settings_row(
+                    render_server_mcp_card(p, &props, cx),
+                    18.0,
+                    28.0,
+                )),
         )
+        .into_any_element()
+}
+
+fn settings_row(child: AnyElement, top_pad: f32, bottom_pad: f32) -> AnyElement {
+    div()
+        .w_full()
+        .flex_none()
+        .px(px(28.0))
+        .pt(px(top_pad))
+        .pb(px(bottom_pad))
+        .child(div().w_full().max_w(px(760.0)).mx_auto().child(child))
         .into_any_element()
 }
 
@@ -169,6 +187,7 @@ fn section_card(
 ) -> AnyElement {
     div()
         .id(id)
+        .test_support()
         .p(px(18.0))
         .rounded(px(10.0))
         .bg(p.surface)
@@ -662,9 +681,11 @@ fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
         .flex()
         .items_center()
         .justify_between()
+        .gap(px(8.0))
         .child(card_title(p, AssetIcon::Cloud, "Remote / Relay server"))
         .child(
             div()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -673,6 +694,7 @@ fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
         );
 
     let body = div()
+        .w_full()
         .flex()
         .items_center()
         .justify_between()
@@ -680,16 +702,19 @@ fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .text_size(px(12.5))
                 .text_color(p.text_2)
                 .child("Connect this machine to a relay or hosted server to sync with other people. cboard keeps working locally without it."),
         )
         .child(
-            Button::new("relay-connect-disabled")
-                .secondary()
-                .small()
-                .label("Connect…")
-                .disabled(true),
+            div().flex_none().child(
+                Button::new("relay-connect-disabled")
+                    .secondary()
+                    .small()
+                    .label("Connect…")
+                    .disabled(true),
+            ),
         );
 
     section_card(

@@ -5,24 +5,27 @@ use crate::{
         LeftRailView, ZoomBenchState,
     },
     color_picker::{ColorPickerEvent, ColorPickerView},
+    docs_view::{DocsView, JumpToNode, StartDocsSidebarResize},
+    graph_view::{GraphView, OpenWorkspaceDoc, StartGraphSidebarResize},
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
     modal_view::{new_modal_input, render_modal, AppModal},
     model::{
-        build_commands, filter_commands, step_selection, CommandKind, ConnState, ProjectEntry,
-        ProjectScope, SettingsSection, SidebarState, Surface,
+        build_commands, filter_commands, remaining_spin_duration, step_selection, CommandKind,
+        ConnState, ProjectEntry, ProjectScope, SettingsSection, SidebarState, Surface,
+        REFRESH_SPIN_PERIOD,
     },
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
     scene::{
         color_meta_ops, create_node_ops, create_page_ops, created_nodes_from_reply,
         created_page_id, delete_page_ops, field_ops, next_page_after_delete, next_page_title,
-        parse_paint_str, rename_page_ops, root_created_ids, text_edit_ops, CanvasTool, DesignPage,
-        DesignScene, SceneOpsReply, SceneResponse,
+        parse_paint_str, rename_layer_ops, rename_page_ops, root_created_ids, text_edit_ops,
+        CanvasTool, DesignPage, DesignScene, SceneOpsReply, SceneResponse,
     },
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
     stubs_view::render_stub_surface,
-    theme::{apply_theme, palette, AppThemeMode},
+    theme::{apply_theme, hex, palette, AppThemeMode},
 };
 use cboard_canvas::design::to_local;
 use cboard_canvas::{Aabb, Camera};
@@ -41,11 +44,13 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseMoveEvent, ParentElement as _, PathPromptOptions, Pixels, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+    px, quad, size, AnyElement, App, AppContext as _, BorderStyle, Bounds, Context, Entity,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
+    KeyUpEvent, MouseButton, MouseMoveEvent, ParentElement as _, PathBuilder, PathPromptOptions,
+    Pixels, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window,
 };
+use gpui_kit::{canvas, fill, point};
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
@@ -85,8 +90,8 @@ pub fn register_keybindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-k", TogglePalette, None),
         KeyBinding::new("cmd-k", TogglePalette, None),
-        KeyBinding::new("ctrl-\\", ToggleSidebars, Some("CanvasWorkspace")),
-        KeyBinding::new("cmd-\\", ToggleSidebars, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-\\", ToggleSidebars, None),
+        KeyBinding::new("cmd-\\", ToggleSidebars, None),
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("ctrl-=", ZoomIn, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-+", ZoomIn, Some("CanvasWorkspace")),
@@ -257,8 +262,15 @@ pub struct CboardApp {
 
     projects: Vec<ProjectEntry>,
     projects_loading: bool,
+    projects_spin_started: Option<Instant>,
+    projects_spin_gen: u64,
+    projects_spin_stop_task: Option<Task<()>>,
     projects_error: Option<String>,
     project_scope: ProjectScope,
+    graph: Option<Entity<GraphView>>,
+    docs: Option<Entity<DocsView>>,
+    jump: Option<String>,
+    open_doc_path: Option<String>,
     search_input: Entity<InputState>,
     search_query: String,
     pending_restore_project: Option<String>,
@@ -304,6 +316,7 @@ pub struct CboardApp {
     pending_root_focus: bool,
 
     settings_section: SettingsSection,
+    settings_scroll: ScrollHandle,
     server_healthy: Option<bool>,
     session_name: String,
     project_role: Option<String>,
@@ -525,8 +538,15 @@ impl CboardApp {
             event_tx,
             projects: Vec::new(),
             projects_loading: false,
+            projects_spin_started: None,
+            projects_spin_gen: 0,
+            projects_spin_stop_task: None,
             projects_error: None,
             project_scope: ProjectScope::All,
+            graph: None,
+            docs: None,
+            jump: None,
+            open_doc_path: None,
             search_input,
             search_query: String::new(),
             pending_restore_project,
@@ -571,6 +591,7 @@ impl CboardApp {
             pending_modal_input_init: None,
             pending_root_focus: false,
             settings_section: SettingsSection::General,
+            settings_scroll: ScrollHandle::new(),
             server_healthy: None,
             session_name: "You".to_owned(),
             project_role: None,
@@ -787,7 +808,13 @@ impl CboardApp {
 
     pub fn set_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.settings_section = section;
+        self.settings_scroll
+            .scroll_to_top_of_item(section.scroll_index());
         cx.notify();
+    }
+
+    pub fn settings_scroll_offset_y(&self) -> Pixels {
+        self.settings_scroll.offset().y
     }
 
     pub fn mark_mcp_copied(&mut self, cx: &mut Context<Self>) {
@@ -800,6 +827,7 @@ impl CboardApp {
             AppEvent::ProjectsLoaded(Ok(list)) => {
                 self.projects = list;
                 self.projects_loading = false;
+                self.finish_projects_refresh_spin(cx);
                 self.projects_error = None;
                 if self.active_project_id.is_none() {
                     self.conn = ConnState::Live;
@@ -819,6 +847,7 @@ impl CboardApp {
             }
             AppEvent::ProjectsLoaded(Err(err)) => {
                 self.projects_loading = false;
+                self.finish_projects_refresh_spin(cx);
                 self.projects_error = Some(err);
                 if self.active_project_id.is_none() {
                     self.conn = ConnState::Offline;
@@ -870,8 +899,16 @@ impl CboardApp {
                         if prev == ConnState::Reconnecting
                             && matches!(state, ConnState::Live | ConnState::ReadOnly)
                         {
+                            if let Some(graph) = &self.graph {
+                                graph.update(cx, |g, cx| g.refresh(cx));
+                            }
                             self.pending_ws_refetch = true;
                             self.maybe_flush_ws_refetch(cx);
+                        }
+                    }
+                    WsEvent::GraphChanged => {
+                        if let Some(graph) = &self.graph {
+                            graph.update(cx, |g, cx| g.refresh(cx));
                         }
                     }
                     WsEvent::SceneChanged => {
@@ -972,7 +1009,15 @@ impl CboardApp {
                 archived,
                 result,
             } => {
-                if archived {
+                let closes_modal = archived
+                    || matches!(
+                        &self.modal,
+                        Some(
+                            AppModal::ProjectSettings { id: mid, .. }
+                                | AppModal::ArchiveProjectConfirm { id: mid, .. }
+                        ) if mid == &id
+                    );
+                if closes_modal {
                     self.modal_busy = false;
                 }
                 match result {
@@ -980,7 +1025,7 @@ impl CboardApp {
                         if let Some(p) = self.projects.iter_mut().find(|p| p.id == id) {
                             p.archived = archived;
                         }
-                        if archived {
+                        if closes_modal {
                             self.modal = None;
                             self.modal_error = None;
                             self.pending_root_focus = true;
@@ -996,7 +1041,7 @@ impl CboardApp {
                         self.refresh_projects(cx);
                     }
                     Err(e) => {
-                        if archived && self.modal.is_some() {
+                        if closes_modal && self.modal.is_some() {
                             self.modal_error = Some(e);
                         } else {
                             let verb = if archived { "archive" } else { "restore" };
@@ -1136,6 +1181,10 @@ impl CboardApp {
     }
 
     fn reset_project_workspace_state(&mut self) {
+        self.graph = None;
+        self.docs = None;
+        self.jump = None;
+        self.open_doc_path = None;
         self.close_nudge_group();
         self.close_open_undo_group();
         self.undo_histories.clear();
@@ -1234,8 +1283,47 @@ impl CboardApp {
         }
     }
 
+    pub fn is_projects_refresh_spinning(&self) -> bool {
+        self.projects_loading || self.projects_spin_started.is_some()
+    }
+
+    fn start_projects_refresh_spin(&mut self, cx: &mut Context<Self>) {
+        if self.projects_spin_started.is_none() {
+            self.projects_spin_gen = self.projects_spin_gen.wrapping_add(1);
+            self.projects_spin_started = Some(Instant::now());
+        }
+        self.projects_spin_stop_task = None;
+        cx.notify();
+    }
+
+    fn finish_projects_refresh_spin(&mut self, cx: &mut Context<Self>) {
+        let Some(started) = self.projects_spin_started else {
+            return;
+        };
+        let rem = remaining_spin_duration(started.elapsed(), REFRESH_SPIN_PERIOD);
+        if rem.is_zero() {
+            self.projects_spin_started = None;
+            self.projects_spin_stop_task = None;
+            return;
+        }
+        let expected_gen = self.projects_spin_gen;
+        let executor = cx.background_executor().clone();
+        self.projects_spin_stop_task = Some(cx.spawn(async move |this, cx| {
+            executor.timer(rem).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.projects_spin_gen == expected_gen && !app.projects_loading {
+                    app.projects_spin_started = None;
+                    app.projects_spin_stop_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub fn refresh_projects(&mut self, cx: &mut Context<Self>) {
+        self.start_projects_refresh_spin(cx);
         let Some(api) = self.api.clone() else {
+            self.finish_projects_refresh_spin(cx);
             return;
         };
         self.projects_loading = true;
@@ -1483,10 +1571,45 @@ impl CboardApp {
     }
 
     pub fn toggle_sidebars(&mut self, cx: &mut Context<Self>) {
-        self.sidebar.toggle_both();
+        match self.surface {
+            Surface::Canvas => self.sidebar.toggle_both(),
+            Surface::Documents => self.sidebar.toggle_left(),
+            Surface::Graph => self.sidebar.toggle_right(),
+            _ => return,
+        }
+        self.sync_sidebar_entities(cx);
         self.prefs.apply_sidebar(self.sidebar);
         self.persist_prefs();
         cx.notify();
+    }
+
+    pub fn toggle_left_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.toggle_left();
+        self.sync_sidebar_entities(cx);
+        self.prefs.apply_sidebar(self.sidebar);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    pub fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.toggle_right();
+        self.sync_sidebar_entities(cx);
+        self.prefs.apply_sidebar(self.sidebar);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    fn sync_sidebar_entities(&self, cx: &mut Context<Self>) {
+        if let Some(docs) = &self.docs {
+            docs.update(cx, |d, cx| {
+                d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+            });
+        }
+        if let Some(graph) = &self.graph {
+            graph.update(cx, |g, cx| {
+                g.set_inspector_sidebar(self.sidebar.right_open, self.sidebar.right_width, cx);
+            });
+        }
     }
 
     pub fn select_layer(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -1824,6 +1947,23 @@ impl CboardApp {
             return;
         }
         self.selected_layers.clear();
+        self.close_color_picker(None, cx);
+        self.submit_scene_ops(ops, false, false, false, cx);
+    }
+
+    fn delete_layer_by_id(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.is_canvas_editable() {
+            return;
+        }
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let target = vec![id.clone()];
+        let ops = scene.delete_selection_ops(&target);
+        if ops.is_empty() {
+            return;
+        }
+        self.selected_layers.retain(|sel| sel != &id);
         self.close_color_picker(None, cx);
         self.submit_scene_ops(ops, false, false, false, cx);
     }
@@ -2445,6 +2585,44 @@ impl CboardApp {
         }
     }
 
+    pub fn open_project_settings_modal(
+        &mut self,
+        id: String,
+        title: String,
+        archived: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_modal_with_value(
+            AppModal::ProjectSettings {
+                id,
+                title: title.clone(),
+                archived,
+            },
+            title,
+            window,
+            cx,
+        );
+    }
+
+    pub fn open_rename_layer_modal(
+        &mut self,
+        id: String,
+        current_title: String,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_modal_with_value(
+            AppModal::RenameLayer {
+                id,
+                current_title: current_title.clone(),
+            },
+            current_title,
+            window,
+            cx,
+        );
+    }
+
     pub fn open_rename_project_modal(
         &mut self,
         id: String,
@@ -2495,6 +2673,12 @@ impl CboardApp {
 
     pub fn restore_project(&mut self, id: String, cx: &mut Context<Self>) {
         if let Some(api) = self.api.clone() {
+            if matches!(
+                &self.modal,
+                Some(AppModal::ProjectSettings { id: mid, .. }) if mid == &id
+            ) {
+                self.modal_busy = true;
+            }
             let tx = self.event_tx.clone();
             let api_call = Arc::clone(&api);
             api.spawn_future(async move {
@@ -2505,8 +2689,18 @@ impl CboardApp {
                     result: res,
                 });
             });
-        } else if let Some(p) = self.projects.iter_mut().find(|p| p.id == id) {
-            p.archived = false;
+        } else {
+            if let Some(p) = self.projects.iter_mut().find(|p| p.id == id) {
+                p.archived = false;
+            }
+            if matches!(
+                &self.modal,
+                Some(AppModal::ProjectSettings { id: mid, .. }) if mid == &id
+            ) {
+                self.modal = None;
+                self.modal_error = None;
+                self.pending_root_focus = true;
+            }
         }
         cx.notify();
     }
@@ -2625,7 +2819,7 @@ impl CboardApp {
                     return;
                 }
             }
-            AppModal::RenameProject { id, .. } => {
+            AppModal::RenameProject { id, .. } | AppModal::ProjectSettings { id, .. } => {
                 let title = typed.trim().to_owned();
                 if let Some(api) = self.api.clone() {
                     self.modal_busy = true;
@@ -2760,6 +2954,22 @@ impl CboardApp {
                     self.apply_scene_response(&pid, next_page.as_deref(), resp, false, cx);
                 }
             }
+            AppModal::RenameLayer { id, .. } => {
+                if !self.is_canvas_editable() {
+                    self.close_modal(window, cx);
+                    return;
+                }
+                let ops = self
+                    .scene
+                    .as_ref()
+                    .and_then(|s| s.get(&id))
+                    .and_then(|layer| rename_layer_ops(layer, &typed));
+                self.modal = None;
+                self.modal_error = None;
+                if let Some(ops) = ops {
+                    self.submit_scene_ops(ops, false, false, false, cx);
+                }
+            }
         }
         if self.modal.is_none() {
             if let Some(w) = window {
@@ -2877,10 +3087,20 @@ impl CboardApp {
             }
             let cur_x: f32 = ev.position.x.into();
             let delta = cur_x - drag.start_x;
-            match drag.side {
-                ResizeSide::Left => self.sidebar.set_left_width(drag.start_width + delta),
-                ResizeSide::Right => self.sidebar.set_right_width(drag.start_width - delta),
+            let collapsed = match drag.side {
+                ResizeSide::Left => self.sidebar.drag_left_width(drag.start_width + delta),
+                ResizeSide::Right => self.sidebar.drag_right_width(drag.start_width - delta),
+            };
+            if collapsed {
+                match drag.side {
+                    ResizeSide::Left => self.sidebar.left_width = drag.start_width,
+                    ResizeSide::Right => self.sidebar.right_width = drag.start_width,
+                }
+                self.sidebar_drag = None;
+                self.prefs.apply_sidebar(self.sidebar);
+                self.persist_prefs();
             }
+            self.sync_sidebar_entities(cx);
             cx.notify();
             return;
         }
@@ -2913,6 +3133,10 @@ impl CboardApp {
             LeftRailEvent::CreatePage => self.create_canvas_page(cx),
             LeftRailEvent::RenamePage(page) => self.open_rename_page_modal(page, None, cx),
             LeftRailEvent::DeletePage(page) => self.open_delete_page_modal(page, None, cx),
+            LeftRailEvent::RenameLayer { id, current_name } => {
+                self.open_rename_layer_modal(id, current_name, None, cx);
+            }
+            LeftRailEvent::DeleteLayer(id) => self.delete_layer_by_id(id, cx),
         }
     }
 
@@ -3091,11 +3315,74 @@ impl Render for CboardApp {
             .map(|d| d.to_string_lossy().into_owned());
         let is_loopback = is_loopback_base_url(&self.server_url);
 
+        if self.surface != Surface::Graph {
+            self.graph = None;
+        }
+        if self.surface != Surface::Documents {
+            self.docs = None;
+        }
+        if let (Some(api), Some(project)) = (self.api.clone(), self.active_project_id.clone()) {
+            match self.surface {
+                Surface::Graph => {
+                    let graph = self.graph.get_or_insert_with(|| {
+                        let view =
+                            cx.new(|cx| GraphView::new(api, project, self.theme_mode, window, cx));
+                        cx.subscribe(&view, |this, _, ev: &OpenWorkspaceDoc, cx| {
+                            this.open_doc_path = Some(ev.0.clone());
+                            this.switch_surface(Surface::Documents, None, cx);
+                        })
+                        .detach();
+                        cx.subscribe(&view, |this, _, ev: &StartGraphSidebarResize, cx| {
+                            this.start_sidebar_resize(ResizeSide::Right, ev.0, cx);
+                        })
+                        .detach();
+                        view
+                    });
+                    graph.update(cx, |g, cx| {
+                        g.set_mode(self.theme_mode, cx);
+                        g.set_inspector_sidebar(
+                            self.sidebar.right_open,
+                            self.sidebar.right_width,
+                            cx,
+                        );
+                        if let Some(id) = self.jump.take() {
+                            g.jump(id, cx);
+                        }
+                    });
+                }
+                Surface::Documents => {
+                    if self.docs.is_none() {
+                        let docs = cx.new(|cx| DocsView::new(api, project, cx));
+                        cx.subscribe(&docs, |this, _, ev: &JumpToNode, cx| {
+                            this.jump = Some(ev.0.clone());
+                            this.switch_surface(Surface::Graph, None, cx);
+                        })
+                        .detach();
+                        cx.subscribe(&docs, |this, _, ev: &StartDocsSidebarResize, cx| {
+                            this.start_sidebar_resize(ResizeSide::Left, ev.0, cx);
+                        })
+                        .detach();
+                        self.docs = Some(docs);
+                    }
+                    if let Some(docs) = self.docs.as_ref() {
+                        docs.update(cx, |d, cx| {
+                            d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                            if let Some(path) = self.open_doc_path.take() {
+                                d.open_path(path, cx);
+                            }
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
         let body: AnyElement = match self.surface {
             Surface::Home => render_home(
                 p,
                 &self.projects,
                 self.projects_loading,
+                self.is_projects_refresh_spinning(),
+                self.projects_spin_gen,
                 self.projects_error.as_deref(),
                 &self.server_url,
                 self.project_scope,
@@ -3135,12 +3422,29 @@ impl Render for CboardApp {
                     workspace_input: &self.workspace_input,
                     is_loopback,
                     mcp_copied: self.mcp_copied,
+                    scroll_handle: &self.settings_scroll,
                 },
                 cx,
             ),
-            Surface::Notebooks | Surface::Documents | Surface::Graph => {
-                render_stub_surface(p, self.surface, active_title.as_deref(), cx)
-            }
+            Surface::Graph => self
+                .graph
+                .clone()
+                .map(|v| v.into_any_element())
+                .unwrap_or_else(|| {
+                    div()
+                        .child("Open a project to explore its graph")
+                        .into_any_element()
+                }),
+            Surface::Documents => self
+                .docs
+                .clone()
+                .map(|v| v.into_any_element())
+                .unwrap_or_else(|| {
+                    div()
+                        .child("Open a project to read workspace documents")
+                        .into_any_element()
+                }),
+            Surface::Notebooks => render_stub_surface(p, self.surface, active_title.as_deref(), cx),
         };
 
         let window_title = match active_title.as_deref() {
@@ -3154,7 +3458,9 @@ impl Render for CboardApp {
             .id("cboard-root")
             .track_focus(&self.focus_handle)
             .when(
-                self.surface == Surface::Canvas && !self.palette_open && !modal_open,
+                matches!(self.surface, Surface::Canvas | Surface::Graph)
+                    && !self.palette_open
+                    && !modal_open,
                 |this| this.key_context("CanvasWorkspace"),
             )
             .size_full()
@@ -3174,7 +3480,10 @@ impl Render for CboardApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebars, _, cx| {
-                if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
+                if (this.surface.has_left_sidebar() || this.surface.has_right_sidebar())
+                    && !this.palette_open
+                    && this.modal.is_none()
+                {
                     this.toggle_sidebars(cx);
                 } else {
                     cx.propagate();
@@ -3202,6 +3511,20 @@ impl Render for CboardApp {
                     }
                 } else if this.surface == Surface::Settings && this.workspace_editing {
                     this.cancel_workspace_edit(Some(window), cx);
+                } else if this.surface == Surface::Canvas
+                    && this
+                        .left_rail
+                        .update(cx, |rail, cx| rail.close_context_menu(cx))
+                {
+                    // Closed left-rail context menu.
+                } else if this.surface == Surface::Graph {
+                    if let Some(graph) = &this.graph {
+                        if !graph.update(cx, |g, cx| g.clear_selection(cx)) {
+                            cx.propagate();
+                        }
+                    } else {
+                        cx.propagate();
+                    }
                 } else if !this.selected_layers.is_empty() {
                     this.select_layer(None, cx);
                 } else {
@@ -3288,6 +3611,13 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
                     this.viewport.update(cx, |vp, cx| vp.zoom_by_step(true, cx));
+                } else if this.surface == Surface::Graph
+                    && !this.palette_open
+                    && this.modal.is_none()
+                {
+                    if let Some(graph) = &this.graph {
+                        graph.update(cx, |g, cx| g.zoom_in(cx));
+                    }
                 } else {
                     cx.propagate();
                 }
@@ -3296,6 +3626,13 @@ impl Render for CboardApp {
                 if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
                     this.viewport
                         .update(cx, |vp, cx| vp.zoom_by_step(false, cx));
+                } else if this.surface == Surface::Graph
+                    && !this.palette_open
+                    && this.modal.is_none()
+                {
+                    if let Some(graph) = &this.graph {
+                        graph.update(cx, |g, cx| g.zoom_out(cx));
+                    }
                 } else {
                     cx.propagate();
                 }
@@ -3303,6 +3640,13 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
                 if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
                     this.viewport.update(cx, |vp, cx| vp.zoom_reset(cx));
+                } else if this.surface == Surface::Graph
+                    && !this.palette_open
+                    && this.modal.is_none()
+                {
+                    if let Some(graph) = &this.graph {
+                        graph.update(cx, |g, cx| g.zoom_reset(cx));
+                    }
                 } else {
                     cx.propagate();
                 }
@@ -3310,6 +3654,11 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &ZoomFit, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.viewport.update(cx, |vp, cx| vp.zoom_fit(cx));
+                } else if this.surface == Surface::Graph && !this.is_text_input_focused(window, cx)
+                {
+                    if let Some(graph) = &this.graph {
+                        graph.update(cx, |g, cx| g.fit(cx));
+                    }
                 } else {
                     cx.propagate();
                 }
@@ -3342,11 +3691,7 @@ impl Render for CboardApp {
                                 .flex()
                                 .items_center()
                                 .gap(px(7.0))
-                                .child(
-                                    Icon::new(IconName::LayoutDashboard)
-                                        .xsmall()
-                                        .text_color(p.accent_text),
-                                )
+                                .child(render_brand_mark(16.0))
                                 .child(
                                     div()
                                         .text_size(px(12.0))
@@ -3475,20 +3820,7 @@ impl CboardApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.switch_surface(Surface::Home, Some(window), cx);
                             }))
-                            .child(
-                                div()
-                                    .size(px(22.0))
-                                    .rounded(px(5.0))
-                                    .bg(p.accent)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        Icon::new(IconName::LayoutDashboard)
-                                            .xsmall()
-                                            .text_color(p.on_accent),
-                                    ),
-                            )
+                            .child(render_brand_mark(22.0))
                             .child(
                                 div()
                                     .text_size(px(14.0))
@@ -3513,6 +3845,50 @@ impl CboardApp {
                                 .truncate()
                                 .child(title.to_owned()),
                         )
+                    })
+                    .when(self.surface.has_left_sidebar(), |this| {
+                        let open = self.sidebar.left_open;
+                        this.child(
+                            div()
+                                .id("toggle-left-sidebar-btn")
+                                .test_support()
+                                .size(px(28.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(if open { p.border_strong } else { p.border })
+                                .bg(if open {
+                                    p.surface_2
+                                } else if self.theme_mode.is_dark() {
+                                    p.bg_app
+                                } else {
+                                    p.surface
+                                })
+                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_left_sidebar(cx);
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::PanelLeft
+                                    } else {
+                                        IconName::PanelLeftOpen
+                                    })
+                                    .xsmall()
+                                    .text_color(if open {
+                                        p.text
+                                    } else {
+                                        p.text_3
+                                    }),
+                                ),
+                        )
+                    })
+                    .when(!self.surface.has_left_sidebar(), |this| {
+                        // Keeps the cluster width constant so nothing shifts between surfaces.
+                        this.child(div().size(px(28.0)).flex_none())
                     }),
             )
             .child(div().flex().items_center().gap(px(4.0)).children(
@@ -3563,28 +3939,80 @@ impl CboardApp {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .when(self.surface == Surface::Canvas, |this| {
+                    .when(self.surface.has_right_sidebar(), |this| {
+                        let open = self.sidebar.right_open;
                         this.child(
-                            Button::new("toggle-sidebars-btn")
-                                .ghost()
-                                .small()
-                                .icon(IconName::PanelLeft)
-                                .tooltip("Toggle sidebars (Ctrl+\\)")
+                            div()
+                                .id("toggle-right-sidebar-btn")
+                                .test_support()
+                                .size(px(28.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(if open { p.border_strong } else { p.border })
+                                .bg(if open {
+                                    p.surface_2
+                                } else if self.theme_mode.is_dark() {
+                                    p.bg_app
+                                } else {
+                                    p.surface
+                                })
+                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_sidebars(cx);
-                                })),
+                                    this.toggle_right_sidebar(cx);
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::PanelRight
+                                    } else {
+                                        IconName::PanelRightOpen
+                                    })
+                                    .xsmall()
+                                    .text_color(if open {
+                                        p.text
+                                    } else {
+                                        p.text_3
+                                    }),
+                                ),
                         )
                     })
+                    .when(!self.surface.has_right_sidebar(), |this| {
+                        // Keeps the cluster width constant so nothing shifts between surfaces.
+                        this.child(div().size(px(28.0)).flex_none())
+                    })
                     .child(
-                        Button::new("palette-trigger")
-                            .secondary()
-                            .small()
-                            .icon(IconName::Search)
-                            .label("Ctrl+K")
-                            .tooltip("Open command palette")
+                        div()
+                            .id("palette-trigger")
+                            .test_support()
+                            .h(px(28.0))
+                            .px(px(9.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .bg(if self.theme_mode.is_dark() {
+                                p.bg_app
+                            } else {
+                                p.surface_2
+                            })
+                            .border_1()
+                            .border_color(p.border)
+                            .hover(|st| st.bg(p.surface_2).border_color(p.border_strong))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_palette(window, cx);
-                            })),
+                            }))
+                            .child(Icon::new(IconName::Search).xsmall().text_color(p.text_3))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(p.text_3)
+                                    .child("Ctrl+K"),
+                            ),
                     )
                     .child(
                         div()
@@ -3635,4 +4063,57 @@ impl CboardApp {
             )
             .into_any_element()
     }
+}
+
+/// Vector reproduction of `crates/cboard-web/src/icons.rs::brand_svg` (`#1d4ed8` rounded square,
+/// `#93c5fd` connectors, `#ffffff` three-node graph).
+fn render_brand_mark(size_px: f32) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let s = f32::from(bounds.size.width).min(f32::from(bounds.size.height));
+            if s <= 0.0 {
+                return;
+            }
+            let map = |x: f32, y: f32| {
+                bounds.origin + point(px((x - 18.0) / 220.0 * s), px((y - 18.0) / 220.0 * s))
+            };
+            let bg_radius = px(40.0 / 220.0 * s);
+            window.paint_quad(
+                fill(
+                    Bounds::new(bounds.origin, size(px(s), px(s))),
+                    hex(0x1d4ed8),
+                )
+                .corner_radii(bg_radius),
+            );
+
+            let mut connectors = PathBuilder::stroke(px((18.0 / 220.0 * s).max(1.2)));
+            let root = map(86.5, 127.5);
+            let top = map(163.5, 84.0);
+            let bot = map(163.5, 171.0);
+            connectors.move_to(root);
+            connectors.line_to(top);
+            connectors.move_to(root);
+            connectors.line_to(bot);
+            if let Ok(path) = connectors.build() {
+                window.paint_path(path, hex(0x93c5fd));
+            }
+
+            let white = hex(0xffffff);
+            for (at, r_unit) in [(root, 20.0), (top, 18.0), (bot, 18.0)] {
+                let r = px(r_unit / 220.0 * s);
+                window.paint_quad(quad(
+                    Bounds::new(at - point(r, r), size(r * 2.0, r * 2.0)),
+                    r,
+                    white,
+                    px(0.0),
+                    white.opacity(0.0),
+                    BorderStyle::Solid,
+                ));
+            }
+        },
+    )
+    .size(px(size_px))
+    .flex_none()
+    .into_any_element()
 }

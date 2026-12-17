@@ -137,25 +137,96 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).current_surface(), Surface::Home);
         assert_eq!(app.read(cx).theme_mode(), AppThemeMode::AshDark);
         assert!(Theme::global(cx).is_dark());
+        assert!(window.try_find("toggle-left-sidebar-btn").is_none());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_none());
+
+        // Clicking Projects refresh starts at least a 1-rotation spin even without live API
+        window.click("refresh-projects", cx);
+        assert!(app.read(cx).is_projects_refresh_spinning());
 
         // Toggle Ash Dark -> Neutral Light
         window.click("theme-toggle-btn", cx);
         assert_eq!(app.read(cx).theme_mode(), AppThemeMode::Light);
         assert!(!Theme::global(cx).is_dark());
 
-        // Click project card on Home -> navigates to Canvas
+        // Click project card on Home -> navigates to Canvas. The sidebar toggles sit on the inner
+        // sides of the top-bar clusters: right of the brand, left of Ctrl+K.
         window.click(format!("project-card-{project_id}"), cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
+        window.render_frame(cx);
+        assert!(
+            window.find("toggle-left-sidebar-btn").bounds().left()
+                >= window.find("brand-home-btn").bounds().right()
+        );
+        assert!(
+            window.find("toggle-right-sidebar-btn").bounds().right()
+                <= window.find("palette-trigger").bounds().left()
+        );
+        let topbar_ids = [
+            "brand-home-btn",
+            "nav-tab-Canvas",
+            "nav-tab-Notebooks",
+            "nav-tab-Documents",
+            "nav-tab-Graph",
+            "palette-trigger",
+            "settings-btn",
+            "theme-toggle-btn",
+        ];
+        let topbar_x: Vec<_> = topbar_ids
+            .iter()
+            .map(|id| window.find(*id).bounds().origin.x)
+            .collect();
+        let assert_topbar_stable = |window: &mut gpui_kit::Window| {
+            for (id, x) in topbar_ids.iter().zip(&topbar_x) {
+                assert_eq!(window.find(*id).bounds().origin.x, *x, "{id} shifted");
+            }
+        };
 
-        // Switch across stub surfaces, Settings, and back to Home
+        // Switch across Notebooks (none), Documents (left only), Graph (right only), Settings (none), Home (none)
         window.click("nav-tab-Notebooks", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-left-sidebar-btn").is_none());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_none());
+        assert_topbar_stable(window);
+
         window.click("nav-tab-Documents", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Documents);
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-left-sidebar-btn").is_some());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_none());
+        assert_topbar_stable(window);
+
         window.click("nav-tab-Graph", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Graph);
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-left-sidebar-btn").is_none());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_some());
+        assert!(window.try_find("nav-tab-graph-readonly").is_none());
+        assert!(window.try_find("palette-trigger").is_some());
+        assert_topbar_stable(window);
+
         window.click("settings-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
+        window.render_frame(cx);
+
+        // Remote/Relay Connect button stays aligned inside its section card bounds
+        let relay_card = window.find("settings-sec-relay").bounds();
+        let relay_btn = window.find("relay-connect-disabled").bounds();
+        assert!(relay_btn.left() >= relay_card.left());
+        assert!(relay_btn.right() <= relay_card.right());
+
+        // Clicking Settings nav items scrolls settings-body to that section and back
+        window.click("settings-nav-Server & MCP", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).settings_scroll_offset_y() < px(0.0));
+        window.click("settings-nav-General", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).settings_scroll_offset_y(), px(0.0));
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-left-sidebar-btn").is_none());
+        assert!(window.try_find("toggle-right-sidebar-btn").is_none());
+
         window.click("brand-home-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Home);
     })
@@ -173,15 +244,37 @@ fn canvas_sidebars_palette_zoom_and_layer_selection(cx: &mut TestAppContext) {
         assert!(app.read(cx).sidebar_state().left_open);
         assert!(app.read(cx).sidebar_state().right_open);
 
-        // Collapse and restore sidebars via topbar button (same action as Ctrl+\)
-        window.click("toggle-sidebars-btn", cx);
+        // Collapse and restore left & right sidebars independently via topbar toggles
+        window.click("toggle-left-sidebar-btn", cx);
+        assert!(!app.read(cx).sidebar_state().left_open);
+        assert!(app.read(cx).sidebar_state().right_open);
+        window.click("toggle-right-sidebar-btn", cx);
         assert!(!app.read(cx).sidebar_state().left_open);
         assert!(!app.read(cx).sidebar_state().right_open);
-        window.click("toggle-sidebars-btn", cx);
+        window.click("toggle-left-sidebar-btn", cx);
+        window.click("toggle-right-sidebar-btn", cx);
         assert!(app.read(cx).sidebar_state().left_open);
         assert!(app.read(cx).sidebar_state().right_open);
 
-        // Select a layer from the left Layers panel (LeftRailEvent flushes on step boundary)
+        // Dragging the left resize handle past < 120px collapses it closed while preserving open width
+        window.render_frame(cx);
+        let saved_left_width = app.read(cx).sidebar_state().left_width;
+        let handle = window.find("resize-left-rail").bounds();
+        let start = handle.center();
+        window.drag(start, point(px(60.0), start.y), cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).sidebar_state().left_open);
+        assert_eq!(app.read(cx).sidebar_state().left_width, saved_left_width);
+
+        // Toggle reopens left rail at the saved width
+        window.click("toggle-left-sidebar-btn", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).sidebar_state().left_open);
+        assert_eq!(app.read(cx).sidebar_state().left_width, saved_left_width);
+
+        // Select a layer from the left Layers panel (expand frame-hero first, LeftRailEvent flushes on step boundary)
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         window.click("layer-row-rect-card", cx);
     });
 
@@ -281,6 +374,21 @@ fn settings_theme_persistence_and_workspace_edit_round_trip(cx: &mut TestAppCont
 
         window.click("settings-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
+        window.render_frame(cx);
+
+        // Remote/Relay Connect button stays aligned inside its section card bounds
+        let relay_card = window.find("settings-sec-relay").bounds();
+        let relay_btn = window.find("relay-connect-disabled").bounds();
+        assert!(relay_btn.left() >= relay_card.left());
+        assert!(relay_btn.right() <= relay_card.right());
+
+        // Clicking Settings nav items scrolls settings-body to that section and back
+        window.click("settings-nav-Server & MCP", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).settings_scroll_offset_y() < px(0.0));
+        window.click("settings-nav-General", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).settings_scroll_offset_y(), px(0.0));
 
         // Switch 3-way theme preferences and confirm persistence on disk
         window.click("theme-opt-light", cx);
@@ -354,19 +462,25 @@ fn home_project_create_rename_archive_restore_and_safe_delete(cx: &mut TestAppCo
             .id
             .clone();
 
-        // Back to Home -> click card Rename button (must NOT open Canvas)
+        // Back to Home -> click card Settings gear button (must NOT open Canvas)
         window.click("brand-home-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Home);
-        window.click(format!("project-rename-{created_id}"), cx);
+        assert!(window
+            .try_find(format!("project-rename-{created_id}"))
+            .is_none());
+        assert!(window
+            .try_find(format!("project-archive-{created_id}"))
+            .is_none());
+        window.click(format!("project-settings-{created_id}"), cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Home);
         assert!(matches!(
             app.read(cx).active_modal(),
-            Some(AppModal::RenameProject { .. })
+            Some(AppModal::ProjectSettings { .. })
         ));
         window.click("modal-input", cx);
         window.press("ctrl-a", cx);
         window.input("Alpha Renamed", cx);
-        window.click("modal-confirm-btn", cx);
+        window.click("project-settings-rename-btn", cx);
         assert!(app.read(cx).active_modal().is_none());
         assert!(app
             .read(cx)
@@ -374,8 +488,9 @@ fn home_project_create_rename_archive_restore_and_safe_delete(cx: &mut TestAppCo
             .iter()
             .any(|p| p.id == created_id && p.title == "Alpha Renamed"));
 
-        // Archive with confirmation modal, then view Archived tab and Restore
-        window.click(format!("project-archive-{created_id}"), cx);
+        // Archive via Project Settings -> confirmation modal, then view Archived tab and Restore
+        window.click(format!("project-settings-{created_id}"), cx);
+        window.click("project-settings-archive-btn", cx);
         assert!(matches!(
             app.read(cx).active_modal(),
             Some(AppModal::ArchiveProjectConfirm { .. })
@@ -391,7 +506,9 @@ fn home_project_create_rename_archive_restore_and_safe_delete(cx: &mut TestAppCo
         );
 
         window.click("scope-Archived", cx);
-        window.click(format!("project-restore-{created_id}"), cx);
+        window.click(format!("project-settings-{created_id}"), cx);
+        window.click("project-settings-restore-btn", cx);
+        assert!(app.read(cx).active_modal().is_none());
         assert!(
             !app.read(cx)
                 .projects()
@@ -401,12 +518,14 @@ fn home_project_create_rename_archive_restore_and_safe_delete(cx: &mut TestAppCo
                 .archived
         );
 
-        // Archive again, then test typed-name guard on Delete modal
+        // Archive again via Project Settings, then test typed-name guard on Delete modal
         window.click("scope-All", cx);
-        window.click(format!("project-archive-{created_id}"), cx);
+        window.click(format!("project-settings-{created_id}"), cx);
+        window.click("project-settings-archive-btn", cx);
         window.click("modal-confirm-btn", cx);
         window.click("scope-Archived", cx);
-        window.click(format!("project-delete-{created_id}"), cx);
+        window.click(format!("project-settings-{created_id}"), cx);
+        window.click("project-settings-delete-btn", cx);
         assert!(matches!(
             app.read(cx).active_modal(),
             Some(AppModal::DeleteProjectConfirm { .. })
@@ -468,8 +587,12 @@ fn canvas_page_create_rename_delete_and_last_page_fallback(cx: &mut TestAppConte
         window.press("escape", cx);
         assert!(app.read(cx).active_modal().is_none());
 
-        // Rename via row action button
-        window.click("page-rename-page-1", cx);
+        // Inline rename/delete buttons are removed; use right-click context menu instead
+        assert!(window.try_find("page-rename-page-1").is_none());
+        assert!(window.try_find("page-delete-page-1").is_none());
+        window.right_click("page-page-1", cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-rename", cx);
     });
 
     step(cx, window, |window, cx| {
@@ -480,8 +603,10 @@ fn canvas_page_create_rename_delete_and_last_page_fallback(cx: &mut TestAppConte
         window.click("modal-confirm-btn", cx);
         assert_eq!(app.read(cx).pages()[0].title, "System Map");
 
-        // Delete active page (p3_id) -> falls back cleanly to sibling
-        window.click(format!("page-delete-{p3_id}"), cx);
+        // Delete active page (p3_id) via right-click -> falls back cleanly to sibling
+        window.right_click(format!("page-{p3_id}"), cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-delete", cx);
     });
 
     step(cx, window, |window, cx| {
@@ -498,7 +623,9 @@ fn canvas_page_create_rename_delete_and_last_page_fallback(cx: &mut TestAppConte
         assert!(app.read(cx).active_page_id().is_some());
 
         // Delete remaining pages down to 0 -> empty canvas state with '+ New Page' CTA
-        window.click("page-delete-page-2", cx);
+        window.right_click("page-page-2", cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-delete", cx);
     });
 
     step(cx, window, |window, cx| {
@@ -506,7 +633,9 @@ fn canvas_page_create_rename_delete_and_last_page_fallback(cx: &mut TestAppConte
         window.click("modal-confirm-btn", cx);
         assert_eq!(app.read(cx).pages().len(), 1);
 
-        window.click("page-delete-page-1", cx);
+        window.right_click("page-page-1", cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-delete", cx);
     });
 
     step(cx, window, |window, cx| {
@@ -899,6 +1028,8 @@ fn canvas_undo_redo_coalescing_and_delete_remap(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(!app.read(cx).can_undo());
         assert!(!app.read(cx).can_redo());
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         window.click("layer-row-rect-card", cx);
     });
 
@@ -986,16 +1117,27 @@ fn collapsible_layer_tree_and_double_click_zoom_to_frame(cx: &mut TestAppContext
     let (rail, z_out) = step(cx, window, |window, cx| {
         window.render_frame(cx);
         let rail = app.read(cx).left_rail().clone();
+        // Containers start folded/collapsed by default
+        assert!(rail.read(cx).is_layer_collapsed("frame-hero"));
+        assert_eq!(rail.read(cx).visible_row_count(), 1);
+        assert!(window.try_find("layer-row-rect-card").is_none());
+
+        // Expand frame-hero -> reveals all 4 rows
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
+        assert!(!rail.read(cx).is_layer_collapsed("frame-hero"));
         assert_eq!(rail.read(cx).visible_row_count(), 4);
 
         // Collapse frame-hero -> hides 3 children
         window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         assert!(rail.read(cx).is_layer_collapsed("frame-hero"));
         assert_eq!(rail.read(cx).visible_row_count(), 1);
         assert!(window.try_find("layer-row-rect-card").is_none());
 
         // Expand back -> restores all 4 rows
         window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         assert!(!rail.read(cx).is_layer_collapsed("frame-hero"));
         assert_eq!(rail.read(cx).visible_row_count(), 4);
 
@@ -1035,6 +1177,8 @@ fn editable_inspector_and_reusable_color_picker(cx: &mut TestAppContext) {
     seed_canvas(cx, window, &app, &project_id);
 
     step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
         window.render_frame(cx);
         window.click("layer-row-rect-card", cx);
     });
@@ -1320,6 +1464,8 @@ fn eyedropper_button_hover_click_applies_undoable_fill(cx: &mut TestAppContext) 
         window.render_frame(cx);
         window.click("zoom-reset", cx);
         window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         window.click("layer-row-rect-card", cx);
     });
     step(cx, window, |window, cx| {
@@ -1409,6 +1555,8 @@ fn eyedropper_i_shortcut_and_escape_cancel(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(!app.read(cx).viewport().read(cx).is_eyedropper_armed());
         assert!(!app.read(cx).is_color_picker_open());
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
         window.click("layer-row-rect-card", cx);
     });
     step(cx, window, |window, cx| {
@@ -1457,5 +1605,49 @@ fn eyedropper_i_shortcut_and_escape_cancel(cx: &mut TestAppContext) {
             fill_of(&app, cx, "ellipse-badge").as_deref(),
             Some("#22c55e")
         );
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_layer_right_click_rename_and_delete(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.right_click("layer-row-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-rename", cx);
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(
+            app.read(cx).active_modal(),
+            Some(AppModal::RenameLayer { .. })
+        ));
+        window.click("modal-input", cx);
+        window.press("ctrl-a", cx);
+        window.input("Hero Renamed", cx);
+        window.click("modal-confirm-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .scene()
+                .unwrap()
+                .get("frame-hero")
+                .unwrap()
+                .name(),
+            "Hero Renamed"
+        );
+
+        window.right_click("layer-row-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("rail-ctx-delete", cx);
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(app.read(cx).scene().unwrap().get("frame-hero").is_none());
     });
 }

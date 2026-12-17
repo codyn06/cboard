@@ -183,6 +183,17 @@ pub fn delete_page_ops(page_id: &str) -> Value {
     json!([{ "op": "delete", "node": page_id }])
 }
 
+pub fn rename_layer_ops(layer: &Layer, title: &str) -> Option<Vec<SceneOp>> {
+    let trimmed = title.trim();
+    (!trimmed.is_empty() && trimmed != layer.name()).then(|| {
+        vec![SceneOp::SetMeta {
+            node: layer.node.id.clone(),
+            key: "title".to_owned(),
+            value: json!(trimmed),
+        }]
+    })
+}
+
 /// Computes the next active page id after deleting `deleted_id`.
 /// If the active page wasn't deleted, it remains active; otherwise prefers the
 /// next sibling (or previous if deleting the last entry), or `None` when empty.
@@ -260,17 +271,25 @@ impl Layer {
     }
 
     pub fn name(&self) -> String {
-        let title_or_text = if self.shape == Shape::Text {
-            self.node.text.chars().take(24).collect::<String>()
-        } else {
-            self.node
-                .meta
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| self.node.title.clone())
-        };
+        let explicit = self
+            .node
+            .meta
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                let t = self.node.title.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            });
+        let title_or_text = explicit.unwrap_or_else(|| {
+            if self.shape == Shape::Text {
+                self.node.text.chars().take(24).collect()
+            } else {
+                String::new()
+            }
+        });
         if title_or_text.trim().is_empty() {
             self.kind_name().to_owned()
         } else {
@@ -1620,5 +1639,54 @@ mod tests {
         assert!(parse_css_color("rgb(NaN, 0, 0)").is_none());
         assert!(parse_css_color("rgba(0, 0, 0, inf)").is_none());
         assert_eq!(parse_css_color("red"), Some(rgba(0xef44_44ff)));
+    }
+
+    #[test]
+    fn rename_layer_ops_and_name_precedence() {
+        let resp = SceneResponse {
+            nodes: vec![
+                SceneNode {
+                    id: "text-untitled".into(),
+                    kind: "TextNode".into(),
+                    parent: Some("root".into()),
+                    position: 0,
+                    title: String::new(),
+                    text: "Body text".into(),
+                    meta: json!({"x": 10.0, "y": 10.0, "w": 120.0, "h": 24.0}),
+                },
+                SceneNode {
+                    id: "text-titled".into(),
+                    kind: "TextNode".into(),
+                    parent: Some("root".into()),
+                    position: 1,
+                    title: "Hero Heading".into(),
+                    text: "Body text".into(),
+                    meta: json!({"x": 10.0, "y": 40.0, "w": 120.0, "h": 24.0}),
+                },
+            ],
+            truncated: false,
+            canvases: vec!["root".into()],
+            designs: vec!["root".into()],
+            design_pages: vec![],
+        };
+        let scene = DesignScene::new(&resp, "root");
+        let untitled = scene.get("text-untitled").unwrap();
+        let titled = scene.get("text-titled").unwrap();
+        assert_eq!(untitled.name(), "Body text");
+        assert_eq!(titled.name(), "Hero Heading");
+
+        assert!(rename_layer_ops(titled, "   ").is_none());
+        assert!(rename_layer_ops(titled, "Hero Heading").is_none());
+
+        let ops = rename_layer_ops(titled, "  Renamed Heading  ").unwrap();
+        assert_eq!(ops.len(), 1);
+        match &ops[0] {
+            SceneOp::SetMeta { node, key, value } => {
+                assert_eq!(node, "text-titled");
+                assert_eq!(key, "title");
+                assert_eq!(value, "Renamed Heading");
+            }
+            other => panic!("unexpected op {other:?}"),
+        }
     }
 }

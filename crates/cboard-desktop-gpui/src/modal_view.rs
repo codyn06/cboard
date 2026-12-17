@@ -38,6 +38,15 @@ pub enum AppModal {
         title: String,
         is_last_page: bool,
     },
+    RenameLayer {
+        id: String,
+        current_title: String,
+    },
+    ProjectSettings {
+        id: String,
+        title: String,
+        archived: bool,
+    },
 }
 
 impl AppModal {
@@ -48,6 +57,8 @@ impl AppModal {
                 | Self::RenameProject { .. }
                 | Self::DeleteProjectConfirm { .. }
                 | Self::RenamePage { .. }
+                | Self::RenameLayer { .. }
+                | Self::ProjectSettings { .. }
         )
     }
 
@@ -63,9 +74,11 @@ impl AppModal {
             return false;
         }
         match self {
-            Self::NewProject { .. } | Self::RenameProject { .. } | Self::RenamePage { .. } => {
-                !input_value.trim().is_empty()
-            }
+            Self::NewProject { .. }
+            | Self::RenameProject { .. }
+            | Self::RenamePage { .. }
+            | Self::RenameLayer { .. }
+            | Self::ProjectSettings { .. } => !input_value.trim().is_empty(),
             Self::DeleteProjectConfirm { title, .. } => input_value == title,
             Self::ArchiveProjectConfirm { .. } | Self::DeletePageConfirm { .. } => true,
         }
@@ -130,12 +143,33 @@ pub fn render_modal(
             },
             "Delete Page",
         ),
+        AppModal::RenameLayer { current_title, .. } => (
+            "Rename Layer",
+            format!("Enter a new name for \"{current_title}\"."),
+            "Rename Layer",
+        ),
+        AppModal::ProjectSettings { title, .. } => (
+            "Project Settings",
+            format!("Manage settings for \"{title}\"."),
+            "Save Name",
+        ),
     };
 
     let can_submit = modal.can_submit(input_value, busy);
     let is_danger = modal.is_danger();
     let show_visibility = matches!(modal, AppModal::NewProject { .. });
     let is_public = matches!(modal, AppModal::NewProject { public: true });
+    let settings_target = if let AppModal::ProjectSettings {
+        id,
+        title,
+        archived,
+    } = modal
+    {
+        Some((id.clone(), title.clone(), *archived))
+    } else {
+        None
+    };
+    let is_settings = settings_target.is_some();
 
     div()
         .id("modal-backdrop")
@@ -184,8 +218,219 @@ pub fn render_modal(
                         .text_color(p.text_2)
                         .child(subtitle),
                 )
-                .when(modal.has_input(), |this| {
+                .when(modal.has_input() && !is_settings, |this| {
                     this.child(Input::new(input).id("modal-input").aria_label(title))
+                })
+                .when_some(settings_target, |this, (proj_id, proj_title, proj_archived)| {
+                    let archive_id = proj_id.clone();
+                    let archive_title = proj_title.clone();
+                    let delete_id = proj_id;
+                    let delete_title = proj_title;
+                    let rename_changed =
+                        !input_value.trim().is_empty() && input_value.trim() != delete_title;
+                    this.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .p(px(12.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.surface_2)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .text_color(p.text_2)
+                                            .child("Project Name"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(input)
+                                                        .id("modal-input")
+                                                        .aria_label("Project Name"),
+                                                ),
+                                            )
+                                            .child(
+                                                Button::new("project-settings-rename-btn")
+                                                    .primary()
+                                                    .small()
+                                                    .label(if busy { "Saving…" } else { "Save" })
+                                                    .disabled(busy || !can_submit || !rename_changed)
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.submit_modal(Some(window), cx);
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .p(px(12.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.surface_2)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                                    .text_color(p.text)
+                                                    .child(if proj_archived {
+                                                        "Restore project"
+                                                    } else {
+                                                        "Archive project"
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.text_3)
+                                                    .child(if proj_archived {
+                                                        "Move back to active projects."
+                                                    } else {
+                                                        "Hide from active projects; restore anytime."
+                                                    }),
+                                            ),
+                                    )
+                                    .child(if proj_archived {
+                                        div()
+                                            .id("project-settings-restore-btn")
+                                            .test_support()
+                                            .h(px(28.0))
+                                            .px(px(12.0))
+                                            .rounded(px(6.0))
+                                            .bg(p.surface_3)
+                                            .border_1()
+                                            .border_color(p.border_strong)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .when(busy, |this| this.opacity(0.5))
+                                            .when(!busy, |this| {
+                                                this.cursor_pointer()
+                                                    .hover(|st| {
+                                                        st.bg(p.surface).border_color(p.text_3)
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.restore_project(
+                                                            archive_id.clone(),
+                                                            cx,
+                                                        );
+                                                    }))
+                                            })
+                                            .child("Restore")
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .id("project-settings-archive-btn")
+                                            .test_support()
+                                            .h(px(28.0))
+                                            .px(px(12.0))
+                                            .rounded(px(6.0))
+                                            .bg(p.surface_3)
+                                            .border_1()
+                                            .border_color(p.border_strong)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .when(busy, |this| this.opacity(0.5))
+                                            .when(!busy, |this| {
+                                                this.cursor_pointer()
+                                                    .hover(|st| {
+                                                        st.bg(p.surface).border_color(p.text_3)
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.open_archive_project_modal(
+                                                                archive_id.clone(),
+                                                                archive_title.clone(),
+                                                                Some(window),
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                            })
+                                            .child("Archive")
+                                            .into_any_element()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .p(px(12.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.surface_2)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                                    .text_color(p.text)
+                                                    .child("Delete project"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.text_3)
+                                                    .child("Permanently remove project and scenes."),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("project-settings-delete-btn")
+                                            .danger()
+                                            .small()
+                                            .label("Delete…")
+                                            .disabled(busy)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_delete_project_modal(
+                                                    delete_id.clone(),
+                                                    delete_title.clone(),
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            ),
+                    )
                 })
                 .when(show_visibility, |this| {
                     this.child(
@@ -248,29 +493,43 @@ pub fn render_modal(
                         .items_center()
                         .justify_end()
                         .gap(px(8.0))
-                        .child(
-                            Button::new("modal-cancel-btn")
-                                .secondary()
-                                .small()
-                                .label("Cancel")
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_modal(Some(window), cx);
-                                })),
-                        )
-                        .child({
-                            let btn = Button::new("modal-confirm-btn")
-                                .small()
-                                .label(if busy { "Working…" } else { confirm_label })
-                                .disabled(!can_submit);
-                            let btn = if is_danger {
-                                btn.danger()
-                            } else {
-                                btn.primary()
-                            };
-                            btn.on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_modal(Some(window), cx);
-                            }))
+                        .when(is_settings, |this| {
+                            this.child(
+                                Button::new("modal-close-btn")
+                                    .secondary()
+                                    .small()
+                                    .label("Close")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_modal(Some(window), cx);
+                                    })),
+                            )
+                        })
+                        .when(!is_settings, |this| {
+                            this.child(
+                                Button::new("modal-cancel-btn")
+                                    .secondary()
+                                    .small()
+                                    .label("Cancel")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_modal(Some(window), cx);
+                                    })),
+                            )
+                            .child({
+                                let btn = Button::new("modal-confirm-btn")
+                                    .small()
+                                    .label(if busy { "Working…" } else { confirm_label })
+                                    .disabled(!can_submit);
+                                let btn = if is_danger {
+                                    btn.danger()
+                                } else {
+                                    btn.primary()
+                                };
+                                btn.on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_modal(Some(window), cx);
+                                }))
+                            })
                         }),
                 ),
         )

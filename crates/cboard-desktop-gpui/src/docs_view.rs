@@ -1,0 +1,1388 @@
+use crate::{
+    api::{AbortOnDrop, ApiClient},
+    markdown::markdown,
+    model::{remaining_spin_duration, REFRESH_SPIN_PERIOD},
+    theme::{palette, AppThemeMode},
+};
+use gpui_kit::{
+    assets::IconName as AssetIcon,
+    component::{
+        input::{Input, InputEvent, InputState},
+        select::{SearchableVec, Select, SelectEvent, SelectState},
+        theme::Theme,
+        Icon, IndexPath, Sizable as _,
+    },
+    div, percentage,
+    prelude::FluentBuilder as _,
+    px, Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Transformation,
+    Window,
+};
+use serde::Deserialize;
+use std::{
+    cmp::Ordering,
+    collections::BTreeSet,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub struct JumpToNode(pub String);
+impl EventEmitter<JumpToNode> for DocsView {}
+
+pub struct StartDocsSidebarResize(pub f32);
+impl EventEmitter<StartDocsSidebarResize> for DocsView {}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DocSortBy {
+    Date,
+    Name,
+    FileType,
+    Size,
+}
+
+const DOC_SORT_OPTIONS: [&str; 4] = ["Sort: Date", "Sort: Name", "Sort: Type", "Sort: Size"];
+
+fn doc_sort_from_label(label: &str) -> DocSortBy {
+    match label {
+        "Sort: Name" => DocSortBy::Name,
+        "Sort: Type" => DocSortBy::FileType,
+        "Sort: Size" => DocSortBy::Size,
+        _ => DocSortBy::Date,
+    }
+}
+
+impl DocSortBy {
+    fn default_dir(self) -> SortDir {
+        match self {
+            Self::Date | Self::Size => SortDir::Desc,
+            Self::Name | Self::FileType => SortDir::Asc,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SortDir {
+    Desc,
+    Asc,
+}
+
+impl SortDir {
+    fn toggle(self) -> Self {
+        match self {
+            Self::Desc => Self::Asc,
+            Self::Asc => Self::Desc,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DocSectionFilter {
+    All,
+    Docs,
+    Runs,
+    Live,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Section {
+    Docs,
+    Runs,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    section: Section,
+    path: String,
+    title: String,
+    size: u64,
+    mtime_ms: u64,
+}
+
+impl Entry {
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || self.title.to_lowercase().contains(query)
+            || self.path.to_lowercase().contains(query)
+    }
+
+    fn display_name(&self) -> &str {
+        if self.title.is_empty() {
+            self.path.rsplit('/').next().unwrap_or(&self.path)
+        } else {
+            &self.title
+        }
+    }
+
+    fn extension(&self) -> String {
+        let filename = self.path.rsplit('/').next().unwrap_or(&self.path);
+        match filename.rsplit_once('.') {
+            Some((_, ext)) if !ext.is_empty() => format!(".{}", ext.to_ascii_lowercase()),
+            _ => String::new(),
+        }
+    }
+
+    fn is_live(&self, now: u64) -> bool {
+        self.section == Section::Runs && self.mtime_ms > 0 && now.abs_diff(self.mtime_ms) < 120_000
+    }
+
+    // The workspace API exposes activity timestamps, not process state.
+    fn badge(&self, now: u64) -> &'static str {
+        if self.section == Section::Docs {
+            "MD"
+        } else if self.is_live(now) {
+            "Live"
+        } else {
+            "Recent"
+        }
+    }
+}
+
+fn available_extensions(entries: &[Entry]) -> Vec<String> {
+    entries
+        .iter()
+        .map(Entry::extension)
+        .filter(|ext| !ext.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn format_file_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        if bytes < 10 * 1024 {
+            format!("{:.1} KB", bytes as f64 / 1024.0)
+        } else {
+            format!("{} KB", bytes / 1024)
+        }
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_and_sort_entries<'a>(
+    entries: &'a [Entry],
+    query: &str,
+    section: Section,
+    section_filter: DocSectionFilter,
+    ext_filter: Option<&str>,
+    sort_by: DocSortBy,
+    sort_dir: SortDir,
+    now: u64,
+) -> Vec<&'a Entry> {
+    let mut out: Vec<&'a Entry> = entries
+        .iter()
+        .filter(|e| {
+            if e.section != section || !e.matches(query) {
+                return false;
+            }
+            let section_ok = match section_filter {
+                DocSectionFilter::All => true,
+                DocSectionFilter::Docs => section == Section::Docs,
+                DocSectionFilter::Runs => section == Section::Runs,
+                DocSectionFilter::Live => e.is_live(now),
+            };
+            if !section_ok {
+                return false;
+            }
+            match ext_filter {
+                Some(ext) => e.extension() == ext,
+                None => true,
+            }
+        })
+        .collect();
+
+    out.sort_by(|a, b| {
+        let primary = match sort_by {
+            DocSortBy::Date => a.mtime_ms.cmp(&b.mtime_ms),
+            DocSortBy::Name => a
+                .display_name()
+                .to_lowercase()
+                .cmp(&b.display_name().to_lowercase()),
+            DocSortBy::FileType => a.extension().cmp(&b.extension()),
+            DocSortBy::Size => a.size.cmp(&b.size),
+        };
+        let ordered = match sort_dir {
+            SortDir::Asc => primary,
+            SortDir::Desc => primary.reverse(),
+        };
+        if ordered == Ordering::Equal {
+            a.path.cmp(&b.path)
+        } else {
+            ordered
+        }
+    });
+
+    out
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Listing {
+    entries: Vec<Entry>,
+    truncated: bool,
+}
+
+fn run_status(text: &str) -> Option<&str> {
+    text.lines().take(32).find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        let status = value.trim_matches([' ', '*', '`', '"']);
+        (key.trim_matches(['-', ' ', '*'])
+            .eq_ignore_ascii_case("status")
+            && !status.is_empty()
+            && status.len() <= 48)
+            .then_some(status)
+    })
+}
+
+fn linked_node<'a>(text: &'a str, project: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| {
+        let line = line.trim().trim_start_matches(['-', '*', ' ']);
+        let raw = if let Some((_, uri)) = line.split_once("cboard://projects/") {
+            let (pid, id) = uri.split_once("/graph/nodes/")?;
+            if pid != project {
+                return None;
+            }
+            id.get(..36)?
+        } else if let Some((_, token)) = line
+            .split_once("[[cite:")
+            .or_else(|| line.split_once("[[wikilink:"))
+        {
+            token.split_once("]]")?.0
+        } else if let Some((_, id)) = line
+            .split_once("cboard://node/")
+            .or_else(|| line.split_once("](/graph/nodes/"))
+        {
+            id.split([')', '?', '#']).next()?
+        } else {
+            let (key, value) = line.split_once(':')?;
+            match key
+                .trim_matches([' ', '*', '`'])
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "node" | "node_id" | "nodeid" | "graph_node_id" | "graph node" | "linked node" => {
+                    value
+                }
+                _ => return None,
+            }
+        };
+        let id = raw.trim_matches([' ', '*', '`', '"', '\'']);
+        cboard_core::graph::documents::is_uuid_shape(id).then_some(id)
+    })
+}
+
+pub struct DocsView {
+    refresh_error: Option<String>,
+    file_warning: Option<String>,
+    api: Arc<ApiClient>,
+    project: String,
+    input: Option<Entity<InputState>>,
+    sort_select: Option<Entity<SelectState<SearchableVec<&'static str>>>>,
+    query: String,
+    sort_by: DocSortBy,
+    sort_dir: SortDir,
+    section_filter: DocSectionFilter,
+    ext_filter: Option<String>,
+    sidebar_open: bool,
+    sidebar_width: f32,
+    list: Option<Result<Listing, String>>,
+    selected: Option<String>,
+    body: Option<Result<String, String>>,
+    reading: Option<Task<()>>,
+    listing: Option<Task<()>>,
+    spin_started: Option<Instant>,
+    spin_gen: u64,
+    spin_stop_task: Option<Task<()>>,
+}
+
+impl DocsView {
+    fn empty(api: Arc<ApiClient>, project: String) -> Self {
+        Self {
+            api,
+            project,
+            input: None,
+            sort_select: None,
+            query: String::new(),
+            sort_by: DocSortBy::Date,
+            sort_dir: SortDir::Desc,
+            section_filter: DocSectionFilter::All,
+            ext_filter: None,
+            sidebar_open: true,
+            sidebar_width: 280.0,
+            list: None,
+            refresh_error: None,
+            file_warning: None,
+            selected: None,
+            body: None,
+            reading: None,
+            listing: None,
+            spin_started: None,
+            spin_gen: 0,
+            spin_stop_task: None,
+        }
+    }
+
+    pub fn set_sidebar(&mut self, open: bool, width: f32, cx: &mut Context<Self>) {
+        let width = if width.is_finite() { width } else { 280.0 };
+        if self.sidebar_open != open || (self.sidebar_width - width).abs() > 0.5 {
+            self.sidebar_open = open;
+            self.sidebar_width = width;
+            cx.notify();
+        }
+    }
+
+    pub fn is_refresh_spinning(&self) -> bool {
+        self.listing.is_some() || self.spin_started.is_some()
+    }
+
+    fn start_refresh_spin(&mut self, cx: &mut Context<Self>) {
+        if self.spin_started.is_none() {
+            self.spin_gen = self.spin_gen.wrapping_add(1);
+            self.spin_started = Some(Instant::now());
+        }
+        self.spin_stop_task = None;
+        cx.notify();
+    }
+
+    fn finish_refresh_spin(&mut self, cx: &mut Context<Self>) {
+        let Some(started) = self.spin_started else {
+            return;
+        };
+        let rem = remaining_spin_duration(started.elapsed(), REFRESH_SPIN_PERIOD);
+        if rem.is_zero() {
+            self.spin_started = None;
+            self.spin_stop_task = None;
+            return;
+        }
+        let expected_gen = self.spin_gen;
+        let executor = cx.background_executor().clone();
+        self.spin_stop_task = Some(cx.spawn(async move |this, cx| {
+            executor.timer(rem).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.spin_gen == expected_gen && view.listing.is_none() {
+                    view.spin_started = None;
+                    view.spin_stop_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn refresh_manual(&mut self, cx: &mut Context<Self>) {
+        self.start_refresh_spin(cx);
+        self.refresh(cx);
+        if self.listing.is_none() {
+            self.finish_refresh_spin(cx);
+        }
+    }
+
+    pub fn new(api: Arc<ApiClient>, project: String, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::empty(api, project);
+        view.refresh(cx);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| loop {
+            executor.timer(Duration::from_secs(15)).await;
+            if this
+                .update(cx, |view, cx| {
+                    if view.listing.is_none() {
+                        view.refresh(cx);
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
+        view
+    }
+
+    fn current(&self) -> Option<&Entry> {
+        let path = self.selected.as_ref()?;
+        self.list
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .entries
+            .iter()
+            .find(|e| &e.path == path)
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.listing.is_some() {
+            return;
+        }
+        let api = self.api.clone();
+        let project = self.project.clone();
+        let Some(job) = self
+            .api
+            .spawn_future(async move { api.fetch_workspace_docs(&project).await })
+        else {
+            return;
+        };
+        let abort = AbortOnDrop(job.abort_handle());
+        self.listing = Some(cx.spawn(async move |this, cx| {
+            let _abort = abort;
+            let result = job
+                .await
+                .unwrap_or_else(|e| Err(crate::api::ReadError::temporary(e.to_string())));
+            let _ = this.update(cx, |view, cx| {
+                view.listing = None;
+                view.finish_refresh_spin(cx);
+                view.refresh_error = None;
+                if let Err(e) = &result {
+                    if matches!(view.list, Some(Ok(_))) && e.transient {
+                        view.refresh_error = Some(e.message.clone());
+                        cx.notify();
+                        return;
+                    }
+                }
+                let previous = view.current().map(|e| (e.mtime_ms, e.size));
+                view.list = Some(result.map_err(|e| e.message).map(|mut list| {
+                    list.entries.sort_by_key(|e| {
+                        if e.section == Section::Runs {
+                            std::cmp::Reverse(e.mtime_ms)
+                        } else {
+                            std::cmp::Reverse(0)
+                        }
+                    });
+                    list
+                }));
+                if let Some(entry) = view.current() {
+                    if previous != Some((entry.mtime_ms, entry.size))
+                        || view.file_warning.is_some()
+                        || matches!(view.body, Some(Err(_)))
+                    {
+                        view.open(entry.path.clone(), cx);
+                    }
+                } else {
+                    view.selected = None;
+                    view.reading = None;
+                    view.body = None;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn open_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.open(path, cx);
+        cx.notify();
+    }
+
+    fn received(&mut self, result: Result<String, crate::api::ReadError>) {
+        self.file_warning = None;
+        match result {
+            Err(err) if err.transient && matches!(self.body, Some(Ok(_))) => {
+                self.file_warning = Some(err.message)
+            }
+            other => self.body = Some(other.map_err(|e| e.message)),
+        }
+    }
+    fn open(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.selected.as_ref() != Some(&path) {
+            self.body = None;
+            self.file_warning = None;
+        }
+        self.selected = Some(path.clone());
+        let api = self.api.clone();
+        let project = self.project.clone();
+        let Some(job) = self
+            .api
+            .spawn_future(async move { api.fetch_workspace_file(&project, &path).await })
+        else {
+            return;
+        };
+        // Replacing the GPUI task drops the previous receiver on rapid selection.
+        let abort = AbortOnDrop(job.abort_handle());
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let _abort = abort;
+            let result = job
+                .await
+                .unwrap_or_else(|e| Err(crate::api::ReadError::temporary(e.to_string())));
+            let _ = this.update(cx, |view, cx| {
+                view.received(result);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+
+impl Render for DocsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(if Theme::global(cx).is_dark() {
+            AppThemeMode::AshDark
+        } else {
+            AppThemeMode::Light
+        });
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let input = self
+            .input
+            .get_or_insert_with(|| {
+                let input =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and paths"));
+                cx.subscribe(&input, |view, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        view.query = input.read(cx).value().trim().to_lowercase();
+                        cx.notify();
+                    }
+                })
+                .detach();
+                input
+            })
+            .clone();
+        let sort_select = self
+            .sort_select
+            .get_or_insert_with(|| {
+                let select = cx.new(|cx| {
+                    SelectState::new(
+                        SearchableVec::new(DOC_SORT_OPTIONS.to_vec()),
+                        Some(IndexPath::default()),
+                        window,
+                        cx,
+                    )
+                });
+                cx.subscribe(
+                    &select,
+                    |view, _, event: &SelectEvent<SearchableVec<&'static str>>, cx| {
+                        let SelectEvent::Confirm(choice) = event;
+                        let by = choice.map(doc_sort_from_label).unwrap_or(DocSortBy::Date);
+                        if view.sort_by != by {
+                            view.sort_by = by;
+                            view.sort_dir = by.default_dir();
+                            cx.notify();
+                        }
+                    },
+                )
+                .detach();
+                select
+            })
+            .clone();
+        let exts = match &self.list {
+            Some(Ok(list)) => available_extensions(&list.entries),
+            _ => Vec::new(),
+        };
+        let active_ext = self
+            .ext_filter
+            .as_deref()
+            .filter(|ext| exts.iter().any(|candidate| candidate == ext))
+            .map(str::to_owned);
+        let exts_for_cycle = exts.clone();
+        let sort_by = self.sort_by;
+        let sort_dir = self.sort_dir;
+        let section_filter = self.section_filter;
+        let refreshing = self.is_refresh_spinning();
+        let spin_gen = self.spin_gen;
+
+        let mut sidebar = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(self.sidebar_width))
+            .max_w_full()
+            .h_full()
+            .bg(p.surface_sidebar)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .p_3()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child("Workspace Docs"),
+                    )
+                    .child(
+                        div()
+                            .id("docs-refresh")
+                            .test_support()
+                            .size(px(26.))
+                            .rounded(px(6.))
+                            .bg(p.surface_2)
+                            .border_1()
+                            .border_color(p.border)
+                            .cursor_pointer()
+                            .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(if refreshing {
+                                Icon::new(AssetIcon::RefreshCw)
+                                    .xsmall()
+                                    .text_color(p.accent_text)
+                                    .with_animation(
+                                        ("docs-refresh-spin", spin_gen),
+                                        Animation::new(REFRESH_SPIN_PERIOD).repeat(),
+                                        |this, delta| {
+                                            this.transform(Transformation::rotate(percentage(
+                                                delta.clamp(0., 1.),
+                                            )))
+                                        },
+                                    )
+                                    .into_any_element()
+                            } else {
+                                Icon::new(AssetIcon::RefreshCw)
+                                    .xsmall()
+                                    .text_color(p.text_2)
+                                    .into_any_element()
+                            })
+                            .on_click(cx.listener(|view, _, _, cx| view.refresh_manual(cx))),
+                    ),
+            )
+            .child(
+                div().px_3().child(
+                    Input::new(&input)
+                        .id("docs-search")
+                        .aria_label("Search documents and runs"),
+                ),
+            )
+            .child(
+                div().px_3().pt(px(8.)).child(
+                    div()
+                        .p(px(2.))
+                        .rounded(px(7.))
+                        .bg(p.bg_app)
+                        .border_1()
+                        .border_color(p.border)
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .children(
+                            [
+                                (DocSectionFilter::All, "docs-filter-all", "All"),
+                                (DocSectionFilter::Docs, "docs-filter-docs", "Docs"),
+                                (DocSectionFilter::Runs, "docs-filter-runs", "Runs"),
+                                (DocSectionFilter::Live, "docs-filter-live", "Live"),
+                            ]
+                            .into_iter()
+                            .map(|(filter_kind, id, label)| {
+                                let active = section_filter == filter_kind;
+                                div()
+                                    .id(id)
+                                    .test_support()
+                                    .flex_1()
+                                    .h(px(22.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .border_1()
+                                    .border_color(if active {
+                                        p.border_strong
+                                    } else {
+                                        gpui_kit::rgba(0x0000_0000).into()
+                                    })
+                                    .when(active, |this| {
+                                        this.bg(p.surface_3)
+                                            .text_color(p.text)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                    })
+                                    .when(!active, |this| {
+                                        this.text_color(p.text_3)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .hover(|st| st.bg(p.surface_2).text_color(p.text_2))
+                                    })
+                                    .text_size(px(11.))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.section_filter = filter_kind;
+                                        cx.notify();
+                                    }))
+                                    .child(label)
+                            }),
+                        ),
+                ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .pt(px(6.))
+                    .pb(px(8.))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Select::new(&sort_select)
+                                .id("docs-sort-select")
+                                .xsmall()
+                                .menu_width(px(128.)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id("docs-filter-ext")
+                            .test_support()
+                            .w(px(74.))
+                            .h(px(24.))
+                            .px(px(6.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .flex_none()
+                            .bg(if active_ext.is_some() {
+                                p.accent_soft
+                            } else {
+                                p.surface_2
+                            })
+                            .border_1()
+                            .border_color(if active_ext.is_some() {
+                                p.accent
+                            } else {
+                                p.border
+                            })
+                            .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.))
+                            .font_weight(if active_ext.is_some() {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if active_ext.is_some() {
+                                p.accent_text
+                            } else {
+                                p.text_2
+                            })
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if exts_for_cycle.is_empty() {
+                                    view.ext_filter = None;
+                                } else {
+                                    let next = match view.ext_filter.as_deref().and_then(|cur| {
+                                        exts_for_cycle.iter().position(|e| e == cur)
+                                    }) {
+                                        None => Some(exts_for_cycle[0].clone()),
+                                        Some(idx) if idx + 1 < exts_for_cycle.len() => {
+                                            Some(exts_for_cycle[idx + 1].clone())
+                                        }
+                                        Some(_) => None,
+                                    };
+                                    view.ext_filter = next;
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .child(active_ext.as_deref().unwrap_or("All types").to_owned()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("docs-sort-dir")
+                            .test_support()
+                            .size(px(24.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .flex_none()
+                            .bg(p.surface_2)
+                            .border_1()
+                            .border_color(p.border)
+                            .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.sort_dir = view.sort_dir.toggle();
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(match sort_dir {
+                                    SortDir::Asc => AssetIcon::ArrowUp,
+                                    SortDir::Desc => AssetIcon::ArrowDown,
+                                })
+                                .xsmall()
+                                .text_color(p.text_2),
+                            ),
+                    ),
+            );
+        let mut rows = div()
+            .id("docs-list")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2();
+        if let Some(err) = &self.refresh_error {
+            rows = rows.child(div().text_color(p.warn).child(err.clone()));
+        }
+        match &self.list {
+            None => rows = rows.child("Loading workspace…"),
+            Some(Err(err)) => {
+                rows = rows.child(div().p_2().text_color(p.warn).child(
+                    if err.contains("workspace root") || err.contains("WORKSPACE_") {
+                        "Choose an existing repository in Settings to browse workspace files."
+                            .to_owned()
+                    } else {
+                        err.clone()
+                    },
+                ))
+            }
+            Some(Ok(list)) => {
+                if list.truncated {
+                    rows = rows.child(
+                        div()
+                            .text_color(p.warn)
+                            .child("Showing a partial file list"),
+                    );
+                }
+                for (section, label) in [(Section::Docs, "docs/"), (Section::Runs, "Active Runs")] {
+                    let include_section = match section_filter {
+                        DocSectionFilter::All => true,
+                        DocSectionFilter::Docs => section == Section::Docs,
+                        DocSectionFilter::Runs | DocSectionFilter::Live => section == Section::Runs,
+                    };
+                    if !include_section {
+                        continue;
+                    }
+                    let entries = filter_and_sort_entries(
+                        &list.entries,
+                        &self.query,
+                        section,
+                        section_filter,
+                        active_ext.as_deref(),
+                        sort_by,
+                        sort_dir,
+                        now,
+                    );
+                    rows = rows.child(
+                        div()
+                            .p_2()
+                            .text_color(p.text_2)
+                            .child(format!("{label}  ·  {}", entries.len())),
+                    );
+                    if section == Section::Runs {
+                        rows = rows.child(
+                            div()
+                                .px_2()
+                                .pb_2()
+                                .text_xs()
+                                .text_color(p.text_2)
+                                .child("Live = updated within 2 minutes"),
+                        );
+                    }
+                    if entries.is_empty() {
+                        rows = rows.child(div().p_2().text_color(p.text_3).child(
+                            if self.query.is_empty()
+                                && active_ext.is_none()
+                                && section_filter == DocSectionFilter::All
+                            {
+                                "No files"
+                            } else {
+                                "No matches"
+                            },
+                        ));
+                    }
+                    for entry in entries {
+                        let path = entry.path.clone();
+                        let active = self.selected.as_ref() == Some(&path);
+                        let badge = entry.badge(now);
+                        let display_name = entry.display_name().to_owned();
+                        let size_label = format_file_size(entry.size);
+                        rows = rows.child(
+                            div()
+                                .id(format!("docs-row-{path}"))
+                                .test_support()
+                                .cursor_pointer()
+                                .rounded_md()
+                                .p_2()
+                                .bg(if active {
+                                    p.accent_soft
+                                } else {
+                                    p.surface_sidebar
+                                })
+                                .hover(move |s| s.bg(p.surface_2))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div().flex_1().min_w_0().truncate().child(display_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .rounded_sm()
+                                                .px_1()
+                                                .text_xs()
+                                                .bg(p.surface_3)
+                                                .text_color(if badge == "Live" {
+                                                    p.live
+                                                } else {
+                                                    p.text_2
+                                                })
+                                                .child(badge),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .truncate()
+                                        .text_color(p.text_2)
+                                        .child(format!("{path} · {size_label}")),
+                                )
+                                .on_click(
+                                    cx.listener(move |view, _, _, cx| view.open(path.clone(), cx)),
+                                ),
+                        );
+                    }
+                }
+            }
+        }
+        sidebar = sidebar.child(rows);
+        let mut reader = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(p.surface);
+        if let Some(entry) = self.current() {
+            if let Some(warning) = &self.file_warning {
+                reader = reader.child(
+                    div()
+                        .p_2()
+                        .text_color(p.warn)
+                        .child(format!("Showing previous version. {warning}")),
+                );
+            }
+            let age = now.saturating_sub(entry.mtime_ms) / 60_000;
+            let modified = if entry.mtime_ms == 0 {
+                "Unknown date".into()
+            } else if age < 1 {
+                "Updated just now".into()
+            } else if age < 60 {
+                format!("Updated {age} min ago")
+            } else if age < 1440 {
+                format!("Updated {} h ago", age / 60)
+            } else {
+                format!("Updated {} d ago", age / 1440)
+            };
+            let mut header = div()
+                .p_3()
+                .border_b_1()
+                .border_color(p.border)
+                .child(entry.path.clone())
+                .child(div().text_xs().text_color(p.text_2).child(format!(
+                    "{}  ·  {} bytes  ·  {modified}  ·  Read only",
+                    entry.badge(now),
+                    entry.size
+                )));
+            let mut output = div()
+                .id(format!("docs-content-{}", entry.path))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_4();
+            match &self.body {
+                None => output = output.child("Loading file…"),
+                Some(Err(err)) => {
+                    output = output.child(div().text_color(p.danger).child(err.clone()))
+                }
+                Some(Ok(text)) => {
+                    if entry.section == Section::Runs {
+                        if let Some(status) = run_status(text) {
+                            header = header.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.accent_text)
+                                    .child(format!("Status · {status}")),
+                            );
+                        }
+                    }
+                    if let Some(node) = linked_node(text, &self.project).map(str::to_owned) {
+                        header = header.child(
+                            div()
+                                .id("docs-jump")
+                                .test_support()
+                                .cursor_pointer()
+                                .text_color(p.accent_text)
+                                .child(format!("Open graph node  ·  {node}"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(JumpToNode(node.clone()))
+                                })),
+                        );
+                    }
+                    if entry.section == Section::Runs {
+                        output =
+                            output.child(div().pb_2().text_color(p.text_2).child("Run output"));
+                    }
+                    output = output.child(markdown(text, cx));
+                }
+            }
+            reader = reader.child(header).child(output);
+        } else {
+            reader = reader
+                .items_center()
+                .justify_center()
+                .text_color(p.text_2)
+                .child("Select a document or run to read it here.");
+        }
+        div()
+            .size_full()
+            .flex()
+            .overflow_hidden()
+            .text_sm()
+            .text_color(p.text)
+            .when(self.sidebar_open, |this| {
+                this.child(sidebar).child(
+                    div()
+                        .id("resize-left-rail")
+                        .test_support()
+                        .w(px(5.0))
+                        .h_full()
+                        .flex_none()
+                        .cursor_col_resize()
+                        .bg(p.border)
+                        .hover(|st| st.bg(p.accent))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, ev: &MouseDownEvent, _, cx| {
+                                cx.emit(StartDocsSidebarResize(ev.position.x.into()));
+                            }),
+                        ),
+                )
+            })
+            .child(reader)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
+
+    #[test]
+    fn isolated_workspace_and_graph_transport() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        for path in ["docs/guide.md", ".cboard/runs/build.md"] {
+            let file = root.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "# Guide").unwrap();
+        }
+        let mut server = crate::runtime::EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let api = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let project = api.create_project("Reader", "private").await.unwrap().id;
+            api.set_workspace_root(&project, root.path().to_str().unwrap())
+                .await
+                .unwrap();
+            let listing = api.fetch_workspace_docs(&project).await.unwrap();
+            assert_eq!(listing.entries.len(), 2);
+            for e in listing.entries {
+                assert_eq!(
+                    api.fetch_workspace_file(&project, &e.path).await.unwrap(),
+                    "# Guide"
+                );
+            }
+            for code in [false, true] {
+                for inactive in [false, true] {
+                    let graph = api
+                        .graph_snapshot(&project, code, inactive, None)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(graph.nodes.is_empty());
+                }
+            }
+        });
+        drop(api);
+        server.shutdown();
+    }
+    #[test]
+    fn failed_file_refresh_retains_the_last_good_version_until_retry() {
+        let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+        let mut view = DocsView::empty(api, "demo".into());
+        view.received(Ok("previous".into()));
+        view.received(Err(crate::api::ReadError::temporary("unavailable".into())));
+        assert!(view.file_warning.is_some());
+        assert_eq!(view.body.as_ref().unwrap().as_deref(), Ok("previous"));
+        view.received(Ok("current".into()));
+        assert!(view.file_warning.is_none());
+        assert_eq!(view.body.unwrap().unwrap(), "current");
+    }
+    #[test]
+    fn reads_explicit_metadata_and_rejects_unrelated_links() {
+        assert_eq!(run_status("- **Status:** complete"), Some("complete"));
+        assert_eq!(
+            linked_node(
+                "[task](cboard://projects/test/graph/nodes/019a4000-0000-7000-8000-000000000012)",
+                "test"
+            ),
+            Some("019a4000-0000-7000-8000-000000000012")
+        );
+        assert_eq!(linked_node("node: ../other", "test"), None);
+        assert_eq!(linked_node("[task](https://example.org)", "test"), None);
+    }
+
+    #[test]
+    fn matches_titles_and_paths_and_distinguishes_recent_updates() {
+        let entry = Entry {
+            path: ".cboard/runs/check.md".into(),
+            title: "Review".into(),
+            section: Section::Runs,
+            mtime_ms: 1,
+            size: 35,
+        };
+        assert!(entry.matches("review"));
+        assert!(entry.matches("check"));
+        assert!(!entry.matches("docs"));
+        assert_eq!(entry.badge(1000), "Live");
+        assert_eq!(entry.badge(600_000), "Recent");
+        assert_eq!(entry.extension(), ".md");
+    }
+
+    #[test]
+    fn sorts_and_filters_workspace_entries_by_date_name_type_and_size() {
+        let now = 200_000_u64;
+        let entries = vec![
+            Entry {
+                section: Section::Docs,
+                path: "docs/zeta.md".into(),
+                title: "Zeta Guide".into(),
+                size: 1200,
+                mtime_ms: 100,
+            },
+            Entry {
+                section: Section::Docs,
+                path: "docs/alpha.txt".into(),
+                title: "Alpha Notes".into(),
+                size: 320,
+                mtime_ms: 300,
+            },
+            Entry {
+                section: Section::Docs,
+                path: "docs/beta.json".into(),
+                title: "Beta Spec".into(),
+                size: 2400,
+                mtime_ms: 200,
+            },
+            Entry {
+                section: Section::Runs,
+                path: ".cboard/runs/live-run.md".into(),
+                title: "Live Run".into(),
+                size: 500,
+                mtime_ms: 190_000,
+            },
+            Entry {
+                section: Section::Runs,
+                path: ".cboard/runs/old-run.md".into(),
+                title: "Old Run".into(),
+                size: 700,
+                mtime_ms: 1_000,
+            },
+        ];
+
+        assert_eq!(
+            available_extensions(&entries),
+            vec![".json".to_owned(), ".md".to_owned(), ".txt".to_owned()]
+        );
+
+        let by_date_desc: Vec<_> = filter_and_sort_entries(
+            &entries,
+            "",
+            Section::Docs,
+            DocSectionFilter::All,
+            None,
+            DocSortBy::Date,
+            SortDir::Desc,
+            now,
+        )
+        .into_iter()
+        .map(|e| e.title.as_str())
+        .collect();
+        assert_eq!(by_date_desc, vec!["Alpha Notes", "Beta Spec", "Zeta Guide"]);
+
+        let by_name_asc: Vec<_> = filter_and_sort_entries(
+            &entries,
+            "",
+            Section::Docs,
+            DocSectionFilter::Docs,
+            None,
+            DocSortBy::Name,
+            SortDir::Asc,
+            now,
+        )
+        .into_iter()
+        .map(|e| e.title.as_str())
+        .collect();
+        assert_eq!(by_name_asc, vec!["Alpha Notes", "Beta Spec", "Zeta Guide"]);
+
+        let by_type_asc: Vec<_> = filter_and_sort_entries(
+            &entries,
+            "",
+            Section::Docs,
+            DocSectionFilter::Docs,
+            None,
+            DocSortBy::FileType,
+            SortDir::Asc,
+            now,
+        )
+        .into_iter()
+        .map(|e| e.title.as_str())
+        .collect();
+        assert_eq!(by_type_asc, vec!["Beta Spec", "Zeta Guide", "Alpha Notes"]);
+
+        let by_size_desc: Vec<_> = filter_and_sort_entries(
+            &entries,
+            "",
+            Section::Docs,
+            DocSectionFilter::Docs,
+            None,
+            DocSortBy::Size,
+            SortDir::Desc,
+            now,
+        )
+        .into_iter()
+        .map(|e| e.title.as_str())
+        .collect();
+        assert_eq!(by_size_desc, vec!["Beta Spec", "Zeta Guide", "Alpha Notes"]);
+
+        let only_md: Vec<_> = filter_and_sort_entries(
+            &entries,
+            "",
+            Section::Docs,
+            DocSectionFilter::All,
+            Some(".md"),
+            DocSortBy::Name,
+            SortDir::Asc,
+            now,
+        )
+        .into_iter()
+        .map(|e| e.path.as_str())
+        .collect();
+        assert_eq!(only_md, vec!["docs/zeta.md"]);
+
+        let live_runs: Vec<_> = filter_and_sort_entries(
+            &entries,
+            "",
+            Section::Runs,
+            DocSectionFilter::Live,
+            None,
+            DocSortBy::Date,
+            SortDir::Desc,
+            now,
+        )
+        .into_iter()
+        .map(|e| e.title.as_str())
+        .collect();
+        assert_eq!(live_runs, vec!["Live Run"]);
+    }
+
+    #[gpui_kit::test]
+    fn rendered_run_jumps_to_node(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let jumped = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let result = jumped.clone();
+        let view_holder = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let holder_clone = view_holder.clone();
+        let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+            let view = cx.new(|_| {
+                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let mut view = DocsView::empty(api, "test".into());
+                let path = ".cboard/runs/check.md".to_string();
+                let entry = Entry {
+                    section: Section::Runs,
+                    path: path.clone(),
+                    title: "Check".into(),
+                    size: 42,
+                    mtime_ms: 1,
+                };
+                view.list = Some(Ok(Listing {
+                    truncated: false,
+                    entries: vec![entry],
+                }));
+                view.selected = Some(path);
+                let body = concat!(
+                    "# Check\nnode_id: 019a4000-0000-7000-8000-000000000013\n\n",
+                    "- [link](https://example.org)\n\n|a|b|\n|-|-|\n|1|2|\n\n```\nok\n```"
+                );
+                view.body = Some(Ok(body.into()));
+                view
+            });
+            *holder_clone.borrow_mut() = Some(view.clone());
+            cx.subscribe(&view, move |_, _, event: &JumpToNode, _| {
+                *result.borrow_mut() = event.0.clone();
+            })
+            .detach();
+            Root::new(view, window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            for mode in [AppThemeMode::Light, AppThemeMode::AshDark] {
+                crate::theme::apply_theme(mode, Some(window), cx);
+                window.render_frame(cx);
+                assert_eq!(Theme::global(cx).is_dark(), mode.is_dark());
+            }
+            assert!(window.try_find("docs-refresh").is_some());
+            assert!(window.try_find("docs-filter-runs").is_some());
+            assert!(window.try_find("docs-sort-select").is_some());
+            assert!(window.try_find("docs-filter-ext").is_some());
+            assert!(window.try_find("docs-sort-dir").is_some());
+            assert!(window.try_find("resize-left-rail").is_some());
+
+            window.click("docs-filter-docs", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("docs-row-.cboard/runs/check.md").is_none());
+
+            window.click("docs-filter-all", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("docs-row-.cboard/runs/check.md").is_some());
+
+            let view_entity = view_holder.borrow().as_ref().unwrap().clone();
+            window.click("docs-sort-dir", cx);
+            window.render_frame(cx);
+            assert_eq!(view_entity.read(cx).sort_dir, SortDir::Asc);
+
+            let ext_size_before = window.find("docs-filter-ext").bounds().size;
+            window.click("docs-filter-ext", cx);
+            window.render_frame(cx);
+            assert_eq!(view_entity.read(cx).ext_filter.as_deref(), Some(".md"));
+            assert_eq!(
+                window.find("docs-filter-ext").bounds().size,
+                ext_size_before
+            );
+
+            window.click("docs-refresh", cx);
+            assert!(view_entity.read(cx).is_refresh_spinning());
+
+            view_entity.update(cx, |v, cx| v.set_sidebar(false, 280.0, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("docs-list").is_none());
+            assert!(window.try_find("resize-left-rail").is_none());
+
+            view_entity.update(cx, |v, cx| v.set_sidebar(true, 300.0, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("docs-list").is_some());
+            assert!(window.try_find("resize-left-rail").is_some());
+
+            window.click("docs-jump", cx);
+        })
+        .unwrap();
+        assert_eq!(
+            jumped.borrow().as_str(),
+            "019a4000-0000-7000-8000-000000000013"
+        );
+    }
+}

@@ -1471,6 +1471,7 @@ version = "0.3.0"
 dependencies = [
  "cboard-canvas",
  "cboard-core",
+ "cboard-graph-layout",
  "cboard-server",
  "cboard-storage",
  "futures-util",
@@ -1482,6 +1483,16 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "cboard-graph-layout"
+version = "0.3.0"
+dependencies = [
+ "cboard-canvas",
+ "cboard-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1573,6 +1584,7 @@ version = "0.3.0"
 dependencies = [
  "cboard-canvas",
  "cboard-core",
+ "cboard-graph-layout",
  "js-sys",
  "leptos",
  "serde",

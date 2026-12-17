@@ -164,11 +164,16 @@ fn main() {
             .detach();
 
             let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
-            let opts = WindowOptions {
+            let mut opts = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..TitleBar::window_options()
             };
 
+            // Benchmark without taking focus or measuring the inactive-window 30 Hz cap.
+            if launch_cfg.bench_zoom_steps.is_some() {
+                opts.focus = false;
+                opts.inactive_frame_interval = None;
+            }
             let cfg = launch_cfg.clone();
             gpui_kit::open_window(opts, cx, move |window, cx| {
                 window.set_window_title("cboard");
