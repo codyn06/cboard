@@ -7,9 +7,13 @@ use crate::{
     theme::{palette, AppThemeMode},
 };
 use cboard_graph_layout::*;
-use gpui_kit::TestSupportExt as _;
+use gpui_kit::{base::Selectable as _, prelude::FluentBuilder as _, TestSupportExt as _};
 use gpui_kit::{
-    component::input::{Input, InputEvent, InputState},
+    component::{
+        button::{Button, ButtonVariants as _},
+        input::{Input, InputEvent, InputState},
+        Sizable as _,
+    },
     div, px, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window,
 };
@@ -22,7 +26,7 @@ pub(crate) struct GraphView {
     plot: Entity<Plot>,
     input: Entity<InputState>,
     filters: GraphFilters,
-    kind: Option<String>,
+    filters_open: bool,
     selected: Option<String>,
     detail: Option<GraphNodeDetail>,
     error: Option<String>,
@@ -93,7 +97,7 @@ impl GraphView {
             plot,
             input,
             filters: GraphFilters::default(),
-            kind: None,
+            filters_open: false,
             selected: None,
             detail: None,
             error: None,
@@ -186,12 +190,10 @@ impl GraphView {
         .detach();
     }
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let (mut nodes, mut edges, _, _) =
+        let (mut nodes, mut edges, _, matches) =
             filter_graph(&self.snapshot.nodes, &self.snapshot.edges, &self.filters);
-        if let Some(kind) = &self.kind {
-            nodes.retain(|n| n.node_type == *kind);
-        }
         self.plot.update(cx, |p, cx| {
+            p.search_matches = matches;
             self.overlay = false;
             // Keep a linked node visible across refreshes even outside this filter or layer.
             if let Some(d) = self
@@ -312,6 +314,126 @@ impl GraphView {
         })
         .detach();
     }
+    fn filter_panel(&self, mode: AppThemeMode, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(mode);
+        let kind_buttons =
+            KindGroup::ALL
+                .into_iter()
+                .map(|group| {
+                    let index = group.index();
+                    let active = self.filters.kinds[index];
+                    let dot = div().size(px(8.)).rounded_full().bg(plot::kind_color(
+                        group,
+                        mode.is_dark(),
+                    )
+                    .opacity(if active { 1. } else { 0.3 }));
+                    Button::new(("graph-kind", index))
+                        .small()
+                        .outline()
+                        .selected(active)
+                        .label(group.label())
+                        .child(dot)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.filters.kinds[index] = !this.filters.kinds[index];
+                            this.refilter(cx);
+                        }))
+                })
+                .collect::<Vec<_>>();
+        let statuses = [
+            (StatusBucket::All, "All"),
+            (StatusBucket::OpenActive, "Open"),
+            (StatusBucket::DecidedDone, "Done"),
+            (StatusBucket::BlockedRisk, "Blocked"),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_2()
+            .py_2()
+            .bg(p.surface_sidebar)
+            .border_b_1()
+            .border_color(p.border)
+            .text_sm()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(div().w(px(52.)).text_color(p.text_2).child("Kind"))
+                    .children(kind_buttons),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(div().w(px(52.)).text_color(p.text_2).child("Status"))
+                    .children(statuses.into_iter().map(|(status, label)| {
+                        Button::new(format!("graph-status-{}", status.as_str()))
+                            .small()
+                            .outline()
+                            .label(label)
+                            .selected(self.filters.status_bucket == status)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.filters.status_bucket = status;
+                                this.refilter(cx);
+                            }))
+                    }))
+                    .child(
+                        Button::new("graph-code")
+                            .small()
+                            .outline()
+                            .label(if self.filters.include_code {
+                                "Code layer"
+                            } else {
+                                "Knowledge layers"
+                            })
+                            .tooltip("Switch between knowledge and code layers")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.filters.include_code = !this.filters.include_code;
+                                this.snapshot = Snapshot::default();
+                                this.loaded = false;
+                                this.snapshot_job = None;
+                                this.loading = false;
+                                this.pending = false;
+                                this.generation += 1;
+                                this.refilter(cx);
+                                this.refresh(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("graph-arrows")
+                            .small()
+                            .outline()
+                            .label("Arrows")
+                            .selected(self.filters.show_arrows)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.filters.show_arrows = !this.filters.show_arrows;
+                                this.plot.update(cx, |plot, cx| {
+                                    plot.arrows = this.filters.show_arrows;
+                                    cx.notify();
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("graph-relayout")
+                            .small()
+                            .ghost()
+                            .label("Re-run layout")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plot.update(cx, |plot, cx| {
+                                    plot.layout.reheat(1.);
+                                    cx.notify();
+                                });
+                            })),
+                    ),
+            )
+    }
+
     fn inspector(&self, mode: AppThemeMode, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(mode);
         let rail = div()
@@ -326,6 +448,20 @@ impl GraphView {
             .p_4()
             .text_sm()
             .text_color(p.text);
+        let close = div().flex().justify_end().child(
+            Button::new("graph-inspector-close")
+                .small()
+                .ghost()
+                .label("Close")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.plot.update(cx, |plot, cx| {
+                        plot.clear_selection();
+                        cx.notify();
+                    });
+                    this.inspect(None, cx);
+                })),
+        );
+        let rail = rail.child(close);
         let Some(d) = &self.detail else {
             return rail
                 .child(self.detail_error.clone().unwrap_or_else(|| {
@@ -461,17 +597,6 @@ impl Render for GraphView {
         let mode = plot.mode;
         let p = palette(mode);
         let count = plot.layout.len();
-        let button = |id: &'static str, title: String| {
-            div()
-                .id(id)
-                .cursor_pointer()
-                .bg(p.surface_2)
-                .rounded_md()
-                .px_3()
-                .py_1()
-                .hover(move |s| s.bg(p.accent_soft))
-                .child(title)
-        };
         let status = if let Some(err) = &self.error {
             err.clone()
         } else if self.loading && !self.loaded {
@@ -504,74 +629,34 @@ impl Render for GraphView {
                     .text_sm()
                     .border_b_1()
                     .border_color(p.border)
-                    .child(div().w(px(210.)).child(Input::new(&self.input)))
+                    .child(div().w(px(210.)).child(Input::new(&self.input).small()))
                     .child(
-                        button(
-                            "graph-kind",
-                            self.kind.clone().unwrap_or_else(|| "All kinds".into()),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let kinds: std::collections::BTreeSet<_> =
-                                this.snapshot.nodes.iter().map(|n| &n.node_type).collect();
-                            this.kind = kinds
-                                .into_iter()
-                                .find(|k| Some(*k) > this.kind.as_ref())
-                                .cloned();
-                            this.refilter(cx);
-                        })),
-                    )
-                    .child(
-                        button(
-                            "graph-status",
-                            format!("Status: {}", self.filters.status_bucket.as_str()),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            use StatusBucket::*;
-                            this.filters.status_bucket = match this.filters.status_bucket {
-                                All => OpenActive,
-                                OpenActive => DecidedDone,
-                                DecidedDone => BlockedRisk,
-                                BlockedRisk => All,
-                            };
-                            this.refilter(cx);
-                        })),
-                    )
-                    .child(
-                        button(
-                            "graph-code",
-                            if self.filters.include_code {
-                                "Code nodes"
+                        Button::new("graph-filters")
+                            .small()
+                            .label(if self.filters_open {
+                                "Hide filters"
                             } else {
-                                "Knowledge"
-                            }
-                            .into(),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.filters.include_code = !this.filters.include_code;
-                            this.kind = None;
-                            this.snapshot = Snapshot::default();
-                            this.loaded = false;
-                            this.snapshot_job = None;
-                            this.loading = false;
-                            this.pending = false;
-                            this.generation += 1;
-                            this.refilter(cx);
-                            this.refresh(cx);
-                        })),
-                    )
-                    .child(
-                        button("graph-fit", "Fit".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
+                                "Filters"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.filters_open = !this.filters_open;
+                                cx.notify();
+                            })),
                     )
                     .child(div().text_xs().text_color(p.text_2).child(status)),
             )
+            .when(self.filters_open, |this| {
+                this.child(self.filter_panel(mode, cx))
+            })
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .child(div().flex_1().min_w_0().h_full().child(self.plot.clone()))
-                    .child(self.inspector(mode, cx)),
+                    .when(self.selected.is_some(), |this| {
+                        this.child(self.inspector(mode, cx))
+                    }),
             )
     }
 }
@@ -615,7 +700,7 @@ mod tests {
                 v.filters.status_bucket = StatusBucket::OpenActive;
                 v.refilter(cx);
                 assert_eq!(v.plot.read(cx).layout.ids, ["b"]);
-                v.kind = Some("decision".into());
+                v.filters.kinds[KindGroup::Task.index()] = false;
                 v.refilter(cx);
                 assert!(v.plot.read(cx).layout.is_empty());
                 v.detail = GraphNodeDetail::parse(
