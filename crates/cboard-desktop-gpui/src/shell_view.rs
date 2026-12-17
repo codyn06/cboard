@@ -3710,42 +3710,7 @@ impl Render for CboardApp {
                 ),
             )
             .child(self.render_topbar(p, active_title.as_deref(), cx))
-            .child(
-                if self.surface.has_left_sidebar() || self.surface.has_right_sidebar() {
-                    let dark = self.theme_mode.is_dark();
-                    div()
-                        .id("sidebar-workspace")
-                        .relative()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(body)
-                        .when(self.surface.has_left_sidebar(), |this| {
-                            this.child(render_sidebar_toggle(
-                                ResizeSide::Left,
-                                self.sidebar.left_open,
-                                self.sidebar.left_width,
-                                p,
-                                dark,
-                                cx,
-                            ))
-                        })
-                        .when(self.surface.has_right_sidebar(), |this| {
-                            this.child(render_sidebar_toggle(
-                                ResizeSide::Right,
-                                self.sidebar.right_open,
-                                self.sidebar.right_width,
-                                p,
-                                dark,
-                                cx,
-                            ))
-                        })
-                        .into_any_element()
-                } else {
-                    body
-                },
-            )
+            .child(body)
             .when_some(self.status_notice.as_deref(), |this, msg| {
                 this.child(
                     div()
@@ -3880,6 +3845,50 @@ impl CboardApp {
                                 .truncate()
                                 .child(title.to_owned()),
                         )
+                    })
+                    .when(self.surface.has_left_sidebar(), |this| {
+                        let open = self.sidebar.left_open;
+                        this.child(
+                            div()
+                                .id("toggle-left-sidebar-btn")
+                                .test_support()
+                                .size(px(28.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(if open { p.border_strong } else { p.border })
+                                .bg(if open {
+                                    p.surface_2
+                                } else if self.theme_mode.is_dark() {
+                                    p.bg_app
+                                } else {
+                                    p.surface
+                                })
+                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_left_sidebar(cx);
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::PanelLeft
+                                    } else {
+                                        IconName::PanelLeftOpen
+                                    })
+                                    .xsmall()
+                                    .text_color(if open {
+                                        p.text
+                                    } else {
+                                        p.text_3
+                                    }),
+                                ),
+                        )
+                    })
+                    .when(!self.surface.has_left_sidebar(), |this| {
+                        // Keeps the cluster width constant so nothing shifts between surfaces.
+                        this.child(div().size(px(28.0)).flex_none())
                     }),
             )
             .child(div().flex().items_center().gap(px(4.0)).children(
@@ -3930,6 +3939,50 @@ impl CboardApp {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
+                    .when(self.surface.has_right_sidebar(), |this| {
+                        let open = self.sidebar.right_open;
+                        this.child(
+                            div()
+                                .id("toggle-right-sidebar-btn")
+                                .test_support()
+                                .size(px(28.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(if open { p.border_strong } else { p.border })
+                                .bg(if open {
+                                    p.surface_2
+                                } else if self.theme_mode.is_dark() {
+                                    p.bg_app
+                                } else {
+                                    p.surface
+                                })
+                                .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_right_sidebar(cx);
+                                }))
+                                .child(
+                                    Icon::new(if open {
+                                        IconName::PanelRight
+                                    } else {
+                                        IconName::PanelRightOpen
+                                    })
+                                    .xsmall()
+                                    .text_color(if open {
+                                        p.text
+                                    } else {
+                                        p.text_3
+                                    }),
+                                ),
+                        )
+                    })
+                    .when(!self.surface.has_right_sidebar(), |this| {
+                        // Keeps the cluster width constant so nothing shifts between surfaces.
+                        this.child(div().size(px(28.0)).flex_none())
+                    })
                     .child(
                         div()
                             .id("palette-trigger")
@@ -4010,76 +4063,6 @@ impl CboardApp {
             )
             .into_any_element()
     }
-}
-
-/// Sidebar open/close control that sits on the inner edge of its rail (right end of the left rail,
-/// left end of the right rail) or, when the rail is collapsed, as a compact tab on the window edge.
-/// It lives outside the top bar so switching surfaces never shifts the breadcrumb, nav tabs or
-/// right-hand controls.
-fn render_sidebar_toggle(
-    side: ResizeSide,
-    open: bool,
-    rail_width: f32,
-    p: crate::theme::Palette,
-    dark: bool,
-    cx: &mut Context<CboardApp>,
-) -> AnyElement {
-    let left = matches!(side, ResizeSide::Left);
-    let id = if left {
-        "toggle-left-sidebar-btn"
-    } else {
-        "toggle-right-sidebar-btn"
-    };
-    let icon = match (left, open) {
-        (true, true) => IconName::PanelLeft,
-        (true, false) => IconName::PanelLeftOpen,
-        (false, true) => IconName::PanelRight,
-        (false, false) => IconName::PanelRightOpen,
-    };
-    // Open: 28px square inset 8px inside the rail's inner corner. Closed: 18px tab on the edge,
-    // below the viewport's own top corner chips and drawers.
-    let inset = if open {
-        (rail_width - 36.0).max(0.0)
-    } else {
-        0.0
-    };
-    div()
-        .id(id)
-        .test_support()
-        .absolute()
-        .top(px(if open { 6.0 } else { 56.0 }))
-        .when(left, |this| this.left(px(inset)))
-        .when(!left, |this| this.right(px(inset)))
-        .w(px(if open { 28.0 } else { 18.0 }))
-        .h(px(28.0))
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .border_1()
-        .border_color(if open { p.border_strong } else { p.border })
-        .bg(if open {
-            p.surface_2
-        } else if dark {
-            p.bg_app
-        } else {
-            p.surface
-        })
-        .hover(|st| st.bg(p.surface_3).border_color(p.border_strong))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if left {
-                this.toggle_left_sidebar(cx);
-            } else {
-                this.toggle_right_sidebar(cx);
-            }
-        }))
-        .child(
-            Icon::new(icon)
-                .xsmall()
-                .text_color(if open { p.text } else { p.text_3 }),
-        )
-        .into_any_element()
 }
 
 /// Vector reproduction of `crates/cboard-web/src/icons.rs::brand_svg` (`#1d4ed8` rounded square,

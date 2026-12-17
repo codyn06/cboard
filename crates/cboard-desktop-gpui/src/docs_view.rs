@@ -597,8 +597,6 @@ impl Render for DocsView {
                     .items_center()
                     .justify_between()
                     .p_3()
-                    // Right 46px stay clear for the shell's inner-edge sidebar toggle.
-                    .pr(px(46.))
                     .child(
                         div()
                             .text_size(px(13.))
