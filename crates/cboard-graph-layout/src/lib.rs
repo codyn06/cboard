@@ -764,9 +764,11 @@ impl ForceLayout {
         }
     }
 
-    /// Pushes overlapping nodes apart using a spatial-hash grid scaled by
-    /// `node_radius(deg, self.node_scale)` plus uniform padding.
+    /// Pushes only directly overlapping nodes apart using a spatial-hash grid
+    /// (`min_dist = r_a(scale) + r_b(scale) + pad`), leaving pairs already
+    /// separated by `>= min_dist` untouched so global cluster spacing stays compact.
     pub fn resolve_collisions(&mut self, pinned: Option<usize>, iterations: usize, strength: f64) {
+        const COLLISION_PAD: f64 = 3.0;
         let n = self.pos.len();
         if n <= 1 || iterations == 0 {
             return;
@@ -774,16 +776,15 @@ impl ForceLayout {
         let s = if strength.is_finite() {
             strength.clamp(0.1, 1.0)
         } else {
-            0.85
+            1.0
         };
-        let pad = 6.0 + 2.5 * self.node_scale;
         let radii: Vec<f64> = self
             .degrees
             .iter()
             .map(|&d| node_radius(d, self.node_scale))
             .collect();
         let max_r = radii.iter().copied().fold(0.0_f64, f64::max);
-        let cell = (2.0 * max_r + pad).max(24.0);
+        let cell = (2.0 * max_r + COLLISION_PAD).max(24.0);
         let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::with_capacity(n);
 
         for _ in 0..iterations {
@@ -813,7 +814,7 @@ impl ForceLayout {
                             }
                             let dx = self.pos[j].x - self.pos[i].x;
                             let dy = self.pos[j].y - self.pos[i].y;
-                            let min_dist = radii[i] + radii[j] + pad;
+                            let min_dist = radii[i] + radii[j] + COLLISION_PAD;
                             let dist2 = dx * dx + dy * dy;
                             if dist2 < min_dist * min_dist {
                                 let (ux, uy, dist) = if dist2 < 1e-6 {
@@ -845,8 +846,8 @@ impl ForceLayout {
         }
     }
 
-    /// Runs a two-pass warm convergence and final collision pass so newly loaded
-    /// graphs open organized and non-overlapping.
+    /// Runs a two-pass warm convergence and final overlap-only collision pass so
+    /// newly loaded graphs open organized without inflating global cluster spacing.
     pub fn converge_full(&mut self) {
         if self.ids.is_empty() {
             return;
@@ -856,7 +857,7 @@ impl ForceLayout {
         self.warm_start(if n > 250 { 130 } else { 150 });
         self.reheat(0.85);
         self.warm_start(if n > 250 { 110 } else { 140 });
-        self.resolve_collisions(None, 8, 1.0);
+        self.resolve_collisions(None, 4, 1.0);
         self.alpha = 0.0;
         for (id, p) in self.ids.iter().zip(&self.pos) {
             self.saved.insert(id.clone(), *p);
@@ -880,8 +881,8 @@ impl ForceLayout {
             return false;
         }
         let mut forces = vec![Point::new(0.0, 0.0); n];
-        let sf = self.node_scale.max(1.0);
-        let repulse_strength = -320.0 * sf.powf(1.35) * self.alpha;
+        // Global forces stay pinned to baseline 1.0x spacing regardless of node_scale.
+        let repulse_strength = -320.0 * self.alpha;
 
         // 1. Barnes-Hut O(N log N) pairwise repulsion.
         if n > 1 {
@@ -893,15 +894,10 @@ impl ForceLayout {
             }
         }
 
-        // 2. Edge springs (pull connected nodes to scale-aware rest distance).
+        // 2. Edge springs (pull connected nodes to ~84px rest distance).
         let spring_k = 0.14 * self.alpha;
-        let base_rest = 84.0 * sf.powf(0.55);
-        let edge_pad = 14.0 * sf.sqrt();
+        let rest_len = 84.0;
         for &(a, b) in &self.edges {
-            let min_edge = node_radius(self.degrees[a], self.node_scale)
-                + node_radius(self.degrees[b], self.node_scale)
-                + edge_pad;
-            let rest_len = base_rest.max(min_edge);
             let dx = self.pos[b].x - self.pos[a].x;
             let dy = self.pos[b].y - self.pos[a].y;
             let dist = dx.hypot(dy).max(1.0);
@@ -923,7 +919,7 @@ impl ForceLayout {
 
         // 4. Velocity integration with damping and clamped step.
         let damping = 0.62;
-        let max_step = 26.0 * sf.sqrt();
+        let max_step = 26.0;
         for i in 0..n {
             if pinned == Some(i) {
                 self.vel[i] = Point::new(0.0, 0.0);
@@ -944,7 +940,7 @@ impl ForceLayout {
         }
 
         if n > 1 {
-            self.resolve_collisions(pinned, 2, 0.85);
+            self.resolve_collisions(pinned, 2, 1.0);
         }
 
         self.alpha *= ALPHA_DECAY;
@@ -1526,5 +1522,21 @@ mod tests {
                 );
             }
         }
+
+        // Separated nodes with d >= min_dist remain completely untouched by collision resolution.
+        let mut isolated = ForceLayout::default();
+        isolated.sync(
+            &[
+                node("a", "decision", "A", None, "active"),
+                node("b", "task", "B", None, "doing"),
+            ],
+            &[],
+        );
+        isolated.set_node_scale(4.0);
+        isolated.set_position(0, Point::new(0.0, 0.0));
+        isolated.set_position(1, Point::new(300.0, 0.0));
+        isolated.resolve_collisions(None, 4, 1.0);
+        assert_eq!(isolated.pos[0], Point::new(0.0, 0.0));
+        assert_eq!(isolated.pos[1], Point::new(300.0, 0.0));
     }
 }

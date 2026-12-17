@@ -149,18 +149,30 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).theme_mode(), AppThemeMode::Light);
         assert!(!Theme::global(cx).is_dark());
 
-        // Click project card on Home -> navigates to Canvas (both sidebar toggles at outer top-bar ends)
+        // Click project card on Home -> navigates to Canvas. Sidebar toggles sit on the inner edge
+        // of their rails, below the top bar, so they never move the breadcrumb or right controls.
         window.click(format!("project-card-{project_id}"), cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
         window.render_frame(cx);
-        assert!(
-            window.find("toggle-left-sidebar-btn").bounds().origin.x
-                < window.find("brand-home-btn").bounds().origin.x
-        );
-        assert!(
-            window.find("toggle-right-sidebar-btn").bounds().origin.x
-                > window.find("theme-toggle-btn").bounds().origin.x
-        );
+        let topbar_ids = [
+            "brand-home-btn",
+            "nav-tab-Canvas",
+            "nav-tab-Graph",
+            "palette-trigger",
+            "settings-btn",
+            "theme-toggle-btn",
+        ];
+        let topbar_x: Vec<_> = topbar_ids
+            .iter()
+            .map(|id| window.find(*id).bounds().origin.x)
+            .collect();
+        let topbar_bottom = window.find("nav-tab-Canvas").bounds().bottom();
+        let left_toggle = window.find("toggle-left-sidebar-btn").bounds();
+        let right_toggle = window.find("toggle-right-sidebar-btn").bounds();
+        assert!(left_toggle.origin.y >= topbar_bottom);
+        assert!(right_toggle.origin.y >= topbar_bottom);
+        assert!(left_toggle.right() <= window.find("resize-left-rail").bounds().left());
+        assert!(right_toggle.left() >= window.find("resize-right-rail").bounds().right());
 
         // Switch across Notebooks (none), Documents (left only), Graph (right only), Settings (none), Home (none)
         window.click("nav-tab-Notebooks", cx);
@@ -169,11 +181,19 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
         assert!(window.try_find("toggle-left-sidebar-btn").is_none());
         assert!(window.try_find("toggle-right-sidebar-btn").is_none());
 
+        let assert_topbar_stable = |window: &mut gpui_kit::Window| {
+            for (id, x) in topbar_ids.iter().zip(&topbar_x) {
+                assert_eq!(window.find(*id).bounds().origin.x, *x, "{id} shifted");
+            }
+        };
+        assert_topbar_stable(window);
+
         window.click("nav-tab-Documents", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Documents);
         window.render_frame(cx);
         assert!(window.try_find("toggle-left-sidebar-btn").is_some());
         assert!(window.try_find("toggle-right-sidebar-btn").is_none());
+        assert_topbar_stable(window);
 
         window.click("nav-tab-Graph", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Graph);
@@ -182,6 +202,7 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
         assert!(window.try_find("toggle-right-sidebar-btn").is_some());
         assert!(window.try_find("nav-tab-graph-readonly").is_none());
         assert!(window.try_find("palette-trigger").is_some());
+        assert_topbar_stable(window);
 
         window.click("settings-btn", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);

@@ -188,8 +188,7 @@ impl Plot {
         self.layout.set_node_scale(self.effective_node_scale());
         if !self.layout.is_empty() {
             let pinned = self.drag.and_then(|drag| drag.node);
-            self.layout.resolve_collisions(pinned, 2, 0.75);
-            self.layout.reheat(0.42);
+            self.layout.resolve_collisions(pinned, 4, 1.0);
         }
     }
     pub fn effective_node_scale(&self) -> f64 {
@@ -801,13 +800,13 @@ mod tests {
             .layout
             .should_show_label(1, 0.3, 0.9, None, &HashSet::new(), false));
 
-        // Node size scale expands bounds, hit radius, and collision spacing cleanly.
+        // Node size scale expands bounds, hit radius, and collision spacing without global reheat.
         let base_bounds = plot.layout.bounds(plot.effective_node_scale()).unwrap();
+        let before_pos = plot.layout.pos.clone();
         plot.set_node_size_scale(2.0);
         assert_eq!(plot.effective_node_scale(), 4.0);
         assert_eq!(plot.layout.node_scale(), 4.0);
-        assert!(plot.layout.is_active());
-        plot.layout.converge_full();
+        assert!(!plot.layout.is_active());
         let scaled_bounds = plot.layout.bounds(plot.effective_node_scale()).unwrap();
         assert!(scaled_bounds.width() > base_bounds.width());
         let dist = (plot.layout.pos[1].x - plot.layout.pos[0].x)
@@ -817,6 +816,15 @@ mod tests {
                 + node_radius(plot.layout.degrees[1], 4.0)
                 - 0.5
         );
+        // If nodes were already well beyond min_dist at 1.0x, scaling up leaves them undisturbed.
+        let min_dist_at_4 = node_radius(plot.layout.degrees[0], 4.0)
+            + node_radius(plot.layout.degrees[1], 4.0)
+            + 3.0;
+        let orig_dist =
+            (before_pos[1].x - before_pos[0].x).hypot(before_pos[1].y - before_pos[0].y);
+        if orig_dist >= min_dist_at_4 {
+            assert_eq!(plot.layout.pos, before_pos);
+        }
         let edge_pt = World::new(
             plot.layout.pos[1].x + node_radius(1, 3.0),
             plot.layout.pos[1].y,

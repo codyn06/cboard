@@ -434,6 +434,8 @@ impl Render for LeftRailView {
             .child(
                 div()
                     .px(px(12.0))
+                    // Right 46px stay clear for the shell's inner-edge sidebar toggle.
+                    .pr(px(46.0))
                     .py(px(8.0))
                     .border_b_1()
                     .border_color(p.border)

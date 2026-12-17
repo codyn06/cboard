@@ -678,6 +678,8 @@ impl Render for InspectorView {
             .child(
                 div()
                     .px(px(12.0))
+                    // Left 46px stay clear for the shell's inner-edge sidebar toggle.
+                    .pl(px(46.0))
                     .py(px(9.0))
                     .border_b_1()
                     .border_color(p.border)

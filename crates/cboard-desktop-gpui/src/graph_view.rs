@@ -1360,6 +1360,8 @@ impl GraphView {
             .items_center()
             .justify_between()
             .gap(px(8.))
+            // Left 32px stay clear for the shell's inner-edge sidebar toggle.
+            .pl(px(32.))
             .child(
                 div()
                     .flex()
