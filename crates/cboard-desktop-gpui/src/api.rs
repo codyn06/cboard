@@ -408,15 +408,17 @@ impl ApiClient {
         project_id: &str,
         root: Option<&str>,
     ) -> Result<SceneResponse, String> {
-        let pid = percent_encode_component(project_id);
-        let path = match root {
-            Some(r) => format!(
-                "/v1/projects/{pid}/scene?root={}",
-                percent_encode_component(r)
-            ),
-            None => format!("/v1/projects/{pid}/scene"),
-        };
-        self.send_get(&path).await
+        self.send_get(&scene_read_path(project_id, root)).await
+    }
+
+    /// The Notebooks surface's scene read: the same endpoint as [`Self::fetch_scene`], parsed
+    /// into the web client's row type, which keeps each text row's `richtext` delta.
+    pub async fn fetch_notes_scene(
+        &self,
+        project_id: &str,
+        root: Option<&str>,
+    ) -> Result<cboard_web::model::SceneResponse, String> {
+        self.send_get(&scene_read_path(project_id, root)).await
     }
 
     pub async fn write_scene_ops(
@@ -674,6 +676,17 @@ fn extract_session_cookie(headers: &reqwest::header::HeaderMap) -> Option<String
         }
     }
     None
+}
+
+fn scene_read_path(project_id: &str, root: Option<&str>) -> String {
+    let pid = percent_encode_component(project_id);
+    match root {
+        Some(r) => format!(
+            "/v1/projects/{pid}/scene?root={}",
+            percent_encode_component(r)
+        ),
+        None => format!("/v1/projects/{pid}/scene"),
+    }
 }
 
 pub(crate) fn percent_encode_component(raw: &str) -> String {

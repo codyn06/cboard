@@ -1474,6 +1474,7 @@ dependencies = [
  "cboard-graph-layout",
  "cboard-server",
  "cboard-storage",
+ "cboard-web",
  "futures-util",
  "getrandom 0.4.3",
  "gpui-kit",

@@ -43,7 +43,7 @@ impl Surface {
     }
 
     pub fn has_left_sidebar(self) -> bool {
-        matches!(self, Self::Canvas | Self::Documents)
+        matches!(self, Self::Canvas | Self::Notebooks | Self::Documents)
     }
 
     pub fn has_right_sidebar(self) -> bool {
@@ -571,7 +571,7 @@ mod tests {
         assert!(!Surface::Documents.has_right_sidebar());
         assert!(!Surface::Graph.has_left_sidebar());
         assert!(Surface::Graph.has_right_sidebar());
-        assert!(!Surface::Notebooks.has_left_sidebar());
+        assert!(Surface::Notebooks.has_left_sidebar());
         assert!(!Surface::Notebooks.has_right_sidebar());
         assert!(!Surface::Settings.has_left_sidebar());
         assert!(!Surface::Settings.has_right_sidebar());

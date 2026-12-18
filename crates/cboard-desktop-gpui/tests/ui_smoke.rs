@@ -182,11 +182,11 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
             }
         };
 
-        // Switch across Notebooks (none), Documents (left only), Graph (right only), Settings (none), Home (none)
+        // Switch across Notebooks (left only), Documents (left only), Graph (right only), Settings (none), Home (none)
         window.click("nav-tab-Notebooks", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
         window.render_frame(cx);
-        assert!(window.try_find("toggle-left-sidebar-btn").is_none());
+        assert!(window.try_find("toggle-left-sidebar-btn").is_some());
         assert!(window.try_find("toggle-right-sidebar-btn").is_none());
         assert_topbar_stable(window);
 
@@ -1649,5 +1649,333 @@ fn canvas_layer_right_click_rename_and_delete(cx: &mut TestAppContext) {
     step(cx, window, |window, cx| {
         window.render_frame(cx);
         assert!(app.read(cx).scene().unwrap().get("frame-hero").is_none());
+    });
+}
+
+fn notebooks_scene() -> cboard_web::model::SceneResponse {
+    serde_json::from_value(json!({"nodes": [
+        {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "Alpha", "meta": {"title": "Alpha", "format": "notebook"}},
+        {"id": "2@1", "kind": "NotebookDoc", "parent": null, "position": 1, "title": "Beta", "meta": {"title": "Beta", "format": "notebook"}},
+        {"id": "3@1", "kind": "NotebookDoc", "parent": null, "position": 2, "title": "Typed", "meta": {"title": "Typed", "format": "document"}},
+        {"id": "4@1", "kind": "SpatialCanvas", "parent": "1@1", "position": 0, "meta": {"template": "ruled"}},
+        {"id": "5@1", "kind": "SpatialCanvas", "parent": "2@1", "position": 0, "meta": {"template": "ruled"}},
+        {"id": "6@1", "kind": "SpatialCanvas", "parent": "2@1", "position": 1, "meta": {"template": "grid"}},
+        {"id": "7@1", "kind": "RichBlock", "parent": "5@1", "position": 0, "text": "héllo", "meta": {"block": "paragraph", "x": 40, "y": 60, "w": 300}},
+        {"id": "8@1", "kind": "InkLayer", "parent": "5@1", "position": 1, "meta": {}},
+        {"id": "9@1", "kind": "InkStroke", "parent": "8@1", "position": 0, "meta": {"v": 1, "x": 100, "y": 200, "w": 40, "h": 10, "points": [0, 0, 0.5, 20, 5, 0.5, 40, 10, 0.5], "stroke_width": 2, "color": "#1f2328", "tool": "pen"}}
+    ]}))
+    .unwrap()
+}
+
+fn mount_notebooks(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<CboardApp>) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(notebooks_scene(), cx)
+        });
+    })
+    .unwrap();
+    (window, app)
+}
+
+/// The open notebook and page as the view sees them. The app's copy follows by an event that
+/// runs when the current update ends, so tests read it in a later step.
+fn notebook_state(app: &Entity<CboardApp>, cx: &gpui_kit::App) -> (Option<String>, Option<String>) {
+    let s = app.read(cx).notebooks_view().unwrap().read(cx).state();
+    (s.selection.notebook.clone(), s.selection.page.clone())
+}
+
+fn app_notebook_selection(
+    app: &Entity<CboardApp>,
+    cx: &gpui_kit::App,
+) -> (Option<String>, Option<String>) {
+    let s = app.read(cx).notebook_selection();
+    (s.notebook.clone(), s.page.clone())
+}
+
+fn block_text(app: &Entity<CboardApp>, cx: &gpui_kit::App, id: &str) -> Option<String> {
+    let view = app.read(cx).notebooks_view()?.read(cx);
+    view.state()
+        .block(id)
+        .map(|b| cboard_web::notes::text_of(&b.spans))
+}
+
+#[gpui_kit::test]
+fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces(
+    cx: &mut TestAppContext,
+) {
+    let (window, app) = mount_notebooks(cx);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+        assert!(window.try_find("notebooks-surface").is_some());
+        // Handwritten notebooks only: the typed Document is not listed here.
+        assert!(window.try_find("nb-row-1@1").is_some());
+        assert!(window.try_find("nb-row-2@1").is_some());
+        assert!(window.try_find("nb-row-3@1").is_none());
+        assert_eq!(
+            notebook_state(&app, cx),
+            (Some("1@1".into()), Some("4@1".into()))
+        );
+
+        window.click("nb-open-2@1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            notebook_state(&app, cx),
+            (Some("2@1".into()), Some("5@1".into()))
+        );
+        assert!(window.try_find("nb-page-row-5@1").is_some());
+        assert!(window.try_find("nb-page-row-6@1").is_some());
+        assert!(window.try_find("nb-page-5@1").is_some());
+        assert!(window.try_find("nb-block-7@1").is_some());
+
+        window.click("nb-page-open-6@1", cx);
+        window.render_frame(cx);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+        assert!(window.try_find("nb-page-6@1").is_some());
+        assert!(window.try_find("nb-block-7@1").is_none());
+        window.click("nb-next-page", cx);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+        window.click("nb-prev-page", cx);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+    });
+
+    step(cx, window, |window, cx| {
+        // Leaving the surface drops the view; coming back reopens the same notebook and page.
+        assert_eq!(
+            app_notebook_selection(&app, cx),
+            (Some("2@1".into()), Some("5@1".into()))
+        );
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("notebooks-surface").is_none());
+        window.click("nav-tab-Graph", cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            notebook_state(&app, cx),
+            (Some("2@1".into()), Some("5@1".into()))
+        );
+        assert!(window.try_find("nb-page-5@1").is_some());
+    });
+
+    // Edit an existing text box (multibyte text) and commit with Enter. Key and input events
+    // reach the view's subscriptions when their update ends, so each commit gets its own step.
+    step(cx, window, |window, cx| {
+        window.click("nb-block-7@1", cx);
+        window.render_frame(cx);
+        assert!(app
+            .read(cx)
+            .notebooks_view()
+            .unwrap()
+            .read(cx)
+            .is_editing_block());
+        assert_eq!(window.find("nb-block-input").value(), Some("héllo"));
+        window.press("ctrl-a", cx);
+        window.input("héllo wörld", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(!app
+            .read(cx)
+            .notebooks_view()
+            .unwrap()
+            .read(cx)
+            .is_editing_block());
+        assert_eq!(block_text(&app, cx, "7@1").as_deref(), Some("héllo wörld"));
+
+        // Emptying a text box removes it.
+        window.click("nb-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.press("delete", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(block_text(&app, cx, "7@1").is_none());
+        assert!(window.try_find("nb-block-7@1").is_none());
+
+        // Add a text box: it opens for typing at the next free spot.
+        window.click("nb-add-text", cx);
+        window.render_frame(cx);
+        window.input("New note", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let view = app.read(cx).notebooks_view().unwrap().read(cx);
+        let blocks = &view.state().selected_page().unwrap().blocks;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(cboard_web::notes::text_of(&blocks[0].spans), "New note");
+        assert_eq!((blocks[0].x, blocks[0].y), (Some(48.0), Some(48.0)));
+
+        // Add a page, then delete it (the second press confirms).
+        window.click("nb-add-page", cx);
+        window.render_frame(cx);
+        let page = notebook_state(&app, cx).1.unwrap();
+        assert_ne!(page, "5@1");
+        window.click(format!("nb-page-delete-{page}"), cx);
+        window.render_frame(cx);
+        assert!(window
+            .try_find(format!("nb-page-delete-hint-{page}"))
+            .is_some());
+        assert!(window.try_find(format!("nb-page-row-{page}")).is_some());
+        window.click(format!("nb-page-delete-{page}"), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(format!("nb-page-row-{page}")).is_none());
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+    });
+
+    // Rename, create and delete notebooks.
+    step(cx, window, |window, cx| {
+        window.click("nb-rename-2@1", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("nb-rename-input").value(), Some("Beta"));
+        window.press("ctrl-a", cx);
+        window.input("Gamma", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let view = app.read(cx).notebooks_view().unwrap().read(cx);
+        assert!(view
+            .state()
+            .list
+            .iter()
+            .any(|n| n.id == "2@1" && n.title == "Gamma"));
+
+        window.click("nb-new", cx);
+        window.render_frame(cx);
+        let (nb, page) = notebook_state(&app, cx);
+        let nb = nb.unwrap();
+        assert!(page.is_some());
+        let view = app.read(cx).notebooks_view().unwrap().read(cx);
+        assert_eq!(
+            view.state().selected_notebook().unwrap().title,
+            "Notebook 3"
+        );
+        assert_eq!(view.state().pages.len(), 1);
+
+        window.click(format!("nb-delete-{nb}"), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(format!("nb-delete-hint-{nb}")).is_some());
+        window.click(format!("nb-delete-{nb}"), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(format!("nb-row-{nb}")).is_none());
+        assert_eq!(notebook_state(&app, cx).0.as_deref(), Some("1@1"));
+
+        // Zoom and theme keep the surface standing.
+        window.click("nb-zoom-in", cx);
+        let zoom = app.read(cx).notebooks_view().unwrap().read(cx).zoom();
+        assert!((zoom - 1.0).abs() < 1e-4);
+        window.click("theme-toggle-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).theme_mode(), AppThemeMode::Light);
+        assert!(window.try_find("nb-page-4@1").is_some());
+        window.click("theme-toggle-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).theme_mode(), AppThemeMode::AshDark);
+    });
+}
+
+const TOP_BAR_IDS: [&str; 9] = [
+    "brand-home-btn",
+    "nav-tab-Canvas",
+    "nav-tab-Notebooks",
+    "nav-tab-Documents",
+    "nav-tab-Graph",
+    "palette-trigger",
+    "live-status-pill",
+    "settings-btn",
+    "theme-toggle-btn",
+];
+
+fn top_bar_xs(window: &gpui_kit::Window) -> Vec<gpui_kit::Pixels> {
+    TOP_BAR_IDS
+        .iter()
+        .map(|id| window.find(*id).bounds().origin.x)
+        .collect()
+}
+
+fn assert_top_bar_at(window: &gpui_kit::Window, xs: &[gpui_kit::Pixels], what: &str) {
+    for (id, x) in TOP_BAR_IDS.iter().zip(xs) {
+        assert_eq!(
+            window.find(*id).bounds().origin.x,
+            *x,
+            "{id} shifted: {what}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn notebooks_sidebar_toggle_drag_collapse_and_zero_top_bar_shift(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+
+    let (xs, width) = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let xs = top_bar_xs(window);
+
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        assert_top_bar_at(window, &xs, "Notebooks");
+        assert!(window.try_find("nb-list").is_some());
+        assert!(window.try_find("resize-notebooks-rail").is_some());
+
+        // The toggle button and Ctrl+\ both collapse and reopen the rail.
+        let width = app.read(cx).sidebar_state().left_width;
+        window.click("toggle-left-sidebar-btn", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).sidebar_state().left_open);
+        assert!(window.try_find("nb-list").is_none());
+        assert!(window.try_find("nb-page-4@1").is_some());
+        assert_top_bar_at(window, &xs, "Notebooks rail collapsed");
+        window.click("toggle-left-sidebar-btn", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).sidebar_state().left_open);
+        window.press("ctrl-\\", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).sidebar_state().left_open);
+        assert!(window.try_find("nb-list").is_none());
+        window.press("ctrl-\\", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).sidebar_state().left_open);
+        assert!(window.try_find("nb-list").is_some());
+        (xs, width)
+    });
+
+    // Pressing the handle starts a resize through an event, which runs when its update ends.
+    step(cx, window, |window, cx| {
+        window.click("resize-notebooks-rail", cx);
+    });
+
+    // Dragging under 120 px collapses the rail and keeps its saved width.
+    step(cx, window, |window, cx| {
+        assert!(app.update(cx, |app, cx| app.drag_sidebar_to_for_test(60.0, cx)));
+        window.render_frame(cx);
+        assert!(!app.read(cx).sidebar_state().left_open);
+        assert_eq!(app.read(cx).sidebar_state().left_width, width);
+        assert!(window.try_find("nb-list").is_none());
+        assert_top_bar_at(window, &xs, "Notebooks drag-collapsed");
+        window.press("ctrl-\\", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).sidebar_state().left_open);
+
+        // No shift on any surface.
+        for tab in [
+            "nav-tab-Documents",
+            "nav-tab-Graph",
+            "nav-tab-Canvas",
+            "nav-tab-Notebooks",
+        ] {
+            window.click(tab, cx);
+            window.render_frame(cx);
+            assert_top_bar_at(window, &xs, tab);
+        }
     });
 }
