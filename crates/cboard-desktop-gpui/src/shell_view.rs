@@ -3553,9 +3553,6 @@ impl CboardApp {
         }
         let m = ev.keystroke.modifiers;
         if self.share.is_some() {
-            if ev.keystroke.key == "escape" {
-                self.close_share(cx);
-            }
             return;
         }
         if (m.control || m.platform)
@@ -3897,7 +3894,9 @@ impl Render for CboardApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
-                if this.modal.is_some() {
+                if this.share.is_some() {
+                    this.close_share(cx);
+                } else if this.modal.is_some() {
                     this.close_modal(Some(window), cx);
                 } else if this.palette_open {
                     this.close_palette(window, cx);
