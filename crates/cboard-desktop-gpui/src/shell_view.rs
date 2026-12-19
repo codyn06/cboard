@@ -109,6 +109,12 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-z", Redo, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-y", Redo, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-y", Redo, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-z", Undo, Some("NotebooksWorkspace")),
+        KeyBinding::new("cmd-z", Undo, Some("NotebooksWorkspace")),
+        KeyBinding::new("ctrl-shift-z", Redo, Some("NotebooksWorkspace")),
+        KeyBinding::new("cmd-shift-z", Redo, Some("NotebooksWorkspace")),
+        KeyBinding::new("ctrl-y", Redo, Some("NotebooksWorkspace")),
+        KeyBinding::new("cmd-y", Redo, Some("NotebooksWorkspace")),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -3558,6 +3564,10 @@ impl Render for CboardApp {
                     && !modal_open,
                 |this| this.key_context("CanvasWorkspace"),
             )
+            .when(
+                self.surface == Surface::Notebooks && !self.palette_open && !modal_open,
+                |this| this.key_context("NotebooksWorkspace"),
+            )
             .size_full()
             .relative()
             .flex()
@@ -3627,15 +3637,23 @@ impl Render for CboardApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &Undo, window, cx| {
-                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                if this.is_text_input_focused(window, cx) {
+                    cx.propagate();
+                } else if this.surface == Surface::Canvas {
                     this.trigger_undo(cx);
+                } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
+                    nb.update(cx, |n, cx| n.undo(cx));
                 } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &Redo, window, cx| {
-                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                if this.is_text_input_focused(window, cx) {
+                    cx.propagate();
+                } else if this.surface == Surface::Canvas {
                     this.trigger_redo(cx);
+                } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
+                    nb.update(cx, |n, cx| n.redo(cx));
                 } else {
                     cx.propagate();
                 }

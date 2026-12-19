@@ -3,13 +3,20 @@
 //! same way; this module adds only the selection that survives surface switches and the few
 //! writes the native surface makes (create, rename, delete, add a page or text box, edit text).
 
-use cboard_core::scene::{PageTemplate, SceneOp};
+use cboard_canvas::{
+    ink::{cap_points, epsilon, erase_hits, smooth, Sample, ERASER_TOL, SMOOTH_STEPS},
+    Point,
+};
+use cboard_core::{
+    scene::{PageTemplate, SceneNodeKind, SceneOp},
+    undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
+};
 use cboard_web::{
     model::{SceneNode, SceneResponse},
-    notes::{self, Block, Notebook, NotesFilter, Page},
+    notes::{self, Block, Notebook, NotesFilter, Page, Stroke},
 };
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Which notebook and page are open. It lives on the app, not the view, so switching to another
 /// surface and back reopens the same page.
@@ -34,6 +41,10 @@ pub struct NotebookState {
     pub list: Vec<Notebook>,
     pub selection: NotebookSelection,
     pub pages: Vec<Page>,
+    /// `meta.color` of the text boxes that have one (`#rrggbb`), by block id.
+    pub block_colors: HashMap<String, String>,
+    /// The last read of the open notebook's tree: what undo and redo check their edits against.
+    pub scene: Option<SceneResponse>,
     /// A notebook just created whose list entry has not arrived yet stays open meanwhile.
     awaiting_list: bool,
 }
@@ -64,6 +75,7 @@ impl NotebookState {
                     page: None,
                 };
                 self.pages.clear();
+                self.scene = None;
             }
         }
     }
@@ -75,6 +87,16 @@ impl NotebookState {
             return false;
         }
         self.pages = notes::pages_of(resp, notebook);
+        self.block_colors = resp
+            .nodes
+            .iter()
+            .filter(|n| n.kind == "RichBlock")
+            .filter_map(|n| {
+                let c = n.meta.get("color")?.as_str()?;
+                valid_color(c).then(|| (n.id.clone(), c.to_owned()))
+            })
+            .collect();
+        self.scene = Some(resp.clone());
         let keep = self
             .selection
             .page
@@ -99,6 +121,7 @@ impl NotebookState {
             page: None,
         };
         self.pages.clear();
+        self.scene = None;
         true
     }
 
@@ -117,6 +140,7 @@ impl NotebookState {
             page: None,
         };
         self.pages.clear();
+        self.scene = None;
         self.awaiting_list = true;
     }
 
@@ -149,6 +173,16 @@ impl NotebookState {
                 page.blocks.retain(|b| b.id != id);
             } else if let Some(b) = page.blocks.iter_mut().find(|b| b.id == id) {
                 b.spans = vec![cboard_core::notes::Span::plain(text)];
+            }
+        }
+    }
+
+    /// Shows a moved text box before the server's read confirms it.
+    pub fn set_block_pos(&mut self, id: &str, (x, y): (f64, f64)) {
+        for b in self.pages.iter_mut().flat_map(|p| p.blocks.iter_mut()) {
+            if b.id == id {
+                b.x = Some(x);
+                b.y = Some(y);
             }
         }
     }
@@ -192,23 +226,334 @@ pub fn delete_ops(id: &str) -> Value {
     json!([{"op": "delete", "node": id}])
 }
 
-/// Page-local top-left of the next text box: below the lowest placed box, on a 56 px rhythm.
-pub fn next_box_origin(page: &Page) -> (f64, f64) {
-    let bottom = page
-        .blocks
-        .iter()
-        .filter_map(|b| b.y)
-        .fold(0.0_f64, f64::max);
-    let y = if page.blocks.iter().any(|b| b.y.is_some()) {
-        bottom + 56.0
-    } else {
-        48.0
-    };
-    (48.0, y.min(page.h - 80.0).max(0.0))
+// ---- Tools, ink and layout (GoodNotes-style editing) -----------------------------------------
+
+/// What a pointer does on a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tool {
+    #[default]
+    Pen,
+    Highlighter,
+    Eraser,
+    Text,
+    Select,
 }
 
-pub fn add_text_box_ops(page: &Page) -> Value {
-    notes::add_block_ops(&page.id, None, Some(next_box_origin(page)))
+impl Tool {
+    pub const ALL: [Tool; 5] = [
+        Tool::Pen,
+        Tool::Highlighter,
+        Tool::Eraser,
+        Tool::Text,
+        Tool::Select,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Pen => "Pen",
+            Tool::Highlighter => "Highlighter",
+            Tool::Eraser => "Eraser",
+            Tool::Text => "Text",
+            Tool::Select => "Select",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Tool::Pen => "pen",
+            Tool::Highlighter => "highlighter",
+            Tool::Eraser => "eraser",
+            Tool::Text => "text",
+            Tool::Select => "select",
+        }
+    }
+
+    /// Pen and highlighter lay down a stroke; the eraser takes strokes away.
+    pub fn draws(self) -> bool {
+        matches!(self, Tool::Pen | Tool::Highlighter)
+    }
+
+    /// Whether the pointer is captured by a page-wide overlay (ink tools) instead of reaching text.
+    pub fn inks(self) -> bool {
+        matches!(self, Tool::Pen | Tool::Highlighter | Tool::Eraser)
+    }
+
+    /// Select only reads and moves around; every other tool changes the notebook.
+    pub fn mutates(self) -> bool {
+        self != Tool::Select
+    }
+
+    /// Whether the colour swatches apply (the eraser has no colour).
+    pub fn has_color(self) -> bool {
+        self != Tool::Eraser && self != Tool::Select
+    }
+
+    /// Whether the stroke width presets apply.
+    pub fn has_width(self) -> bool {
+        self.draws()
+    }
+}
+
+/// Swatches shared by pen, highlighter and text (the same five the web client offers).
+pub const INK_COLORS: [&str; 5] = ["#1e293b", "#2563eb", "#dc2626", "#16a34a", "#ca8a04"];
+/// Pen width presets in page px; a highlighter is [`HIGHLIGHT_X`] times as wide.
+pub const INK_WIDTHS: [f64; 3] = [2.0, 4.0, 8.0];
+pub const HIGHLIGHT_X: f64 = 6.0;
+pub const HIGHLIGHT_ALPHA: f32 = 0.35;
+/// A mouse has no pressure; the web client records 0.5 for it too, so strokes look alike.
+pub const POINTER_PRESSURE: f32 = 0.5;
+/// Pages a template switcher offers for a handwritten page.
+pub const TEMPLATES: [PageTemplate; 4] = [
+    PageTemplate::Blank,
+    PageTemplate::Ruled,
+    PageTemplate::Grid,
+    PageTemplate::Dotted,
+];
+
+pub fn valid_color(code: &str) -> bool {
+    code.len() == 7 && code.starts_with('#') && code[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Colour and nib width (page px) a new stroke takes.
+pub fn nib(tool: Tool, color: usize, width: usize) -> (&'static str, f64) {
+    let c = INK_COLORS[color.min(INK_COLORS.len() - 1)];
+    let w = INK_WIDTHS[width.min(INK_WIDTHS.len() - 1)];
+    (
+        c,
+        if tool == Tool::Highlighter {
+            w * HIGHLIGHT_X
+        } else {
+            w
+        },
+    )
+}
+
+/// The create batch of one stroke: into the page's first ink layer, or into a new layer made in
+/// the same batch. Both creates carry a `client_id` so undo can capture them.
+pub fn stroke_create_ops(page: &Page, meta: Value) -> Value {
+    match page.layers.first() {
+        Some(layer) => json!([{
+            "op": "create", "kind": "InkStroke", "parent": layer, "client_id": "s", "meta": meta
+        }]),
+        None => json!([
+            {"op": "create", "kind": "InkLayer", "parent": page.id, "client_id": "layer"},
+            {"op": "create", "kind": "InkStroke", "parent": "$layer", "client_id": "s", "meta": meta},
+        ]),
+    }
+}
+
+/// Pen-up: smooth, thin out, then one create batch. `None` for no samples.
+pub fn finish_stroke_ops(
+    page: &Page,
+    raw: &[Sample],
+    highlighter: bool,
+    color: &str,
+    width: f64,
+) -> Option<Value> {
+    let samples = cap_points(&smooth(raw, SMOOTH_STEPS), epsilon(1.0));
+    let meta = notes::stroke_meta(&samples, width, color, highlighter, None)?;
+    Some(stroke_create_ops(page, meta))
+}
+
+/// The stroke as it is shown until the server's read replaces it.
+pub fn local_stroke(id: &str, meta: &Value) -> Option<Stroke> {
+    notes::stroke_from_meta(id, meta)
+}
+
+/// Strokes of `page` in page coordinates, not counting the ids in `hidden` (erased, delete
+/// not yet confirmed).
+pub fn placed_strokes<'a>(
+    page: &'a Page,
+    hidden: &HashSet<String>,
+) -> Vec<(&'a str, Vec<Sample>, f64)> {
+    page.strokes
+        .iter()
+        .filter(|s| !hidden.contains(&s.id))
+        .map(|s| (s.id.as_str(), s.placed(s.origin(None)), s.stroke_width))
+        .collect()
+}
+
+/// Ids of the strokes the eraser touches at any of `pts` (page-local), each once, in page order.
+pub fn erase_at(page: &Page, hidden: &HashSet<String>, pts: &[(f64, f64)]) -> Vec<String> {
+    let placed = placed_strokes(page, hidden);
+    let mut out: Vec<String> = Vec::new();
+    for (x, y) in pts {
+        let hits = erase_hits(
+            placed.iter().map(|(id, s, w)| (*id, s.as_slice(), *w)),
+            Point::new(*x, *y),
+            ERASER_TOL,
+        );
+        for id in hits {
+            if !out.iter().any(|o| o == id) {
+                out.push(id.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Points from `a` (excluded) to `b` (included) at most `step` apart: a fast eraser sweep
+/// must not skip over a thin stroke between two mouse events.
+pub fn sweep(a: (f64, f64), b: (f64, f64), step: f64) -> Vec<(f64, f64)> {
+    let d = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    if !d.is_finite() || d == 0.0 {
+        return vec![b];
+    }
+    let n = (d / step.max(0.5)).ceil().clamp(1.0, 512.0) as usize;
+    (1..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+        })
+        .collect()
+}
+
+/// Delete batches for erased strokes, split at the server's per-call limit.
+pub fn erase_ops(ids: &[String]) -> Vec<Value> {
+    ids.chunks(cboard_core::scene::MAX_OPS_PER_CALL)
+        .map(notes::ink_delete_ops)
+        .collect()
+}
+
+/// `None` when the page already has `template`.
+pub fn set_template_ops(page: &Page, template: PageTemplate) -> Option<Value> {
+    (page.template != template).then(|| {
+        json!([{"op": "set_meta", "node": page.id, "key": "template", "value": template.as_str()}])
+    })
+}
+
+/// Smallest text box edge kept on the page when one is placed or dragged.
+const BOX_MARGIN: f64 = 24.0;
+
+/// A page-local top-left clamped so a text box keeps at least a corner on the page.
+pub fn clamp_box(page: &Page, x: f64, y: f64) -> (f64, f64) {
+    let max_x = (page.w - BOX_MARGIN).max(0.0);
+    let max_y = (page.h - BOX_MARGIN).max(0.0);
+    (
+        if x.is_finite() {
+            x.clamp(0.0, max_x)
+        } else {
+            0.0
+        },
+        if y.is_finite() {
+            y.clamp(0.0, max_y)
+        } else {
+            0.0
+        },
+    )
+}
+
+/// A new text box at page-local `at` (clamped), with `color` when it is not the default ink.
+pub fn new_text_box_ops(page: &Page, at: (f64, f64), color: Option<&str>) -> Value {
+    let mut ops = notes::add_block_ops(&page.id, None, Some(clamp_box(page, at.0, at.1)));
+    if let (Some(c), Some(list)) = (color.filter(|c| valid_color(c)), ops.as_array_mut()) {
+        list.push(json!({"op": "set_meta", "node": "$b", "key": "color", "value": c}));
+    }
+    ops
+}
+
+pub fn recolor_ops(block: &str, color: &str) -> Option<Value> {
+    valid_color(color)
+        .then(|| json!([{"op": "set_meta", "node": block, "key": "color", "value": color}]))
+}
+
+/// The box moved to page-local `(x, y)`: two `set_meta` ops in one batch (so one undo step).
+/// `None` when it has not really moved.
+pub fn move_block_ops(page: &Page, block: &Block, x: f64, y: f64) -> Option<Value> {
+    let (x, y) = clamp_box(page, x, y);
+    let (x, y) = ((x * 10.0).round() / 10.0, (y * 10.0).round() / 10.0);
+    let same = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 0.05);
+    if same(block.x, x) && same(block.y, y) {
+        return None;
+    }
+    Some(json!([
+        {"op": "set_meta", "node": block.id, "key": "x", "value": x},
+        {"op": "set_meta", "node": block.id, "key": "y", "value": y},
+    ]))
+}
+
+/// Gap above the first page and between pages, in screen px.
+pub const PAGE_PAD: f32 = 28.0;
+
+/// `(top, height)` of every page card in the scrolled column, screen px at `zoom`.
+pub fn page_layout(pages: &[Page], zoom: f32) -> Vec<(f32, f32)> {
+    let mut top = PAGE_PAD;
+    pages
+        .iter()
+        .map(|p| {
+            let h = p.h as f32 * zoom;
+            let at = (top, h);
+            top += h + PAGE_PAD;
+            at
+        })
+        .collect()
+}
+
+/// Total height of the column, including the padding below the last page.
+pub fn content_height(layout: &[(f32, f32)]) -> f32 {
+    layout.last().map_or(0.0, |(t, h)| t + h + PAGE_PAD)
+}
+
+/// The page that fills most of the viewport `[scroll, scroll + view]`; the first on a tie.
+pub fn active_page(layout: &[(f32, f32)], scroll: f32, view: f32) -> Option<usize> {
+    let (lo, hi) = (scroll, scroll + view);
+    let mut best: Option<(usize, f32)> = None;
+    for (i, (top, h)) in layout.iter().enumerate() {
+        let seen = (hi.min(top + h) - lo.max(*top)).max(0.0);
+        if seen > 0.0 && best.is_none_or(|(_, b)| seen > b + 0.5) {
+            best = Some((i, seen));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// Scroll position that puts page `ix` at the top of the viewport (with its padding), kept
+/// within `[0, max]`.
+pub fn scroll_target(layout: &[(f32, f32)], ix: usize, max: f32) -> Option<f32> {
+    let (top, _) = layout.get(ix)?;
+    Some((top - PAGE_PAD).clamp(0.0, max.max(0.0)))
+}
+
+/// Whether a page card at `(top, height)` is within `margin` of the viewport.
+pub fn near_view(card: (f32, f32), scroll: f32, view: f32, margin: f32) -> bool {
+    card.0 < scroll + view + margin && card.0 + card.1 > scroll - margin
+}
+
+// ---- Undo over the last read ------------------------------------------------------------------
+
+/// The last read of the notebook as an undo [`SceneSnapshot`].
+pub struct SceneView<'a>(pub &'a SceneResponse);
+
+impl SceneSnapshot for SceneView<'_> {
+    fn node(&self, id: &str) -> Option<NodeState> {
+        let n = self.0.nodes.iter().find(|n| n.id == id)?;
+        let kind = SceneNodeKind::parse(&n.kind)?;
+        Some(NodeState {
+            kind,
+            parent: n.parent.clone(),
+            meta: n.meta.as_object().cloned().unwrap_or_default(),
+            text: kind.has_text().then(|| n.text.clone()),
+        })
+    }
+
+    fn children(&self, parent: Option<&str>) -> Vec<String> {
+        let mut kids: Vec<&SceneNode> = self
+            .0
+            .nodes
+            .iter()
+            .filter(|n| n.parent.as_deref() == parent)
+            .collect();
+        kids.sort_by_key(|n| n.position);
+        kids.into_iter().map(|n| n.id.clone()).collect()
+    }
+
+    fn mark_runs(&self, _node: &str, _key: &str) -> Vec<MarkRun> {
+        Vec::new()
+    }
+}
+
+pub fn parse_ops(ops: &Value) -> Result<Vec<SceneOp>, String> {
+    serde_json::from_value(ops.clone()).map_err(|e| e.to_string())
 }
 
 /// Ops turning `block`'s text into `new_text`: one `EditText` over the changed range (Unicode
@@ -240,6 +585,20 @@ pub fn apply_local(
     ops: &Value,
     seq: &mut u64,
 ) -> Result<HashMap<String, String>, String> {
+    Ok(apply_local_ordered(resp, ops, seq)?
+        .into_iter()
+        .filter_map(|c| Some((c.client_id?, c.node_id)))
+        .collect())
+}
+
+/// [`apply_local`] returning every created node in operation order, as a server reply lists
+/// them (undo needs the order).
+pub fn apply_local_ordered(
+    resp: &mut SceneResponse,
+    ops: &Value,
+    seq: &mut u64,
+) -> Result<Vec<CreatedNode>, String> {
+    let mut created: Vec<CreatedNode> = Vec::new();
     let ops: Vec<SceneOp> = serde_json::from_value(ops.clone()).map_err(|e| e.to_string())?;
     let mut named: HashMap<String, String> = HashMap::new();
     let resolve = |named: &HashMap<String, String>, r: &str| match r.strip_prefix('$') {
@@ -282,6 +641,10 @@ pub fn apply_local(
                     text: text.unwrap_or_default(),
                     meta: Value::Object(meta),
                     richtext: Value::Null,
+                });
+                created.push(CreatedNode {
+                    client_id: client_id.clone(),
+                    node_id: id.clone(),
                 });
                 if let Some(c) = client_id {
                     named.insert(c, id);
@@ -341,7 +704,7 @@ pub fn apply_local(
             }
         }
     }
-    Ok(named)
+    Ok(created)
 }
 
 #[cfg(test)]
@@ -480,7 +843,12 @@ mod tests {
         assert_eq!(st.pages.len(), 1);
 
         let page = st.pages[0].clone();
-        let named = apply_local(&mut r, &add_text_box_ops(&page), &mut seq).unwrap();
+        let named = apply_local(
+            &mut r,
+            &new_text_box_ops(&page, (48.0, 48.0), None),
+            &mut seq,
+        )
+        .unwrap();
         st.apply_pages(&nb, &r);
         let b = named["b"].clone();
         assert_eq!(st.block(&b).unwrap().x, Some(48.0));
@@ -502,11 +870,326 @@ mod tests {
         assert!(r.nodes.iter().all(|n| n.id != b && n.id != nb));
     }
 
+    // ---- GoodNotes-style editing -------------------------------------------------------------
+
+    /// A one-page notebook in a local scene, read back into a state.
+    fn fresh() -> (SceneResponse, NotebookState, String, u64) {
+        let mut r = empty_scene();
+        let mut seq = 0;
+        let named = apply_local(&mut r, &create_notebook_ops("N"), &mut seq).unwrap();
+        let nb = named["nb"].clone();
+        let mut st = NotebookState::default();
+        st.apply_list(&r);
+        st.apply_pages(&nb, &r);
+        (r, st, nb, seq)
+    }
+
+    fn reload(r: &SceneResponse, st: &mut NotebookState, nb: &str) {
+        st.apply_pages(nb, r);
+    }
+
+    fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Sample> {
+        (0..=10)
+            .map(|i| {
+                let t = f64::from(i) / 10.0;
+                Sample::new(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, POINTER_PRESSURE)
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_second_text_box_sits_below_the_first() {
-        let r = two_notebooks();
-        let pages = notes::pages_of(&r, "2@1");
-        assert_eq!(next_box_origin(&pages[0]), (48.0, 76.0));
-        assert_eq!(next_box_origin(&pages[1]), (48.0, 48.0));
+    fn tools_know_what_they_change() {
+        assert_eq!(Tool::default(), Tool::Pen);
+        assert_eq!(Tool::ALL.len(), 5);
+        assert!(Tool::Pen.draws() && Tool::Highlighter.draws());
+        assert!(Tool::Eraser.inks() && !Tool::Eraser.draws());
+        assert!(!Tool::Text.inks() && Tool::Text.mutates());
+        assert!(!Tool::Select.mutates() && !Tool::Select.inks());
+        assert!(Tool::Text.has_color() && !Tool::Eraser.has_color());
+        assert!(Tool::Pen.has_width() && !Tool::Text.has_width());
+        let keys: HashSet<_> = Tool::ALL.iter().map(|t| t.key()).collect();
+        assert_eq!(keys.len(), 5);
+    }
+
+    #[test]
+    fn nib_takes_the_preset_and_widens_a_highlighter() {
+        assert_eq!(nib(Tool::Pen, 1, 2), ("#2563eb", 8.0));
+        assert_eq!(nib(Tool::Highlighter, 4, 0), ("#ca8a04", 2.0 * HIGHLIGHT_X));
+        assert_eq!(
+            nib(Tool::Pen, 99, 99),
+            ("#ca8a04", 8.0),
+            "out of range clamps"
+        );
+        assert!(INK_COLORS.iter().all(|c| valid_color(c)));
+        assert!(!valid_color("red") && !valid_color("#12345") && !valid_color("#12345g"));
+    }
+
+    #[test]
+    fn a_stroke_persists_into_one_layer_and_reads_back() {
+        let (mut r, mut st, nb, mut seq) = fresh();
+        let page = st.pages[0].clone();
+        assert!(page.layers.is_empty());
+        let ops = finish_stroke_ops(&page, &line(10.0, 10.0, 110.0, 60.0), false, "#2563eb", 4.0)
+            .unwrap();
+        assert_eq!(ops.as_array().unwrap().len(), 2, "new layer plus stroke");
+        assert_eq!(ops[1]["parent"], "$layer");
+        assert_eq!(ops[1]["client_id"], "s", "undo needs a client id");
+        apply_local(&mut r, &ops, &mut seq).unwrap();
+        reload(&r, &mut st, &nb);
+        let page = st.pages[0].clone();
+        assert_eq!(page.layers.len(), 1);
+        assert_eq!(page.strokes.len(), 1);
+        let s = &page.strokes[0];
+        assert_eq!(
+            (s.color.as_str(), s.stroke_width, s.highlighter),
+            ("#2563eb", 4.0, false)
+        );
+        assert!(s.samples.len() >= 2 && s.samples.len() <= 4096);
+
+        // The second stroke goes into the layer that now exists.
+        let ops = finish_stroke_ops(
+            &page,
+            &line(10.0, 100.0, 90.0, 100.0),
+            true,
+            "#ca8a04",
+            12.0,
+        )
+        .unwrap();
+        assert_eq!(ops.as_array().unwrap().len(), 1);
+        assert_eq!(ops[0]["parent"], page.layers[0].as_str());
+        apply_local(&mut r, &ops, &mut seq).unwrap();
+        reload(&r, &mut st, &nb);
+        let page = &st.pages[0];
+        assert_eq!(page.layers.len(), 1, "no second layer");
+        assert_eq!(page.strokes.len(), 2);
+        assert!(page.strokes[1].highlighter);
+        // A tap is a dot, and nothing at all is no stroke.
+        assert!(
+            finish_stroke_ops(page, &line(5.0, 5.0, 5.0, 5.0)[..1], false, "#000000", 2.0)
+                .is_some()
+        );
+        assert!(finish_stroke_ops(page, &[], false, "#000000", 2.0).is_none());
+    }
+
+    #[test]
+    fn the_eraser_hits_strokes_it_touches_and_a_sweep_leaves_no_gaps() {
+        let (mut r, mut st, nb, mut seq) = fresh();
+        for (a, b) in [
+            ((100.0, 100.0), (100.0, 300.0)),
+            ((300.0, 100.0), (300.0, 300.0)),
+        ] {
+            let page = st.pages[0].clone();
+            let ops =
+                finish_stroke_ops(&page, &line(a.0, a.1, b.0, b.1), false, "#1e293b", 2.0).unwrap();
+            apply_local(&mut r, &ops, &mut seq).unwrap();
+            reload(&r, &mut st, &nb);
+        }
+        let page = st.pages[0].clone();
+        let (left, right) = (page.strokes[0].id.clone(), page.strokes[1].id.clone());
+        let none = HashSet::new();
+        assert_eq!(
+            erase_at(&page, &none, &[(100.0, 200.0)]),
+            std::slice::from_ref(&left)
+        );
+        assert_eq!(
+            erase_at(&page, &none, &[(104.0, 200.0)]),
+            std::slice::from_ref(&left),
+            "within reach"
+        );
+        assert!(
+            erase_at(&page, &none, &[(200.0, 200.0)]).is_empty(),
+            "between them"
+        );
+        assert!(
+            erase_at(&page, &none, &[(100.0, 400.0)]).is_empty(),
+            "past the end"
+        );
+        // Hidden (already erased) strokes are not hit again.
+        let hidden: HashSet<String> = [left.clone()].into();
+        assert!(erase_at(&page, &hidden, &[(100.0, 200.0)]).is_empty());
+
+        // Two sparse mouse events 400 px apart: without sweeping, both strokes are missed.
+        assert!(erase_at(&page, &none, &[(0.0, 200.0), (400.0, 200.0)]).is_empty());
+        let pts = sweep((0.0, 200.0), (400.0, 200.0), 4.0);
+        assert_eq!(pts.last(), Some(&(400.0, 200.0)));
+        assert!(pts
+            .windows(2)
+            .all(|w| (w[1].0 - w[0].0).abs() <= 4.0 + 1e-9));
+        assert_eq!(erase_at(&page, &none, &pts), [left.clone(), right.clone()]);
+        assert_eq!(sweep((5.0, 5.0), (5.0, 5.0), 4.0), [(5.0, 5.0)]);
+
+        // Persist: one delete batch removes exactly those strokes.
+        let batches = erase_ops(std::slice::from_ref(&left));
+        assert_eq!(batches.len(), 1);
+        apply_local(&mut r, &batches[0], &mut seq).unwrap();
+        reload(&r, &mut st, &nb);
+        let ids: Vec<_> = st.pages[0].strokes.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids, [right]);
+        let many: Vec<String> = (0..1200).map(|i| format!("s{i}")).collect();
+        let sizes: Vec<usize> = erase_ops(&many)
+            .iter()
+            .map(|b| b.as_array().unwrap().len())
+            .collect();
+        assert_eq!(sizes, [500, 500, 200], "split at the per-call limit");
+    }
+
+    #[test]
+    fn a_page_switches_between_all_four_templates() {
+        let (mut r, mut st, nb, mut seq) = fresh();
+        assert_eq!(st.pages[0].template, PageTemplate::Ruled);
+        assert!(
+            set_template_ops(&st.pages[0], PageTemplate::Ruled).is_none(),
+            "already ruled"
+        );
+        for t in TEMPLATES {
+            if let Some(ops) = set_template_ops(&st.pages[0].clone(), t) {
+                assert_eq!(ops[0]["value"], t.as_str());
+                apply_local(&mut r, &ops, &mut seq).unwrap();
+            }
+            reload(&r, &mut st, &nb);
+            assert_eq!(st.pages[0].template, t);
+            assert_eq!(PageTemplate::parse(t.as_str()), Some(t));
+        }
+        let names: Vec<_> = TEMPLATES.iter().map(|t| t.as_str()).collect();
+        assert_eq!(names, ["blank", "ruled", "grid", "dotted"]);
+    }
+
+    #[test]
+    fn a_text_box_is_placed_clamped_colored_and_moved() {
+        let (mut r, mut st, nb, mut seq) = fresh();
+        let page = st.pages[0].clone();
+        assert_eq!(clamp_box(&page, -5.0, 1e9), (0.0, page.h - 24.0));
+        assert_eq!(clamp_box(&page, f64::NAN, 10.0), (0.0, 10.0));
+        let ops = new_text_box_ops(&page, (200.4, 300.6), Some("#dc2626"));
+        let named = apply_local(&mut r, &ops, &mut seq).unwrap();
+        reload(&r, &mut st, &nb);
+        let b = named["b"].clone();
+        let block = st.block(&b).unwrap().clone();
+        assert_eq!((block.x, block.y), (Some(200.0), Some(301.0)));
+        assert_eq!(st.block_colors.get(&b).map(String::as_str), Some("#dc2626"));
+        assert_eq!(
+            new_text_box_ops(&page, (1.0, 1.0), None)
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            new_text_box_ops(&page, (1.0, 1.0), Some("javascript:"))
+                .as_array()
+                .unwrap()
+                .len()
+                == 1
+        );
+
+        let page = st.pages[0].clone();
+        assert!(
+            move_block_ops(&page, &block, 200.0, 301.0).is_none(),
+            "not moved"
+        );
+        assert!(
+            move_block_ops(&page, &block, 200.02, 300.98).is_none(),
+            "sub-pixel jitter"
+        );
+        let ops = move_block_ops(&page, &block, 123.46, -40.0).unwrap();
+        assert_eq!(ops.as_array().unwrap().len(), 2, "x and y in one batch");
+        apply_local(&mut r, &ops, &mut seq).unwrap();
+        reload(&r, &mut st, &nb);
+        let moved = st.block(&b).unwrap();
+        assert_eq!((moved.x, moved.y), (Some(123.5), Some(0.0)));
+        assert!(recolor_ops(&b, "#16a34a").is_some() && recolor_ops(&b, "green").is_none());
+    }
+
+    #[test]
+    fn pages_scroll_as_one_column_and_the_page_in_view_is_active() {
+        let (mut r, mut st, nb, mut seq) = fresh();
+        for _ in 0..2 {
+            apply_local(&mut r, &add_page_ops(&nb), &mut seq).unwrap();
+        }
+        reload(&r, &mut st, &nb);
+        assert_eq!(st.pages.len(), 3);
+        let layout = page_layout(&st.pages, 0.5);
+        let h = 1056.0 * 0.5;
+        assert_eq!(layout[0], (PAGE_PAD, h));
+        assert_eq!(layout[1], (PAGE_PAD * 2.0 + h, h));
+        assert_eq!(content_height(&layout), PAGE_PAD * 4.0 + h * 3.0);
+        assert_eq!(content_height(&[]), 0.0);
+
+        let view = 400.0;
+        assert_eq!(active_page(&layout, 0.0, view), Some(0));
+        // Half way through the gap, the page with more on screen wins.
+        let into_second = layout[1].0 - 100.0;
+        assert_eq!(active_page(&layout, into_second, view), Some(1));
+        assert_eq!(active_page(&layout, layout[2].0, view), Some(2));
+        assert_eq!(active_page(&[], 0.0, view), None);
+        assert_eq!(
+            active_page(&layout, 1e6, view),
+            None,
+            "scrolled past everything"
+        );
+
+        let max = content_height(&layout) - view;
+        assert_eq!(scroll_target(&layout, 0, max), Some(0.0));
+        assert_eq!(scroll_target(&layout, 1, max), Some(layout[1].0 - PAGE_PAD));
+        assert_eq!(
+            scroll_target(&layout, 2, 10.0),
+            Some(10.0),
+            "clamped to the end"
+        );
+        assert_eq!(scroll_target(&layout, 3, max), None);
+
+        assert!(near_view(layout[0], 0.0, view, 0.0));
+        assert!(!near_view(layout[2], 0.0, view, 100.0));
+        assert!(near_view(layout[2], layout[1].0 + 300.0, view, 100.0));
+    }
+
+    #[test]
+    fn ink_edits_undo_and_redo_through_the_scene_history() {
+        use cboard_core::undo::UndoHistory;
+        let (mut r, mut st, nb, mut seq) = fresh();
+        let mut history = UndoHistory::new();
+        let page = st.pages[0].clone();
+        let ops =
+            finish_stroke_ops(&page, &line(10.0, 10.0, 80.0, 80.0), false, "#1e293b", 2.0).unwrap();
+        // Capture before the write, record with the nodes it created.
+        let pending = history
+            .capture(&SceneView(&r), &parse_ops(&ops).unwrap())
+            .unwrap();
+        let created = apply_local_ordered(&mut r, &ops, &mut seq).unwrap();
+        history.record(pending, &created).unwrap();
+        reload(&r, &mut st, &nb);
+        assert_eq!(st.pages[0].strokes.len(), 1);
+
+        let undo = history.undo(&SceneView(&r)).unwrap().unwrap();
+        let ops = serde_json::to_value(&undo.ops).unwrap();
+        let created = apply_local_ordered(&mut r, &ops, &mut seq).unwrap();
+        history.resolve(&undo, &created);
+        reload(&r, &mut st, &nb);
+        assert!(st.pages[0].strokes.is_empty(), "undo removed the stroke");
+
+        let redo = history.redo(&SceneView(&r)).unwrap().unwrap();
+        let ops = serde_json::to_value(&redo.ops).unwrap();
+        let created = apply_local_ordered(&mut r, &ops, &mut seq).unwrap();
+        history.resolve(&redo, &created);
+        reload(&r, &mut st, &nb);
+        assert_eq!(st.pages[0].strokes.len(), 1, "redo brought it back");
+
+        // Erasing is undoable too: the stroke comes back (under a new id).
+        let id = st.pages[0].strokes[0].id.clone();
+        let del = erase_ops(&[id]);
+        let pending = history
+            .capture(&SceneView(&r), &parse_ops(&del[0]).unwrap())
+            .unwrap();
+        apply_local_ordered(&mut r, &del[0], &mut seq).unwrap();
+        history.record(pending, &[]).unwrap();
+        reload(&r, &mut st, &nb);
+        assert!(st.pages[0].strokes.is_empty());
+        let undo = history.undo(&SceneView(&r)).unwrap().unwrap();
+        let created =
+            apply_local_ordered(&mut r, &serde_json::to_value(&undo.ops).unwrap(), &mut seq)
+                .unwrap();
+        history.resolve(&undo, &created);
+        reload(&r, &mut st, &nb);
+        assert_eq!(st.pages[0].strokes.len(), 1, "erase undone");
     }
 }

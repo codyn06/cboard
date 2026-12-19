@@ -12,6 +12,8 @@ icon_assets!(
         Layers,
         Lock,
         Pencil,
+        Highlighter,
+        Eraser,
         Archive,
         ArchiveRestore,
         Monitor,

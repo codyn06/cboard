@@ -1736,8 +1736,9 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         window.click("nb-page-open-6@1", cx);
         window.render_frame(cx);
         assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+        // Every page of the notebook is in the one scrolling column, not only the open one.
         assert!(window.try_find("nb-page-6@1").is_some());
-        assert!(window.try_find("nb-block-7@1").is_none());
+        assert!(window.try_find("nb-page-5@1").is_some());
         window.click("nb-next-page", cx);
         assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
         window.click("nb-prev-page", cx);
@@ -1766,6 +1767,9 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
     // Edit an existing text box (multibyte text) and commit with Enter. Key and input events
     // reach the view's subscriptions when their update ends, so each commit gets its own step.
     step(cx, window, |window, cx| {
+        // The pen is the default tool and inks over text; Text mode edits and moves boxes.
+        window.click("nb-tool-text", cx);
+        window.render_frame(cx);
         window.click("nb-block-7@1", cx);
         window.render_frame(cx);
         assert!(app
@@ -1801,8 +1805,8 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         assert!(block_text(&app, cx, "7@1").is_none());
         assert!(window.try_find("nb-block-7@1").is_none());
 
-        // Add a text box: it opens for typing at the next free spot.
-        window.click("nb-add-text", cx);
+        // A click on empty paper in Text mode opens a box there; it is saved once it has text.
+        window.click_at("nb-page-5@1", point(px(300.0), px(150.0)), cx);
         window.render_frame(cx);
         window.input("New note", cx);
         window.press("enter", cx);
@@ -1813,7 +1817,8 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         let blocks = &view.state().selected_page().unwrap().blocks;
         assert_eq!(blocks.len(), 1);
         assert_eq!(cboard_web::notes::text_of(&blocks[0].spans), "New note");
-        assert_eq!((blocks[0].x, blocks[0].y), (Some(48.0), Some(48.0)));
+        // 300 px and 150 px into the card at zoom 0.9, less the caret offset of the new box.
+        assert_eq!((blocks[0].x, blocks[0].y), (Some(327.0), Some(153.0)));
 
         // Add a page, then delete it (the second press confirms).
         window.click("nb-add-page", cx);
@@ -1967,6 +1972,401 @@ fn notebooks_sidebar_toggle_drag_collapse_and_zero_top_bar_shift(cx: &mut TestAp
         assert!(app.read(cx).sidebar_state().left_open);
 
         // No shift on any surface.
+        for tab in [
+            "nav-tab-Documents",
+            "nav-tab-Graph",
+            "nav-tab-Canvas",
+            "nav-tab-Notebooks",
+        ] {
+            window.click(tab, cx);
+            window.render_frame(cx);
+            assert_top_bar_at(window, &xs, tab);
+        }
+    });
+}
+
+fn nb<'a>(
+    app: &Entity<CboardApp>,
+    cx: &'a gpui_kit::App,
+) -> &'a cboard_desktop_gpui::notebooks_view::NotebooksView {
+    app.read(cx)
+        .notebooks_view()
+        .expect("notebooks view")
+        .read(cx)
+}
+
+/// Opens the Notebooks surface on notebook "Beta" (pages 5@1 ruled, 6@1 grid).
+fn open_beta(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    window.render_frame(cx);
+    window.click("nav-tab-Notebooks", cx);
+    window.render_frame(cx);
+    window.click("nb-open-2@1", cx);
+    window.render_frame(cx);
+}
+
+fn strokes_of(
+    app: &Entity<CboardApp>,
+    cx: &gpui_kit::App,
+    page: &str,
+) -> Vec<cboard_web::notes::Stroke> {
+    nb(app, cx)
+        .state()
+        .pages
+        .iter()
+        .find(|p| p.id == page)
+        .map(|p| p.strokes.clone())
+        .unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn notebooks_ribbon_switches_tools_swatches_widths_templates_and_zoom(cx: &mut TestAppContext) {
+    use cboard_core::scene::PageTemplate;
+    use cboard_desktop_gpui::notebooks_model::Tool;
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        // The ribbon replaces the bare "Add text" header button.
+        assert!(window.try_find("nb-add-text").is_none());
+        for id in [
+            "nb-ribbon",
+            "nb-tool-pen",
+            "nb-tool-highlighter",
+            "nb-tool-eraser",
+            "nb-tool-text",
+            "nb-tool-select",
+            "nb-color-0",
+            "nb-color-4",
+            "nb-width-0",
+            "nb-width-2",
+            "nb-undo",
+            "nb-redo",
+            "nb-template-blank",
+            "nb-template-ruled",
+            "nb-template-grid",
+            "nb-template-dotted",
+            "nb-ribbon-add-page",
+            "nb-zoom-out",
+            "nb-zoom-in",
+        ] {
+            assert!(
+                window.try_find(id).is_some(),
+                "{id} missing from the ribbon"
+            );
+        }
+
+        // Tool switching.
+        assert_eq!(nb(&app, cx).tool(), Tool::Pen);
+        for tool in [
+            Tool::Highlighter,
+            Tool::Eraser,
+            Tool::Text,
+            Tool::Select,
+            Tool::Pen,
+        ] {
+            window.click(format!("nb-tool-{}", tool.key()), cx);
+            window.render_frame(cx);
+            assert_eq!(nb(&app, cx).tool(), tool);
+            // Ink tools put a drawing layer over each page; text tools do not.
+            assert_eq!(
+                window.try_find("nb-ink-5@1").is_some(),
+                tool.inks(),
+                "{tool:?}"
+            );
+            assert_eq!(
+                window.try_find("nb-text-layer-5@1").is_some(),
+                tool == Tool::Text,
+                "{tool:?}"
+            );
+        }
+
+        // Swatches and widths.
+        window.click("nb-color-2", cx);
+        window.click("nb-width-1", cx);
+        assert_eq!(nb(&app, cx).nib_choice(), (2, 1));
+
+        // The template switcher changes the open page and nothing else.
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+        let template = |cx: &gpui_kit::App, page: &str| {
+            nb(&app, cx)
+                .state()
+                .pages
+                .iter()
+                .find(|p| p.id == page)
+                .map(|p| p.template)
+        };
+        for (id, want) in [
+            ("nb-template-dotted", PageTemplate::Dotted),
+            ("nb-template-blank", PageTemplate::Blank),
+            ("nb-template-ruled", PageTemplate::Ruled),
+        ] {
+            window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(template(cx, "5@1"), Some(want), "{id}");
+            assert_eq!(template(cx, "6@1"), Some(PageTemplate::Grid));
+        }
+        // Undo walks the template back, redo forward again.
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(template(cx, "5@1"), Some(PageTemplate::Blank));
+        window.click("nb-redo", cx);
+        window.render_frame(cx);
+        assert_eq!(template(cx, "5@1"), Some(PageTemplate::Ruled));
+
+        // Add page and zoom.
+        window.click("nb-ribbon-add-page", cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).state().pages.len(), 3);
+        assert_eq!(
+            notebook_state(&app, cx).1.as_deref(),
+            nb(&app, cx).state().pages.last().map(|p| p.id.as_str())
+        );
+        window.click("nb-zoom-out", cx);
+        assert!((nb(&app, cx).zoom() - 0.8).abs() < 1e-4);
+        window.click("nb-zoom-in", cx);
+        window.click("nb-zoom-in", cx);
+        assert!((nb(&app, cx).zoom() - 1.0).abs() < 1e-4);
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_pen_highlighter_and_eraser_draw_sweep_and_undo(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let seed = strokes_of(&app, cx, "5@1");
+        assert_eq!(seed.len(), 1);
+        let card = window.find("nb-page-5@1").bounds().origin;
+        let at = |x: f32, y: f32| card + point(px(x), px(y));
+
+        // Pen: a drag draws one stroke in the chosen colour and width.
+        window.click("nb-color-1", cx);
+        window.click("nb-width-1", cx);
+        window.drag(at(120.0, 120.0), at(320.0, 220.0), cx);
+        window.render_frame(cx);
+        let strokes = strokes_of(&app, cx, "5@1");
+        assert_eq!(strokes.len(), 2);
+        let pen = strokes.iter().find(|s| s.id != seed[0].id).unwrap().clone();
+        assert_eq!(
+            (pen.color.as_str(), pen.stroke_width, pen.highlighter),
+            ("#2563eb", 4.0, false)
+        );
+        assert!(pen.samples.len() >= 2);
+        // The stroke lies where it was drawn: page px are screen px over the 0.9 zoom.
+        let (min_x, max_x) = pen
+            .samples
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), s| {
+                (lo.min(s.x), hi.max(s.x))
+            });
+        assert!(
+            ((max_x - min_x) - 200.0 / 0.9).abs() < 2.0,
+            "{min_x} {max_x}"
+        );
+
+        // Highlighter: wider and translucent (flagged), saved beside the pen stroke.
+        window.click("nb-tool-highlighter", cx);
+        window.click("nb-color-4", cx);
+        window.drag(at(120.0, 300.0), at(320.0, 300.0), cx);
+        window.render_frame(cx);
+        let strokes = strokes_of(&app, cx, "5@1");
+        assert_eq!(strokes.len(), 3);
+        let hl = strokes.last().unwrap();
+        assert!(hl.highlighter);
+        assert_eq!((hl.color.as_str(), hl.stroke_width), ("#ca8a04", 4.0 * 6.0));
+
+        // Eraser: sweeping across the pen stroke removes only the strokes it touches.
+        window.click("nb-tool-eraser", cx);
+        window.drag(at(120.0, 120.0), at(320.0, 220.0), cx);
+        window.render_frame(cx);
+        let left: Vec<_> = strokes_of(&app, cx, "5@1")
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(!left.contains(&pen.id));
+        assert!(left.contains(&seed[0].id));
+
+        // A click with the eraser removes the stroke under it.
+        window.click_at("nb-ink-5@1", point(px(220.0), px(300.0)), cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 1);
+
+        // Undo brings the erased highlighter back, then the erased pen stroke; redo erases again.
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        let ids: Vec<_> = strokes_of(&app, cx, "5@1")
+            .into_iter()
+            .map(|s| s.highlighter)
+            .collect();
+        assert_eq!(ids.len(), 3);
+        window.click("nb-redo", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+        // The keyboard does the same on this surface.
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+        window.press("ctrl-shift-z", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+
+        // Select leaves the ink alone: a drag on the page draws nothing.
+        window.click("nb-tool-select", cx);
+        window.drag(at(120.0, 400.0), at(320.0, 450.0), cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    let block_count = |app: &Entity<CboardApp>, cx: &gpui_kit::App| {
+        nb(app, cx)
+            .state()
+            .pages
+            .iter()
+            .find(|p| p.id == "6@1")
+            .map_or(0, |p| p.blocks.len())
+    };
+    // Page 6@1 is empty; the second page of the notebook sits below the first, so it is made
+    // the open one and scrolled to before pointing at it.
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        window.click("nb-tool-text", cx);
+        window.click("nb-page-open-6@1", cx);
+        for _ in 0..40 {
+            window.render_frame(cx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        window.click_at("nb-page-6@1", point(px(200.0), px(120.0)), cx);
+        window.render_frame(cx);
+        // Borderless: nothing frames the box except the editing outline.
+        assert!(window.try_find("nb-block-draft").is_some());
+        assert_eq!(block_count(&app, cx), 0, "not saved before it has text");
+        window.input("Draft", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 1);
+        assert!(window.try_find("nb-block-draft").is_none());
+        let block = nb(&app, cx).state().pages[1].blocks[0].clone();
+        assert_eq!(cboard_web::notes::text_of(&block.spans), "Draft");
+        let before = (block.x.unwrap(), block.y.unwrap());
+
+        // Dragging the box moves it; a plain click does not.
+        let id = format!("nb-block-{}", block.id);
+        let from = window.find(id.clone()).bounds().center();
+        window.drag(from, from + point(px(90.0), px(45.0)), cx);
+        window.render_frame(cx);
+        let moved = nb(&app, cx).state().block(&block.id).unwrap().clone();
+        let (dx, dy) = (moved.x.unwrap() - before.0, moved.y.unwrap() - before.1);
+        assert!(
+            (dx - 100.0).abs() < 1.5 && (dy - 50.0).abs() < 1.5,
+            "moved by {dx},{dy}"
+        );
+        assert!(!nb(&app, cx).is_editing_block(), "a drag is not an edit");
+
+        // Escape drops an edit.
+        window.click(id.clone(), cx);
+        window.render_frame(cx);
+        assert!(nb(&app, cx).is_editing_block());
+        window.input(" more", cx);
+        window.press("escape", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(!nb(&app, cx).is_editing_block());
+        let block = nb(&app, cx).state().pages[1].blocks[0].clone();
+        assert_eq!(cboard_web::notes::text_of(&block.spans), "Draft");
+
+        // An empty draft leaves no box, and picking another tool saves a typed one.
+        window.click_at("nb-page-6@1", point(px(250.0), px(300.0)), cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 1);
+        window.click_at("nb-page-6@1", point(px(250.0), px(300.0)), cx);
+        window.render_frame(cx);
+        window.input("Saved on tool change", cx);
+        window.click("nb-tool-select", cx);
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 2);
+        // The text box can be undone away and back.
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 1);
+        window.click("nb-redo", cx);
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 2);
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_pages_scroll_continuously_and_the_top_bar_never_shifts(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let xs = top_bar_xs(window);
+        open_beta(window, cx);
+        assert_top_bar_at(window, &xs, "Notebooks with the ribbon");
+        assert!(window.try_find("nb-ribbon").is_some());
+
+        // All pages are in the column, the first one open, the column at its top.
+        assert!(window.try_find("nb-page-5@1").is_some());
+        assert!(window.try_find("nb-page-6@1").is_some());
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+        assert_eq!(nb(&app, cx).scroll_top(), 0.0);
+
+        // The rail scrolls the column to a page, smoothly (over several frames).
+        window.click("nb-page-open-6@1", cx);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            window.render_frame(cx);
+            seen.push(nb(&app, cx).scroll_top());
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        let end = *seen.last().unwrap();
+        assert!(end > 100.0, "scrolled to the second page: {seen:?}");
+        assert!(
+            seen.iter().any(|y| *y > 0.0 && *y < end),
+            "it eased in: {seen:?}"
+        );
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+
+        // Scrolling by hand moves the open page back as the first page fills the view.
+        window.scroll(
+            "nb-page-scroll",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(3000.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).scroll_top(), 0.0);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+        window.scroll(
+            "nb-page-scroll",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(-3000.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(nb(&app, cx).scroll_top() > 0.0);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+
+        // Every tool and every surface leaves the top bar where it was.
+        for tool in ["highlighter", "eraser", "text", "select", "pen"] {
+            window.click(format!("nb-tool-{tool}"), cx);
+            window.render_frame(cx);
+            assert_top_bar_at(window, &xs, tool);
+        }
         for tab in [
             "nav-tab-Documents",
             "nav-tab-Graph",
