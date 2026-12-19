@@ -340,6 +340,8 @@ pub struct CboardApp {
     mcp_copied: bool,
     toasts: Vec<Toast>,
     next_toast_id: u64,
+    /// The session's principal id; Home's Owned and Shared filters compare it with project owners.
+    session_principal: String,
     /// A scene write was refused (read-only or no permission); cleared by the next accepted write.
     edit_refused: bool,
 
@@ -621,6 +623,7 @@ impl CboardApp {
             mcp_copied: false,
             toasts: Vec::new(),
             next_toast_id: 0,
+            session_principal: String::new(),
             edit_refused: false,
             left_rail_renders,
             _subscriptions: vec![
@@ -970,6 +973,7 @@ impl CboardApp {
                 self.server_healthy = Some(res.unwrap_or(false));
             }
             AppEvent::SessionFetched(Ok(info)) => {
+                self.session_principal = info.principal_id.clone();
                 if !info.display_name.trim().is_empty() {
                     self.session_name = info.display_name;
                 }
@@ -3559,6 +3563,7 @@ impl Render for CboardApp {
                 self.projects_error.as_deref(),
                 &self.server_url,
                 self.project_scope,
+                &self.session_principal,
                 &self.search_input,
                 &self.search_query,
                 cx,

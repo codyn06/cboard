@@ -27,11 +27,12 @@ pub fn render_home(
     error: Option<&str>,
     server_url: &str,
     scope: ProjectScope,
+    viewer: &str,
     search_input: &Entity<InputState>,
     search_query: &str,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
-    let visible = filter_projects(projects, search_query, scope);
+    let visible = filter_projects(projects, search_query, scope, viewer);
     let total = projects.len();
 
     div()
@@ -70,6 +71,7 @@ pub fn render_home(
                     loading,
                     search_query,
                     scope,
+                    viewer,
                     cx,
                 )),
         )
@@ -327,6 +329,7 @@ fn render_project_grid(
     loading: bool,
     query: &str,
     scope: ProjectScope,
+    viewer: &str,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     if visible.is_empty() {
@@ -336,11 +339,20 @@ fn render_project_grid(
             "No projects match that search."
         } else if scope == ProjectScope::Archived {
             "No archived projects."
+        } else if scope == ProjectScope::Shared {
+            "Nothing has been shared with you yet."
         } else {
-            "No projects found."
+            "No projects yet. Start one to get a canvas, notebooks, documents and a graph."
         };
+        let offer_create = !loading
+            && query.trim().is_empty()
+            && !matches!(scope, ProjectScope::Archived | ProjectScope::Shared);
         return div()
+            .id("home-empty")
+            .test_support()
             .py(px(48.0))
+            .flex_col()
+            .gap(px(12.0))
             .rounded(px(10.0))
             .bg(palette.surface)
             .border_1()
@@ -351,6 +363,17 @@ fn render_project_grid(
             .text_size(px(14.0))
             .text_color(palette.text_2)
             .child(message)
+            .when(offer_create, |this| {
+                this.child(
+                    Button::new("home-empty-create")
+                        .primary()
+                        .small()
+                        .label("New Project")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_project_modal(Some(window), cx);
+                        })),
+                )
+            })
             .into_any_element();
     }
 
@@ -366,6 +389,7 @@ fn render_project_grid(
             let name = project.name().to_owned();
             let title_for_settings = project.title.clone();
             let short_id = project.short_id().to_owned();
+            let shared = !viewer.is_empty() && project.owner_id != viewer;
 
             div()
                 .id(format!("project-card-{}", project.id))
@@ -430,7 +454,10 @@ fn render_project_grid(
                         .gap(px(6.0))
                         .text_size(px(12.0))
                         .text_color(palette.text_3)
-                        .child(format!("ID {short_id}"))
+                        .child(format!(
+                            "{}ID {short_id}",
+                            if shared { "Shared · " } else { "" }
+                        ))
                         .child(
                             div()
                                 .id(format!("project-settings-{pid_settings}"))

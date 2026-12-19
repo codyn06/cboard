@@ -124,15 +124,17 @@ impl ProjectEntry {
 pub enum ProjectScope {
     #[default]
     All,
-    Active,
+    Owned,
+    Shared,
     Public,
     Archived,
 }
 
 impl ProjectScope {
-    pub const ALL: [(ProjectScope, &'static str); 4] = [
+    pub const ALL: [(ProjectScope, &'static str); 5] = [
         (ProjectScope::All, "All"),
-        (ProjectScope::Active, "Active"),
+        (ProjectScope::Owned, "Owned"),
+        (ProjectScope::Shared, "Shared"),
         (ProjectScope::Public, "Public"),
         (ProjectScope::Archived, "Archived"),
     ];
@@ -142,12 +144,16 @@ pub fn filter_projects<'a>(
     list: &'a [ProjectEntry],
     query: &str,
     scope: ProjectScope,
+    viewer: &str,
 ) -> Vec<&'a ProjectEntry> {
+    // Without a known session every project counts as the viewer's own.
+    let owned = |p: &ProjectEntry| viewer.is_empty() || p.owner_id == viewer;
     let q = query.trim().to_ascii_lowercase();
     list.iter()
         .filter(|p| match scope {
             ProjectScope::All => !p.archived,
-            ProjectScope::Active => !p.archived,
+            ProjectScope::Owned => !p.archived && owned(p),
+            ProjectScope::Shared => !p.archived && !owned(p),
             ProjectScope::Public => !p.archived && p.is_public(),
             ProjectScope::Archived => p.archived,
         })
@@ -631,16 +637,39 @@ mod tests {
                 owner_id: "u1".into(),
                 archived: true,
             },
+            ProjectEntry {
+                id: "019a4000-0000-7000-8000-000000000004".into(),
+                title: "Team Handbook".into(),
+                visibility: "private".into(),
+                owner_id: "u2".into(),
+                archived: false,
+            },
         ]
     }
 
     #[test]
     fn filters_projects_by_scope_and_query() {
         let list = sample_projects();
-        assert_eq!(filter_projects(&list, "", ProjectScope::All).len(), 2);
-        assert_eq!(filter_projects(&list, "", ProjectScope::Public).len(), 1);
-        assert_eq!(filter_projects(&list, "", ProjectScope::Archived).len(), 1);
-        let hits = filter_projects(&list, "road", ProjectScope::All);
+        assert_eq!(filter_projects(&list, "", ProjectScope::All, "").len(), 3);
+        // Owned and Shared split by the session's principal, and no longer mirror All.
+        let owned = filter_projects(&list, "", ProjectScope::Owned, "u1");
+        let shared = filter_projects(&list, "", ProjectScope::Shared, "u1");
+        assert_eq!(owned.len(), 2);
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].title, "Team Handbook");
+        assert_eq!(
+            filter_projects(&list, "", ProjectScope::Shared, "").len(),
+            0
+        );
+        assert_eq!(
+            filter_projects(&list, "", ProjectScope::Public, "").len(),
+            1
+        );
+        assert_eq!(
+            filter_projects(&list, "", ProjectScope::Archived, "").len(),
+            1
+        );
+        let hits = filter_projects(&list, "road", ProjectScope::All, "");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "Public Roadmap");
     }
