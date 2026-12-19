@@ -1890,13 +1890,14 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
     });
 }
 
-const TOP_BAR_IDS: [&str; 9] = [
+const TOP_BAR_IDS: [&str; 10] = [
     "brand-home-btn",
     "nav-tab-Canvas",
     "nav-tab-Notebooks",
     "nav-tab-Documents",
     "nav-tab-Graph",
     "palette-trigger",
+    "share-btn",
     "live-status-pill",
     "settings-btn",
     "theme-toggle-btn",
@@ -2808,4 +2809,33 @@ fn ctrl_digits_switch_surfaces_and_toasts_expire_or_close(cx: &mut TestAppContex
         assert!(app.read(cx).toasts().is_empty());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn share_dialog_opens_from_the_top_bar_toggles_visibility_and_closes(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        assert!(app.read(cx).share_state().is_none());
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        let st = app.read(cx).share_state().expect("share open").clone();
+        assert!(!st.title.is_empty());
+        assert!(window.try_find("share-dialog").is_some());
+        assert!(window.try_find("share-planned").is_some());
+
+        // Without a server the toggle flips the local copy; with one it waits for the reply.
+        if st.can_change {
+            window.click("share-visibility-toggle", cx);
+            window.render_frame(cx);
+            assert_ne!(app.read(cx).share_state().unwrap().public, st.public);
+        }
+        window.click("share-close", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_none());
+        assert!(window.try_find("share-dialog").is_none());
+
+        // The palette opens it too.
+        window.press("ctrl-k", cx);
+        assert!(app.read(cx).is_palette_open());
+    });
 }

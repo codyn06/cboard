@@ -375,6 +375,7 @@ pub fn remaining_spin_duration(elapsed: Duration, period: Duration) -> Duration 
 pub enum CommandKind {
     OpenProject(String),
     GoSurface(Surface),
+    Share,
     NewProject,
     NewPage,
     ToggleTheme,
@@ -445,6 +446,13 @@ pub fn build_commands(
     ];
 
     if has_active_project {
+        cmds.push(PaletteCommand {
+            id: "action:share".into(),
+            group: "Project",
+            title: "Share Project…".into(),
+            hint: "Access",
+            kind: CommandKind::Share,
+        });
         cmds.push(PaletteCommand {
             id: "action:new-page".into(),
             group: "Canvas",

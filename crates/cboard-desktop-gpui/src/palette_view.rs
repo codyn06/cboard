@@ -122,6 +122,7 @@ pub fn render_palette(
                                         CommandKind::NewProject | CommandKind::NewPage => {
                                             IconName::Plus
                                         }
+                                        CommandKind::Share => IconName::Globe,
                                         CommandKind::ToggleTheme => IconName::Sun,
                                         CommandKind::ToggleSidebars => IconName::PanelLeft,
                                         CommandKind::ZoomFit

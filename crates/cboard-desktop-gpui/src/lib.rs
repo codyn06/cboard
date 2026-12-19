@@ -17,5 +17,6 @@ pub mod prefs;
 pub mod runtime;
 pub mod scene;
 pub mod settings_view;
+pub mod share_view;
 pub mod shell_view;
 pub mod theme;

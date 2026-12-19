@@ -53,6 +53,33 @@ struct ProjectsEnvelope {
 struct MembersEnvelope {
     #[serde(default)]
     your_role: Option<String>,
+    #[serde(default)]
+    members: Vec<Member>,
+}
+
+/// One person with access to a project (`GET /v1/projects/{id}/members`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Member {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+impl Member {
+    /// Name to show: display name, else email, else the user id.
+    pub fn label(&self) -> &str {
+        [self.display_name.as_deref(), self.email.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or(&self.user_id)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -260,6 +287,39 @@ impl ApiClient {
             .send_get(&format!("/v1/projects/{pid}/members"))
             .await?;
         Ok(env.your_role)
+    }
+
+    /// The caller's role and everyone with access.
+    pub async fn fetch_members(
+        &self,
+        project_id: &str,
+    ) -> Result<(Option<String>, Vec<Member>), String> {
+        let pid = percent_encode_component(project_id);
+        let env: MembersEnvelope = self
+            .send_get(&format!("/v1/projects/{pid}/members"))
+            .await?;
+        Ok((env.your_role, env.members))
+    }
+
+    /// `POST /v1/projects/{id}/visibility`; returns the stored visibility.
+    pub async fn set_project_visibility(
+        &self,
+        project_id: &str,
+        visibility: &str,
+    ) -> Result<String, String> {
+        let pid = percent_encode_component(project_id);
+        let reply = self
+            .send_mutating_json(
+                Method::POST,
+                &format!("/v1/projects/{pid}/visibility"),
+                Some(json!({ "visibility": visibility })),
+            )
+            .await?;
+        Ok(reply
+            .get("visibility")
+            .and_then(Value::as_str)
+            .unwrap_or(visibility)
+            .to_owned())
     }
 
     pub async fn set_active_project(&self, project_id: Option<&str>) -> Result<(), String> {

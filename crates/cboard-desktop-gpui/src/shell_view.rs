@@ -26,6 +26,7 @@ use crate::{
         CanvasTool, DesignPage, DesignScene, SceneOpsReply, SceneResponse,
     },
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
+    share_view::{render_share, ShareState},
     theme::{apply_theme, hex, palette, AppThemeMode},
 };
 use cboard_canvas::design::to_local;
@@ -200,6 +201,14 @@ enum AppEvent {
         id: String,
         result: Result<String, String>,
     },
+    ShareMembers {
+        project_id: String,
+        result: Result<(Option<String>, Vec<crate::api::Member>), String>,
+    },
+    ShareVisibility {
+        project_id: String,
+        result: Result<String, String>,
+    },
     ProjectArchived {
         id: String,
         archived: bool,
@@ -339,6 +348,7 @@ pub struct CboardApp {
     workspace_input: Entity<InputState>,
     mcp_copied: bool,
     toasts: Vec<Toast>,
+    share: Option<ShareState>,
     next_toast_id: u64,
     /// The session's principal id; Home's Owned and Shared filters compare it with project owners.
     session_principal: String,
@@ -622,6 +632,7 @@ impl CboardApp {
             workspace_input,
             mcp_copied: false,
             toasts: Vec::new(),
+            share: None,
             next_toast_id: 0,
             session_principal: String::new(),
             edit_refused: false,
@@ -1035,6 +1046,39 @@ impl CboardApp {
                     }
                 }
             }
+            AppEvent::ShareMembers { project_id, result } => {
+                if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
+                    match result {
+                        Ok((role, members)) => {
+                            st.can_change = role.as_deref() == Some("owner");
+                            st.members = Some(members);
+                        }
+                        Err(e) => {
+                            st.members = Some(Vec::new());
+                            st.error = Some(e);
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+            AppEvent::ShareVisibility { project_id, result } => {
+                if let Ok(v) = &result {
+                    if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
+                        p.visibility = v.clone();
+                    }
+                }
+                if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
+                    st.busy = false;
+                    match result {
+                        Ok(v) => {
+                            st.public = v == "public";
+                            st.error = None;
+                        }
+                        Err(e) => st.error = Some(e),
+                    }
+                }
+                cx.notify();
+            }
             AppEvent::ProjectRenamed { id, result } => {
                 self.modal_busy = false;
                 match result {
@@ -1380,6 +1424,89 @@ impl CboardApp {
             self.edit_refused,
         )
         .0
+    }
+
+    pub fn share_state(&self) -> Option<&ShareState> {
+        self.share.as_ref()
+    }
+
+    /// Opens the Share dialog for the open project and loads who has access.
+    pub fn open_share(&mut self, cx: &mut Context<Self>) {
+        let Some(pid) = self.active_project_id.clone() else {
+            return;
+        };
+        let (title, public) = self
+            .projects
+            .iter()
+            .find(|p| p.id == pid)
+            .map(|p| (p.name().to_owned(), p.is_public()))
+            .unwrap_or_else(|| (pid.clone(), false));
+        let owner = self.project_role.as_deref() == Some("owner")
+            || self.projects.iter().any(|p| {
+                p.id == pid
+                    && !self.session_principal.is_empty()
+                    && p.owner_id == self.session_principal
+            });
+        self.share = Some(ShareState {
+            project_id: pid.clone(),
+            title,
+            public,
+            members: None,
+            can_change: owner,
+            busy: false,
+            error: None,
+            copied: false,
+        });
+        if let Some(api) = self.api.clone() {
+            let tx = self.event_tx.clone();
+            api.clone().spawn_future(async move {
+                let result = api.fetch_members(&pid).await;
+                let _ = tx.send(AppEvent::ShareMembers {
+                    project_id: pid,
+                    result,
+                });
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn close_share(&mut self, cx: &mut Context<Self>) {
+        if self.share.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn set_share_visibility(&mut self, visibility: &'static str, cx: &mut Context<Self>) {
+        let Some(st) = self.share.as_mut().filter(|st| st.can_change && !st.busy) else {
+            return;
+        };
+        let pid = st.project_id.clone();
+        if let Some(api) = self.api.clone() {
+            st.busy = true;
+            st.error = None;
+            let tx = self.event_tx.clone();
+            api.clone().spawn_future(async move {
+                let result = api.set_project_visibility(&pid, visibility).await;
+                let _ = tx.send(AppEvent::ShareVisibility {
+                    project_id: pid,
+                    result,
+                });
+            });
+        } else {
+            st.public = visibility == "public";
+            if let Some(p) = self.projects.iter_mut().find(|p| p.id == pid) {
+                p.visibility = visibility.to_owned();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn copy_share_link(&mut self, link: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link));
+        if let Some(st) = self.share.as_mut() {
+            st.copied = true;
+        }
+        cx.notify();
     }
 
     pub fn toasts(&self) -> &[Toast] {
@@ -3150,6 +3277,7 @@ impl CboardApp {
                 return;
             }
             CommandKind::NewPage => self.create_canvas_page(cx),
+            CommandKind::Share => self.open_share(cx),
             CommandKind::ToggleTheme => {
                 let next = match self.theme_mode {
                     AppThemeMode::AshDark => ThemePreference::Light,
@@ -3929,6 +4057,9 @@ impl Render for CboardApp {
                 },
             )
             .child(body)
+            .when_some(self.share.clone(), |this, st| {
+                this.child(render_share(p, &st, &self.server_url, cx))
+            })
             .when(!self.toasts.is_empty(), |this| this.child(self.render_toasts(p, cx)))
             .when(self.palette_open, |this| {
                 this.child(render_palette(
@@ -4256,6 +4387,29 @@ impl CboardApp {
                                     .child("Ctrl+K"),
                             ),
                     )
+                    .child({
+                        // Present on every surface so the bar keeps its width; inert without a project.
+                        let can_share = self.active_project_id.is_some();
+                        div()
+                            .id("share-btn")
+                            .test_support()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(if can_share { p.accent } else { p.border })
+                            .bg(if can_share { p.accent_soft } else { p.surface })
+                            .text_size(px(12.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(if can_share { p.accent_text } else { p.text_3 })
+                            .when(can_share, |this| {
+                                this.cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_share(cx);
+                                    }))
+                            })
+                            .child("Share")
+                    })
                     .child(
                         div()
                             .id("live-status-pill")
