@@ -2872,3 +2872,24 @@ fn tool_keys_type_into_a_text_box_instead_of_switching_tools(cx: &mut TestAppCon
         assert_eq!(nb(&app, cx).tool(), Tool::Text);
     });
 }
+
+#[gpui_kit::test]
+fn canvas_dock_sits_at_the_bottom_and_escape_returns_to_select(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::scene::CanvasTool;
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    step(cx, window, |window, cx| {
+        let dock = window.find("canvas-toolbar").bounds();
+        let tab = window.find("nav-tab-Canvas").bounds();
+        assert!(
+            dock.top() > tab.bottom() + px(300.0),
+            "the tool dock is at the bottom, not under the top bar"
+        );
+        window.click("tool-rect", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).viewport().read(cx).tool(), CanvasTool::Rect);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).viewport().read(cx).tool(), CanvasTool::Select);
+    });
+}

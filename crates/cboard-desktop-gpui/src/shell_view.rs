@@ -3859,6 +3859,11 @@ impl Render for CboardApp {
                     } else {
                         cx.propagate();
                     }
+                } else if this.surface == Surface::Canvas
+                    && this.viewport.read(cx).tool() != CanvasTool::Select
+                {
+                    this.viewport
+                        .update(cx, |vp, cx| vp.set_tool(CanvasTool::Select, cx));
                 } else if !this.selected_layers.is_empty() {
                     this.select_layer(None, cx);
                 } else {

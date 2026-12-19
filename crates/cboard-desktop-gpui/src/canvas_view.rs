@@ -2292,7 +2292,7 @@ impl Render for CanvasViewportView {
                 this.child(
                     div()
                         .absolute()
-                        .top(px(12.0))
+                        .bottom(px(14.0))
                         .left_0()
                         .right_0()
                         .flex()
@@ -2479,15 +2479,42 @@ impl Render for CanvasViewportView {
                             .justify_center()
                             .child(
                                 div()
-                                    .px(px(18.0))
-                                    .py(px(12.0))
+                                    .id("canvas-empty")
+                                    .test_support()
+                                    .px(px(22.0))
+                                    .py(px(16.0))
                                     .rounded(px(8.0))
                                     .bg(p.surface)
                                     .border_1()
                                     .border_color(p.border)
-                                    .text_size(px(13.0))
-                                    .text_color(p.text_2)
-                                    .child("This design page is empty."),
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child("Start with a frame"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(p.text_2)
+                                            .child("This page is empty. A frame holds the layers of one screen."),
+                                    )
+                                    .when(self.editable, |this| {
+                                        this.child(
+                                            Button::new("canvas-empty-add-frame")
+                                                .primary()
+                                                .small()
+                                                .label("Add frame")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.set_tool(CanvasTool::Frame, cx);
+                                                })),
+                                        )
+                                    }),
                             ),
                     )
                 },
@@ -2686,7 +2713,9 @@ impl CanvasViewportView {
         div()
             .id(id)
             .test_support()
-            .size(px(28.0))
+            .h(px(28.0))
+            .px(px(7.0))
+            .gap(px(4.0))
             .rounded(px(6.0))
             .flex()
             .items_center()
@@ -2705,6 +2734,13 @@ impl CanvasViewportView {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
             })
             .child(svg().path(icon_path).size(px(14.0)).text_color(icon_color))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .text_color(if active { p.accent_text } else { p.text_3 })
+                    .child(tool.shortcut()),
+            )
             .into_any_element()
     }
 }
