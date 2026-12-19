@@ -209,6 +209,10 @@ enum AppEvent {
         project_id: String,
         result: Result<String, String>,
     },
+    ShareSync {
+        project_id: String,
+        result: Result<crate::api::SyncInfo, String>,
+    },
     ProjectArchived {
         id: String,
         archived: bool,
@@ -290,6 +294,8 @@ pub struct CboardApp {
     user_docs: Option<Entity<NotebooksView>>,
     /// Whether the Documents tab shows "My documents" rather than workspace files.
     docs_mine: bool,
+    /// A notebook (false) or document (true) to create once its view exists.
+    pending_create: Option<bool>,
     user_doc_selection: NotebookSelection,
     /// The open notebook and page, kept here so they survive leaving the Notebooks surface.
     notebook_selection: NotebookSelection,
@@ -580,6 +586,7 @@ impl CboardApp {
             notebooks: None,
             user_docs: None,
             docs_mine: false,
+            pending_create: None,
             user_doc_selection: NotebookSelection::default(),
             notebook_selection: NotebookSelection::default(),
             notebooks_seed: None,
@@ -1074,6 +1081,13 @@ impl CboardApp {
                     cx.notify();
                 }
             }
+            AppEvent::ShareSync { project_id, result } => {
+                if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
+                    // A failed read says nothing is shared rather than leaving "Checking…".
+                    st.sync = Some(result.unwrap_or_default());
+                    cx.notify();
+                }
+            }
             AppEvent::ShareVisibility { project_id, result } => {
                 if let Ok(v) = &result {
                     if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
@@ -1292,6 +1306,7 @@ impl CboardApp {
 
     fn reset_project_workspace_state(&mut self) {
         self.edit_refused = false;
+        self.pending_create = None;
         self.graph = None;
         self.docs = None;
         self.notebooks = None;
@@ -1476,16 +1491,24 @@ impl CboardApp {
             busy: false,
             error: None,
             copied: false,
+            sync: None,
         });
         if let Some(api) = self.api.clone() {
             let tx = self.event_tx.clone();
             api.clone().spawn_future(async move {
                 let result = api.fetch_members(&pid).await;
                 let _ = tx.send(AppEvent::ShareMembers {
+                    project_id: pid.clone(),
+                    result,
+                });
+                let result = api.fetch_sync_status(&pid).await;
+                let _ = tx.send(AppEvent::ShareSync {
                     project_id: pid,
                     result,
                 });
             });
+        } else if let Some(st) = self.share.as_mut() {
+            st.sync = Some(Default::default());
         }
         cx.notify();
     }
@@ -1813,6 +1836,29 @@ impl CboardApp {
             self.workspace_error = None;
         }
         cx.notify();
+    }
+
+    /// Opens Notebooks or My documents and creates one once its view exists (the next render).
+    pub fn create_notes(
+        &mut self,
+        document: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_project_id.is_none() {
+            return;
+        }
+        self.docs_mine = document;
+        self.pending_create = Some(document);
+        self.switch_surface(
+            if document {
+                Surface::Documents
+            } else {
+                Surface::Notebooks
+            },
+            window,
+            cx,
+        );
     }
 
     pub fn set_project_scope(&mut self, scope: ProjectScope, cx: &mut Context<Self>) {
@@ -3303,6 +3349,8 @@ impl CboardApp {
             }
             CommandKind::NewPage => self.create_canvas_page(cx),
             CommandKind::Share => self.open_share(cx),
+            CommandKind::NewNotebook => self.create_notes(false, window_opt.as_deref_mut(), cx),
+            CommandKind::NewDocument => self.create_notes(true, window_opt.as_deref_mut(), cx),
             CommandKind::ToggleTheme => {
                 let next = match self.theme_mode {
                     AppThemeMode::AshDark => ThemePreference::Light,
@@ -3555,6 +3603,15 @@ impl CboardApp {
         if self.share.is_some() {
             return;
         }
+        if m.control
+            && m.alt
+            && ev.keystroke.key == "n"
+            && self.active_project_id.is_some()
+            && self.modal.is_none()
+        {
+            self.create_notes(false, Some(window), cx);
+            return;
+        }
         if (m.control || m.platform)
             && !m.alt
             && !m.shift
@@ -3572,6 +3629,19 @@ impl CboardApp {
                 self.switch_surface(surface, Some(window), cx);
                 return;
             }
+        }
+        if self.surface == Surface::Graph
+            && ev.keystroke.key == "1"
+            && m.shift
+            && !m.control
+            && !m.platform
+            && !m.alt
+            && !self.is_text_input_focused(window, cx)
+        {
+            if let Some(graph) = &self.graph {
+                graph.update(cx, |g, cx| g.fit(cx));
+            }
+            return;
         }
         if self.surface == Surface::Graph
             && ev.keystroke.key == "/"
@@ -3755,6 +3825,17 @@ impl Render for CboardApp {
                     }
                 }
                 _ => {}
+            }
+        }
+        if let Some(document) = self.pending_create {
+            let target = if document {
+                self.user_docs.clone()
+            } else {
+                self.notebooks.clone()
+            };
+            if let Some(view) = target {
+                self.pending_create = None;
+                view.update(cx, |n, cx| n.create_notebook(cx));
             }
         }
         let body: AnyElement = match self.surface {

@@ -2999,3 +2999,57 @@ fn my_documents_list_edit_continue_format_and_leave_notebooks_alone(cx: &mut Tes
         assert_eq!(books, 1);
     });
 }
+
+#[gpui_kit::test]
+fn palette_creates_notebooks_and_documents_and_share_shows_the_relay(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::model::{build_commands, CommandKind};
+    use gpui_kit::{test::TestEventExt, Modifiers};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        // The palette offers both, with the Ctrl+Alt+N hint on the notebook.
+        let cmds = build_commands(app.read(cx).projects(), true, true);
+        let nb = cmds
+            .iter()
+            .find(|c| c.kind == CommandKind::NewNotebook)
+            .unwrap();
+        assert_eq!(nb.hint, "Ctrl+Alt+N");
+        assert!(cmds.iter().any(|c| c.kind == CommandKind::NewDocument));
+
+        // New Document opens My documents and adds one.
+        app.update(cx, |a, cx| a.create_notes(true, None, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let docs = app
+            .read(cx)
+            .user_docs_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .list
+            .len();
+        assert_eq!(docs, 2, "the seed's one document plus the new one");
+
+        // Ctrl+Alt+N adds a notebook from anywhere in the project.
+        window.press("ctrl-alt-n", cx);
+        window.change_modifiers(Modifiers::default(), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+        let books = app
+            .read(cx)
+            .notebooks_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .list
+            .len();
+        assert_eq!(books, 3);
+
+        // Share names the relay state (without a server: not shared).
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("share-relay").is_some());
+    });
+}

@@ -4,7 +4,11 @@
 //! the member list (`GET /members`). Invites, roles and the LAN relay are not built yet and are
 //! drawn as such.
 
-use crate::{api::Member, shell_view::CboardApp, theme::Palette};
+use crate::{
+    api::{Member, SyncInfo},
+    shell_view::CboardApp,
+    theme::Palette,
+};
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants as _},
@@ -27,6 +31,8 @@ pub struct ShareState {
     pub busy: bool,
     pub error: Option<String>,
     pub copied: bool,
+    /// The relay the project is shared through; `None` while it loads.
+    pub sync: Option<SyncInfo>,
 }
 
 /// What the visibility switch says and does for the owner.
@@ -41,6 +47,22 @@ pub fn visibility_copy(public: bool) -> (&'static str, &'static str) {
             "Only people with access",
             "Nobody else can open this project until you make it public or add them.",
         )
+    }
+}
+
+/// What the relay row says about the project's sync state.
+pub fn relay_line(sync: Option<&SyncInfo>) -> String {
+    match sync {
+        None => "Checking…".to_owned(),
+        Some(SyncInfo {
+            synced: true,
+            relay_url,
+            ..
+        }) => format!(
+            "Shared through {}",
+            relay_url.as_deref().unwrap_or("a relay")
+        ),
+        Some(_) => "Not shared through a relay.".to_owned(),
     }
 }
 
@@ -251,11 +273,55 @@ pub fn render_share(
                 )
                 .child(
                     div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(p.text_2)
+                                .child("Relay"),
+                        )
+                        .child(
+                            div()
+                                .id("share-relay")
+                                .test_support()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .text_size(px(12.5))
+                                .text_color(p.text_2)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(relay_line(st.sync.as_ref())),
+                                )
+                                .when_some(
+                                    st.sync.as_ref().and_then(|s| s.invite_uri.clone()),
+                                    |this, invite| {
+                                        this.child(
+                                            Button::new("share-copy-invite")
+                                                .secondary()
+                                                .small()
+                                                .label("Copy invite")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.copy_share_link(invite.clone(), cx);
+                                                })),
+                                        )
+                                    },
+                                ),
+                        ),
+                )
+                .child(
+                    div()
                         .id("share-planned")
                         .test_support()
                         .text_size(px(11.5))
                         .text_color(p.text_3)
-                        .child("Invites, roles and the LAN relay are not available yet."),
+                        .child("Invites and roles are not available yet."),
                 )
                 .when_some(st.error.as_deref(), |this, err| {
                     this.child(
@@ -295,6 +361,17 @@ mod tests {
         assert!(visibility_copy(true).0.contains("Anyone"));
         assert!(visibility_copy(false).0.contains("Only people"));
         assert_eq!(role_label("owner"), "Owner");
+        assert_eq!(relay_line(None), "Checking…");
+        assert_eq!(
+            relay_line(Some(&SyncInfo::default())),
+            "Not shared through a relay."
+        );
+        let on = SyncInfo {
+            synced: true,
+            relay_url: Some("wss://r.example".into()),
+            invite_uri: None,
+        };
+        assert_eq!(relay_line(Some(&on)), "Shared through wss://r.example");
         assert_eq!(role_label(""), "");
     }
 }

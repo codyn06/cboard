@@ -376,6 +376,8 @@ pub enum CommandKind {
     OpenProject(String),
     GoSurface(Surface),
     Share,
+    NewNotebook,
+    NewDocument,
     NewProject,
     NewPage,
     ToggleTheme,
@@ -452,6 +454,20 @@ pub fn build_commands(
             title: "Share Project…".into(),
             hint: "Access",
             kind: CommandKind::Share,
+        });
+        cmds.push(PaletteCommand {
+            id: "action:new-notebook".into(),
+            group: "Create",
+            title: "New Notebook".into(),
+            hint: "Ctrl+Alt+N",
+            kind: CommandKind::NewNotebook,
+        });
+        cmds.push(PaletteCommand {
+            id: "action:new-document".into(),
+            group: "Create",
+            title: "New Document".into(),
+            hint: "Create",
+            kind: CommandKind::NewDocument,
         });
         cmds.push(PaletteCommand {
             id: "action:new-page".into(),

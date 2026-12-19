@@ -57,6 +57,17 @@ struct MembersEnvelope {
     members: Vec<Member>,
 }
 
+/// The relay sharing of a project (`GET /v1/projects/{id}/sync`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct SyncInfo {
+    #[serde(default)]
+    pub synced: bool,
+    #[serde(default)]
+    pub relay_url: Option<String>,
+    #[serde(default)]
+    pub invite_uri: Option<String>,
+}
+
 /// One person with access to a project (`GET /v1/projects/{id}/members`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Member {
@@ -299,6 +310,12 @@ impl ApiClient {
             .send_get(&format!("/v1/projects/{pid}/members"))
             .await?;
         Ok((env.your_role, env.members))
+    }
+
+    /// `GET /v1/projects/{id}/sync`: whether the project is shared through a relay.
+    pub async fn fetch_sync_status(&self, project_id: &str) -> Result<SyncInfo, String> {
+        let pid = percent_encode_component(project_id);
+        self.send_get(&format!("/v1/projects/{pid}/sync")).await
     }
 
     /// `POST /v1/projects/{id}/visibility`; returns the stored visibility.
