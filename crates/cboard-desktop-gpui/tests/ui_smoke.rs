@@ -2129,7 +2129,10 @@ fn notebooks_ribbon_switches_tools_swatches_widths_templates_and_zoom(cx: &mut T
         };
         window.click("nb-zoom-out", cx);
         let out = nb(&app, cx).zoom();
-        assert!(out < 0.9 && crisp(out), "zoom out stops at a crisp zoom: {out}");
+        assert!(
+            out < 0.9 && crisp(out),
+            "zoom out stops at a crisp zoom: {out}"
+        );
         window.click("nb-zoom-in", cx);
         window.click("nb-zoom-in", cx);
         let up = nb(&app, cx).zoom();

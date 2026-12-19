@@ -609,7 +609,7 @@ pub fn template_lines_dev(template: PageTemplate, w: f64, h: f64, z: f32, s: f32
                 if y > h - RULE_SPACING / 2.0 {
                     break;
                 }
-                if k % stride == 0 {
+                if k.is_multiple_of(stride) {
                     out.rows.push(to_dev(y));
                 }
                 k += 1;
@@ -619,10 +619,10 @@ pub fn template_lines_dev(template: PageTemplate, w: f64, h: f64, z: f32, s: f32
             let stride = lod_stride(GRID_SPACING * f64::from(z) * f64::from(s));
             // The page edge is the card's own border: lines start one cell in.
             let along = |len: f64| -> Vec<f32> {
-                (1..)
+                (1usize..)
                     .map(|k| (k, k as f64 * GRID_SPACING))
                     .take_while(|(_, p)| *p < len - 0.5)
-                    .filter(|(k, _)| k % stride == 0)
+                    .filter(|&(k, _)| k.is_multiple_of(stride))
                     .map(|(_, p)| to_dev(p))
                     .collect()
             };
