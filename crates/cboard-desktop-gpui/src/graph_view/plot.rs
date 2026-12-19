@@ -17,9 +17,9 @@ use gpui_kit::{
     },
     div, fill, font, point, px, quad, size, App, BorderStyle, Bounds, ContentMask, Context,
     CursorStyle, DispatchPhase, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, PathBuilder, Pixels, Point,
-    Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _, TextAlign,
-    TextRun, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, PathBuilder, PinchEvent,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _,
+    TextAlign, TextRun, Window,
 };
 use std::{cell::Cell, cmp::Reverse, collections::HashSet, rc::Rc};
 
@@ -287,6 +287,30 @@ impl Plot {
         }
         self.select(drag.node);
         Some(Pick(self.selected.map(|i| self.layout.ids[i].clone())))
+    }
+
+    /// A wheel, or a Windows and Linux precision touchpad's Ctrl + wheel pinch, zooms about the
+    /// pointer. Returns whether the view changed.
+    fn wheel(&mut self, e: &ScrollEvent) -> bool {
+        let delta = match e.delta {
+            ScrollDelta::Pixels(p) => f64::from(f32::from(p.y)),
+            ScrollDelta::Lines(p) => f64::from(p.y) * 16.,
+        };
+        if !delta.is_finite() || delta == 0. {
+            return false;
+        }
+        let f = (delta * 0.0015).clamp(-4., 4.).exp();
+        self.zoom_at(self.local(e.position), f);
+        true
+    }
+
+    /// A trackpad pinch (macOS magnify) zooms about its centre.
+    fn pinch(&mut self, e: &PinchEvent) -> bool {
+        let Some(f) = crate::canvas_view::pinch_zoom_factor(e.delta) else {
+            return false;
+        };
+        self.zoom_at(self.local(e.position), f);
+        true
     }
 
     fn zoom_center(&mut self, factor: f64) {
@@ -562,13 +586,12 @@ impl Render for Plot {
                 CursorStyle::OpenHand
             })
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                let delta = match e.delta {
-                    ScrollDelta::Pixels(p) => f64::from(f32::from(p.y)),
-                    ScrollDelta::Lines(p) => f64::from(p.y) * 16.,
-                };
-                if delta.is_finite() && delta != 0. {
-                    let f = (delta * 0.0015).clamp(-4., 4.).exp();
-                    this.zoom_at(this.local(e.position), f);
+                if this.wheel(e) {
+                    cx.notify();
+                }
+            }))
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                if this.pinch(e) {
                     cx.notify();
                 }
             }))
@@ -846,5 +869,59 @@ mod tests {
         assert_eq!(plot.zoom_percent(), 100);
         plot.fit();
         assert_eq!(plot.zoom_percent(), initial_pct);
+    }
+
+    #[test]
+    fn ctrl_wheel_and_pinch_zoom_about_the_pointer_and_stay_in_range() {
+        use gpui_kit::{Modifiers, TouchPhase};
+        let mut plot = Plot::new(AppThemeMode::Light);
+        plot.bounds
+            .set(bounds(point(px(0.), px(0.)), size(px(800.), px(600.))));
+        let nodes: Vec<GraphSkeletonNode> =
+            serde_json::from_value(json!([{"id":"a","type":"decision","title":"A"}])).unwrap();
+        plot.sync(nodes, &[], None);
+        plot.zoom_reset();
+        let pointer = point(px(200.), px(150.));
+        let under = plot.camera.screen_to_world(plot.local(pointer));
+        let ctrl_wheel = |dy: f32| ScrollEvent {
+            position: pointer,
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            modifiers: Modifiers::control(),
+            touch_phase: TouchPhase::Moved,
+            source: Default::default(),
+        };
+        // Ctrl + wheel up zooms in, down zooms out, and the point under the pointer stays put.
+        assert!(plot.wheel(&ctrl_wheel(120.)));
+        assert!(plot.zoom_percent() > 100);
+        let held = plot.camera.world_to_screen(under);
+        let want = plot.local(pointer);
+        assert!((held.x - want.x).abs() < 1e-6 && (held.y - want.y).abs() < 1e-6);
+        assert!(plot.wheel(&ctrl_wheel(-240.)));
+        assert!(plot.zoom_percent() < 100);
+        // A pinch does the same; a zero delta changes nothing.
+        let pinch = |d: f32| PinchEvent {
+            position: pointer,
+            delta: d,
+            modifiers: Modifiers::default(),
+            phase: TouchPhase::Moved,
+        };
+        plot.zoom_reset();
+        assert!(plot.pinch(&pinch(0.2)));
+        assert_eq!(plot.zoom_percent(), 120);
+        assert!(plot.pinch(&pinch(-0.2)));
+        assert!(plot.zoom_percent() < 120);
+        assert!(!plot.pinch(&pinch(0.0)));
+        assert!(!plot.wheel(&ctrl_wheel(0.)));
+        // The camera's own bounds hold however long the gesture runs.
+        for _ in 0..200 {
+            plot.pinch(&pinch(0.5));
+        }
+        let top = plot.zoom_percent();
+        plot.pinch(&pinch(0.5));
+        assert_eq!(plot.zoom_percent(), top);
+        for _ in 0..400 {
+            plot.pinch(&pinch(-0.5));
+        }
+        assert!(plot.zoom_percent() >= 1);
     }
 }

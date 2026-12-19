@@ -13,6 +13,10 @@ use crate::{
         recolor_ops, rename_ops, scroll_target, set_template_ops, sweep, LoadState,
         NotebookSelection, NotebookState, SceneView, Tool, HIGHLIGHT_ALPHA, INK_COLORS, INK_WIDTHS,
         POINTER_PRESSURE, TEMPLATES,
+        {
+            fit_zoom, lasso_select, move_strokes_ops, rule_offsets, rule_step, selection_box,
+            shift_strokes, step_zoom, stroke_at, text_box_top, zoom_anchored_offset,
+        },
     },
     theme::{hex, palette, AppThemeMode, Palette},
 };
@@ -26,7 +30,7 @@ use cboard_core::{
 };
 use cboard_web::{
     model::SceneResponse,
-    notes::{text_of, Eraser, Page, BOX_W},
+    notes::{nearest_block, text_of, Eraser, Page, Stroke, BOX_W, NEAR_BLOCK_PX},
 };
 use gpui_kit::{
     assets::IconName as AssetIcon,
@@ -38,10 +42,11 @@ use gpui_kit::{
     },
     div, fill, point,
     prelude::FluentBuilder as _,
-    px, size, AnyElement, AppContext as _, Bounds, Context, Entity, EventEmitter, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Point, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window,
+    px, size, AnyElement, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, PinchEvent,
+    Pixels, Point, Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+    Task, TestSupportExt as _, Window,
 };
 use serde_json::Value;
 use std::{
@@ -60,11 +65,9 @@ impl EventEmitter<NotebookSelectionChanged> for NotebooksView {}
 pub struct StartNotebooksSidebarResize(pub f32);
 impl EventEmitter<StartNotebooksSidebarResize> for NotebooksView {}
 
-const ZOOM_MIN: f32 = 0.5;
-const ZOOM_MAX: f32 = 1.5;
-const ZOOM_STEP: f32 = 0.1;
+const ZOOM_MIN: f32 = crate::notebooks_model::ZOOM_MIN as f32;
+const ZOOM_MAX: f32 = crate::notebooks_model::ZOOM_MAX as f32;
 /// Ruled pages keep a vertical margin line this far from the left edge (page px).
-const MARGIN_X: f64 = 72.0;
 /// How far from the viewport a page still paints its ink and text (screen px).
 const PAINT_MARGIN: f32 = 600.0;
 const SCROLL_MS: f32 = 220.0;
@@ -72,6 +75,9 @@ const SCROLL_MS: f32 = 220.0;
 const DRAG_SLOP: f32 = 4.0;
 /// Standing in for a text box that has not been saved yet (it exists only while it is edited).
 const DRAFT_ID: &str = "draft";
+
+/// Line height of a page-local text box, as /next's: one ruled line.
+const TEXT_LINE: f64 = 32.0;
 
 /// What to do once a write has been accepted and its created ids are known.
 #[derive(Clone, PartialEq, Eq)]
@@ -96,8 +102,20 @@ enum Gesture {
         page: String,
         last: (f64, f64),
     },
-    /// Select mode: dragging empty paper scrolls the pages.
+    /// A free-hand lasso in Select mode: the page-local polygon so far.
+    Lasso {
+        page: String,
+        path: Vec<(f64, f64)>,
+    },
+    /// Dragging the selected strokes: where the press was and how far the pointer has gone.
+    MoveSel {
+        page: String,
+        from: (f64, f64),
+        delta: (f64, f64),
+    },
+    /// Space + drag, or the middle button: the pointer drags the pages.
     Pan {
+        button: MouseButton,
         down: Point<Pixels>,
         /// Scroll offset at the press (screen px, zero or negative).
         start: (f32, f32),
@@ -112,6 +130,12 @@ enum Gesture {
         /// Where the box would land (page px).
         to: (f64, f64),
     },
+}
+
+/// The strokes picked in Select mode, on one page.
+struct Selection {
+    page: String,
+    ids: Vec<String>,
 }
 
 /// A text box that is being typed but is not in the scene yet.
@@ -145,6 +169,25 @@ struct PagePaint {
     pens: Vec<PaintStroke>,
 }
 
+/// A stroke as the canvas paints it, shifted by `by` (a selection being dragged).
+fn paint_stroke(s: &Stroke, by: (f64, f64)) -> PaintStroke {
+    let placed = s.placed(s.origin(None));
+    let mean = placed.iter().map(|p| p.p).sum::<f32>() / placed.len().max(1) as f32;
+    PaintStroke {
+        pts: placed
+            .iter()
+            .map(|p| ((p.x + by.0) as f32, (p.y + by.1) as f32))
+            .collect(),
+        width: if s.highlighter {
+            s.stroke_width as f32
+        } else {
+            width_at(s.stroke_width, mean) as f32
+        },
+        color: color(&s.color),
+        highlighter: s.highlighter,
+    }
+}
+
 fn build_paint(page: &Page, hidden: &HashSet<String>) -> PagePaint {
     let mut paint = PagePaint {
         template: page.template,
@@ -154,18 +197,7 @@ fn build_paint(page: &Page, hidden: &HashSet<String>) -> PagePaint {
         pens: Vec::new(),
     };
     for s in page.strokes.iter().filter(|s| !hidden.contains(&s.id)) {
-        let placed = s.placed(s.origin(None));
-        let mean = placed.iter().map(|p| p.p).sum::<f32>() / placed.len().max(1) as f32;
-        let stroke = PaintStroke {
-            pts: placed.iter().map(|p| (p.x as f32, p.y as f32)).collect(),
-            width: if s.highlighter {
-                s.stroke_width as f32
-            } else {
-                width_at(s.stroke_width, mean) as f32
-            },
-            color: color(&s.color),
-            highlighter: s.highlighter,
-        };
+        let stroke = paint_stroke(s, (0.0, 0.0));
         if s.highlighter {
             paint.highlights.push(stroke);
         } else {
@@ -180,6 +212,9 @@ fn paint_signature(page: &Page, hidden: &HashSet<String>) -> u64 {
     page.template.as_str().hash(&mut h);
     for s in page.strokes.iter().filter(|s| !hidden.contains(&s.id)) {
         s.id.hash(&mut h);
+        // A moved stroke keeps its id: its place is part of what was painted.
+        s.x.to_bits().hash(&mut h);
+        s.y.to_bits().hash(&mut h);
     }
     h.finish()
 }
@@ -200,6 +235,14 @@ pub struct NotebooksView {
     color_ix: usize,
     width_ix: usize,
     gesture: Option<Gesture>,
+    /// The strokes picked in Select mode.
+    selection: Option<Selection>,
+    /// The pages area holds keyboard focus (Space, Delete, Escape) when no text box does.
+    focus: FocusHandle,
+    /// Focus anywhere in this view (ribbon, pages); hover only takes focus from inside it.
+    view_focus: FocusHandle,
+    /// Space is held: a drag pans the pages whatever the tool.
+    space_down: bool,
     /// Each painted page card's bounds in window space, for turning pointer positions into page
     /// coordinates.
     page_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
@@ -274,6 +317,10 @@ impl NotebooksView {
             color_ix: 0,
             width_ix: 0,
             gesture: None,
+            selection: None,
+            focus: cx.focus_handle(),
+            view_focus: cx.focus_handle(),
+            space_down: false,
             page_bounds: Rc::default(),
             scroll: ScrollHandle::new(),
             scroll_anim: None,
@@ -390,6 +437,7 @@ impl NotebooksView {
         if self.tool != tool {
             self.commit_edit(cx);
             self.gesture = None;
+            self.selection = None;
             self.tool = tool;
             cx.notify();
         }
@@ -501,6 +549,18 @@ impl NotebooksView {
             }
         }
         self.eraser.prune(&self.state.pages);
+        if let Some(sel) = self.selection.as_mut() {
+            let pages = &self.state.pages;
+            sel.ids.retain(|id| {
+                pages
+                    .iter()
+                    .filter(|p| p.id == sel.page)
+                    .any(|p| p.strokes.iter().any(|s| &s.id == id))
+            });
+        }
+        if self.selection.as_ref().is_some_and(|s| s.ids.is_empty()) {
+            self.selection = None;
+        }
         if let Some(id) = &self.editing {
             if id != DRAFT_ID && self.state.block(id).is_none() {
                 self.editing = None;
@@ -663,6 +723,7 @@ impl NotebooksView {
             return;
         }
         self.commit_edit(cx);
+        self.selection = None;
         let Some(nb) = self.state.selection.notebook.clone() else {
             return;
         };
@@ -819,6 +880,60 @@ impl NotebooksView {
         }
     }
 
+    /// Zooms by `factor` about the pointer (Ctrl + wheel, or a trackpad pinch): the spot of
+    /// the pages under it stays under it.
+    fn zoom_at_pointer(&mut self, factor: f64, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if !factor.is_finite() {
+            return;
+        }
+        let old = self.zoom;
+        let new = ((f64::from(old) * factor) as f32).clamp(ZOOM_MIN, ZOOM_MAX);
+        if (new - old).abs() < 1e-4 {
+            return;
+        }
+        let b = self.scroll.bounds();
+        let o = self.scroll.offset();
+        let (vw, vh): (f32, f32) = (b.size.width.into(), b.size.height.into());
+        let (pointer_x, pointer_y): (f32, f32) =
+            ((pos.x - b.origin.x).into(), (pos.y - b.origin.y).into());
+        let (ox, oy): (f32, f32) = (o.x.into(), o.y.into());
+        let max_y = (content_height(&page_layout(&self.state.pages, new)) - vh).max(0.0);
+        let ny = zoom_anchored_offset(oy, pointer_y, old, new).clamp(-max_y, 0.0);
+        let widest = self
+            .state
+            .pages
+            .iter()
+            .map(|pg| pg.w)
+            .fold(0.0_f64, f64::max) as f32;
+        let content_w = widest * new + 2.0 * crate::notebooks_model::PAGE_PAD;
+        let nx = if content_w > vw {
+            zoom_anchored_offset(ox, pointer_x, old, new).clamp(-(content_w - vw), 0.0)
+        } else {
+            0.0
+        };
+        self.zoom = new;
+        self.paint_cache.clear();
+        self.scroll_anim = None;
+        self.pending_scroll = None;
+        self.scroll.set_offset(point(px(nx), px(ny)));
+        cx.notify();
+    }
+
+    /// Fit-width: the widest page across the pages area.
+    fn fit_width(&mut self, cx: &mut Context<Self>) {
+        let avail: f32 = self.scroll.bounds().size.width.into();
+        let widest = self
+            .state
+            .pages
+            .iter()
+            .map(|pg| pg.w)
+            .fold(0.0_f64, f64::max);
+        let avail = f64::from(avail - 2.0 * crate::notebooks_model::PAGE_PAD);
+        if widest > 0.0 && avail > 0.0 {
+            self.set_zoom(fit_zoom(avail, widest) as f32, cx);
+        }
+    }
+
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         // Keep the active page in view: its position in the column changes with the zoom.
         let keep = self.state.selection.page.clone().map(|p| (p, false));
@@ -851,6 +966,7 @@ impl NotebooksView {
             return;
         }
         self.commit_edit(cx);
+        self.selection = None;
         if let Some(text) = self.state.block(id).map(|b| text_of(&b.spans)) {
             self.editing = Some(id.to_owned());
             self.pending_edit_text = Some(text);
@@ -864,6 +980,7 @@ impl NotebooksView {
             return;
         }
         self.commit_edit(cx);
+        self.selection = None;
         self.draft = Some(Draft {
             page: page.to_owned(),
             at,
@@ -1006,6 +1123,10 @@ impl NotebooksView {
         if !self.editable || !tool.inks() {
             return;
         }
+        if self.space_down {
+            self.pan_down(pos, MouseButton::Left, cx);
+            return;
+        }
         self.commit_edit(cx);
         let Some((x, y)) = self.page_point_clamped(page, pos) else {
             return;
@@ -1043,33 +1164,191 @@ impl NotebooksView {
         }
     }
 
-    /// A click on empty paper in Text mode opens a text box there.
+    /// A click on paper in Text mode: next to a text box it puts the caret in that box (as on
+    /// /next), anywhere else it starts a new one under the pointer.
     fn text_layer_down(&mut self, page: &str, pos: Point<Pixels>, cx: &mut Context<Self>) {
         if !self.editable || self.active_tool() != Tool::Text {
             return;
         }
-        if let Some((x, y)) = self.page_local(page, pos) {
-            // The caret lands where the pointer was: the box starts a little above and left of it.
-            self.begin_draft(page, (x - 6.0, y - 14.0), cx);
+        if self.space_down {
+            self.pan_down(pos, MouseButton::Left, cx);
+            return;
+        }
+        let Some((x, y)) = self.page_local(page, pos) else {
+            return;
+        };
+        let near = self.page(page).and_then(|p| {
+            let rects: Vec<(f64, f64, f64, f64)> = p
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    (
+                        b.x.unwrap_or(48.0),
+                        b.y.unwrap_or(48.0 + 40.0 * i as f64),
+                        b.w.unwrap_or(BOX_W),
+                        TEXT_LINE,
+                    )
+                })
+                .collect();
+            nearest_block(&rects, (x, y), NEAR_BLOCK_PX).map(|i| p.blocks[i].id.clone())
+        });
+        match near {
+            Some(id) => self.begin_edit(&id, cx),
+            // The caret lands on the pointer (a ruled page: on the row the click is in).
+            None => {
+                let template = self.page(page).map_or(PageTemplate::Blank, |p| p.template);
+                self.begin_draft(page, (x - 5.0, text_box_top(template, y)), cx);
+            }
         }
     }
 
-    /// Select mode: a press on empty paper starts a pan (and closes any text box being edited).
-    fn pan_down(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.active_tool() != Tool::Select {
-            return;
-        }
+    /// A press that drags the pages: Space + left button, or the middle button.
+    fn pan_down(&mut self, pos: Point<Pixels>, button: MouseButton, cx: &mut Context<Self>) {
         self.commit_edit(cx);
         let o = self.scroll.offset();
         self.gesture = Some(Gesture::Pan {
+            button,
             down: pos,
             start: (o.x.into(), o.y.into()),
         });
+        cx.notify();
+    }
+
+    /// Select mode: a press inside the selection frame drags the selected strokes; anywhere else
+    /// it starts a lasso (a plain click picks the stroke under it).
+    fn select_down(&mut self, page: &str, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.space_down {
+            self.pan_down(pos, MouseButton::Left, cx);
+            return;
+        }
+        self.commit_edit(cx);
+        let Some((x, y)) = self.page_point_clamped(page, pos) else {
+            return;
+        };
+        let inside = self.editable
+            && self
+                .selection
+                .as_ref()
+                .filter(|s| s.page == page)
+                .and_then(|s| self.page(page).and_then(|p| selection_box(p, &s.ids)))
+                .is_some_and(|(bx, by, bw, bh)| x >= bx && x <= bx + bw && y >= by && y <= by + bh);
+        if inside {
+            self.gesture = Some(Gesture::MoveSel {
+                page: page.to_owned(),
+                from: (x, y),
+                delta: (0.0, 0.0),
+            });
+        } else {
+            self.selection = None;
+            self.gesture = Some(Gesture::Lasso {
+                page: page.to_owned(),
+                path: vec![(x, y)],
+            });
+        }
+        cx.notify();
+    }
+
+    /// Delete or Backspace: the selected strokes go, in one batch (one undo step).
+    fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        let Some(sel) = self.selection.take() else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .page(&sel.page)
+            .map(|p| {
+                sel.ids
+                    .iter()
+                    .filter(|id| p.strokes.iter().any(|s| &s.id == *id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !ids.is_empty() {
+            for id in &ids {
+                self.eraser.hit(id);
+            }
+            let _ = self.eraser.take_unsent();
+            for batch in erase_ops(&ids) {
+                self.write_recorded(batch, After::Erase(ids.clone()), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Escape drops the selection (and a gesture in progress).
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        let had = self.selection.take().is_some()
+            || matches!(
+                self.gesture,
+                Some(Gesture::Lasso { .. } | Gesture::MoveSel { .. })
+            );
+        if matches!(
+            self.gesture,
+            Some(Gesture::Lasso { .. } | Gesture::MoveSel { .. })
+        ) {
+            self.gesture = None;
+        }
+        if had {
+            cx.notify();
+        }
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    /// How many strokes the selection holds.
+    pub fn selected_count(&self) -> usize {
+        self.selection.as_ref().map_or(0, |s| s.ids.len())
+    }
+
+    /// Keys of the pages area: Space pans, Delete or Backspace delete the selection, Escape drops it.
+    fn key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let m = &ev.keystroke.modifiers;
+        if self.editing.is_some() || self.renaming.is_some() || m.control || m.platform || m.alt {
+            return;
+        }
+        match ev.keystroke.key.as_str() {
+            "space" => {
+                if !self.space_down {
+                    self.space_down = true;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }
+            "escape" => self.clear_selection(cx),
+            "delete" | "backspace" if self.selection.is_some() => {
+                self.delete_selection(cx);
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
+    }
+
+    fn key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" && self.space_down {
+            self.space_down = false;
+            cx.notify();
+        }
     }
 
     fn block_down(&mut self, page: &str, block: &str, pos: Point<Pixels>, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if !self.editable || !matches!(self.active_tool(), Tool::Text | Tool::Select) {
+            return;
+        }
+        if self.space_down {
+            self.pan_down(pos, MouseButton::Left, cx);
+            return;
+        }
+        // Text mode: the press puts the caret in the box, like clicking a line of text. Moving a
+        // box is Select mode's drag.
+        if self.active_tool() == Tool::Text {
+            self.begin_edit(block, cx);
             return;
         }
         let Some((px_, py_)) = self.page_local(page, pos) else {
@@ -1096,7 +1375,11 @@ impl NotebooksView {
         let Some(mut gesture) = self.gesture.take() else {
             return;
         };
-        if ev.pressed_button != Some(MouseButton::Left) {
+        let wanted = match &gesture {
+            Gesture::Pan { button, .. } => *button,
+            _ => MouseButton::Left,
+        };
+        if ev.pressed_button != Some(wanted) {
             // The button came up where nothing heard it (outside the window): end the gesture.
             self.gesture = Some(gesture);
             self.pointer_up(ev.position, cx);
@@ -1121,7 +1404,20 @@ impl NotebooksView {
                     self.erase_points(&page, &pts);
                 }
             }
-            Gesture::Pan { down, start } => {
+            Gesture::Lasso { page, path } => {
+                if let Some((x, y)) = self.page_point_clamped(page, ev.position) {
+                    let far = path.last().is_none_or(|l| (l.0 - x).hypot(l.1 - y) >= 2.0);
+                    if far && path.len() < 2000 {
+                        path.push((x, y));
+                    }
+                }
+            }
+            Gesture::MoveSel { page, from, delta } => {
+                if let Some((x, y)) = self.page_point_clamped(page, ev.position) {
+                    *delta = (x - from.0, y - from.1);
+                }
+            }
+            Gesture::Pan { down, start, .. } => {
                 let (dx, dy): (f32, f32) = (
                     (ev.position.x - down.x).into(),
                     (ev.position.y - down.y).into(),
@@ -1182,6 +1478,40 @@ impl NotebooksView {
                 }
             }
             Gesture::Pan { .. } => {}
+            Gesture::Lasso { page, path } => {
+                let (x0, x1) = path
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
+                let (y0, y1) = path
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+                // A press that hardly moved is a click: pick the stroke under it.
+                let click = (x1 - x0).max(y1 - y0) < 5.0;
+                let ids = self.page(&page).map_or_else(Vec::new, |p| {
+                    if click {
+                        path.first()
+                            .and_then(|pt| stroke_at(p, &self.eraser.erased, *pt))
+                            .into_iter()
+                            .collect()
+                    } else {
+                        lasso_select(p, &self.eraser.erased, &path)
+                    }
+                });
+                self.selection = (!ids.is_empty()).then_some(Selection { page, ids });
+            }
+            Gesture::MoveSel { page, delta, .. } => {
+                let ids = self.selection.as_ref().map(|s| s.ids.clone());
+                let ops = ids.as_ref().and_then(|ids| {
+                    self.page(&page)
+                        .and_then(|p| move_strokes_ops(p, ids, delta.0, delta.1))
+                });
+                if let (Some(ops), Some(ids)) = (ops, ids) {
+                    if let Some(p) = self.state.pages.iter_mut().find(|p| p.id == page) {
+                        shift_strokes(p, &ids, delta.0, delta.1);
+                    }
+                    self.write_recorded(ops, After::Nothing, cx);
+                }
+            }
             Gesture::Erase { .. } => {
                 let ids = self.eraser.take_unsent();
                 if !ids.is_empty() {
@@ -1355,7 +1685,6 @@ fn template_label(t: PageTemplate) -> &'static str {
 struct Paper {
     sheet: Hsla,
     rule: Hsla,
-    margin: Hsla,
     dot: Hsla,
 }
 
@@ -1365,14 +1694,12 @@ fn paper(mode: AppThemeMode) -> Paper {
         Paper {
             sheet: hex(0xe9e6de),
             rule: hex(0xb9c3d3),
-            margin: hex(0xd9a0a0),
             dot: hex(0x9aa3b2),
         }
     } else {
         Paper {
             sheet: hex(0xfffdf6),
             rule: hex(0xd3dbe8),
-            margin: hex(0xefb1b1),
             dot: hex(0xb4bccb),
         }
     }
@@ -1411,6 +1738,10 @@ fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintSt
 }
 
 /// The ruling of the page, then the highlighter strokes (the text boxes are painted over both).
+///
+/// Every line is one device pixel thick and sits on a whole device pixel, and all gaps are the
+/// same whole number of pixels (see [rule_step]), so the ruling stays even at any zoom or
+/// display scale instead of alternating wide and narrow gaps.
 fn paint_paper(
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -1418,69 +1749,97 @@ fn paint_paper(
     zoom: f32,
     look: Paper,
 ) {
+    let scale = window.scale_factor();
     let (ox, oy): (f32, f32) = (bounds.origin.x.into(), bounds.origin.y.into());
-    // Pixel-aligned lines and dots so the ruling stays crisp at any zoom.
-    let mut rect = |x: f64, y: f64, w: f32, h: f32, c: Hsla| {
-        let (sx, sy) = (
-            (ox + x as f32 * zoom).round(),
-            (oy + y as f32 * zoom).round(),
-        );
-        window.paint_quad(fill(
-            Bounds::new(point(px(sx), px(sy)), size(px(w), px(h))),
+    let (odx, ody) = ((ox * scale).round(), (oy * scale).round());
+    let (wd, hd) = (
+        (paint.w as f32 * zoom * scale).round(),
+        (paint.h as f32 * zoom * scale).round(),
+    );
+    // A rectangle at device-pixel offsets from the card's corner.
+    let mut quad = |dx: f32, dy: f32, w: f32, h: f32, c: Hsla, round: bool| {
+        let q = fill(
+            Bounds::new(
+                point(px((odx + dx) / scale), px((ody + dy) / scale)),
+                size(px(w / scale), px(h / scale)),
+            ),
             c,
-        ));
+        );
+        window.paint_quad(if round {
+            q.corner_radii(gpui_kit::Corners::all(px(w / scale / 2.0)))
+        } else {
+            q
+        });
     };
-    let (w, h) = (paint.w, paint.h);
-    let (sw, sh) = ((w as f32 * zoom).round(), (h as f32 * zoom).round());
     match paint.template {
         PageTemplate::Ruled => {
-            let mut y = RULE_TOP;
-            while y <= h - RULE_SPACING / 2.0 {
-                rect(0.0, y, sw, 1.0, look.rule);
-                y += RULE_SPACING;
+            let step = rule_step(RULE_SPACING, zoom, scale);
+            let first = (RULE_TOP / RULE_SPACING).round() as u32;
+            for y in rule_offsets(first, step, hd - step / 2.0 + 0.5) {
+                quad(0.0, y, wd, 1.0, look.rule, false);
             }
-            rect(MARGIN_X, 0.0, 1.0, sh, look.margin);
         }
         PageTemplate::Grid => {
-            let mut y = GRID_SPACING;
-            while y < h - 0.5 {
-                rect(0.0, y, sw, 1.0, look.rule);
-                y += GRID_SPACING;
+            let step = rule_step(GRID_SPACING, zoom, scale);
+            for y in rule_offsets(1, step, hd) {
+                quad(0.0, y, wd, 1.0, look.rule, false);
             }
-            let mut x = GRID_SPACING;
-            while x < w - 0.5 {
-                rect(x, 0.0, 1.0, sh, look.rule);
-                x += GRID_SPACING;
+            for x in rule_offsets(1, step, wd) {
+                quad(x, 0.0, 1.0, hd, look.rule, false);
             }
         }
         PageTemplate::Dotted => {
-            let d = (1.6 * zoom).max(1.5);
-            let mut y = GRID_SPACING;
-            while y < h - 0.5 {
-                let mut x = GRID_SPACING;
-                while x < w - 0.5 {
-                    let (sx, sy) = (
-                        (ox + x as f32 * zoom).round(),
-                        (oy + y as f32 * zoom).round(),
-                    );
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(
-                                point(px(sx - d / 2.0), px(sy - d / 2.0)),
-                                size(px(d), px(d)),
-                            ),
-                            look.dot,
-                        )
-                        .corner_radii(gpui_kit::Corners::all(px(d / 2.0))),
-                    );
-                    x += GRID_SPACING;
+            let step = rule_step(GRID_SPACING, zoom, scale);
+            let d = (1.6 * zoom * scale).round().max(2.0);
+            let half = (d / 2.0).floor();
+            let xs = rule_offsets(1, step, wd);
+            for y in rule_offsets(1, step, hd) {
+                for &x in &xs {
+                    quad(x - half, y - half, d, d, look.dot, true);
                 }
-                y += GRID_SPACING;
             }
         }
         PageTemplate::Blank | PageTemplate::Doc => {}
     }
     paint_strokes(bounds, window, &paint.highlights, zoom);
+}
+
+/// The selection frame (page px) and the lasso being drawn, over the ink.
+fn paint_selection(
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    frame: Option<(f64, f64, f64, f64)>,
+    lasso: &[(f32, f32)],
+    zoom: f32,
+    accent: Hsla,
+) {
+    let at = |x: f32, y: f32| bounds.origin + point(px(x * zoom), px(y * zoom));
+    if let Some((x, y, w, h)) = frame {
+        let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
+        let r = |x: f32, y: f32, w: f32, h: f32, c: Hsla| {
+            fill(Bounds::new(at(x, y), size(px(w * zoom), px(h * zoom))), c)
+        };
+        window.paint_quad(r(x, y, w, h, accent.opacity(0.08)));
+        let t = 1.5 / zoom;
+        for (rx, ry, rw, rh) in [
+            (x, y, w, t),
+            (x, y + h - t, w, t),
+            (x, y, t, h),
+            (x + w - t, y, t, h),
+        ] {
+            window.paint_quad(r(rx, ry, rw, rh, accent));
+        }
+    }
+    if let Some(&(fx, fy)) = lasso.first().filter(|_| lasso.len() > 1) {
+        let mut b = PathBuilder::stroke(px(1.5));
+        b.move_to(at(fx, fy));
+        for &(x, y) in &lasso[1..] {
+            b.line_to(at(x, y));
+        }
+        if let Ok(path) = b.build() {
+            window.paint_path(path, accent);
+        }
+    }
 }
 
 impl Render for NotebooksView {
@@ -1508,6 +1867,7 @@ impl Render for NotebooksView {
         div()
             .id("notebooks-surface")
             .test_support()
+            .track_focus(&self.view_focus)
             .size_full()
             .flex()
             .overflow_hidden()
@@ -1523,6 +1883,14 @@ impl Render for NotebooksView {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
+                cx.listener(|view, ev: &MouseUpEvent, _, cx| view.pointer_up(ev.position, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|view, ev: &MouseUpEvent, _, cx| view.pointer_up(ev.position, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
                 cx.listener(|view, ev: &MouseUpEvent, _, cx| view.pointer_up(ev.position, cx)),
             )
             .when(self.sidebar_open, |this| {
@@ -1729,7 +2097,18 @@ impl NotebooksView {
         if can_redo {
             redo = redo.on_click(cx.listener(|view, _, _, cx| view.redo(cx)));
         }
-        bar = bar.child(undo).child(redo).child(self.ribbon_separator(p));
+        let can_delete = editable && self.selection.is_some();
+        let mut delete = self
+            .ribbon_button("nb-delete-selection".into(), p, false, can_delete)
+            .child(Icon::new(AssetIcon::Trash).xsmall());
+        if can_delete {
+            delete = delete.on_click(cx.listener(|view, _, _, cx| view.delete_selection(cx)));
+        }
+        bar = bar
+            .child(undo)
+            .child(redo)
+            .child(delete)
+            .child(self.ribbon_separator(p));
         let templates_on = editable && page_template.is_some_and(|t| t != PageTemplate::Doc);
         for t in TEMPLATES {
             let mut b = self
@@ -1758,9 +2137,9 @@ impl NotebooksView {
             .child(
                 self.ribbon_button("nb-zoom-out".into(), p, false, true)
                     .child(Icon::new(AssetIcon::Minus).xsmall())
-                    .on_click(
-                        cx.listener(|view, _, _, cx| view.set_zoom(view.zoom - ZOOM_STEP, cx)),
-                    ),
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.set_zoom(step_zoom(f64::from(view.zoom), -1) as f32, cx)
+                    })),
             )
             .child(
                 div()
@@ -1773,9 +2152,14 @@ impl NotebooksView {
             .child(
                 self.ribbon_button("nb-zoom-in".into(), p, false, true)
                     .child(Icon::new(AssetIcon::Plus).xsmall())
-                    .on_click(
-                        cx.listener(|view, _, _, cx| view.set_zoom(view.zoom + ZOOM_STEP, cx)),
-                    ),
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.set_zoom(step_zoom(f64::from(view.zoom), 1) as f32, cx)
+                    })),
+            )
+            .child(
+                self.ribbon_button("nb-zoom-fit".into(), p, false, true)
+                    .child("Fit")
+                    .on_click(cx.listener(|view, _, _, cx| view.fit_width(cx))),
             );
         bar.into_any_element()
     }
@@ -2233,11 +2617,24 @@ impl NotebooksView {
             .min_w(px(
                 widest * self.zoom + 2.0 * crate::notebooks_model::PAGE_PAD
             ))
+            .min_h_full()
             .py(px(crate::notebooks_model::PAGE_PAD))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(crate::notebooks_model::PAGE_PAD));
+            .gap(px(crate::notebooks_model::PAGE_PAD))
+            // Ctrl + wheel (a precision touchpad's pinch on Windows and Linux) zooms about the
+            // pointer. This sits on the column, under the scroll area, so it hears the wheel
+            // first and can keep the scroll area from also scrolling; a plain wheel or
+            // two-finger drag is left alone and scrolls.
+            .on_scroll(cx.listener(|view, ev: &ScrollEvent, _, cx| {
+                if ev.modifiers.control || ev.modifiers.platform {
+                    if let Some(f) = crate::canvas_view::wheel_zoom_factor(ev.delta) {
+                        view.zoom_at_pointer(f, ev.position, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }));
         for i in 0..self.state.pages.len() {
             // Before the first layout nothing is known: paint the pages near the top.
             let near = if view > 0.0 {
@@ -2245,10 +2642,21 @@ impl NotebooksView {
             } else {
                 i < 3
             };
+            // The strokes being dragged are drawn by the overlay, not under it.
+            let dragged: Option<HashSet<String>> = match (&self.gesture, &self.selection) {
+                (Some(Gesture::MoveSel { page, .. }), Some(sel))
+                    if page == &self.state.pages[i].id =>
+                {
+                    let mut hidden = self.eraser.erased.clone();
+                    hidden.extend(sel.ids.iter().cloned());
+                    Some(hidden)
+                }
+                _ => None,
+            };
             let paint = near.then(|| {
                 paint_of(
                     &mut self.paint_cache,
-                    &self.eraser.erased,
+                    dragged.as_ref().unwrap_or(&self.eraser.erased),
                     &self.state.pages[i],
                 )
             });
@@ -2258,11 +2666,41 @@ impl NotebooksView {
         div()
             .id("nb-page-scroll")
             .test_support()
+            .track_focus(&self.focus)
             .flex_1()
             .min_h_0()
             .overflow_scroll()
             .track_scroll(&self.scroll)
             .bg(p.bg_app)
+            .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| view.key_down(ev, cx)))
+            .on_key_up(cx.listener(|view, ev: &KeyUpEvent, _, cx| view.key_up(ev, cx)))
+            // Keys (Space, Delete, Escape) reach the pages once they are clicked, or while the
+            // pointer is over them and nothing else holds focus. Hover never takes focus from a
+            // text field elsewhere, or Backspace there would delete the selected strokes.
+            .capture_any_mouse_down(cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                if view.editing.is_none() && view.renaming.is_none() {
+                    view.focus.focus(window, cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|view, _: &MouseMoveEvent, window, cx| {
+                let free =
+                    window.focused(cx).is_none() || view.view_focus.contains_focused(window, cx);
+                if view.editing.is_none() && view.renaming.is_none() && free {
+                    view.focus.focus(window, cx);
+                }
+            }))
+            // A trackpad pinch (macOS) zooms the same way.
+            .on_pinch(cx.listener(|view, ev: &PinchEvent, _, cx| {
+                if let Some(f) = crate::canvas_view::pinch_zoom_factor(ev.delta) {
+                    view.zoom_at_pointer(f, ev.position, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|view, ev: &MouseDownEvent, _, cx| {
+                    view.pan_down(ev.position, MouseButton::Middle, cx)
+                }),
+            )
             .child(column)
             .into_any_element()
     }
@@ -2328,17 +2766,18 @@ impl NotebooksView {
             );
         }
         if tool == Tool::Select {
+            let pid = page.id.clone();
             card = card.child(
                 div()
-                    .id(format!("nb-pan-layer-{}", page.id))
+                    .id(format!("nb-select-layer-{}", page.id))
                     .test_support()
                     .absolute()
                     .size_full()
-                    .cursor_grab()
+                    .cursor_crosshair()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|view, ev: &MouseDownEvent, _, cx| {
-                            view.pan_down(ev.position, cx)
+                        cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                            view.select_down(&pid, ev.position, cx);
                         }),
                     ),
             );
@@ -2359,10 +2798,10 @@ impl NotebooksView {
                 ),
             };
             let size_px = match (block.kind, block.level) {
-                (cboard_core::scene::RichBlockKind::Heading, 1) => 22.0,
-                (cboard_core::scene::RichBlockKind::Heading, 2) => 19.0,
-                (cboard_core::scene::RichBlockKind::Heading, _) => 17.0,
-                _ => 15.0,
+                (cboard_core::scene::RichBlockKind::Heading, 1) => 24.0,
+                (cboard_core::scene::RichBlockKind::Heading, 2) => 20.0,
+                (cboard_core::scene::RichBlockKind::Heading, _) => 18.0,
+                _ => 16.0,
             };
             let text_color = self
                 .state
@@ -2385,8 +2824,7 @@ impl NotebooksView {
                     cx,
                 )
                 .when(grabbable, |this| {
-                    this.cursor_text()
-                        .hover(|st| st.bg(p.accent_soft.opacity(0.4)))
+                    this.when(tool == Tool::Text, |this| this.cursor_text())
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
@@ -2396,11 +2834,6 @@ impl NotebooksView {
                 })
                 .child(if editing {
                     self.edit_field(text_color, cx)
-                } else if text.is_empty() {
-                    div()
-                        .text_color(hex(0x8a8f98))
-                        .child("Empty text box")
-                        .into_any_element()
                 } else {
                     div().child(text).into_any_element()
                 }),
@@ -2414,7 +2847,7 @@ impl NotebooksView {
                     "nb-block-draft".to_owned(),
                     at,
                     BOX_W,
-                    15.0,
+                    16.0,
                     false,
                     text_color,
                     true,
@@ -2460,6 +2893,46 @@ impl NotebooksView {
             .absolute()
             .size_full(),
         );
+        // The selection frame, the strokes being dragged and the lasso being drawn.
+        let picked = self.selection.as_ref().filter(|s| s.page == page.id);
+        let shift = match &self.gesture {
+            Some(Gesture::MoveSel {
+                page: gp, delta, ..
+            }) if gp == &page.id => *delta,
+            _ => (0.0, 0.0),
+        };
+        let lasso: Vec<(f32, f32)> = match &self.gesture {
+            Some(Gesture::Lasso { page: gp, path }) if gp == &page.id => {
+                path.iter().map(|&(x, y)| (x as f32, y as f32)).collect()
+            }
+            _ => Vec::new(),
+        };
+        let frame = picked
+            .and_then(|s| selection_box(page, &s.ids))
+            .map(|(x, y, w, h)| (x + shift.0, y + shift.1, w, h));
+        let dragged: Vec<PaintStroke> = match picked {
+            Some(s) if shift != (0.0, 0.0) => page
+                .strokes
+                .iter()
+                .filter(|st| s.ids.contains(&st.id))
+                .map(|st| paint_stroke(st, shift))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if frame.is_some() || !lasso.is_empty() {
+            let accent = p.accent;
+            card = card.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        paint_strokes(bounds, window, &dragged, zoom);
+                        paint_selection(bounds, window, frame, &lasso, zoom, accent);
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
         if editable && tool.inks() {
             let pid = page.id.clone();
             card = card.child(
@@ -2506,15 +2979,17 @@ impl NotebooksView {
             .left(px(x as f32 * zoom))
             .top(px(y as f32 * zoom))
             .w(px(width as f32 * zoom))
-            .min_h(px(22.0 * zoom))
+            .min_h(px(TEXT_LINE as f32 * zoom))
             .px(px(4.0))
-            .rounded(px(4.0))
             .border_1()
+            // /next: no frame at rest, a dashed outline only while the box is edited.
+            .border_dashed()
             .border_color(if editing {
-                p.accent.opacity(0.55)
+                p.accent.opacity(0.7)
             } else {
                 clear()
             })
+            .line_height(px(TEXT_LINE as f32 * zoom))
             .text_size(px(size_px * zoom))
             .text_color(text_color)
             .when(heading, |this| this.font_weight(FontWeight::BOLD))

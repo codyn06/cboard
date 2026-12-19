@@ -1817,8 +1817,9 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         let blocks = &view.state().selected_page().unwrap().blocks;
         assert_eq!(blocks.len(), 1);
         assert_eq!(cboard_web::notes::text_of(&blocks[0].spans), "New note");
-        // 300 px and 150 px into the card at zoom 0.9, less the caret offset of the new box.
-        assert_eq!((blocks[0].x, blocks[0].y), (Some(327.0), Some(153.0)));
+        // 300 px and 150 px into the card at zoom 0.9 is page (333.3, 166.7): the box starts 5 px
+        // left of the pointer, on the ruled row it is in (the rule at 160, plus 2).
+        assert_eq!((blocks[0].x, blocks[0].y), (Some(328.0), Some(162.0)));
 
         // Add a page, then delete it (the second press confirms).
         window.click("nb-add-page", cx);
@@ -2213,14 +2214,12 @@ fn notebooks_pen_highlighter_and_eraser_draw_sweep_and_undo(cx: &mut TestAppCont
         window.render_frame(cx);
         assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
 
-        // Select leaves the ink alone and pans: dragging empty paper up scrolls the pages down.
+        // Select draws nothing: a lasso over empty paper leaves the ink as it was.
         window.click("nb-tool-select", cx);
-        assert_eq!(nb(&app, cx).scroll_top(), 0.0);
-        window.drag(at(120.0, 300.0), at(120.0, 150.0), cx);
+        window.drag(at(120.0, 500.0), at(320.0, 560.0), cx);
         window.render_frame(cx);
         assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
-        let panned = nb(&app, cx).scroll_top();
-        assert!((panned - 150.0).abs() < 1.0, "panned by {panned}");
+        assert!(!nb(&app, cx).has_selection());
     });
 }
 
@@ -2261,7 +2260,8 @@ fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mu
         assert_eq!(cboard_web::notes::text_of(&block.spans), "Draft");
         let before = (block.x.unwrap(), block.y.unwrap());
 
-        // Dragging the box moves it; a plain click does not.
+        // Select mode: dragging the box moves it; a plain click edits it instead.
+        window.click("nb-tool-select", cx);
         let id = format!("nb-block-{}", block.id);
         let from = window.find(id.clone()).bounds().center();
         window.drag(from, from + point(px(90.0), px(45.0)), cx);
@@ -2274,7 +2274,8 @@ fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mu
         );
         assert!(!nb(&app, cx).is_editing_block(), "a drag is not an edit");
 
-        // Escape drops an edit.
+        // Text mode: a press puts the caret in the box at once. Escape drops the edit.
+        window.click("nb-tool-text", cx);
         window.click(id.clone(), cx);
         window.render_frame(cx);
         assert!(nb(&app, cx).is_editing_block());
@@ -2331,6 +2332,258 @@ fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mu
             block_count(&app, cx),
             2,
             "colour did not make it uncapturable"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_select_lassos_clicks_moves_deletes_clears_and_pans(cx: &mut TestAppContext) {
+    use gpui_kit::{test::TestEventExt, MouseButton};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let card = window.find("nb-page-5@1").bounds().origin;
+        let at = |x: f32, y: f32| card + point(px(x), px(y));
+        // Two pen strokes, A above B, clear of the seeded stroke and text box.
+        window.drag(at(300.0, 300.0), at(420.0, 300.0), cx);
+        window.drag(at(300.0, 420.0), at(420.0, 420.0), cx);
+        let strokes = strokes_of(&app, cx, "5@1");
+        assert_eq!(strokes.len(), 3);
+        let (a, b) = (strokes[1].clone(), strokes[2].clone());
+        window.click("nb-tool-select", cx);
+        assert!(!nb(&app, cx).has_selection());
+
+        // A free-hand lasso around A picks it and nothing else.
+        window.pointer_down(at(280.0, 270.0), MouseButton::Left, cx);
+        for (x, y) in [(440.0, 270.0), (440.0, 330.0), (280.0, 330.0)] {
+            window.pointer_move(at(x, y), Some(MouseButton::Left), cx);
+        }
+        window.pointer_up(at(280.0, 300.0), MouseButton::Left, cx);
+        assert_eq!(nb(&app, cx).selected_count(), 1);
+
+        // Dragging inside the frame moves it: 40 screen px is 44.4 page px at 0.9.
+        window.pointer_down(at(360.0, 300.0), MouseButton::Left, cx);
+        window.pointer_move(at(360.0, 340.0), Some(MouseButton::Left), cx);
+        window.pointer_up(at(360.0, 340.0), MouseButton::Left, cx);
+        let moved = strokes_of(&app, cx, "5@1");
+        let a2 = moved.iter().find(|s| s.id == a.id).unwrap();
+        let b2 = moved.iter().find(|s| s.id == b.id).unwrap();
+        assert!((a2.y - a.y - 40.0 / 0.9).abs() < 1.0, "{} -> {}", a.y, a2.y);
+        assert_eq!((b2.x, b2.y), (b.x, b.y), "B stays where it was");
+        // One undo step puts it back, and drops the selection.
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        let back = strokes_of(&app, cx, "5@1");
+        assert!((back.iter().find(|s| s.id == a.id).unwrap().y - a.y).abs() < 0.2);
+        assert!(!nb(&app, cx).has_selection());
+
+        // A click picks the stroke under it; Delete removes it; undo brings it back.
+        window.pointer_down(at(360.0, 420.0), MouseButton::Left, cx);
+        window.pointer_up(at(360.0, 420.0), MouseButton::Left, cx);
+        assert_eq!(nb(&app, cx).selected_count(), 1);
+        window.press("delete", cx);
+        window.render_frame(cx);
+        let left: Vec<_> = strokes_of(&app, cx, "5@1")
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(left.len(), 2);
+        assert!(!left.contains(&b.id));
+        assert!(!nb(&app, cx).has_selection());
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+
+        // The ribbon's Delete does the same; Escape just clears the selection.
+        window.pointer_down(at(360.0, 300.0), MouseButton::Left, cx);
+        window.pointer_up(at(360.0, 300.0), MouseButton::Left, cx);
+        assert_eq!(nb(&app, cx).selected_count(), 1);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!nb(&app, cx).has_selection());
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+        window.pointer_down(at(360.0, 300.0), MouseButton::Left, cx);
+        window.pointer_up(at(360.0, 300.0), MouseButton::Left, cx);
+        window.click("nb-delete-selection", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+
+        // Panning is Space + drag or the middle button; neither selects or moves anything.
+        assert_eq!(nb(&app, cx).scroll_top(), 0.0);
+        window.pointer_move(at(120.0, 300.0), None, cx);
+        window.key_down("space", false, cx);
+        window.drag(at(120.0, 300.0), at(120.0, 150.0), cx);
+        window.key_up("space", cx);
+        let panned = nb(&app, cx).scroll_top();
+        assert!((panned - 150.0).abs() < 1.0, "space-dragged by {panned}");
+        let pos = window.find("nb-page-scroll").bounds().center();
+        window.pointer_down(pos, MouseButton::Middle, cx);
+        window.pointer_move(
+            pos + point(px(0.0), px(100.0)),
+            Some(MouseButton::Middle),
+            cx,
+        );
+        window.pointer_up(pos + point(px(0.0), px(100.0)), MouseButton::Middle, cx);
+        let back_up = nb(&app, cx).scroll_top();
+        assert!((back_up - 50.0).abs() < 1.0, "middle-dragged to {back_up}");
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+        assert!(!nb(&app, cx).has_selection());
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_text_click_beside_a_box_edits_it_and_elsewhere_starts_a_new_one(
+    cx: &mut TestAppContext,
+) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        window.click("nb-tool-text", cx);
+        // Choosing Text spawns nothing.
+        window.render_frame(cx);
+        assert!(window.try_find("nb-block-draft").is_none());
+        assert!(!nb(&app, cx).is_editing_block());
+        // The seeded box is at page (40, 60), 300 wide: a click 12 page px below its first line
+        // (within the 24 px reach) puts the caret in it instead of starting another.
+        let card = window.find("nb-page-5@1").bounds().origin;
+        let near = card + point(px((40.0 + 100.0) * 0.9), px((60.0 + 32.0 + 12.0) * 0.9));
+        window.click_at("nb-page-5@1", near - card, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-block-draft").is_none());
+        assert!(nb(&app, cx).is_editing_block());
+        window.press("escape", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        // Far from every box a click starts a draft.
+        window.click_at("nb-page-5@1", point(px(300.0), px(500.0)), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-block-draft").is_some());
+        window.press("escape", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-block-draft").is_none());
+        assert_eq!(
+            nb(&app, cx).state().selected_page().unwrap().blocks.len(),
+            1
+        );
+    });
+}
+
+/// Ctrl + wheel (a Windows or Linux precision touchpad's pinch) and a native pinch zoom Canvas
+/// and Notebooks about the pointer; a plain wheel still scrolls the Notebooks pages.
+#[gpui_kit::test]
+fn ctrl_wheel_and_pinch_zoom_canvas_and_notebooks_about_the_pointer(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, Modifiers, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase};
+    let (window, app) = mount_notebooks(cx);
+    let ctrl_wheel = |position, dy: f32| {
+        ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+            modifiers: Modifiers::control(),
+            touch_phase: TouchPhase::Moved,
+            source: Default::default(),
+        }
+        .to_platform_input()
+    };
+    let pinch = |position, delta: f32| {
+        PinchEvent {
+            position,
+            delta,
+            modifiers: Modifiers::default(),
+            phase: TouchPhase::Moved,
+        }
+        .to_platform_input()
+    };
+    step(cx, window, |window, cx| {
+        // Canvas: in with Ctrl + wheel up, back out with Ctrl + wheel down, in with a pinch.
+        window.render_frame(cx);
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        let pos = point(px(700.0), px(450.0));
+        let z0 = app.read(cx).camera().zoom();
+        window.draw(cx).clear(cx);
+        let rail = app.read(cx).left_rail_render_count();
+        window.dispatch_event(ctrl_wheel(pos, 120.0), cx);
+        window.draw(cx).clear(cx);
+        assert!(app.read(cx).camera().zoom() > z0);
+        window.dispatch_event(ctrl_wheel(pos, -120.0), cx);
+        window.draw(cx).clear(cx);
+        assert!((app.read(cx).camera().zoom() - z0).abs() < 1e-6);
+        window.dispatch_event(pinch(pos, 0.25), cx);
+        window.draw(cx).clear(cx);
+        let pinched = app.read(cx).camera().zoom();
+        assert!((pinched / z0 - 1.25).abs() < 1e-6, "{pinched} / {z0}");
+        window.dispatch_event(pinch(pos, -0.2), cx);
+        window.draw(cx).clear(cx);
+        assert!(app.read(cx).camera().zoom() < pinched);
+        assert_eq!(
+            app.read(cx).left_rail_render_count(),
+            rail,
+            "left rail untouched"
+        );
+
+        // Notebooks: zoom follows the pointer, the readout shows it, and the range holds.
+        open_beta(window, cx);
+        let scroll = window.find("nb-page-scroll").bounds();
+        let pointer = scroll.center();
+        let z0 = nb(&app, cx).zoom();
+        window.dispatch_event(ctrl_wheel(pointer, 120.0), cx);
+        window.render_frame(cx);
+        let z1 = nb(&app, cx).zoom();
+        assert!(z1 > z0, "{z0} -> {z1}");
+        // The page point under the pointer stayed under it: from the top of the column the
+        // scroll is (pointer y) * (z1 / z0 - 1), apart from the fixed page padding.
+        let want = f32::from(pointer.y - scroll.origin.y) * (z1 / z0 - 1.0);
+        let got = nb(&app, cx).scroll_top();
+        assert!((got - want).abs() < 1.0, "scrolled {got}, wanted {want}");
+
+        // Without Ctrl the wheel only scrolls: the zoom does not move. (Dispatching a Ctrl event
+        // leaves Ctrl held in the test window, so release it.)
+        gpui_kit::test::TestEventExt::change_modifiers(window, Modifiers::default(), cx);
+        let before = nb(&app, cx).scroll_top();
+        window.scroll(
+            "nb-page-scroll",
+            ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).zoom(), z1);
+        assert!(nb(&app, cx).scroll_top() > before + 100.0);
+        window.dispatch_event(ctrl_wheel(pointer, -400.0), cx);
+        window.render_frame(cx);
+        assert!(nb(&app, cx).zoom() < z0);
+        window.dispatch_event(pinch(pointer, 0.2), cx);
+        window.render_frame(cx);
+        assert!(nb(&app, cx).zoom() > 0.0);
+        for _ in 0..40 {
+            window.dispatch_event(pinch(pointer, 0.5), cx);
+        }
+        window.render_frame(cx);
+        assert!(
+            (nb(&app, cx).zoom() - cboard_desktop_gpui::notebooks_model::ZOOM_MAX as f32).abs()
+                < 1e-4
+        );
+        for _ in 0..80 {
+            window.dispatch_event(pinch(pointer, -0.5), cx);
+        }
+        window.render_frame(cx);
+        assert!(
+            (nb(&app, cx).zoom() - cboard_desktop_gpui::notebooks_model::ZOOM_MIN as f32).abs()
+                < 1e-4
+        );
+
+        // Fit width sizes the widest page to the pages area.
+        window.click("nb-zoom-fit", cx);
+        window.render_frame(cx);
+        let fit = nb(&app, cx).zoom();
+        assert!(
+            fit >= cboard_desktop_gpui::notebooks_model::ZOOM_MIN as f32
+                && fit <= cboard_desktop_gpui::notebooks_model::ZOOM_MAX as f32
         );
     });
 }

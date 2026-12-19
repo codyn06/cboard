@@ -5,7 +5,7 @@
 
 use cboard_canvas::{
     ink::{cap_points, epsilon, erase_hits, smooth, Sample, ERASER_TOL, SMOOTH_STEPS},
-    Point,
+    Point, RULE_SPACING, RULE_TOP,
 };
 use cboard_core::{
     scene::{PageTemplate, SceneNodeKind, SceneOp},
@@ -471,6 +471,111 @@ pub fn move_block_ops(page: &Page, block: &Block, x: f64, y: f64) -> Option<Valu
         {"op": "set_meta", "node": block.id, "key": "x", "value": x},
         {"op": "set_meta", "node": block.id, "key": "y", "value": y},
     ]))
+}
+
+/// Ids of the strokes a freehand lasso (page-local polygon) selects: at least half of a stroke's
+/// samples inside it, as on /next. Strokes still waiting for their saved id are left out.
+pub fn lasso_select(page: &Page, hidden: &HashSet<String>, path: &[(f64, f64)]) -> Vec<String> {
+    let placed = placed_strokes(page, hidden);
+    notes::lasso_hits(path, placed.iter().map(|(id, s, _)| (*id, s.as_slice())))
+        .into_iter()
+        .filter(|id| !is_pending(id))
+        .collect()
+}
+
+/// The topmost stroke under a click at `pt`, if any.
+pub fn stroke_at(page: &Page, hidden: &HashSet<String>, pt: (f64, f64)) -> Option<String> {
+    erase_at(page, hidden, &[pt])
+        .into_iter()
+        .rev()
+        .find(|id| !is_pending(id))
+}
+
+fn is_pending(id: &str) -> bool {
+    id.starts_with("pending-")
+}
+
+/// Selection frame `(x, y, w, h)` around the strokes `ids`, page-local, a few px wider than
+/// the ink. `None` when none of them is on the page.
+pub fn selection_box(page: &Page, ids: &[String]) -> Option<(f64, f64, f64, f64)> {
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    let mut any = false;
+    for s in page.strokes.iter().filter(|s| ids.contains(&s.id)) {
+        let pad = s.stroke_width / 2.0;
+        for p in s.placed(s.origin(None)) {
+            any = true;
+            x0 = x0.min(p.x - pad);
+            y0 = y0.min(p.y - pad);
+            x1 = x1.max(p.x + pad);
+            y1 = y1.max(p.y + pad);
+        }
+    }
+    any.then_some((x0 - 4.0, y0 - 4.0, x1 - x0 + 8.0, y1 - y0 + 8.0))
+}
+
+/// Where a new text box's top edge goes for a click at page-local `y`: on a ruled page the box
+/// takes the ruled row the click is in, so its text sits on a rule (as /next's 32 px lines do);
+/// elsewhere it is centred on the pointer.
+pub fn text_box_top(template: PageTemplate, y: f64) -> f64 {
+    if template == PageTemplate::Ruled {
+        let row = ((y - RULE_TOP) / RULE_SPACING).floor();
+        RULE_TOP + row * RULE_SPACING + 2.0
+    } else {
+        y - RULE_SPACING / 2.0
+    }
+}
+
+/// Moves the selected strokes by `(dx, dy)` in one batch (one undo step). `None` for a move
+/// of under a pixel or when no selected stroke can move.
+pub fn move_strokes_ops(page: &Page, ids: &[String], dx: f64, dy: f64) -> Option<Value> {
+    if !dx.is_finite() || !dy.is_finite() || dx.hypot(dy) < 1.0 {
+        return None;
+    }
+    let ids: Vec<String> = ids.iter().filter(|i| !is_pending(i)).cloned().collect();
+    let ops = notes::lasso_move_ops(&page.strokes, &ids, dx, dy);
+    ops.as_array().is_some_and(|l| !l.is_empty()).then_some(ops)
+}
+
+/// Shows the selected strokes at their new place until the read-back brings the saved ones.
+pub fn shift_strokes(page: &mut Page, ids: &[String], dx: f64, dy: f64) {
+    for s in page
+        .strokes
+        .iter_mut()
+        .filter(|s| ids.contains(&s.id) && s.anchor.is_none())
+    {
+        s.x += dx;
+        s.y += dy;
+    }
+}
+
+/// Zoom range, one-step change and fit-width zoom: the web client's, so both clients agree.
+pub use notes::{fit_zoom, step_zoom, ZOOM_MAX, ZOOM_MIN};
+
+/// A zoom (`new / old` is the factor) that keeps the document point under the pointer fixed:
+/// the scroll offset after zooming, given the offset before, the pointer's position in the
+/// viewport and the old and new zoom. Content scales about the column's top-left, so this is
+/// exact for the page body and a close fit for the fixed padding.
+pub fn zoom_anchored_offset(offset: f32, pointer: f32, old: f32, new: f32) -> f32 {
+    if old <= 0.0 || !old.is_finite() || !new.is_finite() {
+        return offset;
+    }
+    let doc = pointer - offset;
+    pointer - doc * (new / old)
+}
+
+/// Template rule spacing in whole device px, so every gap of a ruled or grid page is the same
+/// at any zoom (rounding each line on its own gives "3 wide, 2 narrow" runs at 90%).
+pub fn rule_step(spacing: f64, zoom: f32, scale: f32) -> f32 {
+    (spacing as f32 * zoom * scale).round().max(2.0)
+}
+
+/// Device-px offsets from the card edge of the template lines `first, first + 1, ...` (in rule
+/// steps), every one an exact multiple of `step`, while they fall before `limit`.
+pub fn rule_offsets(first: u32, step: f32, limit: f32) -> Vec<f32> {
+    (first..)
+        .map(|n| n as f32 * step)
+        .take_while(|o| *o < limit)
+        .collect()
 }
 
 /// Gap above the first page and between pages, in screen px.
@@ -1192,5 +1297,105 @@ mod tests {
         history.resolve(&undo, &created);
         reload(&r, &mut st, &nb);
         assert_eq!(st.pages[0].strokes.len(), 1, "erase undone");
+    }
+
+    #[test]
+    fn a_lasso_selects_moves_and_deletes_strokes_through_the_scene_ops() {
+        let (mut resp, mut st, nb, mut nonce) = fresh();
+        let page = st.selected_page().unwrap().clone();
+        for pts in [
+            line(100.0, 100.0, 200.0, 100.0),
+            line(100.0, 400.0, 200.0, 400.0),
+        ] {
+            let ops = finish_stroke_ops(&page, &pts, false, "#1e293b", 4.0).unwrap();
+            apply_local(&mut resp, &ops, &mut nonce).unwrap();
+        }
+        reload(&resp, &mut st, &nb);
+        let page = st.selected_page().unwrap().clone();
+        let none = HashSet::new();
+        // A lasso around the first stroke only.
+        let around = [(80.0, 80.0), (220.0, 80.0), (220.0, 130.0), (80.0, 130.0)];
+        let ids = lasso_select(&page, &none, &around);
+        assert_eq!(ids.len(), 1);
+        // Fewer than 3 points select nothing.
+        assert!(lasso_select(&page, &none, &around[..2]).is_empty());
+        // A click on the stroke picks it; a click on empty paper picks nothing.
+        assert_eq!(
+            stroke_at(&page, &none, (150.0, 100.0)),
+            Some(ids[0].clone())
+        );
+        assert_eq!(stroke_at(&page, &none, (150.0, 250.0)), None);
+        // The frame wraps the ink with a margin.
+        let (x, y, w, h) = selection_box(&page, &ids).unwrap();
+        assert!(x < 100.0 && y < 100.0 && x + w > 200.0 && y + h > 100.0);
+        // Moving: under a pixel is no move; otherwise one set_meta pair for the stroke.
+        assert!(move_strokes_ops(&page, &ids, 0.2, 0.3).is_none());
+        let ops = move_strokes_ops(&page, &ids, 30.0, 10.0).unwrap();
+        assert_eq!(ops.as_array().unwrap().len(), 2);
+        apply_local(&mut resp, &ops, &mut nonce).unwrap();
+        reload(&resp, &mut st, &nb);
+        let moved = st.selected_page().unwrap().clone();
+        let again = selection_box(&moved, &ids).unwrap();
+        assert!((again.0 - x - 30.0).abs() < 0.5 && (again.1 - y - 10.0).abs() < 0.5);
+        // Delete: one batch, and the stroke is gone from the read-back.
+        let del = erase_ops(&ids);
+        assert_eq!(del.len(), 1);
+        apply_local(&mut resp, &del[0], &mut nonce).unwrap();
+        reload(&resp, &mut st, &nb);
+        assert_eq!(st.selected_page().unwrap().strokes.len(), 1);
+    }
+
+    #[test]
+    fn a_text_box_on_ruled_paper_takes_the_row_of_the_click() {
+        // Rules are at 96, 128, 160...: a click anywhere in 128..160 gives the row from 128.
+        for y in [129.0, 144.0, 159.0] {
+            assert_eq!(text_box_top(PageTemplate::Ruled, y), 130.0);
+        }
+        assert_eq!(text_box_top(PageTemplate::Ruled, 96.0), 98.0);
+        // Above the first rule the rows continue upward.
+        assert_eq!(text_box_top(PageTemplate::Ruled, 90.0), 66.0);
+        // Other templates centre the 32 px line on the pointer.
+        assert_eq!(text_box_top(PageTemplate::Grid, 200.0), 184.0);
+        assert_eq!(text_box_top(PageTemplate::Blank, 200.0), 184.0);
+    }
+
+    #[test]
+    fn template_rules_share_one_whole_pixel_step_at_any_zoom() {
+        for (zoom, scale) in [
+            (0.9_f32, 1.0_f32),
+            (1.0, 1.0),
+            (0.9, 1.5),
+            (1.3, 2.0),
+            (0.25, 1.0),
+        ] {
+            let step = rule_step(24.0, zoom, scale);
+            assert_eq!(step.fract(), 0.0, "whole device pixels");
+            let lines = rule_offsets(1, step, 1000.0);
+            assert!(lines.len() >= 2);
+            let gaps: Vec<f32> = lines.windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(
+                gaps.iter().all(|g| *g == step),
+                "uniform gaps at {zoom}x{scale}"
+            );
+            assert!(lines.iter().all(|o| o.fract() == 0.0));
+        }
+        // Ruled lines start at the third rule, as the web client's top margin does.
+        assert_eq!(rule_offsets(3, 29.0, 100.0), vec![87.0]);
+    }
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_pointer_still_and_stays_in_range() {
+        // A pointer 100 px into the view, content scrolled 300 px: doc point 400 stays at 100.
+        let off = zoom_anchored_offset(-300.0, 100.0, 1.0, 2.0);
+        assert!((100.0 - (400.0 * 2.0 + off)).abs() < 0.001);
+        assert_eq!(zoom_anchored_offset(-300.0, 100.0, 1.0, 1.0), -300.0);
+        assert_eq!(zoom_anchored_offset(-300.0, 100.0, 0.0, 1.0), -300.0);
+        assert!(
+            (ZOOM_MIN, ZOOM_MAX) == (0.25, 3.0),
+            "the web client's range"
+        );
+        assert!((step_zoom(1.0, 1) - 1.1).abs() < 1e-9);
+        assert_eq!(step_zoom(ZOOM_MAX, 1), ZOOM_MAX);
+        assert_eq!(fit_zoom(600.0, 800.0), 0.75);
     }
 }

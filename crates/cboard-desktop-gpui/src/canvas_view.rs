@@ -32,9 +32,10 @@ use gpui_kit::{
     px, relative, rgba, size, svg, uniform_list, AnyElement, AnyView, AppContext as _, Bounds,
     ContentMask, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
     IntoElement, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Render, Rgba, ScrollDelta, ScrollEvent,
-    ScrollStrategy, ShapedLine, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, Subscription, TextAlign, TextRun, UniformListScrollHandle, WeakEntity, Window,
+    MouseUpEvent, ParentElement as _, PathBuilder, PinchEvent, Pixels, Render, Rgba, ScrollDelta,
+    ScrollEvent, ScrollStrategy, ShapedLine, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, TextAlign, TextRun, UniformListScrollHandle,
+    WeakEntity, Window,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -65,6 +66,16 @@ pub fn wheel_zoom_factor(delta: ScrollDelta) -> Option<f64> {
         return None;
     }
     Some((dy * 0.0015).clamp(-4.0, 4.0).exp())
+}
+
+/// Zoom factor of one trackpad pinch (magnify) event, whose `delta` is the fractional change
+/// (0.1 is 10% larger). A step is capped so one bad event cannot fling the camera.
+pub fn pinch_zoom_factor(delta: f32) -> Option<f64> {
+    let d = f64::from(delta);
+    if !d.is_finite() || d == 0.0 {
+        return None;
+    }
+    Some((1.0 + d).clamp(0.5, 2.0))
 }
 
 pub(crate) fn quantize_font_px(raw_px: f32) -> f32 {
@@ -1385,6 +1396,21 @@ impl CanvasViewportView {
         cx.notify();
     }
 
+    /// A trackpad pinch (macOS magnify) zooms about the pointer. Windows and Linux precision
+    /// touchpads send Ctrl + wheel instead, which `on_wheel` handles.
+    pub fn on_pinch(&mut self, ev: &PinchEvent, cx: &mut Context<Self>) {
+        self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
+        let Some(factor) = pinch_zoom_factor(ev.delta) else {
+            return;
+        };
+        let anchor = self.local_canvas_point(ev.position);
+        let mut cam = self.camera.get();
+        cam.zoom_at(anchor, factor);
+        self.camera.set(cam);
+        self.eyedropper_hover = None;
+        cx.notify();
+    }
+
     pub fn on_mouse_down(
         &mut self,
         button: MouseButton,
@@ -2089,6 +2115,9 @@ impl Render for CanvasViewportView {
             })
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 this.on_wheel(ev, cx);
+            }))
+            .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
+                this.on_pinch(ev, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -3921,6 +3950,18 @@ mod tests {
             wheel_zoom_factor(ScrollDelta::Pixels(point(px(0.0), px(f32::INFINITY)))),
             None
         );
+    }
+
+    #[test]
+    fn pinch_factor_follows_the_gesture_and_rejects_bad_deltas() {
+        assert!((pinch_zoom_factor(0.1).unwrap() - 1.1).abs() < 1e-6);
+        assert!((pinch_zoom_factor(-0.1).unwrap() - 0.9).abs() < 1e-6);
+        // One step is capped.
+        assert_eq!(pinch_zoom_factor(9.0), Some(2.0));
+        assert_eq!(pinch_zoom_factor(-9.0), Some(0.5));
+        assert_eq!(pinch_zoom_factor(0.0), None);
+        assert_eq!(pinch_zoom_factor(f32::NAN), None);
+        assert_eq!(pinch_zoom_factor(f32::INFINITY), None);
     }
 
     #[test]
