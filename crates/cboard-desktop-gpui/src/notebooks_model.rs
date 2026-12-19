@@ -446,8 +446,9 @@ pub fn clamp_box(page: &Page, x: f64, y: f64) -> (f64, f64) {
 /// A new text box at page-local `at` (clamped), with `color` when it is not the default ink.
 pub fn new_text_box_ops(page: &Page, at: (f64, f64), color: Option<&str>) -> Value {
     let mut ops = notes::add_block_ops(&page.id, None, Some(clamp_box(page, at.0, at.1)));
-    if let (Some(c), Some(list)) = (color.filter(|c| valid_color(c)), ops.as_array_mut()) {
-        list.push(json!({"op": "set_meta", "node": "$b", "key": "color", "value": c}));
+    // In the create's own meta, so undo captures the box and its colour as one create.
+    if let Some(c) = color.filter(|c| valid_color(c)) {
+        ops[0]["meta"]["color"] = json!(c);
     }
     ops
 }

@@ -96,6 +96,12 @@ enum Gesture {
         page: String,
         last: (f64, f64),
     },
+    /// Select mode: dragging empty paper scrolls the pages.
+    Pan {
+        down: Point<Pixels>,
+        /// Scroll offset at the press (screen px, zero or negative).
+        start: (f32, f32),
+    },
     DragBox {
         page: String,
         block: String,
@@ -226,7 +232,6 @@ pub struct NotebooksView {
     pages_gen: u64,
     list_task: Option<Task<()>>,
     pages_task: Option<Task<()>>,
-    write_task: Option<Task<()>>,
     refresh_again: bool,
 }
 
@@ -294,7 +299,6 @@ impl NotebooksView {
             pages_gen: 0,
             list_task: None,
             pages_task: None,
-            write_task: None,
             refresh_again: false,
         };
         if view.local.is_some() {
@@ -587,7 +591,9 @@ impl NotebooksView {
         };
         self.writes_in_flight += 1;
         // The write itself is not aborted when the view goes away: it only stops waiting for it.
-        self.write_task = Some(cx.spawn(async move |this, cx| {
+        // Detached: a task dropped by the next write would lose this write's follow-up (the undo
+        // record, the read-back), and the counter below would never come down.
+        cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |view, cx| {
                 view.writes_in_flight = view.writes_in_flight.saturating_sub(1);
@@ -623,7 +629,8 @@ impl NotebooksView {
                 view.refresh(cx);
                 cx.notify();
             });
-        }));
+        })
+        .detach();
     }
 
     fn reapply_local_after(&mut self, after: After, created: impl Fn(&str) -> Option<String>) {
@@ -725,7 +732,7 @@ impl NotebooksView {
         };
         self.replaying = true;
         self.writes_in_flight += 1;
-        self.write_task = Some(cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |view, cx| {
                 view.replaying = false;
@@ -745,7 +752,8 @@ impl NotebooksView {
                 view.refresh(cx);
                 cx.notify();
             });
-        }));
+        })
+        .detach();
     }
 
     // ---- Actions ----------------------------------------------------------------------------
@@ -1028,7 +1036,10 @@ impl NotebooksView {
             .map(|p| erase_at(p, &self.eraser.erased, pts))
             .unwrap_or_default();
         for id in ids {
-            self.eraser.hit(&id);
+            // A stroke still waiting for its saved id cannot be deleted yet.
+            if !id.starts_with("pending-") {
+                self.eraser.hit(&id);
+            }
         }
     }
 
@@ -1041,6 +1052,19 @@ impl NotebooksView {
             // The caret lands where the pointer was: the box starts a little above and left of it.
             self.begin_draft(page, (x - 6.0, y - 14.0), cx);
         }
+    }
+
+    /// Select mode: a press on empty paper starts a pan (and closes any text box being edited).
+    fn pan_down(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.active_tool() != Tool::Select {
+            return;
+        }
+        self.commit_edit(cx);
+        let o = self.scroll.offset();
+        self.gesture = Some(Gesture::Pan {
+            down: pos,
+            start: (o.x.into(), o.y.into()),
+        });
     }
 
     fn block_down(&mut self, page: &str, block: &str, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1097,6 +1121,20 @@ impl NotebooksView {
                     self.erase_points(&page, &pts);
                 }
             }
+            Gesture::Pan { down, start } => {
+                let (dx, dy): (f32, f32) = (
+                    (ev.position.x - down.x).into(),
+                    (ev.position.y - down.y).into(),
+                );
+                let max = self.scroll.max_offset();
+                let (mx, my): (f32, f32) = (max.x.into(), max.y.into());
+                let (mx, my) = (mx.abs(), my.abs());
+                let to = point(
+                    px((start.0 + dx).clamp(-mx, 0.0)),
+                    px((start.1 + dy).clamp(-my, 0.0)),
+                );
+                self.scroll.set_offset(to);
+            }
             Gesture::DragBox {
                 page,
                 grab,
@@ -1143,6 +1181,7 @@ impl NotebooksView {
                     self.write_recorded(ops, After::Nothing, cx);
                 }
             }
+            Gesture::Pan { .. } => {}
             Gesture::Erase { .. } => {
                 let ids = self.eraser.take_unsent();
                 if !ids.is_empty() {
@@ -2284,6 +2323,22 @@ impl NotebooksView {
                         MouseButton::Left,
                         cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
                             view.text_layer_down(&pid, ev.position, cx);
+                        }),
+                    ),
+            );
+        }
+        if tool == Tool::Select {
+            card = card.child(
+                div()
+                    .id(format!("nb-pan-layer-{}", page.id))
+                    .test_support()
+                    .absolute()
+                    .size_full()
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, ev: &MouseDownEvent, _, cx| {
+                            view.pan_down(ev.position, cx)
                         }),
                     ),
             );

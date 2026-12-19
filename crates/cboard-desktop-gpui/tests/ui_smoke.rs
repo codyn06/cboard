@@ -2213,11 +2213,14 @@ fn notebooks_pen_highlighter_and_eraser_draw_sweep_and_undo(cx: &mut TestAppCont
         window.render_frame(cx);
         assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
 
-        // Select leaves the ink alone: a drag on the page draws nothing.
+        // Select leaves the ink alone and pans: dragging empty paper up scrolls the pages down.
         window.click("nb-tool-select", cx);
-        window.drag(at(120.0, 400.0), at(320.0, 450.0), cx);
+        assert_eq!(nb(&app, cx).scroll_top(), 0.0);
+        window.drag(at(120.0, 300.0), at(120.0, 150.0), cx);
         window.render_frame(cx);
         assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+        let panned = nb(&app, cx).scroll_top();
+        assert!((panned - 150.0).abs() < 1.0, "panned by {panned}");
     });
 }
 
@@ -2305,6 +2308,30 @@ fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mu
         window.click("nb-redo", cx);
         window.render_frame(cx);
         assert_eq!(block_count(&app, cx), 2);
+
+        // A coloured box is one undo step too, and keeps its colour.
+        window.click("nb-tool-text", cx);
+        window.click("nb-color-2", cx);
+        window.click_at("nb-page-6@1", point(px(100.0), px(200.0)), cx);
+        window.render_frame(cx);
+        window.input("Red", cx);
+        window.click("nb-tool-select", cx);
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 3);
+        let red = nb(&app, cx)
+            .state()
+            .block_colors
+            .values()
+            .filter(|c| c.as_str() == "#dc2626")
+            .count();
+        assert_eq!(red, 1);
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            block_count(&app, cx),
+            2,
+            "colour did not make it uncapturable"
+        );
     });
 }
 
