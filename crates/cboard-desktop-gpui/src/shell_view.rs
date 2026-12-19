@@ -15,6 +15,8 @@ use crate::{
         ConnState, ProjectEntry, ProjectScope, SettingsSection, SidebarState, Surface,
         REFRESH_SPIN_PERIOD,
     },
+    notebooks_model::NotebookSelection,
+    notebooks_view::{NotebookSelectionChanged, NotebooksView, StartNotebooksSidebarResize},
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
     scene::{
@@ -24,7 +26,6 @@ use crate::{
         CanvasTool, DesignPage, DesignScene, SceneOpsReply, SceneResponse,
     },
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
-    stubs_view::render_stub_surface,
     theme::{apply_theme, hex, palette, AppThemeMode},
 };
 use cboard_canvas::design::to_local;
@@ -269,6 +270,11 @@ pub struct CboardApp {
     project_scope: ProjectScope,
     graph: Option<Entity<GraphView>>,
     docs: Option<Entity<DocsView>>,
+    notebooks: Option<Entity<NotebooksView>>,
+    /// The open notebook and page, kept here so they survive leaving the Notebooks surface.
+    notebook_selection: NotebookSelection,
+    /// A scene every new Notebooks view starts from when there is no server (tests).
+    notebooks_seed: Option<cboard_web::model::SceneResponse>,
     jump: Option<String>,
     open_doc_path: Option<String>,
     search_input: Entity<InputState>,
@@ -545,6 +551,9 @@ impl CboardApp {
             project_scope: ProjectScope::All,
             graph: None,
             docs: None,
+            notebooks: None,
+            notebook_selection: NotebookSelection::default(),
+            notebooks_seed: None,
             jump: None,
             open_doc_path: None,
             search_input,
@@ -653,6 +662,25 @@ impl CboardApp {
             self.apply_scene_response(&pid, None, resp, true, cx);
         }
         cx.notify();
+    }
+
+    /// Starts the next Notebooks view from `scene` instead of a server read (tests).
+    pub fn seed_notebooks_for_test(
+        &mut self,
+        scene: cboard_web::model::SceneResponse,
+        cx: &mut Context<Self>,
+    ) {
+        self.notebooks = None;
+        self.notebooks_seed = Some(scene);
+        cx.notify();
+    }
+
+    pub fn notebook_selection(&self) -> &NotebookSelection {
+        &self.notebook_selection
+    }
+
+    pub fn notebooks_view(&self) -> Option<&Entity<NotebooksView>> {
+        self.notebooks.as_ref()
     }
 
     pub fn camera(&self) -> Camera {
@@ -902,6 +930,9 @@ impl CboardApp {
                             if let Some(graph) = &self.graph {
                                 graph.update(cx, |g, cx| g.refresh(cx));
                             }
+                            if let Some(notebooks) = &self.notebooks {
+                                notebooks.update(cx, |n, cx| n.refresh(cx));
+                            }
                             self.pending_ws_refetch = true;
                             self.maybe_flush_ws_refetch(cx);
                         }
@@ -912,6 +943,9 @@ impl CboardApp {
                         }
                     }
                     WsEvent::SceneChanged => {
+                        if let Some(notebooks) = &self.notebooks {
+                            notebooks.update(cx, |n, cx| n.refresh(cx));
+                        }
                         if self.is_write_pending() || self.viewport.read(cx).is_dragging() {
                             self.pending_ws_refetch = true;
                         } else if let Some(pid) = self.active_project_id.clone() {
@@ -1183,6 +1217,9 @@ impl CboardApp {
     fn reset_project_workspace_state(&mut self) {
         self.graph = None;
         self.docs = None;
+        self.notebooks = None;
+        self.notebook_selection = NotebookSelection::default();
+        self.notebooks_seed = None;
         self.jump = None;
         self.open_doc_path = None;
         self.close_nudge_group();
@@ -1573,7 +1610,7 @@ impl CboardApp {
     pub fn toggle_sidebars(&mut self, cx: &mut Context<Self>) {
         match self.surface {
             Surface::Canvas => self.sidebar.toggle_both(),
-            Surface::Documents => self.sidebar.toggle_left(),
+            Surface::Notebooks | Surface::Documents => self.sidebar.toggle_left(),
             Surface::Graph => self.sidebar.toggle_right(),
             _ => return,
         }
@@ -1600,6 +1637,11 @@ impl CboardApp {
     }
 
     fn sync_sidebar_entities(&self, cx: &mut Context<Self>) {
+        if let Some(notebooks) = &self.notebooks {
+            notebooks.update(cx, |n, cx| {
+                n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+            });
+        }
         if let Some(docs) = &self.docs {
             docs.update(cx, |d, cx| {
                 d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
@@ -3071,6 +3113,38 @@ impl CboardApp {
         cx.notify();
     }
 
+    /// Resizes the rail being dragged to the pointer at window x `cur_x`; dragging it under the
+    /// collapse threshold closes it and ends the drag, keeping its saved open width.
+    fn apply_sidebar_drag(&mut self, drag: SidebarDrag, cur_x: f32, cx: &mut Context<Self>) {
+        let delta = cur_x - drag.start_x;
+        let collapsed = match drag.side {
+            ResizeSide::Left => self.sidebar.drag_left_width(drag.start_width + delta),
+            ResizeSide::Right => self.sidebar.drag_right_width(drag.start_width - delta),
+        };
+        if collapsed {
+            match drag.side {
+                ResizeSide::Left => self.sidebar.left_width = drag.start_width,
+                ResizeSide::Right => self.sidebar.right_width = drag.start_width,
+            }
+            self.sidebar_drag = None;
+            self.prefs.apply_sidebar(self.sidebar);
+            self.persist_prefs();
+        }
+        self.sync_sidebar_entities(cx);
+        cx.notify();
+    }
+
+    /// Moves a rail drag started by a view's resize handle to window x `x`, as the pointer would.
+    /// A view starts its drag by an event that runs when the click's update ends, so tests send
+    /// the moves in a later step.
+    pub fn drag_sidebar_to_for_test(&mut self, x: f32, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.sidebar_drag else {
+            return false;
+        };
+        self.apply_sidebar_drag(drag, x, cx);
+        true
+    }
+
     fn on_root_mouse_move(
         &mut self,
         ev: &MouseMoveEvent,
@@ -3085,23 +3159,7 @@ impl CboardApp {
                 cx.notify();
                 return;
             }
-            let cur_x: f32 = ev.position.x.into();
-            let delta = cur_x - drag.start_x;
-            let collapsed = match drag.side {
-                ResizeSide::Left => self.sidebar.drag_left_width(drag.start_width + delta),
-                ResizeSide::Right => self.sidebar.drag_right_width(drag.start_width - delta),
-            };
-            if collapsed {
-                match drag.side {
-                    ResizeSide::Left => self.sidebar.left_width = drag.start_width,
-                    ResizeSide::Right => self.sidebar.right_width = drag.start_width,
-                }
-                self.sidebar_drag = None;
-                self.prefs.apply_sidebar(self.sidebar);
-                self.persist_prefs();
-            }
-            self.sync_sidebar_entities(cx);
-            cx.notify();
+            self.apply_sidebar_drag(drag, ev.position.x.into(), cx);
             return;
         }
         if self.color_picker.read(cx).is_dragging() {
@@ -3321,6 +3379,35 @@ impl Render for CboardApp {
         if self.surface != Surface::Documents {
             self.docs = None;
         }
+        if self.surface != Surface::Notebooks {
+            self.notebooks = None;
+        } else if let Some(project) = self.active_project_id.clone() {
+            if self.notebooks.is_none() {
+                let api = self.api.clone();
+                let selection = self.notebook_selection.clone();
+                let seed = self.notebooks_seed.clone();
+                let view =
+                    cx.new(|cx| NotebooksView::new(api, project, selection, seed, window, cx));
+                // The view may have picked a notebook before this subscription existed.
+                self.notebook_selection = view.read(cx).state().selection.clone();
+                cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {
+                    this.notebook_selection = ev.0.clone();
+                })
+                .detach();
+                cx.subscribe(&view, |this, _, ev: &StartNotebooksSidebarResize, cx| {
+                    this.start_sidebar_resize(ResizeSide::Left, ev.0, cx);
+                })
+                .detach();
+                self.notebooks = Some(view);
+            }
+            if let Some(notebooks) = self.notebooks.as_ref() {
+                let editable = self.is_canvas_editable();
+                notebooks.update(cx, |n, cx| {
+                    n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                    n.set_editable(editable, cx);
+                });
+            }
+        }
         if let (Some(api), Some(project)) = (self.api.clone(), self.active_project_id.clone()) {
             match self.surface {
                 Surface::Graph => {
@@ -3444,7 +3531,15 @@ impl Render for CboardApp {
                         .child("Open a project to read workspace documents")
                         .into_any_element()
                 }),
-            Surface::Notebooks => render_stub_surface(p, self.surface, active_title.as_deref(), cx),
+            Surface::Notebooks => self
+                .notebooks
+                .clone()
+                .map(|v| v.into_any_element())
+                .unwrap_or_else(|| {
+                    div()
+                        .child("Open a project to open its notebooks")
+                        .into_any_element()
+                }),
         };
 
         let window_title = match active_title.as_deref() {
@@ -4017,6 +4112,7 @@ impl CboardApp {
                     .child(
                         div()
                             .id("live-status-pill")
+                            .test_support()
                             .px(px(9.0))
                             .py(px(4.0))
                             .rounded(px(999.0))
