@@ -194,6 +194,34 @@ impl NotebookState {
         }
     }
 
+    /// Like `set_block_text` for a document, where an emptied paragraph stays on the page.
+    pub fn set_doc_block_text(&mut self, id: &str, text: &str) {
+        if let Some(b) = self
+            .pages
+            .iter_mut()
+            .flat_map(|p| p.blocks.iter_mut())
+            .find(|b| b.id == id)
+        {
+            b.spans = if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![cboard_core::notes::Span::plain(text)]
+            };
+        }
+    }
+
+    /// The block before `id` on its page, and the one after it, for arrow-key and Backspace
+    /// moves across a document. A page break is not crossed.
+    pub fn doc_neighbours(&self, id: &str) -> (Option<&Block>, Option<&Block>) {
+        for page in &self.pages {
+            if let Some(i) = page.blocks.iter().position(|b| b.id == id) {
+                let before = i.checked_sub(1).and_then(|j| page.blocks.get(j));
+                return (before, page.blocks.get(i + 1));
+            }
+        }
+        (None, None)
+    }
+
     /// Shows a moved text box before the server's read confirms it.
     pub fn set_block_pos(&mut self, id: &str, (x, y): (f64, f64)) {
         for b in self.pages.iter_mut().flat_map(|p| p.blocks.iter_mut()) {
@@ -316,6 +344,31 @@ pub fn set_block_type_ops(block: &Block, to: DocBlock) -> Option<Value> {
         ops.push(json!({"op": "set_meta", "node": block.id, "key": "level", "value": level}));
     }
     Some(Value::Array(ops))
+}
+
+/// The ops that turn a block's text into `new_text` in a document. Unlike a notebook's text box, an
+/// emptied paragraph is kept (it is a blank line), so only the characters are removed.
+pub fn doc_edit_ops(block: &Block, new_text: &str) -> Vec<Value> {
+    let old = notes::text_of(&block.spans);
+    match notes::diff_edit(&old, new_text) {
+        Some((pos, delete, insert)) => vec![
+            json!({"op": "edit_text", "node": block.id, "pos": pos, "delete": delete, "insert": insert}),
+        ],
+        None => Vec::new(),
+    }
+}
+
+/// Space above and below a block of a document, in logical pixels: headings open a section,
+/// paragraphs and list items sit close, quotes and code stand off a little.
+pub fn doc_block_spacing(block: DocBlock) -> (f32, f32) {
+    match block {
+        DocBlock::Heading(1) => (22.0, 6.0),
+        DocBlock::Heading(2) => (18.0, 4.0),
+        DocBlock::Heading(_) => (14.0, 2.0),
+        DocBlock::List => (0.0, 2.0),
+        DocBlock::Quote | DocBlock::Code => (8.0, 8.0),
+        DocBlock::Paragraph => (0.0, 8.0),
+    }
 }
 
 /// Text size, bold and monospace for a block of a document, in logical pixels.
@@ -1765,5 +1818,32 @@ mod tests {
         assert!((step_zoom(1.0, 1) - 1.1).abs() < 1e-9);
         assert_eq!(step_zoom(ZOOM_MAX, 1), ZOOM_MAX);
         assert_eq!(fit_zoom(600.0, 800.0), 0.75);
+    }
+
+    #[test]
+    fn a_document_edit_keeps_an_emptied_paragraph_and_headings_open_space() {
+        let block = Block {
+            id: "a".into(),
+            kind: cboard_core::scene::RichBlockKind::Paragraph,
+            spans: vec![cboard_core::notes::Span::plain("hello")],
+            pos: 0,
+            level: 1,
+            x: None,
+            y: None,
+            w: None,
+        };
+        // Emptying the text removes the characters but never the block.
+        assert_eq!(
+            doc_edit_ops(&block, ""),
+            vec![json!({"op": "edit_text", "node": "a", "pos": 0, "delete": 5, "insert": ""})]
+        );
+        assert!(doc_edit_ops(&block, "hello").is_empty());
+        let (top1, _) = doc_block_spacing(DocBlock::Heading(1));
+        let (top2, _) = doc_block_spacing(DocBlock::Heading(2));
+        let (top_p, _) = doc_block_spacing(DocBlock::Paragraph);
+        assert!(
+            top1 > top2 && top2 > top_p,
+            "bigger headings open more space"
+        );
     }
 }

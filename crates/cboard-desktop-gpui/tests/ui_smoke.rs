@@ -3326,3 +3326,206 @@ fn documents_open_on_my_documents_and_rows_use_the_context_menu(cx: &mut TestApp
         assert!(!app.read(cx).docs_mine());
     });
 }
+
+/// The texts of the open document's blocks, in order.
+fn doc_texts(app: &Entity<CboardApp>, cx: &gpui_kit::App) -> Vec<String> {
+    app.read(cx)
+        .user_docs_view()
+        .unwrap()
+        .read(cx)
+        .state()
+        .pages[0]
+        .blocks
+        .iter()
+        .map(|b| cboard_web::notes::text_of(&b.spans))
+        .collect()
+}
+
+fn doc_editing(app: &Entity<CboardApp>, cx: &gpui_kit::App) -> Option<String> {
+    app.read(cx)
+        .user_docs_view()
+        .unwrap()
+        .read(cx)
+        .editing_block()
+        .map(str::to_owned)
+}
+
+/// Presses a key and lets the events it raised (a split, a join) run before the next step.
+fn press_and_settle(cx: &mut TestAppContext, window: WindowHandle<Root>, key: &'static str) {
+    step(cx, window, |window, cx| window.press(key, cx));
+    step(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+    });
+}
+
+fn input_and_settle(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &'static str) {
+    step(cx, window, |window, cx| window.input(text, cx));
+    step(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_edits_as_one_page_enter_splits_backspace_joins_and_arrows_cross_blocks(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    let text_of_block = |app: &Entity<CboardApp>, cx: &gpui_kit::App, id: &str| {
+        app.read(cx)
+            .user_docs_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .block(id)
+            .map(|b| cboard_web::notes::text_of(&b.spans))
+    };
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Documents", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        // No block chrome, and the blank page below the text is the click target.
+        assert!(window.try_find("doc-append").is_some());
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Ship it"]);
+        window.click("doc-block-7@1", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        window.press("ctrl-a", cx);
+        window.input("Hello world", cx);
+        for _ in 0..5 {
+            window.press("left", cx);
+        }
+    });
+    // Enter in the middle of a paragraph cuts it there; the tail opens with the caret first.
+    press_and_settle(cx, window, "enter");
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello ", "world"]);
+        assert!(doc_editing(&app, cx).is_some());
+    });
+    input_and_settle(cx, window, ">");
+    press_and_settle(cx, window, "up");
+    let above = step(cx, window, |_, cx| {
+        // Up on the first line moved into the block above.
+        let above = doc_editing(&app, cx).unwrap();
+        assert_eq!(text_of_block(&app, cx, &above).as_deref(), Some("Hello "));
+        above
+    });
+    press_and_settle(cx, window, "down");
+    step(cx, window, |_, cx| {
+        // The ">" typed in the tail was saved when the caret left it.
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello ", ">world"]);
+        assert_ne!(doc_editing(&app, cx).unwrap(), above);
+        // Down put the caret at the start of the block: Backspace joins it to the one above.
+    });
+    press_and_settle(cx, window, "backspace");
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world"]);
+        assert_eq!(doc_editing(&app, cx).as_deref(), Some(above.as_str()));
+    });
+    // The caret is at the join: typing lands there.
+    input_and_settle(cx, window, "-");
+    press_and_settle(cx, window, "escape");
+    step(cx, window, |window, cx| {
+        // Escape dropped the unsaved "-"; the saved join stands.
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world"]);
+        // Backspace at the start of a heading makes it a paragraph, and keeps the text.
+        window.click("doc-block-6@1", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        window.press("home", cx);
+    });
+    press_and_settle(cx, window, "backspace");
+    step(cx, window, |_, cx| {
+        let kind = {
+            let v = app.read(cx).user_docs_view().unwrap().read(cx);
+            DocBlock::of(v.state().block("6@1").unwrap())
+        };
+        assert_eq!(kind, DocBlock::Paragraph);
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world"]);
+        assert_eq!(doc_editing(&app, cx).as_deref(), Some("6@1"));
+    });
+    // At the start of the first block there is nothing to join.
+    press_and_settle(cx, window, "backspace");
+    step(cx, window, |window, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world"]);
+        // A click in the blank space under the text continues writing in a new paragraph.
+        window.click("doc-append", cx);
+    });
+    step(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world", ""]);
+        window.input("More", cx);
+    });
+    press_and_settle(cx, window, "enter");
+    step(cx, window, |window, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world", "More", ""]);
+        // The last paragraph is empty, so a click below reuses it instead of adding another.
+        window.click("doc-append", cx);
+    });
+    step(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        assert_eq!(doc_texts(&app, cx).len(), 4);
+    });
+    // Enter on an empty paragraph is a new blank paragraph, not a deletion.
+    press_and_settle(cx, window, "enter");
+    step(cx, window, |_, cx| assert_eq!(doc_texts(&app, cx).len(), 5));
+}
+
+#[gpui_kit::test]
+fn a_document_has_an_editable_title_on_its_sheet(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Documents", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        let sheet = window.find("doc-sheet").bounds();
+        let title = window.find("doc-title").bounds();
+        let first = window.find("doc-block-6@1").bounds();
+        assert!(
+            title.top() >= sheet.top() && title.bottom() <= first.top(),
+            "title heads the sheet"
+        );
+        assert_eq!(window.find("doc-title").value(), Some("Spec"));
+        window.click("doc-title", cx);
+        window.press("ctrl-a", cx);
+        window.input("Plan", cx);
+        window.press("enter", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let v = app.read(cx).user_docs_view().unwrap().read(cx);
+        assert_eq!(v.state().selected_notebook().unwrap().title, "Plan");
+        assert!(window.try_find("nb-row-3@1").is_some());
+        // Enter moved on to the first block.
+        assert_eq!(v.editing_block(), Some("6@1"));
+    });
+}

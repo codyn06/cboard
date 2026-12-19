@@ -31,11 +31,15 @@ use cboard_web::{
     model::SceneResponse,
     notes::{nearest_block, text_of, Eraser, Page, Stroke, BOX_W, NEAR_BLOCK_PX},
 };
+use gpui_kit::Focusable as _;
 use gpui_kit::{
     assets::IconName as AssetIcon,
     canvas,
     component::{
-        input::{Input, InputEvent, InputState},
+        input::{
+            Backspace, Input, InputEvent, InputState, MoveDown, MoveUp, Position, Textarea,
+            TextareaState,
+        },
         theme::Theme,
         Icon, Sizable as _,
     },
@@ -288,6 +292,13 @@ pub struct NotebooksView {
     pending_new_block: Option<String>,
     /// The document block the format bar acts on: the one last edited.
     doc_focus: Option<String>,
+    /// The multi-line input a document block is edited in (it wraps like the page does).
+    doc_input: Entity<TextareaState>,
+    /// Where the caret goes when the next block opens for editing.
+    pending_cursor: Option<Caret>,
+    /// The document's title above the first block, and the notebook and title it last showed.
+    title_input: Entity<InputState>,
+    title_synced: Option<(String, String)>,
     emitted: NotebookSelection,
     select_last_page: bool,
     list_gen: u64,
@@ -295,6 +306,23 @@ pub struct NotebooksView {
     list_task: Option<Task<()>>,
     pages_task: Option<Task<()>>,
     refresh_again: bool,
+}
+
+/// The keys a document block takes over from the text engine.
+#[derive(Clone, Copy, Debug)]
+enum DocKey {
+    Backspace,
+    Up,
+    Down,
+}
+
+/// Where the caret lands in a block that opens for editing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Caret {
+    Start,
+    End,
+    /// After this many characters.
+    Chars(usize),
 }
 
 /// What a context menu acts on.
@@ -345,8 +373,31 @@ impl NotebooksView {
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
         cx.subscribe(&input, |view, _, ev: &InputEvent, cx| match ev {
-            InputEvent::PressEnter { shift: false, .. } => view.commit_and_continue(cx),
+            InputEvent::PressEnter { shift: false, .. } | InputEvent::Blur => {
+                view.commit_edit(cx);
+            }
+            _ => {}
+        })
+        .detach();
+        // A document block edits in a wrapping field where Enter splits the block.
+        let doc_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 400)
+                .submit_on_enter(true)
+        });
+        cx.subscribe(&doc_input, |view, _, ev: &InputEvent, cx| match ev {
+            InputEvent::PressEnter { shift: false, .. } => view.split_block(cx),
             InputEvent::Blur => view.commit_edit(cx),
+            _ => {}
+        })
+        .detach();
+        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Untitled document"));
+        cx.subscribe(&title_input, |view, _, ev: &InputEvent, cx| match ev {
+            InputEvent::PressEnter { .. } => {
+                view.commit_title(cx);
+                view.edit_first_block(cx);
+            }
+            InputEvent::Blur => view.commit_title(cx),
             _ => {}
         })
         .detach();
@@ -402,6 +453,10 @@ impl NotebooksView {
             editing: None,
             draft: None,
             input,
+            doc_input,
+            pending_cursor: None,
+            title_input,
+            title_synced: None,
             pending_edit_text: None,
             renaming: None,
             rename_input,
@@ -460,6 +515,11 @@ impl NotebooksView {
 
     pub fn is_editing_block(&self) -> bool {
         self.editing.is_some()
+    }
+
+    /// The block being edited, if one is.
+    pub fn editing_block(&self) -> Option<&str> {
+        self.editing.as_deref().filter(|id| *id != DRAFT_ID)
     }
 
     fn history(&self) -> Option<&UndoHistory> {
@@ -622,6 +682,7 @@ impl NotebooksView {
                 self.pending_new_block = None;
                 self.editing = Some(id.clone());
                 self.pending_edit_text = Some(text);
+                self.pending_cursor = Some(Caret::Start);
                 self.doc_focus = Some(id);
             }
         }
@@ -750,7 +811,9 @@ impl NotebooksView {
                                 }
                             }
                             After::ShowNewPage => view.select_last_page = true,
-                            After::EditNewBlock => view.pending_new_block = created("b"),
+                            After::EditNewBlock => {
+                                view.pending_new_block = created("b").or_else(|| created("split"))
+                            }
                             After::Nothing | After::Erase(_) => {}
                         }
                         view.record(pending, &crate::scene::created_nodes_from_reply(&reply));
@@ -779,7 +842,9 @@ impl NotebooksView {
                 }
             }
             After::ShowNewPage => self.select_last_page = true,
-            After::EditNewBlock => self.pending_new_block = created("b"),
+            After::EditNewBlock => {
+                self.pending_new_block = created("b").or_else(|| created("split"))
+            }
             After::Nothing | After::Erase(_) => {}
         }
         self.reapply_local();
@@ -1065,31 +1130,171 @@ impl NotebooksView {
         }
     }
 
-    /// Enter in a document saves the block and opens a new paragraph after it. An emptied block
-    /// is deleted, as in a notebook, and opens nothing.
-    fn commit_and_continue(&mut self, cx: &mut Context<Self>) {
-        let editing = self.editing.clone().filter(|id| id != DRAFT_ID);
-        let (true, Some(id)) = (self.documents, editing) else {
-            self.commit_edit(cx);
-            return;
-        };
-        let text = self.input.read(cx).value().to_string();
-        let at = self.state.pages.iter().find_map(|pg| {
-            pg.blocks
-                .iter()
-                .find(|b| b.id == id)
-                .map(|b| (pg.id.clone(), b.pos))
-        });
-        self.commit_edit(cx);
-        if let (false, Some((page, pos))) = (text.trim().is_empty(), at) {
-            let ops = cboard_web::notes::add_block_ops(&page, Some(pos + 1), None);
-            self.write_recorded(ops, After::EditNewBlock, cx);
+    /// The text of the field being edited: the wrapping one in a document.
+    fn edit_value(&self, cx: &gpui_kit::App) -> String {
+        if self.documents {
+            self.doc_input.read(cx).value().to_string()
+        } else {
+            self.input.read(cx).value().to_string()
         }
     }
 
-    /// A click below the text of a document adds a paragraph at the end.
+    /// Enter in a document: the block is cut at the caret and the tail becomes a new paragraph
+    /// (a heading continues as a paragraph), which opens for editing. Typed text is saved in the
+    /// same write, so one undo step takes the whole split back.
+    fn split_block(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.editing.clone().filter(|id| id != DRAFT_ID) else {
+            return;
+        };
+        let text = self.edit_value(cx);
+        let caret = self.doc_input.read(cx).cursor().min(text.len());
+        let caret = (0..=caret)
+            .rev()
+            .find(|&i| text.is_char_boundary(i))
+            .unwrap_or(0);
+        let at = text[..caret].chars().count();
+        let page = self
+            .state
+            .pages
+            .iter()
+            .find(|pg| pg.blocks.iter().any(|b| b.id == id))
+            .map(|pg| pg.id.clone());
+        let (Some(page), Some(mut block)) = (page, self.state.block(&id).cloned()) else {
+            self.commit_edit(cx);
+            return;
+        };
+        let mut ops = crate::notebooks_model::doc_edit_ops(&block, &text);
+        block.spans = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![cboard_core::notes::Span::plain(&text)]
+        };
+        ops.extend(
+            cboard_web::notes::split_ops(&page, &block, at)
+                .iter()
+                .filter_map(|op| serde_json::to_value(op).ok()),
+        );
+        self.state.set_doc_block_text(&id, &text[..caret]);
+        self.editing = None;
+        self.write_recorded(Value::Array(ops), After::EditNewBlock, cx);
+    }
+
+    /// Backspace with the caret at the start of a document block. A heading, list item, quote or
+    /// code block becomes a paragraph; a paragraph joins the block before it, with the caret at
+    /// the join. False when there is nothing to do (the first block of a page).
+    fn backspace_at_start(&mut self, cx: &mut Context<Self>) -> bool {
+        use crate::notebooks_model::{doc_edit_ops, set_block_type_ops, DocBlock};
+        let Some(id) = self.editing.clone().filter(|id| id != DRAFT_ID) else {
+            return false;
+        };
+        let text = self.edit_value(cx);
+        let Some(cur) = self.state.block(&id).cloned() else {
+            return false;
+        };
+        if DocBlock::of(&cur) != DocBlock::Paragraph {
+            let mut ops = doc_edit_ops(&cur, &text);
+            if let Some(Value::Array(more)) = set_block_type_ops(&cur, DocBlock::Paragraph) {
+                ops.extend(more);
+            }
+            self.state.set_doc_block_text(&id, &text);
+            self.pending_edit_text = Some(text);
+            self.pending_cursor = Some(Caret::Start);
+            self.write_recorded(Value::Array(ops), After::Nothing, cx);
+            cx.notify();
+            return true;
+        }
+        let Some(prev) = self.state.doc_neighbours(&id).0.cloned() else {
+            return false;
+        };
+        let prev_text = text_of(&prev.spans);
+        let joined = format!("{prev_text}{text}");
+        let mut cur = cur;
+        cur.spans = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![cboard_core::notes::Span::plain(&text)]
+        };
+        let ops: Vec<Value> = cboard_web::notes::merge_ops(&prev, &cur)
+            .iter()
+            .filter_map(|op| serde_json::to_value(op).ok())
+            .collect();
+        self.state.set_doc_block_text(&prev.id, &joined);
+        self.state.set_block_text(&id, "");
+        self.editing = Some(prev.id.clone());
+        self.doc_focus = Some(prev.id.clone());
+        self.pending_edit_text = Some(joined);
+        self.pending_cursor = Some(Caret::Chars(prev_text.chars().count()));
+        self.write_recorded(Value::Array(ops), After::Nothing, cx);
+        cx.notify();
+        true
+    }
+
+    /// Up and Down at the first or last line of a block move the caret into the neighbouring one.
+    fn move_block(&mut self, dir: i32, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.editing.clone().filter(|id| id != DRAFT_ID) else {
+            return false;
+        };
+        let (before, after) = self.state.doc_neighbours(&id);
+        let Some(target) = (if dir < 0 { before } else { after }).map(|b| b.id.clone()) else {
+            return false;
+        };
+        self.begin_edit(&target, cx);
+        self.pending_cursor = Some(if dir < 0 { Caret::End } else { Caret::Start });
+        true
+    }
+
+    /// Whether the caret is on the first and on the last visual line of the block being edited.
+    fn caret_edges(&self, cx: &gpui_kit::App) -> (bool, bool) {
+        let st = self.doc_input.read(cx);
+        if let (Some((caret, line)), Some(text)) = (st.cursor_layout(), st.text_bounds()) {
+            return (
+                caret.top() - text.top() < line * 0.5,
+                text.bottom() - caret.bottom() < line * 0.5,
+            );
+        }
+        let value = st.value();
+        let at = st.cursor().min(value.len());
+        let (head, tail) = (value.get(..at).unwrap_or(""), value.get(at..).unwrap_or(""));
+        (!head.contains('\n'), !tail.contains('\n'))
+    }
+
+    /// Actions the document field must not hand to the text engine: Backspace at the start joins or
+    /// resets the block, Up and Down on the edge lines cross into the next block.
+    fn doc_action(&mut self, key: DocKey, cx: &mut Context<Self>) {
+        if !self.documents {
+            return;
+        }
+        let (first, last) = self.caret_edges(cx);
+        let handled = match key {
+            DocKey::Backspace => {
+                let st = self.doc_input.read(cx);
+                st.cursor() == 0 && st.selected_range().is_empty() && self.backspace_at_start(cx)
+            }
+            DocKey::Up => first && self.move_block(-1, cx),
+            DocKey::Down => last && self.move_block(1, cx),
+        };
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
+    /// A click in the blank space under a document: the last paragraph if it is empty, else a
+    /// new one.
     fn append_block(&mut self, page: &str, cx: &mut Context<Self>) {
         if !self.editable {
+            return;
+        }
+        let last = self
+            .state
+            .pages
+            .iter()
+            .find(|p| p.id == page)
+            .and_then(|p| p.blocks.last().cloned());
+        if let Some(last) = last.filter(|b| {
+            crate::notebooks_model::DocBlock::of(b) == crate::notebooks_model::DocBlock::Paragraph
+                && b.spans.iter().all(|s| s.text.is_empty())
+        }) {
+            self.begin_edit(&last.id, cx);
             return;
         }
         self.commit_edit(cx);
@@ -1101,6 +1306,38 @@ impl NotebooksView {
             .map_or(0, |p| p.blocks.len());
         let ops = cboard_web::notes::add_block_ops(page, Some(end), None);
         self.write_recorded(ops, After::EditNewBlock, cx);
+    }
+
+    /// Enter in the title moves on to the first block of the document.
+    fn edit_first_block(&mut self, cx: &mut Context<Self>) {
+        let first = self
+            .state
+            .pages
+            .first()
+            .and_then(|p| p.blocks.first())
+            .map(|b| b.id.clone());
+        if let Some(id) = first {
+            self.begin_edit(&id, cx);
+            self.pending_cursor = Some(Caret::Start);
+        }
+    }
+
+    /// Saves the document's title as typed above the sheet.
+    fn commit_title(&mut self, cx: &mut Context<Self>) {
+        let Some((id, current)) = self.title_synced.clone() else {
+            return;
+        };
+        let title = self.title_input.read(cx).value().to_string();
+        match rename_ops(&id, &current, &title) {
+            Some(ops) => {
+                self.state.set_title(&id, &title);
+                self.title_synced = Some((id, title.trim().to_owned()));
+                self.write(ops, After::Nothing, cx);
+            }
+            // Emptied or unchanged: show the saved title again.
+            None => self.title_synced = None,
+        }
+        cx.notify();
     }
 
     /// The format bar: turns the block last edited into `to`.
@@ -1141,10 +1378,24 @@ impl NotebooksView {
         let Some(id) = self.editing.take() else {
             return;
         };
-        let text = self.input.read(cx).value().to_string();
+        let text = self.edit_value(cx);
         if id == DRAFT_ID {
             if let Some(draft) = self.draft.take() {
                 self.save_draft(draft, &text, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if self.documents {
+            // A document keeps its emptied paragraphs: they are blank lines.
+            let ops = self
+                .state
+                .block(&id)
+                .map(|block| crate::notebooks_model::doc_edit_ops(block, &text))
+                .filter(|ops| !ops.is_empty());
+            if let Some(ops) = ops {
+                self.state.set_doc_block_text(&id, &text);
+                self.write_recorded(Value::Array(ops), After::Nothing, cx);
             }
             cx.notify();
             return;
@@ -2081,10 +2332,50 @@ impl Render for NotebooksView {
         let p = palette(mode);
         self.scale = window.scale_factor();
         if let Some(text) = self.pending_edit_text.take() {
-            self.input.update(cx, |input, cx| {
-                input.set_value(text, window, cx);
-                input.focus(window, cx);
-            });
+            let caret = self.pending_cursor.take().unwrap_or(Caret::End);
+            if self.documents {
+                self.doc_input.update(cx, |input, cx| {
+                    let before = |n: usize| -> usize {
+                        text.chars().take(n).map(char::len_utf16).sum::<usize>()
+                    };
+                    input.set_value(text.clone(), window, cx);
+                    match caret {
+                        Caret::Start => input.set_cursor_position(Position::new(0, 0), window, cx),
+                        Caret::Chars(n) if !text.contains('\n') => {
+                            input.set_cursor_position(
+                                Position::new(0, before(n) as u32),
+                                window,
+                                cx,
+                            );
+                        }
+                        _ => {}
+                    }
+                    input.focus(window, cx);
+                });
+            } else {
+                self.input.update(cx, |input, cx| {
+                    input.set_value(text, window, cx);
+                    input.focus(window, cx);
+                });
+            }
+        }
+        if self.documents {
+            // The title input shows the open document's title unless it is being typed in.
+            let want = self
+                .state
+                .selected_notebook()
+                .map(|n| (n.id.clone(), n.title.clone()));
+            let switched = want.as_ref().map(|w| &w.0) != self.title_synced.as_ref().map(|s| &s.0);
+            if want != self.title_synced
+                && (switched || !self.title_input.focus_handle(cx).is_focused(window))
+            {
+                if let Some((_, title)) = &want {
+                    let title = title.clone();
+                    self.title_input
+                        .update(cx, |input, cx| input.set_value(title, window, cx));
+                }
+                self.title_synced = want;
+            }
         }
         if let Some(text) = self.pending_rename_text.take() {
             self.rename_input.update(cx, |input, cx| {
@@ -2853,36 +3144,50 @@ impl NotebooksView {
 
     /// The format bar of a document: the block type of the block last edited.
     fn render_doc_bar(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        use crate::notebooks_model::DocBlock;
         let current = self
             .editing
             .as_ref()
             .or(self.doc_focus.as_ref())
             .and_then(|id| self.state.block(id))
-            .map(crate::notebooks_model::DocBlock::of);
+            .map(DocBlock::of);
         let mut bar = div()
             .id("doc-bar")
             .test_support()
-            .h(px(40.0))
+            .h(px(44.0))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .gap(px(4.0))
+            .bg(p.surface)
             .border_b_1()
             .border_color(p.border);
-        for kind in crate::notebooks_model::DocBlock::ALL {
+        for kind in DocBlock::ALL {
+            // A thin rule between paragraph, headings and the block styles.
+            if matches!(kind, DocBlock::Heading(1) | DocBlock::List) {
+                bar = bar.child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(p.border));
+            }
             let active = current == Some(kind);
             bar = bar.child(
                 div()
                     .id(format!("doc-fmt-{}", kind.id()))
                     .test_support()
-                    .h(px(26.0))
-                    .px(px(9.0))
+                    .h(px(28.0))
+                    .min_w(px(32.0))
+                    .px(px(10.0))
                     .rounded(px(6.0))
                     .flex()
                     .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(if active { p.accent } else { p.surface })
                     .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .text_color(if active { p.accent_text } else { p.text_2 })
                     .bg(if active { p.accent_soft } else { p.surface })
                     .when(self.editable, |this| {
@@ -2898,41 +3203,40 @@ impl NotebooksView {
         bar.into_any_element()
     }
 
-    /// The open document: a sheet 816 px wide with the text in a 680 px column.
+    /// The open document as one continuous page: a sheet 816 px wide with the title and the text
+    /// in a 680 px column. The blank space under the last block is part of the page, so a click
+    /// there just continues writing.
     fn render_doc_sheet(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        use crate::notebooks_model::{doc_block_style, DocBlock};
+        use crate::notebooks_model::{doc_block_spacing, doc_block_style, DocBlock};
         let mut column = div()
             .id("doc-column")
             .test_support()
-            .w(px(DOC_COLUMN_W))
+            .w_full()
+            .flex_1()
             .flex()
-            .flex_col()
-            .gap(px(6.0));
+            .flex_col();
         let mut last_page = None;
         for page in &self.state.pages {
             last_page = Some(page.id.clone());
             for b in &page.blocks {
                 let kind = DocBlock::of(b);
                 let (size, bold, mono) = doc_block_style(kind);
+                let (top, bottom) = doc_block_spacing(kind);
                 let editing = self.editing.as_deref() == Some(b.id.as_str());
                 let text = text_of(&b.spans);
                 let id = b.id.clone();
-                let body = if editing {
-                    self.edit_field(p.text, cx)
+                let color = if kind == DocBlock::Quote {
+                    p.text_2
                 } else {
-                    let shown = if kind == DocBlock::List {
-                        format!("• {text}")
-                    } else {
-                        text.clone()
-                    };
+                    p.text
+                };
+                let body = if editing {
+                    self.doc_field(color, cx)
+                } else {
                     div()
+                        .w_full()
                         .min_h(px(size * 1.5))
-                        .when(text.is_empty(), |this| this.text_color(p.text_3))
-                        .child(if text.is_empty() && kind != DocBlock::List {
-                            "Empty".to_owned()
-                        } else {
-                            shown
-                        })
+                        .child(text)
                         .into_any_element()
                 };
                 column = column.child(
@@ -2940,24 +3244,41 @@ impl NotebooksView {
                         .id(format!("doc-block-{}", b.id))
                         .test_support()
                         .w_full()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
+                        .mt(px(top))
+                        .mb(px(bottom))
+                        .flex()
+                        .items_start()
+                        .gap(px(8.0))
                         .text_size(px(size))
                         .line_height(px(size * 1.5))
-                        .text_color(p.text)
+                        .text_color(color)
                         .when(bold, |this| this.font_weight(FontWeight::BOLD))
-                        .when(mono, |this| this.bg(p.surface_2))
-                        .when(kind == DocBlock::Quote, |this| {
-                            this.border_l_2().border_color(p.accent).pl(px(12.0))
-                        })
-                        .when(editing, |this| this.bg(p.accent_soft.opacity(0.35)))
                         .when(self.editable && !editing, |this| {
-                            this.cursor_text().hover(|st| st.bg(p.surface_2)).on_click(
+                            this.cursor_text().on_click(
                                 cx.listener(move |view, _, _, cx| view.begin_edit(&id, cx)),
                             )
                         })
-                        .child(body),
+                        .when(kind == DocBlock::List, |this| {
+                            this.child(div().w(px(18.0)).flex_none().pl(px(4.0)).child("\u{2022}"))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(kind == DocBlock::Quote, |this| {
+                                    this.border_l_2()
+                                        .border_color(p.accent)
+                                        .pl(px(14.0))
+                                        .italic()
+                                })
+                                .when(mono, |this| {
+                                    this.bg(p.surface_2)
+                                        .rounded(px(6.0))
+                                        .px(px(12.0))
+                                        .py(px(8.0))
+                                })
+                                .child(body),
+                        ),
                 );
             }
         }
@@ -2967,16 +3288,35 @@ impl NotebooksView {
                     .id("doc-append")
                     .test_support()
                     .w_full()
-                    .h(px(96.0))
-                    .px(px(6.0))
-                    .py(px(6.0))
+                    .flex_1()
+                    .min_h(px(160.0))
                     .cursor_text()
-                    .text_size(px(13.0))
-                    .text_color(p.text_3)
-                    .on_click(cx.listener(move |view, _, _, cx| view.append_block(&page, cx)))
-                    .child("Click to add a paragraph"),
+                    .on_click(cx.listener(move |view, _, _, cx| view.append_block(&page, cx))),
             );
         }
+        let title = if self.editable {
+            Input::new(&self.title_input)
+                .id("doc-title")
+                .appearance(false)
+                .bordered(false)
+                .text_size(px(34.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.text)
+                .into_any_element()
+        } else {
+            div()
+                .id("doc-title")
+                .test_support()
+                .text_size(px(34.0))
+                .font_weight(FontWeight::BOLD)
+                .child(
+                    self.state
+                        .selected_notebook()
+                        .map(|n| n.title.clone())
+                        .unwrap_or_default(),
+                )
+                .into_any_element()
+        };
         div()
             .id("doc-scroll")
             .test_support()
@@ -2998,6 +3338,16 @@ impl NotebooksView {
                         .border_1()
                         .border_color(p.border)
                         .shadow_sm()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .id("doc-title-row")
+                                .test_support()
+                                .w_full()
+                                .mb(px(16.0))
+                                .child(title),
+                        )
                         .child(column),
                 ),
             )
@@ -3699,6 +4049,34 @@ impl NotebooksView {
 
     /// The borderless input of the text box being edited. Enter or leaving it saves; Escape drops
     /// the change.
+    /// The wrapping field a document block is edited in. Escape drops the change; Backspace at the
+    /// start and Up/Down at the edge lines are taken before the text engine sees them.
+    fn doc_field(&self, text_color: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .w_full()
+            .on_key_down(cx.listener(|view, ev: &gpui_kit::KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    view.cancel_edit(cx);
+                }
+            }))
+            .capture_action(cx.listener(|view, _: &Backspace, _, cx| {
+                view.doc_action(DocKey::Backspace, cx);
+            }))
+            .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
+                view.doc_action(DocKey::Up, cx);
+            }))
+            .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
+                view.doc_action(DocKey::Down, cx);
+            }))
+            .child(
+                Textarea::new(&self.doc_input)
+                    .appearance(false)
+                    .bordered(false)
+                    .text_color(text_color),
+            )
+            .into_any_element()
+    }
+
     fn edit_field(&self, text_color: Hsla, cx: &mut Context<Self>) -> AnyElement {
         div()
             .on_key_down(cx.listener(|view, ev: &gpui_kit::KeyDownEvent, _, cx| {
