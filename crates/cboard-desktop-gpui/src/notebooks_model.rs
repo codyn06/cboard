@@ -5,7 +5,7 @@
 
 use cboard_canvas::{
     ink::{cap_points, epsilon, erase_hits, smooth, Sample, ERASER_TOL, SMOOTH_STEPS},
-    Point, RULE_SPACING, RULE_TOP,
+    Point, GRID_SPACING, RULE_SPACING, RULE_TOP,
 };
 use cboard_core::{
     scene::{PageTemplate, SceneNodeKind, SceneOp},
@@ -563,19 +563,109 @@ pub fn zoom_anchored_offset(offset: f32, pointer: f32, old: f32, new: f32) -> f3
     pointer - doc * (new / old)
 }
 
-/// Template rule spacing in whole device px, so every gap of a ruled or grid page is the same
-/// at any zoom (rounding each line on its own gives "3 wide, 2 narrow" runs at 90%).
-pub fn rule_step(spacing: f64, zoom: f32, scale: f32) -> f32 {
-    (spacing as f32 * zoom * scale).round().max(2.0)
+/// Dotted-page dot diameter in page px.
+const DOT_DIAMETER: f64 = 1.6;
+/// Rules closer than this many device px are thinned out (every 2nd, 4th... line is kept).
+pub const MIN_RULE_GAP_DEV: f64 = 6.0;
+/// A dot thinner than this many device px is not drawn.
+pub const MIN_DOT_DEV: f32 = 0.4;
+
+/// Template lines of one page as device-px offsets from the card's top-left corner.
+#[derive(Debug, Default, PartialEq)]
+pub struct TemplateLines {
+    /// y of every horizontal rule.
+    pub rows: Vec<f32>,
+    /// x of every vertical rule (grid and dotted only).
+    pub cols: Vec<f32>,
 }
 
-/// Device-px offsets from the card edge of the template lines `first, first + 1, ...` (in rule
-/// steps), every one an exact multiple of `step`, while they fall before `limit`.
-pub fn rule_offsets(first: u32, step: f32, limit: f32) -> Vec<f32> {
-    (first..)
-        .map(|n| n as f32 * step)
-        .take_while(|o| *o < limit)
-        .collect()
+/// Every second line, fourth line... survives while the true gap `sigma` (device px) is under
+/// [MIN_RULE_GAP_DEV], so a zoomed-out page does not turn into a solid fill.
+fn lod_stride(sigma: f64) -> usize {
+    let mut stride = 1;
+    while sigma * stride as f64 <= MIN_RULE_GAP_DEV - 1e-9 && stride < 64 {
+        stride *= 2;
+    }
+    stride
+}
+
+/// Where the template lines of a `w` x `h` page (page px) fall at zoom `z` on a display with
+/// `s` device px per logical px.
+///
+/// Each line is placed from its own page coordinate (ruled: `RULE_TOP + (k - 1) * RULE_SPACING`;
+/// grid and dotted: `k * GRID_SPACING`) with the camera the ink uses, then rounded to a device
+/// pixel on its own. The error is at most half a device pixel and never accumulates, so the
+/// ruling stays locked to ink and text at any zoom; the gaps are only ever
+/// `floor(sigma)` or `ceil(sigma)`, spread as evenly as the display allows.
+pub fn template_lines_dev(template: PageTemplate, w: f64, h: f64, z: f32, s: f32) -> TemplateLines {
+    let to_dev = |page: f64| (page * f64::from(z) * f64::from(s)).round() as f32;
+    let mut out = TemplateLines::default();
+    match template {
+        PageTemplate::Ruled => {
+            let stride = lod_stride(RULE_SPACING * f64::from(z) * f64::from(s));
+            let mut k = 0usize;
+            loop {
+                let y = RULE_TOP + k as f64 * RULE_SPACING;
+                if y > h - RULE_SPACING / 2.0 {
+                    break;
+                }
+                if k % stride == 0 {
+                    out.rows.push(to_dev(y));
+                }
+                k += 1;
+            }
+        }
+        PageTemplate::Grid | PageTemplate::Dotted => {
+            let stride = lod_stride(GRID_SPACING * f64::from(z) * f64::from(s));
+            // The page edge is the card's own border: lines start one cell in.
+            let along = |len: f64| -> Vec<f32> {
+                (1..)
+                    .map(|k| (k, k as f64 * GRID_SPACING))
+                    .take_while(|(_, p)| *p < len - 0.5)
+                    .filter(|(k, _)| k % stride == 0)
+                    .map(|(_, p)| to_dev(p))
+                    .collect()
+            };
+            out.rows = along(h);
+            out.cols = along(w);
+        }
+        PageTemplate::Blank | PageTemplate::Doc => {}
+    }
+    out
+}
+
+/// Diameter of a dotted-page dot in device px: scales continuously with the zoom, so dots grow
+/// smoothly instead of jumping between whole pixel sizes.
+pub fn dot_diameter_dev(z: f32, s: f32) -> f32 {
+    (DOT_DIAMETER * f64::from(z) * f64::from(s)) as f32
+}
+
+/// Zoom step of the - / + buttons in "crisp" units: zoom values where the ruled (32 px) and
+/// grid (24 px) gaps are whole device pixels, `8 * z * s` a whole number. About 10% per step
+/// at any display scale.
+fn crisp_unit(s: f32) -> f64 {
+    let s = f64::from(s.max(0.5));
+    let n = (0.8 * s).round().max(1.0);
+    n / (8.0 * s)
+}
+
+/// The next crisp zoom above (`dir > 0`) or below (`dir < 0`) `z`, within the zoom range.
+pub fn step_zoom_crisp(z: f64, dir: i32, s: f32) -> f64 {
+    let u = crisp_unit(s);
+    let q = z / u;
+    let next = if dir >= 0 {
+        (q + 1e-6).floor() + 1.0
+    } else {
+        (q - 1e-6).ceil() - 1.0
+    };
+    (next * u).clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+/// A fit-width zoom rounded down to a crisp stop (one stop is 1 / (8 s)), so the page still
+/// fits and its ruling is on whole pixels.
+pub fn crisp_fit(z: f64, s: f32) -> f64 {
+    let u = 1.0 / (8.0 * f64::from(s.max(0.5)));
+    ((z / u + 1e-6).floor() * u).clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
 /// Gap above the first page and between pages, in screen px.
@@ -1360,27 +1450,119 @@ mod tests {
     }
 
     #[test]
-    fn template_rules_share_one_whole_pixel_step_at_any_zoom() {
-        for (zoom, scale) in [
-            (0.9_f32, 1.0_f32),
-            (1.0, 1.0),
-            (0.9, 1.5),
-            (1.3, 2.0),
-            (0.25, 1.0),
-        ] {
-            let step = rule_step(24.0, zoom, scale);
-            assert_eq!(step.fract(), 0.0, "whole device pixels");
-            let lines = rule_offsets(1, step, 1000.0);
-            assert!(lines.len() >= 2);
-            let gaps: Vec<f32> = lines.windows(2).map(|w| w[1] - w[0]).collect();
-            assert!(
-                gaps.iter().all(|g| *g == step),
-                "uniform gaps at {zoom}x{scale}"
-            );
-            assert!(lines.iter().all(|o| o.fract() == 0.0));
+    fn template_lines_stay_on_their_page_coordinate_at_any_zoom_and_scale() {
+        for s in [1.0_f32, 1.25, 1.5, 2.0] {
+            let mut z = ZOOM_MIN as f32;
+            while z <= ZOOM_MAX as f32 {
+                for (template, w, h) in [
+                    (PageTemplate::Ruled, 816.0, 1056.0),
+                    (PageTemplate::Grid, 816.0, 1056.0),
+                ] {
+                    let sigma = if template == PageTemplate::Ruled {
+                        32.0
+                    } else {
+                        24.0
+                    } * f64::from(z)
+                        * f64::from(s);
+                    let lines = template_lines_dev(template, w, h, z, s);
+                    let step = lod_stride(sigma);
+                    for (i, y) in lines.rows.iter().enumerate() {
+                        let k = (i * step) as f64;
+                        let exact = if template == PageTemplate::Ruled {
+                            (96.0 + k * 32.0) * f64::from(z) * f64::from(s)
+                        } else {
+                            (k + step as f64) * 24.0 * f64::from(z) * f64::from(s)
+                        };
+                        assert!(
+                            (f64::from(*y) - exact).abs() <= 0.5 + 1e-3,
+                            "{template:?} z={z} s={s} line {i}: {y} vs {exact}"
+                        );
+                    }
+                    // Gaps are floor or ceil of the true gap.
+                    let gap = sigma * step as f64;
+                    for pair in lines.rows.windows(2) {
+                        let g = f64::from(pair[1] - pair[0]);
+                        assert!(
+                            g >= gap.floor() - 1e-3 && g <= gap.ceil() + 1e-3,
+                            "{template:?} z={z} s={s}: gap {g} vs {gap}"
+                        );
+                    }
+                }
+                z += 0.0371;
+            }
         }
-        // Ruled lines start at the third rule, as the web client's top margin does.
-        assert_eq!(rule_offsets(3, 29.0, 100.0), vec![87.0]);
+    }
+
+    #[test]
+    fn template_line_count_is_constant_while_lines_are_not_thinned() {
+        // Ruled: rules at 96, 128, ... 1024 on a 1056 page = 30 lines at every zoom that keeps
+        // them 6 device px apart or more.
+        for s in [1.0_f32, 1.25, 2.0] {
+            for z in [0.25_f32, 0.4, 0.5, 0.9, 1.0, 1.237, 2.0, 3.0] {
+                if 32.0 * f64::from(z) * f64::from(s) < MIN_RULE_GAP_DEV {
+                    continue;
+                }
+                let n = template_lines_dev(PageTemplate::Ruled, 816.0, 1056.0, z, s)
+                    .rows
+                    .len();
+                assert_eq!(n, 30, "ruled lines at z={z} s={s}");
+            }
+        }
+        // Grid: 24 px cells, edges excluded: 43 rows and 33 columns on 816 x 1056.
+        let g = template_lines_dev(PageTemplate::Grid, 816.0, 1056.0, 1.0, 1.0);
+        assert_eq!((g.rows.len(), g.cols.len()), (43, 33));
+        // A zoomed-out page thins its lines out instead of filling solid.
+        let far = template_lines_dev(PageTemplate::Grid, 816.0, 1056.0, 0.2, 1.0);
+        assert!(far.rows.len() < 43);
+        assert!(
+            template_lines_dev(PageTemplate::Blank, 816.0, 1056.0, 1.0, 1.0)
+                .rows
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn dot_diameter_grows_smoothly_with_the_zoom() {
+        let mut last = 0.0_f32;
+        let mut z = 0.25_f32;
+        while z <= 3.0 {
+            let d = dot_diameter_dev(z, 1.25);
+            assert!(d >= last, "monotonic at {z}");
+            assert!((d - 1.6 * z * 1.25).abs() < 1e-4, "no integer clamp");
+            last = d;
+            z += 0.01;
+        }
+    }
+
+    #[test]
+    fn button_zoom_lands_on_crisp_stops() {
+        for s in [1.0_f32, 1.25, 1.5, 2.0] {
+            let mut z = 1.0_f64;
+            for _ in 0..40 {
+                z = step_zoom_crisp(z, 1, s);
+                let ruled = 32.0 * z * f64::from(s);
+                let grid = 24.0 * z * f64::from(s);
+                if z < ZOOM_MAX {
+                    assert!(
+                        (ruled - ruled.round()).abs() < 1e-6,
+                        "ruled gap at {z} x {s}"
+                    );
+                    assert!((grid - grid.round()).abs() < 1e-6, "grid gap at {z} x {s}");
+                }
+            }
+            assert_eq!(z, ZOOM_MAX);
+            for _ in 0..80 {
+                z = step_zoom_crisp(z, -1, s);
+            }
+            assert_eq!(z, ZOOM_MIN);
+        }
+        // Steps are about 10% at every display scale, and a wheel zoom off a stop snaps to the next.
+        assert!((step_zoom_crisp(1.0, 1, 1.25) - 1.1).abs() < 1e-9);
+        assert!(step_zoom_crisp(1.237, 1, 1.25) > 1.237);
+        assert!(step_zoom_crisp(1.237, -1, 1.25) < 1.237);
+        // Fit rounds down to a stop, so the page still fits.
+        let f = crisp_fit(0.7351, 1.0);
+        assert!(f <= 0.7351 && 0.7351 - f < 0.125);
     }
 
     #[test]

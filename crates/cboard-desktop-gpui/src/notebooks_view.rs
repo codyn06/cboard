@@ -14,16 +14,14 @@ use crate::{
         NotebookSelection, NotebookState, SceneView, Tool, HIGHLIGHT_ALPHA, INK_COLORS, INK_WIDTHS,
         POINTER_PRESSURE, TEMPLATES,
         {
-            fit_zoom, lasso_select, move_strokes_ops, rule_offsets, rule_step, selection_box,
-            shift_strokes, step_zoom, stroke_at, text_box_top, zoom_anchored_offset,
+            crisp_fit, dot_diameter_dev, fit_zoom, lasso_select, move_strokes_ops, selection_box,
+            shift_strokes, step_zoom_crisp, stroke_at, template_lines_dev, text_box_top,
+            zoom_anchored_offset, MIN_DOT_DEV,
         },
     },
     theme::{hex, palette, AppThemeMode, Palette},
 };
-use cboard_canvas::{
-    ink::{smooth, width_at, Sample, SMOOTH_STEPS},
-    GRID_SPACING, RULE_SPACING, RULE_TOP,
-};
+use cboard_canvas::ink::{smooth, width_at, Sample, SMOOTH_STEPS};
 use cboard_core::{
     scene::PageTemplate,
     undo::{Pending, UndoHistory},
@@ -230,6 +228,8 @@ pub struct NotebooksView {
     sidebar_width: f32,
     editable: bool,
     zoom: f32,
+    /// Device pixels per logical pixel, noted at each render for the zoom buttons.
+    scale: f32,
     error: Option<String>,
     tool: Tool,
     color_ix: usize,
@@ -312,6 +312,7 @@ impl NotebooksView {
             sidebar_width: 240.0,
             editable: true,
             zoom: 0.9,
+            scale: 1.0,
             error: None,
             tool: Tool::Pen,
             color_ix: 0,
@@ -930,8 +931,14 @@ impl NotebooksView {
             .fold(0.0_f64, f64::max);
         let avail = f64::from(avail - 2.0 * crate::notebooks_model::PAGE_PAD);
         if widest > 0.0 && avail > 0.0 {
-            self.set_zoom(fit_zoom(avail, widest) as f32, cx);
+            self.set_zoom(crisp_fit(fit_zoom(avail, widest), self.scale) as f32, cx);
         }
+    }
+
+    /// The - and + buttons: the next zoom at which the page ruling lands on whole pixels.
+    fn step_zoom_button(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let z = step_zoom_crisp(f64::from(self.zoom), dir, self.scale);
+        self.set_zoom(z as f32, cx);
     }
 
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
@@ -1739,9 +1746,9 @@ fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintSt
 
 /// The ruling of the page, then the highlighter strokes (the text boxes are painted over both).
 ///
-/// Every line is one device pixel thick and sits on a whole device pixel, and all gaps are the
-/// same whole number of pixels (see [rule_step]), so the ruling stays even at any zoom or
-/// display scale instead of alternating wide and narrow gaps.
+/// Every line is one device pixel thick. Its place comes from its own page coordinate through
+/// the camera the ink uses (see [template_lines_dev]), so the ruling stays locked to ink and
+/// text at any zoom or display scale instead of drifting with a rounded step.
 fn paint_paper(
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -1756,7 +1763,7 @@ fn paint_paper(
         (paint.w as f32 * zoom * scale).round(),
         (paint.h as f32 * zoom * scale).round(),
     );
-    // A rectangle at device-pixel offsets from the card's corner.
+    // A rectangle at device-px offsets from the card's corner.
     let mut quad = |dx: f32, dy: f32, w: f32, h: f32, c: Hsla, round: bool| {
         let q = fill(
             Bounds::new(
@@ -1771,31 +1778,28 @@ fn paint_paper(
             q
         });
     };
+    let lines = template_lines_dev(paint.template, paint.w, paint.h, zoom, scale);
     match paint.template {
         PageTemplate::Ruled => {
-            let step = rule_step(RULE_SPACING, zoom, scale);
-            let first = (RULE_TOP / RULE_SPACING).round() as u32;
-            for y in rule_offsets(first, step, hd - step / 2.0 + 0.5) {
-                quad(0.0, y, wd, 1.0, look.rule, false);
+            for y in &lines.rows {
+                quad(0.0, *y, wd, 1.0, look.rule, false);
             }
         }
         PageTemplate::Grid => {
-            let step = rule_step(GRID_SPACING, zoom, scale);
-            for y in rule_offsets(1, step, hd) {
-                quad(0.0, y, wd, 1.0, look.rule, false);
+            for y in &lines.rows {
+                quad(0.0, *y, wd, 1.0, look.rule, false);
             }
-            for x in rule_offsets(1, step, wd) {
-                quad(x, 0.0, 1.0, hd, look.rule, false);
+            for x in &lines.cols {
+                quad(*x, 0.0, 1.0, hd, look.rule, false);
             }
         }
         PageTemplate::Dotted => {
-            let step = rule_step(GRID_SPACING, zoom, scale);
-            let d = (1.6 * zoom * scale).round().max(2.0);
-            let half = (d / 2.0).floor();
-            let xs = rule_offsets(1, step, wd);
-            for y in rule_offsets(1, step, hd) {
-                for &x in &xs {
-                    quad(x - half, y - half, d, d, look.dot, true);
+            let d = dot_diameter_dev(zoom, scale);
+            if d >= MIN_DOT_DEV {
+                for y in &lines.rows {
+                    for x in &lines.cols {
+                        quad(x - d / 2.0, y - d / 2.0, d, d, look.dot, true);
+                    }
                 }
             }
         }
@@ -1850,6 +1854,7 @@ impl Render for NotebooksView {
             AppThemeMode::Light
         };
         let p = palette(mode);
+        self.scale = window.scale_factor();
         if let Some(text) = self.pending_edit_text.take() {
             self.input.update(cx, |input, cx| {
                 input.set_value(text, window, cx);
@@ -2137,9 +2142,7 @@ impl NotebooksView {
             .child(
                 self.ribbon_button("nb-zoom-out".into(), p, false, true)
                     .child(Icon::new(AssetIcon::Minus).xsmall())
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.set_zoom(step_zoom(f64::from(view.zoom), -1) as f32, cx)
-                    })),
+                    .on_click(cx.listener(|view, _, _, cx| view.step_zoom_button(-1, cx))),
             )
             .child(
                 div()
@@ -2152,9 +2155,7 @@ impl NotebooksView {
             .child(
                 self.ribbon_button("nb-zoom-in".into(), p, false, true)
                     .child(Icon::new(AssetIcon::Plus).xsmall())
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.set_zoom(step_zoom(f64::from(view.zoom), 1) as f32, cx)
-                    })),
+                    .on_click(cx.listener(|view, _, _, cx| view.step_zoom_button(1, cx))),
             )
             .child(
                 self.ribbon_button("nb-zoom-fit".into(), p, false, true)

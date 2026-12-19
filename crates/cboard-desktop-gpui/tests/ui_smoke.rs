@@ -2121,11 +2121,21 @@ fn notebooks_ribbon_switches_tools_swatches_widths_templates_and_zoom(cx: &mut T
             notebook_state(&app, cx).1.as_deref(),
             nb(&app, cx).state().pages.last().map(|p| p.id.as_str())
         );
+        // The buttons step through zooms where the ruling lands on whole device pixels.
+        let s = f64::from(window.scale_factor());
+        let crisp = |z: f32| {
+            let v = 8.0 * f64::from(z) * s;
+            (v - v.round()).abs() < 1e-3
+        };
         window.click("nb-zoom-out", cx);
-        assert!((nb(&app, cx).zoom() - 0.8).abs() < 1e-4);
+        let out = nb(&app, cx).zoom();
+        assert!(out < 0.9 && crisp(out), "zoom out stops at a crisp zoom: {out}");
         window.click("nb-zoom-in", cx);
         window.click("nb-zoom-in", cx);
-        assert!((nb(&app, cx).zoom() - 1.0).abs() < 1e-4);
+        let up = nb(&app, cx).zoom();
+        assert!(up > 0.9 && crisp(up), "zoom in stops at a crisp zoom: {up}");
+        window.click("nb-zoom-fit", cx);
+        assert!(crisp(nb(&app, cx).zoom()), "fit lands on a crisp zoom");
     });
 }
 
