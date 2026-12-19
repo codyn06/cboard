@@ -2893,3 +2893,109 @@ fn canvas_dock_sits_at_the_bottom_and_escape_returns_to_select(cx: &mut TestAppC
         assert_eq!(app.read(cx).viewport().read(cx).tool(), CanvasTool::Select);
     });
 }
+
+fn documents_scene() -> cboard_web::model::SceneResponse {
+    serde_json::from_value(json!({"nodes": [
+        {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "Alpha", "meta": {"title": "Alpha", "format": "notebook"}},
+        {"id": "3@1", "kind": "NotebookDoc", "parent": null, "position": 1, "title": "Spec", "meta": {"title": "Spec", "format": "document"}},
+        {"id": "4@1", "kind": "SpatialCanvas", "parent": "1@1", "position": 0, "meta": {"template": "ruled"}},
+        {"id": "5@1", "kind": "SpatialCanvas", "parent": "3@1", "position": 0, "meta": {"template": "doc", "w": 816, "h": 1056}},
+        {"id": "6@1", "kind": "RichBlock", "parent": "5@1", "position": 0, "text": "Goals", "meta": {"block": "heading", "level": 1}},
+        {"id": "7@1", "kind": "RichBlock", "parent": "5@1", "position": 1, "text": "Ship it", "meta": {"block": "paragraph"}}
+    ]}))
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn my_documents_list_edit_continue_format_and_leave_notebooks_alone(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    use cboard_web::notes::text_of;
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    let docs = |app: &Entity<CboardApp>, cx: &gpui_kit::App| {
+        app.read(cx).user_docs_view().unwrap().clone()
+    };
+    step(cx, window, |window, cx| {
+        let xs = top_bar_xs(window);
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.click("docs-tab-mine", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_top_bar_at(window, &xs, "My documents");
+
+        // Only typed documents are listed, with the sheet, its heading outline and format bar.
+        let view = docs(&app, cx);
+        let titles: Vec<String> = view
+            .read(cx)
+            .state()
+            .list
+            .iter()
+            .map(|n| n.title.clone())
+            .collect();
+        assert_eq!(titles, ["Spec"]);
+        assert!(window.try_find("doc-sheet").is_some());
+        assert!(window.try_find("doc-outline-6@1").is_some());
+        assert!(window.try_find("doc-fmt-h1").is_some());
+        assert!(
+            window.try_find("nb-tool-pen").is_none(),
+            "no ink tools in a document"
+        );
+
+        // Edit the paragraph, then Enter saves it and opens a new paragraph after it.
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).is_editing_block());
+        window.press("ctrl-a", cx);
+        window.input("Ship it today", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let view = docs(&app, cx);
+        let blocks: Vec<String> = view.read(cx).state().pages[0]
+            .blocks
+            .iter()
+            .map(|b| text_of(&b.spans))
+            .collect();
+        assert_eq!(blocks, ["Goals", "Ship it today", ""]);
+        assert!(
+            view.read(cx).is_editing_block(),
+            "the new paragraph is open"
+        );
+
+        // The format bar turns the block being edited into a heading.
+        window.click("doc-fmt-h2", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let view = docs(&app, cx);
+        let last = view.read(cx).state().pages[0].blocks[2].clone();
+        assert_eq!(DocBlock::of(&last), DocBlock::Heading(2));
+
+        // + creates a typed document, and the Notebooks tab still lists only notebooks.
+        window.click("nb-new", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let n = docs(&app, cx).read(cx).state().list.len();
+        assert_eq!(n, 2);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let books = app
+            .read(cx)
+            .notebooks_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .list
+            .len();
+        assert_eq!(books, 1);
+    });
+}

@@ -83,6 +83,8 @@ enum After {
     Nothing,
     OpenNotebook,
     ShowNewPage,
+    /// A document block was added: edit it once the read shows it.
+    EditNewBlock,
     /// Strokes the eraser sent for deletion; they show again if the write fails.
     Erase(Vec<String>),
 }
@@ -273,6 +275,12 @@ pub struct NotebooksView {
     pending_rename_text: Option<String>,
     /// A notebook or page whose delete button was pressed once.
     delete_armed: Option<String>,
+    /// Typed documents (`meta.format: "document"`) instead of handwritten notebooks.
+    documents: bool,
+    /// A block just created in a document, to edit once the read shows it.
+    pending_new_block: Option<String>,
+    /// The document block the format bar acts on: the one last edited.
+    doc_focus: Option<String>,
     emitted: NotebookSelection,
     select_last_page: bool,
     list_gen: u64,
@@ -291,9 +299,33 @@ impl NotebooksView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(false, api, project, selection, seed, window, cx)
+    }
+
+    /// The Documents tab's own list: typed documents, edited as flowing text on a sheet.
+    pub fn new_documents(
+        api: Option<Arc<ApiClient>>,
+        project: String,
+        selection: NotebookSelection,
+        seed: Option<SceneResponse>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(true, api, project, selection, seed, window, cx)
+    }
+
+    fn build(
+        documents: bool,
+        api: Option<Arc<ApiClient>>,
+        project: String,
+        selection: NotebookSelection,
+        seed: Option<SceneResponse>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
         cx.subscribe(&input, |view, _, ev: &InputEvent, cx| match ev {
-            InputEvent::PressEnter { shift: false, .. } => view.commit_edit(cx),
+            InputEvent::PressEnter { shift: false, .. } => view.commit_and_continue(cx),
             InputEvent::Blur => view.commit_edit(cx),
             _ => {}
         })
@@ -307,7 +339,14 @@ impl NotebooksView {
         let local = api.is_none().then(|| seed.unwrap_or_else(empty_scene));
         let mut view = Self {
             emitted: selection.clone(),
-            state: NotebookState::with_selection(selection),
+            state: if documents {
+                NotebookState::for_documents(selection)
+            } else {
+                NotebookState::with_selection(selection)
+            },
+            documents,
+            pending_new_block: None,
+            doc_focus: None,
             api,
             project,
             local,
@@ -555,6 +594,14 @@ impl NotebooksView {
                 self.pending_scroll = Some((id, true));
             }
         }
+        if let Some(id) = self.pending_new_block.clone() {
+            if let Some(text) = self.state.block(&id).map(|b| text_of(&b.spans)) {
+                self.pending_new_block = None;
+                self.editing = Some(id.clone());
+                self.pending_edit_text = Some(text);
+                self.doc_focus = Some(id);
+            }
+        }
         self.eraser.prune(&self.state.pages);
         if let Some(sel) = self.selection.as_mut() {
             let pages = &self.state.pages;
@@ -680,6 +727,7 @@ impl NotebooksView {
                                 }
                             }
                             After::ShowNewPage => view.select_last_page = true,
+                            After::EditNewBlock => view.pending_new_block = created("b"),
                             After::Nothing | After::Erase(_) => {}
                         }
                         view.record(pending, &crate::scene::created_nodes_from_reply(&reply));
@@ -708,6 +756,7 @@ impl NotebooksView {
                 }
             }
             After::ShowNewPage => self.select_last_page = true,
+            After::EditNewBlock => self.pending_new_block = created("b"),
             After::Nothing | After::Erase(_) => {}
         }
         self.reapply_local();
@@ -828,7 +877,12 @@ impl NotebooksView {
 
     pub fn create_notebook(&mut self, cx: &mut Context<Self>) {
         let title = self.state.next_notebook_title();
-        self.write(create_notebook_ops(&title), After::OpenNotebook, cx);
+        let ops = if self.documents {
+            crate::notebooks_model::create_document_ops(&title)
+        } else {
+            create_notebook_ops(&title)
+        };
+        self.write(ops, After::OpenNotebook, cx);
     }
 
     pub fn select_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -982,8 +1036,62 @@ impl NotebooksView {
         self.selection = None;
         if let Some(text) = self.state.block(id).map(|b| text_of(&b.spans)) {
             self.editing = Some(id.to_owned());
+            self.doc_focus = Some(id.to_owned());
             self.pending_edit_text = Some(text);
             cx.notify();
+        }
+    }
+
+    /// Enter in a document saves the block and opens a new paragraph after it. An emptied block
+    /// is deleted, as in a notebook, and opens nothing.
+    fn commit_and_continue(&mut self, cx: &mut Context<Self>) {
+        let editing = self.editing.clone().filter(|id| id != DRAFT_ID);
+        let (true, Some(id)) = (self.documents, editing) else {
+            self.commit_edit(cx);
+            return;
+        };
+        let text = self.input.read(cx).value().to_string();
+        let at = self.state.pages.iter().find_map(|pg| {
+            pg.blocks
+                .iter()
+                .find(|b| b.id == id)
+                .map(|b| (pg.id.clone(), b.pos))
+        });
+        self.commit_edit(cx);
+        if let (false, Some((page, pos))) = (text.trim().is_empty(), at) {
+            let ops = cboard_web::notes::add_block_ops(&page, Some(pos + 1), None);
+            self.write_recorded(ops, After::EditNewBlock, cx);
+        }
+    }
+
+    /// A click below the text of a document adds a paragraph at the end.
+    fn append_block(&mut self, page: &str, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        self.commit_edit(cx);
+        let end = self
+            .state
+            .pages
+            .iter()
+            .find(|p| p.id == page)
+            .map_or(0, |p| p.blocks.len());
+        let ops = cboard_web::notes::add_block_ops(page, Some(end), None);
+        self.write_recorded(ops, After::EditNewBlock, cx);
+    }
+
+    /// The format bar: turns the block last edited into `to`.
+    fn set_doc_block(&mut self, to: crate::notebooks_model::DocBlock, cx: &mut Context<Self>) {
+        let Some(id) = self.editing.clone().or_else(|| self.doc_focus.clone()) else {
+            return;
+        };
+        let ops = self
+            .state
+            .block(&id)
+            .and_then(|b| crate::notebooks_model::set_block_type_ops(b, to));
+        if let Some(ops) = ops {
+            self.commit_edit(cx);
+            self.write_recorded(ops, After::Nothing, cx);
         }
     }
 
@@ -1322,7 +1430,7 @@ impl NotebooksView {
     /// Keys of the pages area: Space pans, Delete or Backspace delete the selection, Escape drops it.
     fn key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
-        if self.editing.is_some() || self.renaming.is_some() {
+        if self.editing.is_some() || self.renaming.is_some() || self.documents {
             return;
         }
         if m.control || m.platform {
@@ -1904,7 +2012,11 @@ impl Render for NotebooksView {
             });
         }
         let sidebar = self.render_sidebar(p, cx);
-        let strip = self.render_strip(p, mode, cx);
+        let strip = if self.documents {
+            None
+        } else {
+            self.render_strip(p, mode, cx)
+        };
         let main = self.render_main(p, mode, window, cx);
         div()
             .id("notebooks-surface")
@@ -1958,6 +2070,10 @@ impl Render for NotebooksView {
             .child(main)
     }
 }
+
+/// A document's sheet and the column of text on it, in logical pixels.
+const DOC_SHEET_W: f32 = 816.0;
+const DOC_COLUMN_W: f32 = 680.0;
 
 /// Width of the page thumbnail strip, and of its collapsed handle.
 const STRIP_W: f32 = 128.0;
@@ -2409,9 +2525,19 @@ impl NotebooksView {
                 })
                 .hover(|st| st.bg(if active { p.accent_soft } else { p.surface_2 }))
                 .child(
-                    Icon::new(AssetIcon::NotebookPen)
-                        .xsmall()
-                        .text_color(if active { p.accent_text } else { p.notebooks }),
+                    Icon::new(if self.documents {
+                        AssetIcon::FileText
+                    } else {
+                        AssetIcon::NotebookPen
+                    })
+                    .xsmall()
+                    .text_color(if active {
+                        p.accent_text
+                    } else if self.documents {
+                        p.documents
+                    } else {
+                        p.notebooks
+                    }),
                 )
                 .child(if renaming {
                     div()
@@ -2479,7 +2605,11 @@ impl NotebooksView {
                         .px(px(8.0))
                         .text_size(px(11.0))
                         .text_color(p.danger)
-                        .child("Press delete again to remove this notebook and its pages."),
+                        .child(if self.documents {
+                            "Press delete again to remove this document."
+                        } else {
+                            "Press delete again to remove this notebook and its pages."
+                        }),
                 );
             }
         }
@@ -2502,7 +2632,11 @@ impl NotebooksView {
                             .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
-                            .child("Notebooks"),
+                            .child(if self.documents {
+                                "Documents"
+                            } else {
+                                "Notebooks"
+                            }),
                     )
                     .when(self.editable, |this| {
                         this.child(
@@ -2525,6 +2659,219 @@ impl NotebooksView {
                     }),
             )
             .child(list)
+            .when(self.documents, |this| {
+                this.child(self.render_outline(p, cx))
+            })
+            .into_any_element()
+    }
+
+    /// The headings of the open document; a click puts the cursor in one.
+    fn render_outline(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let outline = cboard_web::notes::doc_outline(&self.state.pages);
+        div()
+            .id("doc-outline")
+            .test_support()
+            .flex_none()
+            .max_h(px(220.0))
+            .overflow_y_scroll()
+            .border_t_1()
+            .border_color(p.border)
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_3)
+                    .child("OUTLINE"),
+            )
+            .children(if outline.headings.is_empty() {
+                vec![div()
+                    .px(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(p.text_3)
+                    .child("Headings appear here.")
+                    .into_any_element()]
+            } else {
+                outline
+                    .headings
+                    .iter()
+                    .map(|h| {
+                        let id = h.block.clone();
+                        div()
+                            .id(format!("doc-outline-{}", h.block))
+                            .test_support()
+                            .pl(px(6.0 + 12.0 * f32::from(h.level.saturating_sub(1))))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(p.text_2)
+                            .hover(|st| st.bg(p.surface_2))
+                            .on_click(cx.listener(move |view, _, _, cx| view.begin_edit(&id, cx)))
+                            .child(h.title.clone())
+                            .into_any_element()
+                    })
+                    .collect()
+            })
+            .into_any_element()
+    }
+
+    /// The format bar of a document: the block type of the block last edited.
+    fn render_doc_bar(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let current = self
+            .editing
+            .as_ref()
+            .or(self.doc_focus.as_ref())
+            .and_then(|id| self.state.block(id))
+            .map(crate::notebooks_model::DocBlock::of);
+        let mut bar = div()
+            .id("doc-bar")
+            .test_support()
+            .h(px(40.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .border_b_1()
+            .border_color(p.border);
+        for kind in crate::notebooks_model::DocBlock::ALL {
+            let active = current == Some(kind);
+            bar = bar.child(
+                div()
+                    .id(format!("doc-fmt-{}", kind.id()))
+                    .test_support()
+                    .h(px(26.0))
+                    .px(px(9.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active { p.accent_text } else { p.text_2 })
+                    .bg(if active { p.accent_soft } else { p.surface })
+                    .when(self.editable, |this| {
+                        this.cursor_pointer()
+                            .hover(|st| st.bg(if active { p.accent_soft } else { p.surface_2 }))
+                            .on_click(
+                                cx.listener(move |view, _, _, cx| view.set_doc_block(kind, cx)),
+                            )
+                    })
+                    .child(kind.label()),
+            );
+        }
+        bar.into_any_element()
+    }
+
+    /// The open document: a sheet 816 px wide with the text in a 680 px column.
+    fn render_doc_sheet(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        use crate::notebooks_model::{doc_block_style, DocBlock};
+        let mut column = div()
+            .id("doc-column")
+            .test_support()
+            .w(px(DOC_COLUMN_W))
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
+        let mut last_page = None;
+        for page in &self.state.pages {
+            last_page = Some(page.id.clone());
+            for b in &page.blocks {
+                let kind = DocBlock::of(b);
+                let (size, bold, mono) = doc_block_style(kind);
+                let editing = self.editing.as_deref() == Some(b.id.as_str());
+                let text = text_of(&b.spans);
+                let id = b.id.clone();
+                let body = if editing {
+                    self.edit_field(p.text, cx)
+                } else {
+                    let shown = if kind == DocBlock::List {
+                        format!("• {text}")
+                    } else {
+                        text.clone()
+                    };
+                    div()
+                        .min_h(px(size * 1.5))
+                        .when(text.is_empty(), |this| this.text_color(p.text_3))
+                        .child(if text.is_empty() && kind != DocBlock::List {
+                            "Empty".to_owned()
+                        } else {
+                            shown
+                        })
+                        .into_any_element()
+                };
+                column = column.child(
+                    div()
+                        .id(format!("doc-block-{}", b.id))
+                        .test_support()
+                        .w_full()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .text_size(px(size))
+                        .line_height(px(size * 1.5))
+                        .text_color(p.text)
+                        .when(bold, |this| this.font_weight(FontWeight::BOLD))
+                        .when(mono, |this| this.bg(p.surface_2))
+                        .when(kind == DocBlock::Quote, |this| {
+                            this.border_l_2().border_color(p.accent).pl(px(12.0))
+                        })
+                        .when(editing, |this| this.bg(p.accent_soft.opacity(0.35)))
+                        .when(self.editable && !editing, |this| {
+                            this.cursor_text().hover(|st| st.bg(p.surface_2)).on_click(
+                                cx.listener(move |view, _, _, cx| view.begin_edit(&id, cx)),
+                            )
+                        })
+                        .child(body),
+                );
+            }
+        }
+        if let (true, Some(page)) = (self.editable, last_page) {
+            column = column.child(
+                div()
+                    .id("doc-append")
+                    .test_support()
+                    .w_full()
+                    .h(px(96.0))
+                    .px(px(6.0))
+                    .py(px(6.0))
+                    .cursor_text()
+                    .text_size(px(13.0))
+                    .text_color(p.text_3)
+                    .on_click(cx.listener(move |view, _, _, cx| view.append_block(&page, cx)))
+                    .child("Click to add a paragraph"),
+            );
+        }
+        div()
+            .id("doc-scroll")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .bg(p.bg_app)
+            .child(
+                div().w_full().flex().justify_center().py(px(24.0)).child(
+                    div()
+                        .id("doc-sheet")
+                        .test_support()
+                        .w(px(DOC_SHEET_W))
+                        .min_h(px(1056.0))
+                        .px(px((DOC_SHEET_W - DOC_COLUMN_W) / 2.0))
+                        .py(px(68.0))
+                        .rounded(px(4.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .shadow_sm()
+                        .child(column),
+                ),
+            )
             .into_any_element()
     }
 
@@ -2576,7 +2923,15 @@ impl NotebooksView {
     ) -> AnyElement {
         let load = self.state.load.clone();
         let body: AnyElement = match &load {
-            LoadState::Loading => self.centered("nb-loading", p, "Loading notebooks…"),
+            LoadState::Loading => self.centered(
+                "nb-loading",
+                p,
+                if self.documents {
+                    "Loading documents…"
+                } else {
+                    "Loading notebooks…"
+                },
+            ),
             LoadState::Failed(e) => self.centered(
                 "nb-error",
                 p,
@@ -2585,11 +2940,14 @@ impl NotebooksView {
                     .flex_col()
                     .items_center()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_color(p.danger)
-                            .child(format!("Could not load notebooks: {e}")),
-                    )
+                    .child(div().text_color(p.danger).child(format!(
+                        "Could not load {}: {e}",
+                        if self.documents {
+                            "documents"
+                        } else {
+                            "notebooks"
+                        }
+                    )))
                     .child(
                         self.pill_button("nb-retry", "Retry", p)
                             .on_click(cx.listener(|view, _, _, cx| {
@@ -2608,15 +2966,35 @@ impl NotebooksView {
                     .items_center()
                     .gap(px(10.0))
                     .child(
-                        Icon::new(AssetIcon::NotebookPen)
-                            .large()
-                            .text_color(p.notebooks),
+                        Icon::new(if self.documents {
+                            AssetIcon::FileText
+                        } else {
+                            AssetIcon::NotebookPen
+                        })
+                        .large()
+                        .text_color(if self.documents {
+                            p.documents
+                        } else {
+                            p.notebooks
+                        }),
                     )
-                    .child(div().text_color(p.text).child("No notebooks yet"))
+                    .child(div().text_color(p.text).child(if self.documents {
+                        "No documents yet"
+                    } else {
+                        "No notebooks yet"
+                    }))
                     .when(self.editable, |this| {
                         this.child(
-                            self.pill_button("nb-empty-create", "Create notebook", p)
-                                .on_click(cx.listener(|view, _, _, cx| view.create_notebook(cx))),
+                            self.pill_button(
+                                "nb-empty-create",
+                                if self.documents {
+                                    "New document"
+                                } else {
+                                    "Create notebook"
+                                },
+                                p,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| view.create_notebook(cx))),
                         )
                     }),
             ),
@@ -2636,12 +3014,18 @@ impl NotebooksView {
                         )
                     }),
             ),
+            LoadState::Ready if self.documents => self.render_doc_sheet(p, cx),
             LoadState::Ready => self.render_pages(p, mode, window, cx),
         };
-        let title = self
-            .state
-            .selected_notebook()
-            .map_or("Notebooks".to_owned(), |n| n.title.clone());
+        let title = self.state.selected_notebook().map_or(
+            if self.documents {
+                "Documents"
+            } else {
+                "Notebooks"
+            }
+            .to_owned(),
+            |n| n.title.clone(),
+        );
         let page_count = self.state.pages.len();
         let page_no = self.state.selected_page_index().map_or(0, |i| i + 1);
         let show_ribbon = matches!(load, LoadState::Ready) && page_count > 0;
@@ -2676,7 +3060,12 @@ impl NotebooksView {
                         this.child(div().text_color(p.warn).child("Read only"))
                     }),
             )
-            .when(show_ribbon, |this| this.child(self.render_ribbon(p, cx)))
+            .when(show_ribbon && !self.documents, |this| {
+                this.child(self.render_ribbon(p, cx))
+            })
+            .when(show_ribbon && self.documents, |this| {
+                this.child(self.render_doc_bar(p, cx))
+            })
             .when_some(self.error.clone(), |this, msg| {
                 this.child(
                     div()
@@ -2695,7 +3084,7 @@ impl NotebooksView {
                 )
             })
             .child(body)
-            .when(show_ribbon, |this| {
+            .when(show_ribbon && !self.documents, |this| {
                 this.child(self.render_bottom_bar(p, page_no, page_count, cx))
             })
             .into_any_element()

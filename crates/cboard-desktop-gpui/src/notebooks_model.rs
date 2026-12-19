@@ -8,7 +8,7 @@ use cboard_canvas::{
     Point, GRID_SPACING, RULE_SPACING, RULE_TOP,
 };
 use cboard_core::{
-    scene::{PageTemplate, SceneNodeKind, SceneOp},
+    scene::{PageTemplate, RichBlockKind, SceneNodeKind, SceneOp},
     undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
 };
 use cboard_web::{
@@ -37,8 +37,10 @@ pub enum LoadState {
 #[derive(Debug, Default)]
 pub struct NotebookState {
     pub load: LoadState,
-    /// Handwritten notebooks only; typed Documents are listed elsewhere (#316).
+    /// Handwritten notebooks, or typed documents when `documents` is set (#316).
     pub list: Vec<Notebook>,
+    /// Lists `meta.format: "document"` notebooks instead of handwritten ones.
+    pub documents: bool,
     pub selection: NotebookSelection,
     pub pages: Vec<Page>,
     /// `meta.color` of the text boxes that have one (`#rrggbb`), by block id.
@@ -57,12 +59,27 @@ impl NotebookState {
         }
     }
 
+    /// A state that lists typed documents rather than notebooks.
+    pub fn for_documents(selection: NotebookSelection) -> Self {
+        Self {
+            documents: true,
+            ..Self::with_selection(selection)
+        }
+    }
+
     /// Takes a full scene read. Opens the first notebook when none is open or the open one is
     /// gone; a truncated read or a notebook still awaiting its list entry never closes it.
     pub fn apply_list(&mut self, resp: &SceneResponse) {
         self.list = notes::notebooks(resp)
             .into_iter()
-            .filter(|nb| NotesFilter::Notebooks.shows(nb))
+            .filter(|nb| {
+                if self.documents {
+                    NotesFilter::Documents
+                } else {
+                    NotesFilter::Notebooks
+                }
+                .shows(nb)
+            })
             .collect();
         self.load = LoadState::Ready;
         let open = self.selection.notebook.clone();
@@ -193,12 +210,17 @@ impl NotebookState {
         }
     }
 
-    /// The first "Notebook N" not already a title in the list.
+    /// The first "Notebook N" (or "Document N") not already a title in the list.
     pub fn next_notebook_title(&self) -> String {
+        let word = if self.documents {
+            "Document"
+        } else {
+            "Notebook"
+        };
         (self.list.len() + 1..)
-            .map(|n| format!("Notebook {n}"))
+            .map(|n| format!("{word} {n}"))
             .find(|t| !self.list.iter().any(|nb| &nb.title == t))
-            .unwrap_or_else(|| "Notebook 1".to_owned())
+            .unwrap_or_else(|| format!("{word} 1"))
     }
 }
 
@@ -209,6 +231,102 @@ pub fn empty_scene() -> SceneResponse {
 /// A new handwritten notebook: ruled first page, `meta.format: "notebook"` (#316).
 pub fn create_notebook_ops(title: &str) -> Value {
     notes::create_notebook_ops(title.trim(), PageTemplate::Ruled)
+}
+
+/// A new typed document: one flowing `doc` page, `meta.format: "document"` (#316).
+pub fn create_document_ops(title: &str) -> Value {
+    notes::create_notebook_ops(title.trim(), PageTemplate::Doc)
+}
+
+/// The block types the document bar offers, each one a `meta.block` (and `level`) value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocBlock {
+    Paragraph,
+    Heading(u8),
+    List,
+    Quote,
+    Code,
+}
+
+impl DocBlock {
+    pub const ALL: [DocBlock; 7] = [
+        DocBlock::Paragraph,
+        DocBlock::Heading(1),
+        DocBlock::Heading(2),
+        DocBlock::Heading(3),
+        DocBlock::List,
+        DocBlock::Quote,
+        DocBlock::Code,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DocBlock::Paragraph => "P",
+            DocBlock::Heading(1) => "H1",
+            DocBlock::Heading(2) => "H2",
+            DocBlock::Heading(_) => "H3",
+            DocBlock::List => "• List",
+            DocBlock::Quote => "Quote",
+            DocBlock::Code => "Code",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            DocBlock::Paragraph => "paragraph",
+            DocBlock::Heading(1) => "h1",
+            DocBlock::Heading(2) => "h2",
+            DocBlock::Heading(_) => "h3",
+            DocBlock::List => "list",
+            DocBlock::Quote => "quote",
+            DocBlock::Code => "code",
+        }
+    }
+
+    /// The type a block already has.
+    pub fn of(block: &Block) -> DocBlock {
+        match block.kind {
+            RichBlockKind::Heading => DocBlock::Heading(block.level.clamp(1, 3)),
+            RichBlockKind::List => DocBlock::List,
+            RichBlockKind::Callout => DocBlock::Quote,
+            RichBlockKind::Code => DocBlock::Code,
+            _ => DocBlock::Paragraph,
+        }
+    }
+
+    fn meta_block(self) -> &'static str {
+        match self {
+            DocBlock::Paragraph => "paragraph",
+            DocBlock::Heading(_) => "heading",
+            DocBlock::List => "list",
+            DocBlock::Quote => "callout",
+            DocBlock::Code => "code",
+        }
+    }
+}
+
+/// Changes a block's type. `None` when it already has it.
+pub fn set_block_type_ops(block: &Block, to: DocBlock) -> Option<Value> {
+    if DocBlock::of(block) == to {
+        return None;
+    }
+    let mut ops =
+        vec![json!({"op": "set_meta", "node": block.id, "key": "block", "value": to.meta_block()})];
+    if let DocBlock::Heading(level) = to {
+        ops.push(json!({"op": "set_meta", "node": block.id, "key": "level", "value": level}));
+    }
+    Some(Value::Array(ops))
+}
+
+/// Text size, bold and monospace for a block of a document, in logical pixels.
+pub fn doc_block_style(block: DocBlock) -> (f32, bool, bool) {
+    match block {
+        DocBlock::Heading(1) => (28.0, true, false),
+        DocBlock::Heading(2) => (22.0, true, false),
+        DocBlock::Heading(_) => (18.0, true, false),
+        DocBlock::Code => (13.5, false, true),
+        _ => (15.0, false, false),
+    }
 }
 
 pub fn add_page_ops(notebook: &str) -> Value {
@@ -906,6 +1024,74 @@ pub fn apply_local_ordered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn block(kind: RichBlockKind, level: u8) -> Block {
+        Block {
+            id: "9@1".into(),
+            kind,
+            spans: Vec::new(),
+            pos: 0,
+            level,
+            x: None,
+            y: None,
+            w: None,
+        }
+    }
+
+    #[test]
+    fn a_document_is_a_doc_page_and_the_list_filters_by_mode() {
+        let ops = create_document_ops("  Plan ");
+        assert_eq!(ops[0]["meta"]["format"], "document");
+        assert_eq!(ops[0]["meta"]["title"], "Plan");
+        assert_eq!(ops[1]["meta"]["template"], "doc");
+
+        let resp: SceneResponse = serde_json::from_value(json!({"nodes": [
+            {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "Alpha", "meta": {"title": "Alpha", "format": "notebook"}},
+            {"id": "3@1", "kind": "NotebookDoc", "parent": null, "position": 2, "title": "Typed", "meta": {"title": "Typed", "format": "document"}}
+        ]})).unwrap();
+        let mut docs = NotebookState::for_documents(NotebookSelection::default());
+        docs.apply_list(&resp);
+        assert_eq!(
+            docs.list
+                .iter()
+                .map(|n| n.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Typed"]
+        );
+        assert_eq!(docs.next_notebook_title(), "Document 2");
+        assert_eq!(docs.selection.notebook.as_deref(), Some("3@1"));
+        let mut books = NotebookState::default();
+        books.apply_list(&resp);
+        assert_eq!(books.list.len(), 1);
+        assert_eq!(books.next_notebook_title(), "Notebook 2");
+    }
+
+    #[test]
+    fn block_types_write_meta_and_skip_a_no_op() {
+        let para = block(RichBlockKind::Paragraph, 1);
+        assert!(set_block_type_ops(&para, DocBlock::Paragraph).is_none());
+        let h2 = set_block_type_ops(&para, DocBlock::Heading(2)).unwrap();
+        assert_eq!(h2[0]["value"], "heading");
+        assert_eq!(h2[1]["key"], "level");
+        assert_eq!(h2[1]["value"], 2);
+        assert_eq!(
+            set_block_type_ops(&para, DocBlock::Quote).unwrap()[0]["value"],
+            "callout"
+        );
+        let head = block(RichBlockKind::Heading, 2);
+        assert_eq!(DocBlock::of(&head), DocBlock::Heading(2));
+        assert!(set_block_type_ops(&head, DocBlock::Heading(2)).is_none());
+        assert_eq!(
+            set_block_type_ops(&head, DocBlock::Heading(3))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(doc_block_style(DocBlock::Heading(1)).0 > doc_block_style(DocBlock::Paragraph).0);
+        assert!(doc_block_style(DocBlock::Code).2);
+    }
 
     fn resp(nodes: Value) -> SceneResponse {
         serde_json::from_value(json!({ "nodes": nodes })).unwrap()

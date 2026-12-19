@@ -286,6 +286,11 @@ pub struct CboardApp {
     graph: Option<Entity<GraphView>>,
     docs: Option<Entity<DocsView>>,
     notebooks: Option<Entity<NotebooksView>>,
+    /// The Documents tab's own typed documents ("My documents"), next to the workspace files.
+    user_docs: Option<Entity<NotebooksView>>,
+    /// Whether the Documents tab shows "My documents" rather than workspace files.
+    docs_mine: bool,
+    user_doc_selection: NotebookSelection,
     /// The open notebook and page, kept here so they survive leaving the Notebooks surface.
     notebook_selection: NotebookSelection,
     /// A scene every new Notebooks view starts from when there is no server (tests).
@@ -573,6 +578,9 @@ impl CboardApp {
             graph: None,
             docs: None,
             notebooks: None,
+            user_docs: None,
+            docs_mine: false,
+            user_doc_selection: NotebookSelection::default(),
             notebook_selection: NotebookSelection::default(),
             notebooks_seed: None,
             jump: None,
@@ -706,6 +714,11 @@ impl CboardApp {
 
     pub fn notebooks_view(&self) -> Option<&Entity<NotebooksView>> {
         self.notebooks.as_ref()
+    }
+
+    /// The Documents tab's own list of typed documents, once "My documents" is showing.
+    pub fn user_docs_view(&self) -> Option<&Entity<NotebooksView>> {
+        self.user_docs.as_ref()
     }
 
     pub fn camera(&self) -> Camera {
@@ -1282,6 +1295,8 @@ impl CboardApp {
         self.graph = None;
         self.docs = None;
         self.notebooks = None;
+        self.user_docs = None;
+        self.user_doc_selection = NotebookSelection::default();
         self.notebook_selection = NotebookSelection::default();
         self.notebooks_seed = None;
         self.jump = None;
@@ -1843,6 +1858,11 @@ impl CboardApp {
         if let Some(docs) = &self.docs {
             docs.update(cx, |d, cx| {
                 d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+            });
+        }
+        if let Some(mine) = &self.user_docs {
+            mine.update(cx, |n, cx| {
+                n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
             });
         }
         if let Some(graph) = &self.graph {
@@ -3624,6 +3644,37 @@ impl Render for CboardApp {
         }
         if self.surface != Surface::Documents {
             self.docs = None;
+            self.user_docs = None;
+        } else if self.docs_mine {
+            self.docs = None;
+            if let Some(project) = self.active_project_id.clone() {
+                if self.user_docs.is_none() {
+                    let api = self.api.clone();
+                    let selection = self.user_doc_selection.clone();
+                    let seed = self.notebooks_seed.clone();
+                    let view = cx.new(|cx| {
+                        NotebooksView::new_documents(api, project, selection, seed, window, cx)
+                    });
+                    cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {
+                        this.user_doc_selection = ev.0.clone();
+                    })
+                    .detach();
+                    cx.subscribe(&view, |this, _, ev: &StartNotebooksSidebarResize, cx| {
+                        this.start_sidebar_resize(ResizeSide::Left, ev.0, cx);
+                    })
+                    .detach();
+                    self.user_docs = Some(view);
+                }
+                if let Some(mine) = self.user_docs.as_ref() {
+                    let editable = self.is_canvas_editable();
+                    mine.update(cx, |n, cx| {
+                        n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                        n.set_editable(editable, cx);
+                    });
+                }
+            }
+        } else {
+            self.user_docs = None;
         }
         if self.surface != Surface::Notebooks {
             self.notebooks = None;
@@ -3769,15 +3820,25 @@ impl Render for CboardApp {
                         .child("Open a project to explore its graph")
                         .into_any_element()
                 }),
-            Surface::Documents => self
-                .docs
-                .clone()
-                .map(|v| v.into_any_element())
+            Surface::Documents => {
+                let content = if self.docs_mine {
+                    self.user_docs.clone().map(|v| v.into_any_element())
+                } else {
+                    self.docs.clone().map(|v| v.into_any_element())
+                }
                 .unwrap_or_else(|| {
                     div()
-                        .child("Open a project to read workspace documents")
+                        .child("Open a project to read its documents")
                         .into_any_element()
-                }),
+                });
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_docs_tabs(p, cx))
+                    .child(div().flex_1().min_h_0().child(content))
+                    .into_any_element()
+            }
             Surface::Notebooks => self
                 .notebooks
                 .clone()
@@ -3889,6 +3950,10 @@ impl Render for CboardApp {
                     this.trigger_undo(cx);
                 } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
                     nb.update(cx, |n, cx| n.undo(cx));
+                } else if let (Surface::Documents, true, Some(nb)) =
+                    (this.surface, this.docs_mine, &this.user_docs)
+                {
+                    nb.update(cx, |n, cx| n.undo(cx));
                 } else {
                     cx.propagate();
                 }
@@ -3899,6 +3964,10 @@ impl Render for CboardApp {
                 } else if this.surface == Surface::Canvas {
                     this.trigger_redo(cx);
                 } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
+                    nb.update(cx, |n, cx| n.redo(cx));
+                } else if let (Surface::Documents, true, Some(nb)) =
+                    (this.surface, this.docs_mine, &this.user_docs)
+                {
                     nb.update(cx, |n, cx| n.redo(cx));
                 } else {
                     cx.propagate();
@@ -4122,6 +4191,55 @@ impl Render for CboardApp {
 }
 
 impl CboardApp {
+    /// The two lists of the Documents tab: the workspace's files and the user's own documents.
+    fn render_docs_tabs(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("docs-tabs")
+            .test_support()
+            .h(px(36.0))
+            .flex_none()
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .bg(p.surface)
+            .border_b_1()
+            .border_color(p.border)
+            .children(
+                [
+                    (false, "Workspace", "docs-tab-workspace"),
+                    (true, "My documents", "docs-tab-mine"),
+                ]
+                .map(|(mine, label, id)| {
+                    let active = self.docs_mine == mine;
+                    div()
+                        .id(id)
+                        .test_support()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .font_weight(if active {
+                            gpui_kit::FontWeight::MEDIUM
+                        } else {
+                            gpui_kit::FontWeight::NORMAL
+                        })
+                        .text_color(if active { p.accent_text } else { p.text_2 })
+                        .bg(if active { p.accent_soft } else { p.surface })
+                        .hover(|st| if active { st } else { st.bg(p.surface_2) })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.docs_mine != mine {
+                                this.docs_mine = mine;
+                                cx.notify();
+                            }
+                        }))
+                        .child(label)
+                }),
+            )
+            .into_any_element()
+    }
+
     fn render_toasts(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("toasts")
