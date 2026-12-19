@@ -1826,13 +1826,21 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         window.render_frame(cx);
         let page = notebook_state(&app, cx).1.unwrap();
         assert_ne!(page, "5@1");
-        window.click(format!("nb-page-delete-{page}"), cx);
+        // No inline trash on the thumbnail: the right-click menu offers Delete, which asks first.
+        assert!(window.try_find(format!("nb-page-delete-{page}")).is_none());
+        window.right_click(format!("nb-page-row-{page}"), cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("nb-ctx-rename").is_none(),
+            "pages have no name"
+        );
+        window.click("nb-ctx-delete", cx);
         window.render_frame(cx);
         assert!(window
             .try_find(format!("nb-page-delete-hint-{page}"))
             .is_some());
         assert!(window.try_find(format!("nb-page-row-{page}")).is_some());
-        window.click(format!("nb-page-delete-{page}"), cx);
+        window.click(format!("nb-page-delete-confirm-{page}"), cx);
         window.render_frame(cx);
         assert!(window.try_find(format!("nb-page-row-{page}")).is_none());
         assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
@@ -1840,7 +1848,13 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
 
     // Rename, create and delete notebooks.
     step(cx, window, |window, cx| {
-        window.click("nb-rename-2@1", cx);
+        assert!(
+            window.try_find("nb-rename-2@1").is_none(),
+            "no inline pencil"
+        );
+        window.right_click("nb-row-2@1", cx);
+        window.render_frame(cx);
+        window.click("nb-ctx-rename", cx);
         window.render_frame(cx);
         assert_eq!(window.find("nb-rename-input").value(), Some("Beta"));
         window.press("ctrl-a", cx);
@@ -1868,10 +1882,16 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         );
         assert_eq!(view.state().pages.len(), 1);
 
-        window.click(format!("nb-delete-{nb}"), cx);
+        assert!(
+            window.try_find(format!("nb-delete-{nb}")).is_none(),
+            "no inline trash"
+        );
+        window.right_click(format!("nb-row-{nb}"), cx);
+        window.render_frame(cx);
+        window.click("nb-ctx-delete", cx);
         window.render_frame(cx);
         assert!(window.try_find(format!("nb-delete-hint-{nb}")).is_some());
-        window.click(format!("nb-delete-{nb}"), cx);
+        window.click(format!("nb-delete-confirm-{nb}"), cx);
         window.render_frame(cx);
         assert!(window.try_find(format!("nb-row-{nb}")).is_none());
         assert_eq!(notebook_state(&app, cx).0.as_deref(), Some("1@1"));
@@ -3051,5 +3071,258 @@ fn palette_creates_notebooks_and_documents_and_share_shows_the_relay(cx: &mut Te
         window.click("share-btn", cx);
         window.render_frame(cx);
         assert!(window.try_find("share-relay").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn pages_strip_toggle_is_visible_at_the_header_and_collapses_and_restores(cx: &mut TestAppContext) {
+    let (window, _app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        // Open: 128 px wide, with the toggle right-aligned in the PAGES header.
+        let strip = window.find("nb-strip").bounds();
+        assert_eq!(strip.size.width, px(128.0));
+        let toggle = window.find("nb-strip-toggle").bounds();
+        assert!(toggle.size.width >= px(22.0) && toggle.size.height >= px(22.0));
+        assert!(toggle.right() <= strip.right() && toggle.left() > strip.left() + px(64.0));
+        assert!(window.try_find("nb-page-open-5@1").is_some());
+
+        // Collapsed: a narrow handle with the expand toggle at the left edge, no thumbnails.
+        window.click("nb-strip-toggle", cx);
+        window.render_frame(cx);
+        let handle = window.find("nb-strip").bounds();
+        assert_eq!(handle.size.width, px(28.0));
+        assert_eq!(handle.left(), strip.left());
+        let expand = window.find("nb-strip-toggle").bounds();
+        assert!(expand.left() >= handle.left() && expand.right() <= handle.right());
+        assert!(window.try_find("nb-page-open-5@1").is_none());
+
+        // Expanding restores the strip.
+        window.click("nb-strip-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("nb-strip").bounds().size.width, px(128.0));
+        assert!(window.try_find("nb-page-open-5@1").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn right_click_and_long_press_menus_on_notebook_rows_pages_and_canvas_rows(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{test::TestEventExt, MouseButton};
+    use std::time::Duration;
+    let (window, app) = mount_notebooks(cx);
+    let hold = |cx: &mut TestAppContext, ms: u64| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    let center = |window: &gpui_kit::Window, id: &str| window.find(id.to_owned()).bounds().center();
+
+    // Notebook row: held 500 ms opens the menu; a short press selects instead.
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let at = center(window, "nb-row-1@1");
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    });
+    hold(cx, 400);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-context-menu").is_none(), "not yet");
+    });
+    hold(cx, 150);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-context-menu").is_some(), "after 500 ms");
+        let at = center(window, "nb-row-1@1");
+        window.pointer_up(at, MouseButton::Left, cx);
+        assert!(
+            window.try_find("nb-context-menu").is_some(),
+            "release keeps it open"
+        );
+        // Delete asks first; Cancel leaves the notebook.
+        window.click("nb-ctx-delete", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-delete-hint-1@1").is_some());
+        window.click("nb-delete-cancel-1@1", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-delete-hint-1@1").is_none());
+        assert!(window.try_find("nb-row-1@1").is_some());
+    });
+
+    // Moving or releasing early cancels the timer.
+    step(cx, window, |window, cx| {
+        let at = center(window, "nb-row-2@1");
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_move(point(at.x + px(40.0), at.y), Some(MouseButton::Left), cx);
+    });
+    hold(cx, 700);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("nb-context-menu").is_none(),
+            "moved: a drag, not a hold"
+        );
+        let at = center(window, "nb-row-2@1");
+        window.pointer_up(at, MouseButton::Left, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+    hold(cx, 700);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("nb-context-menu").is_none(),
+            "released early"
+        );
+        assert_eq!(
+            notebook_state(&app, cx).0.as_deref(),
+            Some("2@1"),
+            "a short press still selects"
+        );
+
+        // A page thumbnail: held, then Delete is offered but not Rename.
+        let at = center(window, "nb-page-row-5@1");
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    });
+    hold(cx, 550);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-context-menu").is_some());
+        assert!(window.try_find("nb-ctx-rename").is_none());
+        assert!(window.try_find("nb-ctx-delete").is_some());
+        window.pointer_up(center(window, "nb-page-row-5@1"), MouseButton::Left, cx);
+        window.press("escape", cx);
+    });
+
+    // Canvas rail: a page row held 500 ms opens the same menu as a right-click.
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        let at = center(window, "page-page-1");
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    });
+    hold(cx, 550);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("rail-context-menu").is_some(),
+            "page row long-press"
+        );
+        assert!(window.try_find("rail-ctx-rename").is_some());
+        window.pointer_up(center(window, "page-page-1"), MouseButton::Left, cx);
+        window.click("rail-ctx-rename", cx);
+        window.render_frame(cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(
+            app.read(cx).active_modal(),
+            Some(AppModal::RenamePage { .. })
+        ));
+        window.press("escape", cx);
+
+        // A layer row held 500 ms selects it and opens the menu, with Delete.
+        let at = center(window, "layer-row-frame-hero");
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    });
+    hold(cx, 550);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("rail-context-menu").is_some(),
+            "layer row long-press"
+        );
+        window.pointer_up(
+            center(window, "layer-row-frame-hero"),
+            MouseButton::Left,
+            cx,
+        );
+        window.click("rail-ctx-delete", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("rail-context-menu").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn documents_open_on_my_documents_and_rows_use_the_context_menu(cx: &mut TestAppContext) {
+    use gpui_kit::{test::TestEventExt, MouseButton};
+    use std::time::Duration;
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    step(cx, window, |window, cx| {
+        // No tab click: the Documents tab starts on My documents.
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).docs_mine());
+        assert!(window.try_find("doc-sheet").is_some());
+        assert!(window.try_find("nb-row-3@1").is_some());
+        // No inline pencil or trash on the document row.
+        assert!(window.try_find("nb-rename-3@1").is_none());
+        assert!(window.try_find("nb-delete-3@1").is_none());
+
+        // Right-click, Rename.
+        window.right_click("nb-row-3@1", cx);
+        window.render_frame(cx);
+        window.click("nb-ctx-rename", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("nb-rename-input").value(), Some("Spec"));
+        window.press("ctrl-a", cx);
+        window.input("Plan", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let titles: Vec<String> = app
+            .read(cx)
+            .user_docs_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .list
+            .iter()
+            .map(|n| n.title.clone())
+            .collect();
+        assert_eq!(titles, ["Plan"]);
+
+        // Long-press opens the menu too; Delete asks, then removes.
+        let at = window.find("nb-row-3@1").bounds().center();
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(550));
+    cx.run_until_parked();
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-context-menu").is_some());
+        let at = window.find("nb-row-3@1").bounds().center();
+        window.pointer_up(at, MouseButton::Left, cx);
+        window.click("nb-ctx-delete", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-delete-hint-3@1").is_some());
+        window.click("nb-delete-confirm-3@1", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-row-3@1").is_none());
+
+        // The Workspace choice sticks while the session lasts.
+        window.click("docs-tab-workspace", cx);
+        window.render_frame(cx);
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).docs_mine());
     });
 }

@@ -1,3 +1,4 @@
+use crate::context_menu::PendingPress;
 use crate::{
     color_picker::{rgba_to_hex, ColorPickerView},
     inspector_view::{ColorTarget, InspectorView},
@@ -226,6 +227,10 @@ pub struct LeftRailView {
     collapsed_layers: HashSet<String>,
     known_containers: HashSet<String>,
     context_menu: Option<RailContextMenu>,
+    /// A press on a page or layer row that becomes the menu if it is held.
+    press: Option<PendingPress<RailContextTarget>>,
+    /// A long press just opened the menu: the release that ends it is not a click.
+    suppress_click: bool,
     frames_only: bool,
     editable: bool,
     renders: Rc<Cell<usize>>,
@@ -244,10 +249,42 @@ impl LeftRailView {
             collapsed_layers: HashSet::new(),
             known_containers: HashSet::new(),
             context_menu: None,
+            press: None,
+            suppress_click: false,
             frames_only: false,
             editable: true,
             renders,
         }
+    }
+
+    /// A press on a page or layer row: held for half a second it opens the Rename and Delete menu,
+    /// as a right-click does.
+    fn start_press(
+        &mut self,
+        target: RailContextTarget,
+        at: gpui_kit::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editable || self.context_menu.is_some() {
+            return;
+        }
+        self.press = Some(PendingPress::start(target, at, cx, |this, cx| {
+            let Some(press) = this.press.take() else {
+                return;
+            };
+            if let RailContextTarget::Layer { id, .. } = &press.target {
+                if !this.selected_layers.iter().any(|s| s == id) {
+                    this.selected_layers = vec![id.clone()];
+                    cx.emit(LeftRailEvent::SelectLayers(vec![id.clone()]));
+                }
+            }
+            this.context_menu = Some(RailContextMenu {
+                position: press.origin(),
+                target: press.target.clone(),
+            });
+            this.suppress_click = true;
+            cx.notify();
+        }));
     }
 
     pub fn close_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -437,6 +474,25 @@ impl Render for LeftRailView {
 
         div()
             .id("canvas-left-rail")
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+                if this.press.as_ref().is_some_and(|p| p.drifted(ev.position)) {
+                    this.press = None;
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.press = None;
+                    this.suppress_click = false;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.press = None;
+                    this.suppress_click = false;
+                }),
+            )
             .size_full()
             .bg(p.surface_sidebar)
             .flex()
@@ -522,6 +578,7 @@ impl Render for LeftRailView {
                                 let page_id = page.id.clone();
                                 let page_for_dbl = page.clone();
                                 let page_for_ctx = page.clone();
+                                let page_for_press = page.clone();
                                 div()
                                     .id(format!("page-{}", page.id))
                                     .test_support()
@@ -540,6 +597,16 @@ impl Render for LeftRailView {
                                     .justify_between()
                                     .gap(px(4.0))
                                     .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            this.start_press(
+                                                RailContextTarget::Page(page_for_press.clone()),
+                                                ev.position,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                             if !editable {
@@ -557,6 +624,9 @@ impl Render for LeftRailView {
                                     )
                                     .on_click(cx.listener(
                                         move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+                                            if this.suppress_click {
+                                                return;
+                                            }
                                             this.context_menu = None;
                                             if editable && ev.click_count() >= 2 {
                                                 cx.emit(LeftRailEvent::RenamePage(
@@ -2870,6 +2940,22 @@ pub fn render_layer_row(
         .items_center()
         .gap(px(4.0))
         .on_mouse_down(
+            MouseButton::Left,
+            cx.listener({
+                let (id, name) = (ctx_id.clone(), ctx_name.clone());
+                move |this, ev: &MouseDownEvent, _, cx| {
+                    this.start_press(
+                        RailContextTarget::Layer {
+                            id: id.clone(),
+                            current_name: name.clone(),
+                        },
+                        ev.position,
+                        cx,
+                    );
+                }
+            }),
+        )
+        .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 if !this.editable {
@@ -2891,6 +2977,9 @@ pub fn render_layer_row(
             }),
         )
         .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+            if this.suppress_click {
+                return;
+            }
             this.context_menu = None;
             if ev.click_count() >= 2 {
                 this.selected_layers = vec![id.clone()];

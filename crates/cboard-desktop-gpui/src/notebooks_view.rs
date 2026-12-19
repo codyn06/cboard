@@ -4,6 +4,7 @@
 //! scene ops through [ApiClient]; the list, page and block rules are cboard_web::notes (see
 //! [crate::notebooks_model]), so both clients read one scene the same way.
 
+use crate::context_menu::{self, PendingPress};
 use crate::{
     api::{AbortOnDrop, ApiClient},
     notebooks_model::{
@@ -273,8 +274,14 @@ pub struct NotebooksView {
     renaming: Option<String>,
     rename_input: Entity<InputState>,
     pending_rename_text: Option<String>,
-    /// A notebook or page whose delete button was pressed once.
+    /// A notebook or page whose delete was chosen once: it waits for a confirm.
     delete_armed: Option<String>,
+    /// The right-click or long-press menu of a notebook row or page thumbnail.
+    context_menu: Option<NbMenu>,
+    /// A press on a row or thumbnail that becomes a menu if it is held.
+    press: Option<PendingPress<NbTarget>>,
+    /// A long press just opened the menu: the release that ends it is not a click.
+    suppress_click: bool,
     /// Typed documents (`meta.format: "document"`) instead of handwritten notebooks.
     documents: bool,
     /// A block just created in a document, to edit once the read shows it.
@@ -288,6 +295,19 @@ pub struct NotebooksView {
     list_task: Option<Task<()>>,
     pages_task: Option<Task<()>>,
     refresh_again: bool,
+}
+
+/// What a context menu acts on.
+#[derive(Clone, Debug, PartialEq)]
+enum NbTarget {
+    Notebook(String),
+    Page(String),
+}
+
+#[derive(Clone, Debug)]
+struct NbMenu {
+    target: NbTarget,
+    position: Point<Pixels>,
 }
 
 impl NotebooksView {
@@ -387,6 +407,9 @@ impl NotebooksView {
             rename_input,
             pending_rename_text: None,
             delete_armed: None,
+            context_menu: None,
+            press: None,
+            suppress_click: false,
             select_last_page: false,
             list_gen: 0,
             pages_gen: 0,
@@ -1217,6 +1240,59 @@ impl NotebooksView {
         cx.notify();
     }
 
+    /// Opens the menu of a row or thumbnail at `position`.
+    fn open_menu(&mut self, target: NbTarget, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        self.press = None;
+        self.delete_armed = None;
+        self.context_menu = Some(NbMenu { target, position });
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// A press on a row or thumbnail: held for half a second it opens the menu.
+    fn start_press(&mut self, target: NbTarget, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.editable && self.context_menu.is_none() {
+            self.press = Some(PendingPress::start(target, at, cx, |view, cx| {
+                if let Some(press) = view.press.take() {
+                    let at = press.origin();
+                    view.open_menu(press.target.clone(), at, cx);
+                    view.suppress_click = true;
+                }
+            }));
+        }
+    }
+
+    /// The Rename and Delete menu, when one is open.
+    fn render_menu(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.context_menu.clone()?;
+        let (rename_target, delete_target) = (menu.target.clone(), menu.target.clone());
+        Some(context_menu::render_menu(
+            p,
+            "nb",
+            menu.position,
+            matches!(menu.target, NbTarget::Notebook(_)),
+            cx,
+            Self::close_menu,
+            move |view, cx| {
+                if let NbTarget::Notebook(id) = &rename_target {
+                    view.begin_rename(id, cx);
+                }
+            },
+            move |view, cx| {
+                let (NbTarget::Notebook(id) | NbTarget::Page(id)) = &delete_target;
+                view.press_delete(id, cx);
+            },
+        ))
+    }
+
     // ---- Pointer gestures -------------------------------------------------------------------
 
     /// A window position in page px on the page last painted as page, or None when it is not on
@@ -1523,6 +1599,9 @@ impl NotebooksView {
     }
 
     fn pointer_moved(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.press.as_ref().is_some_and(|p| p.drifted(ev.position)) {
+            self.press = None;
+        }
         let Some(mut gesture) = self.gesture.take() else {
             return;
         };
@@ -1609,6 +1688,8 @@ impl NotebooksView {
     }
 
     fn pointer_up(&mut self, _pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.press = None;
+        self.suppress_click = false;
         let Some(gesture) = self.gesture.take() else {
             return;
         };
@@ -2018,6 +2099,7 @@ impl Render for NotebooksView {
             self.render_strip(p, mode, cx)
         };
         let main = self.render_main(p, mode, window, cx);
+        let menu = self.render_menu(p, cx);
         div()
             .id("notebooks-surface")
             .test_support()
@@ -2068,6 +2150,7 @@ impl Render for NotebooksView {
             })
             .when_some(strip, |this, strip| this.child(strip))
             .child(main)
+            .when_some(menu, |this, menu| this.child(menu))
     }
 }
 
@@ -2144,13 +2227,30 @@ impl NotebooksView {
             let paint = paint_of(&mut self.thumb_cache, &hidden, page);
             let page_active = self.state.selection.page.as_deref() == Some(page.id.as_str());
             let page_armed = self.delete_armed.as_deref() == Some(page.id.as_str());
-            let (open_page, delete_page) = (page.id.clone(), page.id.clone());
+            let (open_page, menu_page, press_page, confirm_page) = (
+                page.id.clone(),
+                page.id.clone(),
+                page.id.clone(),
+                page.id.clone(),
+            );
             let tz = THUMB_W / (page.w as f32).max(1.0);
             let th = (page.h as f32 * tz).max(8.0);
             list = list.child(
                 div()
                     .id(format!("nb-page-row-{}", page.id))
                     .test_support()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                            view.open_menu(NbTarget::Page(menu_page.clone()), ev.position, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                            view.start_press(NbTarget::Page(press_page.clone()), ev.position, cx);
+                        }),
+                    )
                     .flex()
                     .flex_col()
                     .items_center()
@@ -2169,7 +2269,9 @@ impl NotebooksView {
                             .overflow_hidden()
                             .cursor_pointer()
                             .on_click(cx.listener(move |view, _, _, cx| {
-                                view.select_page(&open_page, cx);
+                                if !view.suppress_click {
+                                    view.select_page(&open_page, cx);
+                                }
                             }))
                             .child(
                                 canvas(
@@ -2189,33 +2291,18 @@ impl NotebooksView {
                             .gap(px(2.0))
                             .text_size(px(11.0))
                             .text_color(if page_active { p.accent_text } else { p.text_3 })
-                            .child(format!("{}", i + 1))
-                            .when(page_active && self.editable, |this| {
-                                this.child(
-                                    self.icon_button(
-                                        format!("nb-page-delete-{}", page.id),
-                                        AssetIcon::Trash,
-                                        p,
-                                        page_armed,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |view, _, _, cx| {
-                                            view.press_delete(&delete_page, cx);
-                                        },
-                                    )),
-                                )
-                            }),
+                            .child(format!("{}", i + 1)),
                     )
                     .when(page_armed, |this| {
-                        this.child(
-                            div()
-                                .id(format!("nb-page-delete-hint-{}", page.id))
-                                .test_support()
-                                .max_w(px(THUMB_W))
-                                .text_size(px(10.0))
-                                .text_color(p.danger)
-                                .child("Press delete again to remove this page."),
-                        )
+                        this.child(self.render_confirm(
+                            p,
+                            format!("nb-page-delete-hint-{}", page.id),
+                            format!("nb-page-delete-confirm-{}", page.id),
+                            format!("nb-page-delete-cancel-{}", page.id),
+                            "Delete this page?",
+                            confirm_page,
+                            cx,
+                        ))
                     }),
             );
         }
@@ -2271,6 +2358,57 @@ impl NotebooksView {
                 .child(list)
                 .into_any_element(),
         )
+    }
+
+    /// The line under a row or thumbnail that asks to confirm a delete: nothing is removed until
+    /// Delete is pressed here.
+    #[allow(clippy::too_many_arguments)]
+    fn render_confirm(
+        &self,
+        p: Palette,
+        id: String,
+        confirm_id: String,
+        cancel_id: String,
+        question: &'static str,
+        target: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chip = |id: String, label: &'static str, color: Hsla| {
+            div()
+                .id(id)
+                .test_support()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .text_size(px(11.0))
+                .text_color(color)
+                .hover(|st| st.bg(p.surface_3))
+                .child(label)
+        };
+        div()
+            .id(id)
+            .test_support()
+            .px(px(8.0))
+            .py(px(2.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.0))
+            .text_size(px(11.0))
+            .text_color(p.danger)
+            .child(question)
+            .child(
+                chip(confirm_id, "Delete", p.danger)
+                    .on_click(cx.listener(move |view, _, _, cx| view.press_delete(&target, cx))),
+            )
+            .child(
+                chip(cancel_id, "Cancel", p.text_2).on_click(cx.listener(|view, _, _, cx| {
+                    view.delete_armed = None;
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
     }
 
     fn icon_button(
@@ -2508,10 +2646,23 @@ impl NotebooksView {
             let active = self.state.selection.notebook.as_deref() == Some(nb.id.as_str());
             let renaming = self.renaming.as_deref() == Some(nb.id.as_str());
             let armed = self.delete_armed.as_deref() == Some(nb.id.as_str());
-            let (open_id, rename_id, delete_id) = (nb.id.clone(), nb.id.clone(), nb.id.clone());
+            let (open_id, menu_id, press_id, confirm_id) =
+                (nb.id.clone(), nb.id.clone(), nb.id.clone(), nb.id.clone());
             let row = div()
                 .id(format!("nb-row-{}", nb.id))
                 .test_support()
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                        view.open_menu(NbTarget::Notebook(menu_id.clone()), ev.position, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                        view.start_press(NbTarget::Notebook(press_id.clone()), ev.position, cx);
+                    }),
+                )
                 .flex()
                 .items_center()
                 .gap(px(4.0))
@@ -2567,50 +2718,28 @@ impl NotebooksView {
                             FontWeight::NORMAL
                         })
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.select_notebook(&open_id, cx);
+                            if !view.suppress_click {
+                                view.select_notebook(&open_id, cx);
+                            }
                         }))
                         .child(nb.title.clone())
                         .into_any_element()
-                })
-                .when(active && !renaming && self.editable, |this| {
-                    this.child(
-                        self.icon_button(
-                            format!("nb-rename-{}", nb.id),
-                            AssetIcon::Pencil,
-                            p,
-                            false,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.begin_rename(&rename_id, cx);
-                        })),
-                    )
-                    .child(
-                        self.icon_button(
-                            format!("nb-delete-{}", nb.id),
-                            AssetIcon::Trash,
-                            p,
-                            armed,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.press_delete(&delete_id, cx);
-                        })),
-                    )
                 });
             list = list.child(row);
             if armed {
-                list = list.child(
-                    div()
-                        .id(format!("nb-delete-hint-{}", nb.id))
-                        .test_support()
-                        .px(px(8.0))
-                        .text_size(px(11.0))
-                        .text_color(p.danger)
-                        .child(if self.documents {
-                            "Press delete again to remove this document."
-                        } else {
-                            "Press delete again to remove this notebook and its pages."
-                        }),
-                );
+                list = list.child(self.render_confirm(
+                    p,
+                    format!("nb-delete-hint-{}", nb.id),
+                    format!("nb-delete-confirm-{}", nb.id),
+                    format!("nb-delete-cancel-{}", nb.id),
+                    if self.documents {
+                        "Delete this document?"
+                    } else {
+                        "Delete this notebook and its pages?"
+                    },
+                    confirm_id,
+                    cx,
+                ));
             }
         }
         div()

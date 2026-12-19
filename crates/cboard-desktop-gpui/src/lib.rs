@@ -2,6 +2,7 @@ pub mod api;
 pub mod assets;
 pub mod canvas_view;
 pub mod color_picker;
+pub mod context_menu;
 mod docs_view;
 mod graph_api;
 mod graph_view;

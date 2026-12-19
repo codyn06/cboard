@@ -585,7 +585,8 @@ impl CboardApp {
             docs: None,
             notebooks: None,
             user_docs: None,
-            docs_mine: false,
+            // Documents opens on the user's own documents; the Workspace tab is one click away.
+            docs_mine: true,
             pending_create: None,
             user_doc_selection: NotebookSelection::default(),
             notebook_selection: NotebookSelection::default(),
@@ -724,6 +725,12 @@ impl CboardApp {
     }
 
     /// The Documents tab's own list of typed documents, once "My documents" is showing.
+    /// Whether the Documents tab shows the user's own documents (the default) and not the
+    /// workspace files.
+    pub fn docs_mine(&self) -> bool {
+        self.docs_mine
+    }
+
     pub fn user_docs_view(&self) -> Option<&Entity<NotebooksView>> {
         self.user_docs.as_ref()
     }
@@ -3780,6 +3787,8 @@ impl Render for CboardApp {
                             cx.new(|cx| GraphView::new(api, project, self.theme_mode, window, cx));
                         cx.subscribe(&view, |this, _, ev: &OpenWorkspaceDoc, cx| {
                             this.open_doc_path = Some(ev.0.clone());
+                            // A repo file is a workspace doc, not one of the user's documents.
+                            this.docs_mine = false;
                             this.switch_surface(Surface::Documents, None, cx);
                         })
                         .detach();
