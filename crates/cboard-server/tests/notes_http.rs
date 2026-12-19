@@ -74,7 +74,7 @@ async fn notebook_pages_blocks_marks_and_links_round_trip() {
 
     // An unknown template is refused on create and on set_meta.
     let bad = app
-        .post(&ops, json!([{"op": "create", "kind": "SpatialCanvas", "parent": nb, "meta": {"template": "dotted"}}]))
+        .post(&ops, json!([{"op": "create", "kind": "SpatialCanvas", "parent": nb, "meta": {"template": "lined"}}]))
         .await;
     assert_eq!(bad.status, 400);
     assert_eq!(

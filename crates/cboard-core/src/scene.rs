@@ -163,6 +163,7 @@ pub enum PageTemplate {
     Blank,
     Ruled,
     Grid,
+    Dotted,
     Doc,
 }
 
@@ -172,6 +173,7 @@ impl PageTemplate {
             "blank" => Self::Blank,
             "ruled" => Self::Ruled,
             "grid" => Self::Grid,
+            "dotted" => Self::Dotted,
             "doc" => Self::Doc,
             _ => return None,
         })
@@ -182,6 +184,7 @@ impl PageTemplate {
             Self::Blank => "blank",
             Self::Ruled => "ruled",
             Self::Grid => "grid",
+            Self::Dotted => "dotted",
             Self::Doc => "doc",
         }
     }
@@ -198,7 +201,7 @@ pub fn check_page_meta(meta: &Map<String, Value>) -> Result<(), SceneError> {
         Some(t) if t.as_str().and_then(PageTemplate::parse).is_some() => Ok(()),
         Some(_) => Err(SceneError::InvalidMeta {
             key: "template".into(),
-            reason: "expected blank, ruled, grid or doc".into(),
+            reason: "expected blank, ruled, grid, dotted or doc".into(),
         }),
     }
 }
@@ -480,7 +483,7 @@ mod tests {
     fn page_template_is_checked_only_when_set() {
         let meta = |v: Value| v.as_object().cloned().unwrap();
         assert!(check_page_meta(&meta(serde_json::json!({"title": "Canvas"}))).is_ok());
-        for t in ["blank", "ruled", "grid", "doc"] {
+        for t in ["blank", "ruled", "grid", "dotted", "doc"] {
             assert!(
                 check_page_meta(&meta(serde_json::json!({"template": t}))).is_ok(),
                 "{t}"
@@ -488,7 +491,7 @@ mod tests {
             assert_eq!(PageTemplate::parse(t).map(PageTemplate::as_str), Some(t));
         }
         for bad in [
-            serde_json::json!({"template": "dotted"}),
+            serde_json::json!({"template": "lined"}),
             serde_json::json!({"template": "Doc"}),
             serde_json::json!({"template": 1}),
             serde_json::json!({"template": null}),
