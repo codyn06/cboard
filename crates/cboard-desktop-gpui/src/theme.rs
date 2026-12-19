@@ -235,9 +235,17 @@ mod tests {
     /// The value of a CSS custom property in the web client's light token block.
     fn web_token(name: &str) -> u32 {
         const CSS: &str = include_str!("../../cboard-web/index.html");
-        let light = CSS.split("[data-theme=\"light\"]").nth(1).expect("light block");
+        let light = CSS
+            .split("[data-theme=\"light\"]")
+            .nth(1)
+            .expect("light block");
         let (_, rest) = light.split_once(&format!("--{name}:")).expect(name);
-        let value = rest.split(';').next().unwrap().trim().trim_start_matches('#');
+        let value = rest
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .trim_start_matches('#');
         let value = if value.len() == 3 {
             value.chars().flat_map(|c| [c, c]).collect::<String>()
         } else {

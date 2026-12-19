@@ -2768,3 +2768,44 @@ fn backspace_in_another_text_field_never_deletes_the_selected_strokes(cx: &mut T
         assert!(app.read(cx).is_palette_open());
     });
 }
+
+#[gpui_kit::test]
+fn ctrl_digits_switch_surfaces_and_toasts_expire_or_close(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::model::ToastKind;
+    use gpui_kit::{test::TestEventExt, Modifiers};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        for (key, surface) in [
+            ("ctrl-4", Surface::Graph),
+            ("ctrl-3", Surface::Documents),
+            ("ctrl-2", Surface::Notebooks),
+            ("ctrl-1", Surface::Canvas),
+        ] {
+            window.press(key, cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).current_surface(), surface, "{key}");
+        }
+        window.change_modifiers(Modifiers::default(), cx);
+        assert_eq!(app.read(cx).status_pill_label(), "Live");
+
+        // Toasts stack bottom-right, close on click and expire on their own.
+        app.update(cx, |a, cx| {
+            a.toast(ToastKind::Success, "One", cx);
+            a.toast(ToastKind::Error, "Two", cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).toasts().len(), 2);
+        let first = app.read(cx).toasts()[0].id;
+        window.click(format!("toast-close-{first}"), cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).toasts().len(), 1);
+        assert!(window.try_find(format!("toast-{first}")).is_none());
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _, cx| {
+        assert!(app.read(cx).toasts().is_empty());
+    })
+    .unwrap();
+}

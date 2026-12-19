@@ -11,9 +11,9 @@ use crate::{
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
     modal_view::{new_modal_input, render_modal, AppModal},
     model::{
-        build_commands, filter_commands, remaining_spin_duration, step_selection, CommandKind,
-        ConnState, ProjectEntry, ProjectScope, SettingsSection, SidebarState, Surface,
-        REFRESH_SPIN_PERIOD,
+        build_commands, filter_commands, is_refused_error, push_toast, remaining_spin_duration,
+        status_pill, step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
+        SettingsSection, SidebarState, Surface, Toast, ToastKind, REFRESH_SPIN_PERIOD, TOAST_SECS,
     },
     notebooks_model::NotebookSelection,
     notebooks_view::{NotebookSelectionChanged, NotebooksView, StartNotebooksSidebarResize},
@@ -338,7 +338,10 @@ pub struct CboardApp {
     workspace_error: Option<String>,
     workspace_input: Entity<InputState>,
     mcp_copied: bool,
-    status_notice: Option<String>,
+    toasts: Vec<Toast>,
+    next_toast_id: u64,
+    /// A scene write was refused (read-only or no permission); cleared by the next accepted write.
+    edit_refused: bool,
 
     left_rail_renders: Rc<Cell<usize>>,
 
@@ -616,7 +619,9 @@ impl CboardApp {
             workspace_error: None,
             workspace_input,
             mcp_copied: false,
-            status_notice: None,
+            toasts: Vec::new(),
+            next_toast_id: 0,
+            edit_refused: false,
             left_rail_renders,
             _subscriptions: vec![
                 sub_search,
@@ -1036,7 +1041,7 @@ impl CboardApp {
                         self.modal = None;
                         self.modal_error = None;
                         self.pending_root_focus = true;
-                        self.status_notice = Some("Project renamed".to_owned());
+                        self.toast(ToastKind::Success, "Project renamed", cx);
                         self.refresh_projects(cx);
                     }
                     Err(e) => {
@@ -1073,11 +1078,15 @@ impl CboardApp {
                         if archived && self.active_project_id.as_deref() == Some(id.as_str()) {
                             self.clear_active_project_state(cx);
                         }
-                        self.status_notice = Some(if archived {
-                            "Project archived".to_owned()
-                        } else {
-                            "Project restored".to_owned()
-                        });
+                        self.toast(
+                            ToastKind::Success,
+                            if archived {
+                                "Project archived"
+                            } else {
+                                "Project restored"
+                            },
+                            cx,
+                        );
                         self.refresh_projects(cx);
                     }
                     Err(e) => {
@@ -1085,7 +1094,7 @@ impl CboardApp {
                             self.modal_error = Some(e);
                         } else {
                             let verb = if archived { "archive" } else { "restore" };
-                            self.status_notice = Some(format!("Project {verb} failed: {e}"));
+                            self.toast(ToastKind::Error, format!("Project {verb} failed: {e}"), cx);
                         }
                     }
                 }
@@ -1101,7 +1110,7 @@ impl CboardApp {
                         if self.active_project_id.as_deref() == Some(id.as_str()) {
                             self.clear_active_project_state(cx);
                         }
-                        self.status_notice = Some("Project deleted".to_owned());
+                        self.toast(ToastKind::Success, "Project deleted", cx);
                         self.refresh_projects(cx);
                     }
                     Err(e) => {
@@ -1130,7 +1139,7 @@ impl CboardApp {
                         }
                     }
                     Err(e) => {
-                        self.status_notice = Some(format!("Page create failed: {e}"));
+                        self.toast(ToastKind::Error, format!("Page create failed: {e}"), cx);
                     }
                 }
             }
@@ -1221,6 +1230,7 @@ impl CboardApp {
     }
 
     fn reset_project_workspace_state(&mut self) {
+        self.edit_refused = false;
         self.graph = None;
         self.docs = None;
         self.notebooks = None;
@@ -1324,6 +1334,52 @@ impl CboardApp {
                 cx,
             );
         }
+    }
+
+    /// Shows a bottom-right toast that fades after `TOAST_SECS`.
+    pub fn toast(&mut self, kind: ToastKind, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.next_toast_id += 1;
+        let id = self.next_toast_id;
+        push_toast(
+            &mut self.toasts,
+            Toast {
+                id,
+                kind,
+                message: message.into(),
+            },
+        );
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            executor
+                .timer(std::time::Duration::from_secs(TOAST_SECS))
+                .await;
+            let _ = this.update(cx, |app, cx| app.dismiss_toast(id, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        let before = self.toasts.len();
+        self.toasts.retain(|t| t.id != id);
+        if self.toasts.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// The top-bar pill's text.
+    pub fn status_pill_label(&self) -> String {
+        status_pill(
+            self.conn,
+            self.active_project_id.is_some(),
+            self.write_queue.len() + usize::from(self.in_flight_write.is_some()),
+            self.edit_refused,
+        )
+        .0
+    }
+
+    pub fn toasts(&self) -> &[Toast] {
+        &self.toasts
     }
 
     pub fn is_projects_refresh_spinning(&self) -> bool {
@@ -2128,7 +2184,7 @@ impl CboardApp {
                 return;
             }
             Err(e) => {
-                self.status_notice = Some(format!("Undo/Redo error: {e}"));
+                self.toast(ToastKind::Error, format!("Undo/Redo error: {e}"), cx);
                 self.sync_undo_redo_ui(cx);
                 return;
             }
@@ -2162,7 +2218,7 @@ impl CboardApp {
                 match history.capture(snap, &ops) {
                     Ok(p) => *pending = Some(p),
                     Err(e) => {
-                        self.status_notice = Some(format!("Undo capture skipped: {e}"));
+                        self.toast(ToastKind::Warn, format!("Undo capture skipped: {e}"), cx);
                     }
                 }
             }
@@ -2225,7 +2281,7 @@ impl CboardApp {
                     match history.capture(snap.as_ref(), &item.ops) {
                         Ok(p) => *pending = Some(p),
                         Err(e) => {
-                            self.status_notice = Some(format!("Undo capture skipped: {e}"));
+                            self.toast(ToastKind::Warn, format!("Undo capture skipped: {e}"), cx);
                         }
                     }
                 }
@@ -2278,6 +2334,7 @@ impl CboardApp {
     ) {
         let mut new_selection: Option<Vec<String>> = None;
         let mut inline_text_id: Option<String> = None;
+        self.edit_refused = false;
 
         match kind {
             WriteKind::Normal {
@@ -2301,7 +2358,7 @@ impl CboardApp {
                     }
                     let history = self.undo_histories.entry(page_id.to_owned()).or_default();
                     if let Err(e) = history.record(p, created) {
-                        self.status_notice = Some(format!("Undo record failed: {e}"));
+                        self.toast(ToastKind::Warn, format!("Undo record failed: {e}"), cx);
                     }
                 }
                 if select_created || enter_inline_text {
@@ -2356,7 +2413,16 @@ impl CboardApp {
                 WriteKind::Redo { .. } => history.cancel_redo(),
             }
         }
-        self.status_notice = Some(format!("Scene write failed: {err}"));
+        if is_refused_error(err) {
+            self.edit_refused = true;
+            self.toast(
+                ToastKind::Warn,
+                "Edit refused: this project is read-only for you",
+                cx,
+            );
+        } else {
+            self.toast(ToastKind::Error, format!("Scene write failed: {err}"), cx);
+        }
         if same_context {
             if optimistically_applied {
                 self.rebuild_optimistic_scene(cx);
@@ -3328,6 +3394,20 @@ impl CboardApp {
             }
             return;
         }
+        let m = ev.keystroke.modifiers;
+        if (m.control || m.platform) && !m.alt && !m.shift && self.active_project_id.is_some() {
+            let tab = match ev.keystroke.key.as_str() {
+                "1" => Some(0),
+                "2" => Some(1),
+                "3" => Some(2),
+                "4" => Some(3),
+                _ => None,
+            };
+            if let Some((surface, _)) = tab.and_then(|i| Surface::PROJECT_TABS.get(i).copied()) {
+                self.switch_surface(surface, Some(window), cx);
+                return;
+            }
+        }
         if self.surface != Surface::Canvas
             || self.is_text_input_focused(window, cx)
             || ev.keystroke.modifiers.control
@@ -3823,42 +3903,28 @@ impl Render for CboardApp {
                 ),
             )
             .child(self.render_topbar(p, active_title.as_deref(), cx))
+            .when(
+                self.active_project_id.is_some() && self.conn == ConnState::ReadOnly,
+                |this| {
+                    this.child(
+                        div()
+                            .id("read-only-banner")
+                            .test_support()
+                            .w_full()
+                            .flex_none()
+                            .px(px(16.0))
+                            .py(px(6.0))
+                            .bg(p.warn_soft)
+                            .border_b_1()
+                            .border_color(p.border)
+                            .text_size(px(12.5))
+                            .text_color(p.warn)
+                            .child("This project is read-only for you. You can look around but not edit."),
+                    )
+                },
+            )
             .child(body)
-            .when_some(self.status_notice.as_deref(), |this, msg| {
-                this.child(
-                    div()
-                        .id("status-notice")
-                        .absolute()
-                        .bottom(px(16.0))
-                        .left(px(16.0))
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(8.0))
-                        .bg(p.surface)
-                        .border_1()
-                        .border_color(p.border_strong)
-                        .shadow_md()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(p.text)
-                                .child(msg.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .id("status-notice-close")
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.status_notice = None;
-                                    cx.notify();
-                                }))
-                                .child(Icon::new(AssetIcon::X).xsmall().text_color(p.text_3)),
-                        ),
-                )
-            })
+            .when(!self.toasts.is_empty(), |this| this.child(self.render_toasts(p, cx)))
             .when(self.palette_open, |this| {
                 this.child(render_palette(
                     p,
@@ -3886,16 +3952,74 @@ impl Render for CboardApp {
 }
 
 impl CboardApp {
+    fn render_toasts(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("toasts")
+            .absolute()
+            .bottom(px(16.0))
+            .right(px(16.0))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(8.0))
+            .children(self.toasts.iter().map(|t| {
+                let id = t.id;
+                let (bg, fg, edge) = match t.kind {
+                    ToastKind::Info => (p.surface, p.text, p.border_strong),
+                    ToastKind::Success => (p.surface, p.text, p.live),
+                    ToastKind::Warn => (p.warn_soft, p.warn, p.warn),
+                    ToastKind::Error => (p.surface, p.danger, p.danger),
+                };
+                div()
+                    .id(format!("toast-{id}"))
+                    .test_support()
+                    .max_w(px(360.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(edge)
+                    .shadow_md()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(fg)
+                            .child(t.message.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(format!("toast-close-{id}"))
+                            .test_support()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dismiss_toast(id, cx);
+                            }))
+                            .child(Icon::new(AssetIcon::X).xsmall().text_color(p.text_3)),
+                    )
+            }))
+            .into_any_element()
+    }
+
     fn render_topbar(
         &self,
         p: crate::theme::Palette,
         project_title: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let conn_dot = match self.conn {
-            ConnState::Live => p.live,
-            ConnState::ReadOnly | ConnState::Connecting | ConnState::Reconnecting => p.warn,
-            ConnState::Offline => p.offline,
+        let (pill_label, tone) = status_pill(
+            self.conn,
+            self.active_project_id.is_some(),
+            self.write_queue.len() + usize::from(self.in_flight_write.is_some()),
+            self.edit_refused,
+        );
+        let conn_dot = match tone {
+            PillTone::Live => p.live,
+            PillTone::Warn => p.warn,
+            PillTone::Offline => p.offline,
         };
         let settings_active = self.surface == Surface::Settings;
 
@@ -4146,7 +4270,7 @@ impl CboardApp {
                                     .text_size(px(11.5))
                                     .font_weight(gpui_kit::FontWeight::MEDIUM)
                                     .text_color(p.text_2)
-                                    .child(self.conn.label()),
+                                    .child(pill_label),
                             ),
                     )
                     .child(
