@@ -276,6 +276,11 @@ impl GraphView {
         });
     }
 
+    /// Puts the cursor in the search box (the `/` shortcut).
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) -> bool {
         if self.selected.is_none() {
             return false;

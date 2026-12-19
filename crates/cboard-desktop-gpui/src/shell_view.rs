@@ -3556,6 +3556,18 @@ impl CboardApp {
                 return;
             }
         }
+        if self.surface == Surface::Graph
+            && ev.keystroke.key == "/"
+            && !m.control
+            && !m.platform
+            && !m.alt
+            && !self.is_text_input_focused(window, cx)
+        {
+            if let Some(graph) = &self.graph {
+                graph.update(cx, |g, cx| g.focus_search(window, cx));
+            }
+            return;
+        }
         if self.surface != Surface::Canvas
             || self.is_text_input_focused(window, cx)
             || ev.keystroke.modifiers.control
