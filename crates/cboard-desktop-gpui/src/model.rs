@@ -226,10 +226,10 @@ pub fn status_pill(
 /// Whether a write error means the server refused the edit (read-only or no permission).
 pub fn is_refused_error(err: &str) -> bool {
     let e = err.to_ascii_lowercase();
-    e.contains("403")
-        || e.contains("forbidden")
-        || e.contains("read-only")
-        || e.contains("read only")
+    // The server's 403 body is `FORBIDDEN` / "not allowed", and the client shows the message.
+    ["403", "forbidden", "not allowed", "read-only", "read only"]
+        .iter()
+        .any(|k| e.contains(k))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -605,6 +605,7 @@ mod tests {
     fn refused_errors_are_recognised_and_toasts_are_capped() {
         use super::{is_refused_error, push_toast, Toast, ToastKind, TOAST_MAX};
         assert!(is_refused_error("HTTP 403 Forbidden"));
+        assert!(is_refused_error("not allowed"));
         assert!(is_refused_error("project is read-only"));
         assert!(!is_refused_error("connection reset"));
         let mut list = Vec::new();

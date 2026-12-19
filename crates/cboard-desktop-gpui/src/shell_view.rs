@@ -1426,6 +1426,11 @@ impl CboardApp {
         .0
     }
 
+    /// Stands in for the session fetch in headless tests.
+    pub fn set_session_principal_for_test(&mut self, principal: &str) {
+        self.session_principal = principal.to_owned();
+    }
+
     pub fn share_state(&self) -> Option<&ShareState> {
         self.share.as_ref()
     }
@@ -3527,7 +3532,18 @@ impl CboardApp {
             return;
         }
         let m = ev.keystroke.modifiers;
-        if (m.control || m.platform) && !m.alt && !m.shift && self.active_project_id.is_some() {
+        if self.share.is_some() {
+            if ev.keystroke.key == "escape" {
+                self.close_share(cx);
+            }
+            return;
+        }
+        if (m.control || m.platform)
+            && !m.alt
+            && !m.shift
+            && self.active_project_id.is_some()
+            && self.modal.is_none()
+        {
             let tab = match ev.keystroke.key.as_str() {
                 "1" => Some(0),
                 "2" => Some(1),
@@ -4058,7 +4074,8 @@ impl Render for CboardApp {
             )
             .child(body)
             .when_some(self.share.clone(), |this, st| {
-                this.child(render_share(p, &st, &self.server_url, cx))
+                let link = format!("{}/next/?project={}", self.server_url, st.project_id);
+                this.child(render_share(p, &st, &link, cx))
             })
             .when(!self.toasts.is_empty(), |this| this.child(self.render_toasts(p, cx)))
             .when(self.palette_open, |this| {

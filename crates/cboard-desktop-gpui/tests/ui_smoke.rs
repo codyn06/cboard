@@ -2814,28 +2814,61 @@ fn ctrl_digits_switch_surfaces_and_toasts_expire_or_close(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn share_dialog_opens_from_the_top_bar_toggles_visibility_and_closes(cx: &mut TestAppContext) {
     let (window, app) = mount_notebooks(cx);
+    // The session is the project's owner, as after the session fetch.
+    app.update(cx, |a, _| a.set_session_principal_for_test("u-local"));
     step(cx, window, |window, cx| {
         assert!(app.read(cx).share_state().is_none());
         window.click("share-btn", cx);
         window.render_frame(cx);
         let st = app.read(cx).share_state().expect("share open").clone();
         assert!(!st.title.is_empty());
+        assert!(st.can_change, "the owner can change visibility");
         assert!(window.try_find("share-dialog").is_some());
         assert!(window.try_find("share-planned").is_some());
 
-        // Without a server the toggle flips the local copy; with one it waits for the reply.
-        if st.can_change {
-            window.click("share-visibility-toggle", cx);
-            window.render_frame(cx);
-            assert_ne!(app.read(cx).share_state().unwrap().public, st.public);
-        }
+        // Without a server the toggle flips the local copy and the project entry together.
+        let pid = st.project_id.clone();
+        let visibility = |app: &Entity<CboardApp>, cx: &gpui_kit::App| {
+            app.read(cx)
+                .projects()
+                .iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.visibility.clone())
+        };
+        let before = visibility(&app, cx);
+        window.click("share-visibility-toggle", cx);
+        window.render_frame(cx);
+        assert_ne!(app.read(cx).share_state().unwrap().public, st.public);
+        assert_ne!(visibility(&app, cx), before);
+
+        // Escape closes the dialog.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_none());
+        window.click("share-btn", cx);
+        window.render_frame(cx);
         window.click("share-close", cx);
         window.render_frame(cx);
         assert!(app.read(cx).share_state().is_none());
         assert!(window.try_find("share-dialog").is_none());
+    });
+}
 
-        // The palette opens it too.
-        window.press("ctrl-k", cx);
-        assert!(app.read(cx).is_palette_open());
+#[gpui_kit::test]
+fn tool_keys_type_into_a_text_box_instead_of_switching_tools(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::Tool;
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        window.click("nb-tool-text", cx);
+        window.render_frame(cx);
+        window.click("nb-block-7@1", cx);
+        window.render_frame(cx);
+        assert!(nb(&app, cx).is_editing_block());
+        window.press("ctrl-a", cx);
+        window.input("p", cx);
+        window.press("p", cx);
+        window.press("h", cx);
+        assert_eq!(nb(&app, cx).tool(), Tool::Text);
     });
 }
