@@ -1284,6 +1284,16 @@ fn paint_of(
     paint
 }
 
+/// A fully transparent colour (hex ignores alpha, so 0x00000000 would be opaque black).
+fn clear() -> Hsla {
+    Hsla {
+        h: 0.0,
+        s: 0.0,
+        l: 0.0,
+        a: 0.0,
+    }
+}
+
 fn color(code: &str) -> Hsla {
     code.strip_prefix('#')
         .and_then(|h| u32::from_str_radix(h, 16).ok())
@@ -1632,7 +1642,7 @@ impl NotebooksView {
                 .border_color(if chosen && colors_on {
                     p.accent
                 } else {
-                    hex(0x00000000)
+                    clear()
                 })
                 .child(div().size(px(14.0)).rounded_full().bg(color(c)))
                 .when(!colors_on, |this| this.opacity(0.35));
@@ -2448,7 +2458,7 @@ impl NotebooksView {
             .border_color(if editing {
                 p.accent.opacity(0.55)
             } else {
-                hex(0x00000000)
+                clear()
             })
             .text_size(px(size_px * zoom))
             .text_color(text_color)
