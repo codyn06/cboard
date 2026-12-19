@@ -254,7 +254,7 @@ impl Tool {
             Tool::Highlighter => "Highlighter",
             Tool::Eraser => "Eraser",
             Tool::Text => "Text",
-            Tool::Select => "Select",
+            Tool::Select => "Lasso",
         }
     }
 

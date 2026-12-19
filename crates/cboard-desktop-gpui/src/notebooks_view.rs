@@ -251,6 +251,10 @@ pub struct NotebooksView {
     pending_scroll: Option<(String, bool)>,
     last_scroll_y: f32,
     paint_cache: HashMap<String, (u64, Arc<PagePaint>)>,
+    /// The same, for the page strip's thumbnails (its own cache: no erased or dragged strokes).
+    thumb_cache: HashMap<String, (u64, Arc<PagePaint>)>,
+    /// Whether the page thumbnail strip is open (the « toggle collapses it).
+    strip_open: bool,
     eraser: Eraser,
     stroke_seq: u64,
     /// Undo and redo per notebook, over the last read of its tree.
@@ -328,6 +332,8 @@ impl NotebooksView {
             pending_scroll: None,
             last_scroll_y: 0.0,
             paint_cache: HashMap::new(),
+            thumb_cache: HashMap::new(),
+            strip_open: true,
             eraser: Eraser::default(),
             stroke_seq: 0,
             histories: HashMap::new(),
@@ -1316,7 +1322,37 @@ impl NotebooksView {
     /// Keys of the pages area: Space pans, Delete or Backspace delete the selection, Escape drops it.
     fn key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
-        if self.editing.is_some() || self.renaming.is_some() || m.control || m.platform || m.alt {
+        if self.editing.is_some() || self.renaming.is_some() {
+            return;
+        }
+        if m.control || m.platform {
+            // Ctrl + = / - / 0: zoom in, out and back to 100%, as in the Canvas.
+            match ev.keystroke.key.as_str() {
+                "=" | "+" => self.step_zoom_button(1, cx),
+                "-" => self.step_zoom_button(-1, cx),
+                "0" => self.set_zoom(1.0, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if m.alt {
+            return;
+        }
+        // P, H, E, L and T pick the tool, as in the Canvas dock.
+        let tool = match ev.keystroke.key.as_str() {
+            "p" => Some(Tool::Pen),
+            "h" => Some(Tool::Highlighter),
+            "e" => Some(Tool::Eraser),
+            "l" => Some(Tool::Select),
+            "t" => Some(Tool::Text),
+            _ => None,
+        };
+        if let Some(t) = tool {
+            if self.editable || !t.mutates() {
+                self.set_tool(t, cx);
+            }
+            cx.stop_propagation();
             return;
         }
         match ev.keystroke.key.as_str() {
@@ -1868,6 +1904,7 @@ impl Render for NotebooksView {
             });
         }
         let sidebar = self.render_sidebar(p, cx);
+        let strip = self.render_strip(p, mode, cx);
         let main = self.render_main(p, mode, window, cx);
         div()
             .id("notebooks-surface")
@@ -1917,11 +1954,209 @@ impl Render for NotebooksView {
                         ),
                 )
             })
+            .when_some(strip, |this, strip| this.child(strip))
             .child(main)
     }
 }
 
+/// Width of the page thumbnail strip, and of its collapsed handle.
+const STRIP_W: f32 = 128.0;
+const STRIP_COLLAPSED_W: f32 = 28.0;
+/// Width of a page thumbnail in the strip.
+const THUMB_W: f32 = 96.0;
+
 impl NotebooksView {
+    /// The page strip between the notebook list and the pages: one thumbnail per page with its
+    /// number, the open page outlined, a delete button on it and `+ Page` at the end.
+    fn render_strip(
+        &mut self,
+        p: Palette,
+        mode: AppThemeMode,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.state.selected_notebook()?;
+        let toggle = |this: &Self, open: bool, cx: &mut Context<Self>| {
+            this.icon_button(
+                "nb-strip-toggle",
+                if open {
+                    AssetIcon::ChevronsLeft
+                } else {
+                    AssetIcon::ChevronsRight
+                },
+                p,
+                false,
+            )
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.strip_open = !view.strip_open;
+                cx.notify();
+            }))
+        };
+        if !self.strip_open {
+            return Some(
+                div()
+                    .id("nb-strip")
+                    .test_support()
+                    .w(px(STRIP_COLLAPSED_W))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pt(px(8.0))
+                    .bg(p.surface_2)
+                    .border_r_1()
+                    .border_color(p.border)
+                    .child(toggle(self, false, cx))
+                    .into_any_element(),
+            );
+        }
+        let look = paper(mode);
+        let hidden = HashSet::new();
+        let mut list = div()
+            .id("nb-strip-list")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(8.0))
+            .pb(px(8.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.0));
+        for (i, page) in self.state.pages.iter().enumerate() {
+            let paint = paint_of(&mut self.thumb_cache, &hidden, page);
+            let page_active = self.state.selection.page.as_deref() == Some(page.id.as_str());
+            let page_armed = self.delete_armed.as_deref() == Some(page.id.as_str());
+            let (open_page, delete_page) = (page.id.clone(), page.id.clone());
+            let tz = THUMB_W / (page.w as f32).max(1.0);
+            let th = (page.h as f32 * tz).max(8.0);
+            list = list.child(
+                div()
+                    .id(format!("nb-page-row-{}", page.id))
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .id(format!("nb-page-open-{}", page.id))
+                            .test_support()
+                            .w(px(THUMB_W))
+                            .h(px(th))
+                            .flex_none()
+                            .bg(look.sheet)
+                            .rounded(px(3.0))
+                            .border_1()
+                            .border_color(if page_active { p.accent } else { p.border })
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.select_page(&open_page, cx);
+                            }))
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, _, window, _| {
+                                        paint_paper(bounds, window, &paint, tz, look);
+                                        paint_strokes(bounds, window, &paint.pens, tz);
+                                    },
+                                )
+                                .size_full(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .text_size(px(11.0))
+                            .text_color(if page_active { p.accent_text } else { p.text_3 })
+                            .child(format!("{}", i + 1))
+                            .when(page_active && self.editable, |this| {
+                                this.child(
+                                    self.icon_button(
+                                        format!("nb-page-delete-{}", page.id),
+                                        AssetIcon::Trash,
+                                        p,
+                                        page_armed,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, _, cx| {
+                                            view.press_delete(&delete_page, cx);
+                                        },
+                                    )),
+                                )
+                            }),
+                    )
+                    .when(page_armed, |this| {
+                        this.child(
+                            div()
+                                .id(format!("nb-page-delete-hint-{}", page.id))
+                                .test_support()
+                                .max_w(px(THUMB_W))
+                                .text_size(px(10.0))
+                                .text_color(p.danger)
+                                .child("Press delete again to remove this page."),
+                        )
+                    }),
+            );
+        }
+        if self.editable {
+            list = list.child(
+                div()
+                    .id("nb-add-page")
+                    .test_support()
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(px(12.0))
+                    .text_color(p.text_3)
+                    .hover(|st| st.bg(p.surface_3).text_color(p.text_2))
+                    .on_click(cx.listener(|view, _, _, cx| view.add_page(cx)))
+                    .child(Icon::new(AssetIcon::Plus).xsmall())
+                    .child("Page"),
+            );
+        }
+        Some(
+            div()
+                .id("nb-strip")
+                .test_support()
+                .w(px(STRIP_W))
+                .h_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .bg(p.surface_2)
+                .border_r_1()
+                .border_color(p.border)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.0))
+                        .h(px(34.0))
+                        .flex_none()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text_3)
+                                .child("PAGES"),
+                        )
+                        .child(toggle(self, true, cx)),
+                )
+                .child(list)
+                .into_any_element(),
+        )
+    }
+
     fn icon_button(
         &self,
         id: impl Into<gpui_kit::ElementId>,
@@ -2014,6 +2249,7 @@ impl NotebooksView {
             .flex()
             .flex_wrap()
             .items_center()
+            .justify_center()
             .gap_x(px(4.0))
             .gap_y(px(4.0))
             .px(px(10.0))
@@ -2137,31 +2373,7 @@ impl NotebooksView {
         if editable {
             add = add.on_click(cx.listener(|view, _, _, cx| view.add_page(cx)));
         }
-        bar = bar.child(add).child(self.ribbon_separator(p));
-        bar = bar
-            .child(
-                self.ribbon_button("nb-zoom-out".into(), p, false, true)
-                    .child(Icon::new(AssetIcon::Minus).xsmall())
-                    .on_click(cx.listener(|view, _, _, cx| view.step_zoom_button(-1, cx))),
-            )
-            .child(
-                div()
-                    .id("nb-zoom-label")
-                    .w(px(40.0))
-                    .text_center()
-                    .text_color(p.text_2)
-                    .child(format!("{}%", (self.zoom * 100.0).round() as u32)),
-            )
-            .child(
-                self.ribbon_button("nb-zoom-in".into(), p, false, true)
-                    .child(Icon::new(AssetIcon::Plus).xsmall())
-                    .on_click(cx.listener(|view, _, _, cx| view.step_zoom_button(1, cx))),
-            )
-            .child(
-                self.ribbon_button("nb-zoom-fit".into(), p, false, true)
-                    .child("Fit")
-                    .on_click(cx.listener(|view, _, _, cx| view.fit_width(cx))),
-            );
+        bar = bar.child(add);
         bar.into_any_element()
     }
 
@@ -2269,97 +2481,6 @@ impl NotebooksView {
                         .text_color(p.danger)
                         .child("Press delete again to remove this notebook and its pages."),
                 );
-            }
-            if active {
-                for (i, page) in self.state.pages.iter().enumerate() {
-                    let page_active =
-                        self.state.selection.page.as_deref() == Some(page.id.as_str());
-                    let page_armed = self.delete_armed.as_deref() == Some(page.id.as_str());
-                    let (open_page, delete_page) = (page.id.clone(), page.id.clone());
-                    list = list.child(
-                        div()
-                            .id(format!("nb-page-row-{}", page.id))
-                            .test_support()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .ml(px(14.0))
-                            .px(px(6.0))
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .bg(if page_active {
-                                p.surface_3
-                            } else {
-                                p.surface_sidebar
-                            })
-                            .hover(|st| st.bg(p.surface_2))
-                            .child(
-                                div()
-                                    .id(format!("nb-page-open-{}", page.id))
-                                    .test_support()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .cursor_pointer()
-                                    .text_color(if page_active { p.text } else { p.text_2 })
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.select_page(&open_page, cx);
-                                    }))
-                                    .child(format!(
-                                        "Page {} · {}",
-                                        i + 1,
-                                        template_label(page.template)
-                                    )),
-                            )
-                            .when(page_active && self.editable, |this| {
-                                this.child(
-                                    self.icon_button(
-                                        format!("nb-page-delete-{}", page.id),
-                                        AssetIcon::Trash,
-                                        p,
-                                        page_armed,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |view, _, _, cx| {
-                                            view.press_delete(&delete_page, cx);
-                                        },
-                                    )),
-                                )
-                            }),
-                    );
-                    if page_armed {
-                        list = list.child(
-                            div()
-                                .id(format!("nb-page-delete-hint-{}", page.id))
-                                .test_support()
-                                .ml(px(14.0))
-                                .px(px(8.0))
-                                .text_size(px(11.0))
-                                .text_color(p.danger)
-                                .child("Press delete again to remove this page."),
-                        );
-                    }
-                }
-                if self.editable {
-                    list = list.child(
-                        div()
-                            .id("nb-add-page")
-                            .test_support()
-                            .ml(px(14.0))
-                            .px(px(6.0))
-                            .h(px(26.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_color(p.text_3)
-                            .hover(|st| st.bg(p.surface_2).text_color(p.text_2))
-                            .on_click(cx.listener(|view, _, _, cx| view.add_page(cx)))
-                            .child(Icon::new(AssetIcon::Plus).xsmall())
-                            .child("Add page"),
-                    );
-                }
             }
         }
         div()
@@ -2553,22 +2674,6 @@ impl NotebooksView {
                     )
                     .when(!self.editable, |this| {
                         this.child(div().text_color(p.warn).child("Read only"))
-                    })
-                    .when(page_count > 0, |this| {
-                        this.child(
-                            self.icon_button("nb-prev-page", AssetIcon::ChevronLeft, p, false)
-                                .on_click(cx.listener(|view, _, _, cx| view.step_page(-1, cx))),
-                        )
-                        .child(
-                            div()
-                                .id("nb-page-counter")
-                                .text_color(p.text_2)
-                                .child(format!("Page {page_no} of {page_count}")),
-                        )
-                        .child(
-                            self.icon_button("nb-next-page", AssetIcon::ChevronRight, p, false)
-                                .on_click(cx.listener(|view, _, _, cx| view.step_page(1, cx))),
-                        )
                     }),
             )
             .when(show_ribbon, |this| this.child(self.render_ribbon(p, cx)))
@@ -2590,6 +2695,84 @@ impl NotebooksView {
                 )
             })
             .child(body)
+            .when(show_ribbon, |this| {
+                this.child(self.render_bottom_bar(p, page_no, page_count, cx))
+            })
+            .into_any_element()
+    }
+
+    /// The bar under the pages: the page being read in the middle, the zoom on the right.
+    fn render_bottom_bar(
+        &self,
+        p: Palette,
+        page_no: usize,
+        page_count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id("nb-bottom-bar")
+            .test_support()
+            .h(px(36.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(12.0))
+            .bg(p.surface)
+            .border_t_1()
+            .border_color(p.border)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        self.icon_button("nb-prev-page", AssetIcon::ChevronLeft, p, false)
+                            .on_click(cx.listener(|view, _, _, cx| view.step_page(-1, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("nb-page-counter")
+                            .test_support()
+                            .text_color(p.text_2)
+                            .child(format!("Page {page_no} of {page_count}")),
+                    )
+                    .child(
+                        self.icon_button("nb-next-page", AssetIcon::ChevronRight, p, false)
+                            .on_click(cx.listener(|view, _, _, cx| view.step_page(1, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(4.0))
+                    .child(
+                        self.ribbon_button("nb-zoom-out".into(), p, false, true)
+                            .child(Icon::new(AssetIcon::Minus).xsmall())
+                            .on_click(cx.listener(|view, _, _, cx| view.step_zoom_button(-1, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("nb-zoom-label")
+                            .w(px(40.0))
+                            .text_center()
+                            .text_color(p.text_2)
+                            .child(format!("{}%", (self.zoom * 100.0).round() as u32)),
+                    )
+                    .child(
+                        self.ribbon_button("nb-zoom-in".into(), p, false, true)
+                            .child(Icon::new(AssetIcon::Plus).xsmall())
+                            .on_click(cx.listener(|view, _, _, cx| view.step_zoom_button(1, cx))),
+                    )
+                    .child(
+                        self.ribbon_button("nb-zoom-fit".into(), p, false, true)
+                            .child("Fit width")
+                            .on_click(cx.listener(|view, _, _, cx| view.fit_width(cx))),
+                    ),
+            )
             .into_any_element()
     }
 

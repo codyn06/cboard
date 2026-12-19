@@ -2672,3 +2672,99 @@ fn notebooks_pages_scroll_continuously_and_the_top_bar_never_shifts(cx: &mut Tes
         }
     });
 }
+
+#[gpui_kit::test]
+fn notebooks_page_strip_bottom_bar_and_keyboard_shortcuts(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::Tool;
+    use gpui_kit::{test::TestEventExt, Modifiers};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let xs = top_bar_xs(window);
+        // The strip sits between the notebook list and the pages; collapsing it hides the
+        // thumbnails and keeps only its handle, and the top bar stays put.
+        let strip = window.find("nb-strip").bounds();
+        let pages = window.find("nb-page-scroll").bounds();
+        assert!(
+            strip.right() <= pages.left() + px(1.0),
+            "strip is left of the pages"
+        );
+        assert!(window.try_find("nb-page-open-5@1").is_some());
+        window.click("nb-strip-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-page-open-5@1").is_none());
+        assert!(window.find("nb-strip").bounds().size.width < strip.size.width);
+        assert_top_bar_at(window, &xs, "strip collapsed");
+        window.click("nb-strip-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-page-open-5@1").is_some());
+        window.click("nb-page-open-6@1", cx);
+        window.render_frame(cx);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+
+        // Page X of Y and the zoom bar live in one bar under the pages: the page in the
+        // middle, the zoom at the right.
+        let bar = window.find("nb-bottom-bar").bounds();
+        assert!(
+            bar.top() >= pages.bottom() - px(1.0),
+            "bar is under the pages"
+        );
+        let counter = window.find("nb-page-counter").bounds();
+        let zoom_in = window.find("nb-zoom-in").bounds();
+        let fit = window.find("nb-zoom-fit").bounds();
+        assert!(counter.right() < zoom_in.left() && zoom_in.right() <= fit.left() + px(1.0));
+        assert!(fit.right() <= bar.right());
+
+        // Tool keys act while the pointer is over the pages, and Ctrl + = / - / 0 zoom.
+        window.pointer_move(window.find("nb-page-scroll").bounds().center(), None, cx);
+        for (key, tool) in [
+            ("l", Tool::Select),
+            ("h", Tool::Highlighter),
+            ("e", Tool::Eraser),
+            ("t", Tool::Text),
+            ("p", Tool::Pen),
+        ] {
+            window.press(key, cx);
+            assert_eq!(nb(&app, cx).tool(), tool, "key {key}");
+        }
+        let z0 = nb(&app, cx).zoom();
+        window.press("ctrl-=", cx);
+        let z1 = nb(&app, cx).zoom();
+        assert!(z1 > z0);
+        window.press("ctrl--", cx);
+        assert!(nb(&app, cx).zoom() < z1);
+        window.press("ctrl-0", cx);
+        assert!((nb(&app, cx).zoom() - 1.0).abs() < 1e-6);
+        window.change_modifiers(Modifiers::default(), cx);
+    });
+}
+
+#[gpui_kit::test]
+fn backspace_in_another_text_field_never_deletes_the_selected_strokes(cx: &mut TestAppContext) {
+    use gpui_kit::{test::TestEventExt, MouseButton};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let card = window.find("nb-page-5@1").bounds().origin;
+        let at = |x: f32, y: f32| card + point(px(x), px(y));
+        window.drag(at(300.0, 300.0), at(420.0, 300.0), cx);
+        let before = strokes_of(&app, cx, "5@1").len();
+        window.click("nb-tool-select", cx);
+        window.pointer_down(at(360.0, 300.0), MouseButton::Left, cx);
+        window.pointer_up(at(360.0, 300.0), MouseButton::Left, cx);
+        assert_eq!(nb(&app, cx).selected_count(), 1);
+
+        // The command palette takes the keyboard. Moving the pointer back over the pages and
+        // pressing Backspace edits the palette's text, never the strokes.
+        window.press("ctrl-k", cx);
+        assert!(app.read(cx).is_palette_open());
+        window.pointer_move(at(360.0, 300.0), None, cx);
+        window.pointer_move(at(380.0, 320.0), None, cx);
+        window.press("backspace", cx);
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), before);
+        assert_eq!(nb(&app, cx).selected_count(), 1);
+        assert!(app.read(cx).is_palette_open());
+    });
+}
