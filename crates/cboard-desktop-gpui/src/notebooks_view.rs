@@ -3563,6 +3563,7 @@ impl NotebooksView {
                 .borrow_mut()
                 .retain(|id, _| live.contains(id.as_str()));
         }
+        *self.doc_overlay.borrow_mut() = None;
         for page in &self.state.pages {
             last_page = Some(page.id.clone());
             let markers: HashMap<String, ListMarker> = page
@@ -3607,35 +3608,8 @@ impl NotebooksView {
                 let body = if in_place {
                     // The field lays its text out in one weight, so bold is drawn by striking the
                     // bold runs twice a hair apart: every glyph keeps the width the field gave it.
-                    let all = run_highlights(&rendered, p);
-                    let base: Vec<_> = all
-                        .iter()
-                        .cloned()
-                        .map(|(r, mut s)| {
-                            s.font_weight = None;
-                            (r, s)
-                        })
-                        .collect();
-                    let strike: Vec<_> = all
-                        .iter()
-                        .cloned()
-                        .map(|(r, s)| {
-                            if s.font_weight.is_some() {
-                                let mut s = s;
-                                s.font_weight = None;
-                                (r, s)
-                            } else {
-                                (
-                                    r,
-                                    HighlightStyle {
-                                        color: Some(gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)),
-                                        ..Default::default()
-                                    },
-                                )
-                            }
-                        })
-                        .collect();
-                    let bolded = all.iter().any(|(_, s)| s.font_weight.is_some());
+                    let (base, strike) = in_place_layers(&run_highlights(&rendered, p), color);
+                    let bolded = !strike.is_empty();
                     let styled = StyledText::new(rendered.text.clone()).with_highlights(base);
                     *self.doc_overlay.borrow_mut() = Some(styled.layout().clone());
                     let copy = |left: f32, text: StyledText| {
@@ -3643,8 +3617,14 @@ impl NotebooksView {
                             .absolute()
                             .top(px(DOC_FIELD_INSET.1))
                             .left(px(left))
-                            .right(px(DOC_FIELD_INSET.0))
-                            .text_color(color)
+                            // Both copies are as wide as the field's text, so they wrap alike.
+                            .right(px(DOC_FIELD_INSET.0 - (left - DOC_FIELD_INSET.0)))
+                            // The strike copy draws only its bold runs: its gaps stay clear.
+                            .text_color(if left == DOC_FIELD_INSET.0 {
+                                color
+                            } else {
+                                gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)
+                            })
                             .child(text)
                     };
                     div()
@@ -4686,6 +4666,37 @@ impl NotebooksView {
     }
 }
 
+type StyledRange = (std::ops::Range<usize>, HighlightStyle);
+
+/// The two copies a block with marks is drawn from while it is edited: the base copy, in one
+/// weight so each glyph is as wide as the field's, and the strike copy that draws only the bold
+/// runs again a hair to the right (empty when nothing is bold). Gaps between styled ranges
+/// inherit the copy's own colour, which is clear in the strike copy.
+fn in_place_layers(all: &[StyledRange], ink: Hsla) -> (Vec<StyledRange>, Vec<StyledRange>) {
+    let base = all
+        .iter()
+        .cloned()
+        .map(|(r, mut s)| {
+            s.font_weight = None;
+            (r, s)
+        })
+        .collect();
+    let strike = all
+        .iter()
+        .filter(|(_, s)| s.font_weight.is_some())
+        .map(|(r, s)| {
+            (
+                r.clone(),
+                HighlightStyle {
+                    color: Some(s.color.unwrap_or(ink)),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    (base, strike)
+}
+
 /// The type a block is drawn in, which its field is given too.
 #[derive(Clone)]
 struct FieldLook {
@@ -5632,6 +5643,64 @@ impl NotebooksView {
 mod tests {
     use super::*;
     use crate::{notebooks_model::LoadState, runtime::EmbeddedServer};
+
+    #[test]
+    fn the_strike_copy_draws_only_the_bold_runs_and_the_base_copy_has_no_weight() {
+        let ink = gpui_kit::hsla(0.5, 0.5, 0.5, 1.0);
+        let link = gpui_kit::hsla(0.6, 1.0, 0.5, 1.0);
+        let bold = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            underline: Some(UnderlineStyle {
+                thickness: px(1.0),
+                color: None,
+                wavy: false,
+            }),
+            background_color: Some(ink),
+            ..Default::default()
+        };
+        let all = vec![
+            (0..3, HighlightStyle::default()),
+            (3..6, bold),
+            (
+                8..10,
+                HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    color: Some(link),
+                    ..Default::default()
+                },
+            ),
+            (
+                10..12,
+                HighlightStyle {
+                    font_style: Some(FontStyle::Italic),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let (base, strike) = in_place_layers(&all, ink);
+        assert_eq!(base.len(), 4);
+        assert!(base.iter().all(|(_, s)| s.font_weight.is_none()));
+        assert_eq!(
+            base[3].1.font_style,
+            Some(FontStyle::Italic),
+            "other marks stay"
+        );
+        assert_eq!(strike.len(), 2, "only the bold runs are struck again");
+        assert_eq!(strike[0].0, 3..6);
+        assert_eq!(strike[0].1.color, Some(ink), "in the ink the copy draws in");
+        assert_eq!(strike[1].1.color, Some(link), "a link keeps its colour");
+        for (_, s) in &strike {
+            assert!(
+                s.underline.is_none() && s.background_color.is_none() && s.font_weight.is_none(),
+                "no second underline or background over the first"
+            );
+        }
+        assert!(
+            in_place_layers(&all[..1], ink).1.is_empty(),
+            "no bold, no second copy"
+        );
+    }
+
     use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
 
     fn mount(
