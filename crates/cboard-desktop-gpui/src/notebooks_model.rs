@@ -13,7 +13,7 @@ use cboard_core::{
 };
 use cboard_web::{
     model::{SceneNode, SceneResponse},
-    notes::{self, Block, Notebook, NotesFilter, Page, Stroke},
+    notes::{self, Block, ListStyle, Notebook, NotesFilter, Page, Stroke},
 };
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -194,6 +194,30 @@ impl NotebookState {
         }
     }
 
+    /// Shows marks the server has not read back yet.
+    pub fn set_block_spans(&mut self, id: &str, spans: Vec<cboard_core::notes::Span>) {
+        if let Some(b) = self
+            .pages
+            .iter_mut()
+            .flat_map(|p| p.blocks.iter_mut())
+            .find(|b| b.id == id)
+        {
+            b.spans = spans;
+        }
+    }
+
+    /// Shows a task's tick before the server's read confirms it.
+    pub fn set_block_checked(&mut self, id: &str, checked: bool) {
+        if let Some(b) = self
+            .pages
+            .iter_mut()
+            .flat_map(|p| p.blocks.iter_mut())
+            .find(|b| b.id == id)
+        {
+            b.checked = checked;
+        }
+    }
+
     /// Like `set_block_text` for a document, where an emptied paragraph stays on the page.
     pub fn set_doc_block_text(&mut self, id: &str, text: &str) {
         if let Some(b) = self
@@ -202,11 +226,7 @@ impl NotebookState {
             .flat_map(|p| p.blocks.iter_mut())
             .find(|b| b.id == id)
         {
-            b.spans = if text.is_empty() {
-                Vec::new()
-            } else {
-                vec![cboard_core::notes::Span::plain(text)]
-            };
+            b.spans = crate::doc_text::spans_after_text(&b.spans, text);
         }
     }
 
@@ -266,23 +286,27 @@ pub fn create_document_ops(title: &str) -> Value {
     notes::create_notebook_ops(title.trim(), PageTemplate::Doc)
 }
 
-/// The block types the document bar offers, each one a `meta.block` (and `level`) value.
+/// The block types the document bar offers, each one a `meta.block` (and `level`, `list`) value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocBlock {
     Paragraph,
     Heading(u8),
     List,
+    Numbered,
+    Task,
     Quote,
     Code,
 }
 
 impl DocBlock {
-    pub const ALL: [DocBlock; 7] = [
+    pub const ALL: [DocBlock; 9] = [
         DocBlock::Paragraph,
         DocBlock::Heading(1),
         DocBlock::Heading(2),
         DocBlock::Heading(3),
         DocBlock::List,
+        DocBlock::Numbered,
+        DocBlock::Task,
         DocBlock::Quote,
         DocBlock::Code,
     ];
@@ -294,6 +318,8 @@ impl DocBlock {
             DocBlock::Heading(2) => "H2",
             DocBlock::Heading(_) => "H3",
             DocBlock::List => "• List",
+            DocBlock::Numbered => "1. List",
+            DocBlock::Task => "Tasks",
             DocBlock::Quote => "Quote",
             DocBlock::Code => "Code",
         }
@@ -306,6 +332,8 @@ impl DocBlock {
             DocBlock::Heading(2) => "h2",
             DocBlock::Heading(_) => "h3",
             DocBlock::List => "list",
+            DocBlock::Numbered => "numbered",
+            DocBlock::Task => "task",
             DocBlock::Quote => "quote",
             DocBlock::Code => "code",
         }
@@ -315,35 +343,103 @@ impl DocBlock {
     pub fn of(block: &Block) -> DocBlock {
         match block.kind {
             RichBlockKind::Heading => DocBlock::Heading(block.level.clamp(1, 3)),
-            RichBlockKind::List => DocBlock::List,
+            RichBlockKind::List => match block.list {
+                ListStyle::Bullet => DocBlock::List,
+                ListStyle::Numbered => DocBlock::Numbered,
+                ListStyle::Task => DocBlock::Task,
+            },
             RichBlockKind::Callout => DocBlock::Quote,
             RichBlockKind::Code => DocBlock::Code,
             _ => DocBlock::Paragraph,
         }
     }
 
+    /// Whether the block is a list item of any style.
+    pub fn is_list(self) -> bool {
+        matches!(self, DocBlock::List | DocBlock::Numbered | DocBlock::Task)
+    }
+
     fn meta_block(self) -> &'static str {
         match self {
             DocBlock::Paragraph => "paragraph",
             DocBlock::Heading(_) => "heading",
-            DocBlock::List => "list",
+            DocBlock::List | DocBlock::Numbered | DocBlock::Task => "list",
             DocBlock::Quote => "callout",
             DocBlock::Code => "code",
         }
     }
+
+    fn list_style(self) -> ListStyle {
+        match self {
+            DocBlock::Numbered => ListStyle::Numbered,
+            DocBlock::Task => ListStyle::Task,
+            _ => ListStyle::Bullet,
+        }
+    }
 }
 
-/// Changes a block's type. `None` when it already has it.
+/// Changes a block's type. `None` when it already has it. A list style is stored beside
+/// `block: "list"` (`meta.list`), so leaving a numbered or task list clears it and its tick.
 pub fn set_block_type_ops(block: &Block, to: DocBlock) -> Option<Value> {
     if DocBlock::of(block) == to {
         return None;
     }
-    let mut ops =
-        vec![json!({"op": "set_meta", "node": block.id, "key": "block", "value": to.meta_block()})];
+    let set = |key: &str, value: Value| json!({"op": "set_meta", "node": block.id, "key": key, "value": value});
+    let mut ops = vec![set("block", json!(to.meta_block()))];
     if let DocBlock::Heading(level) = to {
-        ops.push(json!({"op": "set_meta", "node": block.id, "key": "level", "value": level}));
+        ops.push(set("level", json!(level)));
+    }
+    let style = to.list_style();
+    if block.list != style {
+        ops.push(set(
+            "list",
+            if style == ListStyle::Bullet {
+                Value::Null
+            } else {
+                json!(style.as_str())
+            },
+        ));
+    }
+    if block.checked && to != DocBlock::Task {
+        ops.push(set("checked", Value::Null));
     }
     Some(Value::Array(ops))
+}
+
+/// Ticks or unticks a task item.
+pub fn toggle_task_ops(block: &Block) -> Value {
+    json!([{"op": "set_meta", "node": block.id, "key": "checked", "value": !block.checked}])
+}
+
+/// What leads a block of a document: nothing, a bullet, its number in a run of numbered items
+/// (it restarts at 1 after any other block), or a task box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListMarker {
+    None,
+    Bullet,
+    Number(usize),
+    Task { checked: bool },
+}
+
+pub fn list_markers(blocks: &[Block]) -> Vec<ListMarker> {
+    let mut run = 0;
+    blocks
+        .iter()
+        .map(|b| match DocBlock::of(b) {
+            DocBlock::Numbered => {
+                run += 1;
+                ListMarker::Number(run)
+            }
+            other => {
+                run = 0;
+                match other {
+                    DocBlock::List => ListMarker::Bullet,
+                    DocBlock::Task => ListMarker::Task { checked: b.checked },
+                    _ => ListMarker::None,
+                }
+            }
+        })
+        .collect()
 }
 
 /// The ops that turn a block's text into `new_text` in a document. Unlike a notebook's text box, an
@@ -365,7 +461,7 @@ pub fn doc_block_spacing(block: DocBlock) -> (f32, f32) {
         DocBlock::Heading(1) => (22.0, 6.0),
         DocBlock::Heading(2) => (18.0, 4.0),
         DocBlock::Heading(_) => (14.0, 2.0),
-        DocBlock::List => (0.0, 2.0),
+        DocBlock::List | DocBlock::Numbered | DocBlock::Task => (0.0, 2.0),
         DocBlock::Quote | DocBlock::Code => (8.0, 8.0),
         DocBlock::Paragraph => (0.0, 8.0),
     }
@@ -521,8 +617,23 @@ pub fn finish_stroke_ops(
     color: &str,
     width: f64,
 ) -> Option<Value> {
+    finish_anchored_stroke_ops(page, raw, highlighter, color, width, None)
+}
+
+/// [finish_stroke_ops] for margin ink on a document: `anchor` is the block the stroke belongs to
+/// and where its top-left is on the sheet now, so the stroke follows the block when text above it
+/// grows or shrinks.
+pub fn finish_anchored_stroke_ops(
+    page: &Page,
+    raw: &[Sample],
+    highlighter: bool,
+    color: &str,
+    width: f64,
+    anchor: Option<(&str, (f64, f64))>,
+) -> Option<Value> {
     let samples = cap_points(&smooth(raw, SMOOTH_STEPS), epsilon(1.0));
-    let meta = notes::stroke_meta(&samples, width, color, highlighter, None)?;
+    let anchor = anchor.map(|(id, (x, y))| (id, cboard_canvas::Point::new(x, y)));
+    let meta = notes::stroke_meta(&samples, width, color, highlighter, anchor)?;
     Some(stroke_create_ops(page, meta))
 }
 
@@ -958,6 +1069,26 @@ pub fn apply_local(
         .collect())
 }
 
+/// The spans of a node as the notes surface reads them: its rich text, else its plain text.
+fn node_spans(n: &SceneNode) -> Vec<cboard_core::notes::Span> {
+    if n.richtext.is_array() {
+        cboard_core::notes::spans_from_delta(&n.richtext)
+    } else if n.text.is_empty() {
+        Vec::new()
+    } else {
+        vec![cboard_core::notes::Span::plain(&n.text)]
+    }
+}
+
+/// A node's `richtext` for spans: null unless some text is marked.
+fn marked_delta(spans: &[cboard_core::notes::Span]) -> Value {
+    if spans.iter().any(|s| !s.marks.is_empty()) {
+        crate::doc_text::spans_to_delta(spans)
+    } else {
+        Value::Null
+    }
+}
+
 /// [`apply_local`] returning every created node in operation order, as a server reply lists
 /// them (undo needs the order).
 pub fn apply_local_ordered(
@@ -1059,14 +1190,27 @@ pub fn apply_local_ordered(
                 if pos > chars.len() || pos + delete > chars.len() {
                     return Err(format!("text range out of bounds on {node}"));
                 }
-                n.text = chars[..pos]
-                    .iter()
-                    .chain(insert.chars().collect::<Vec<_>>().iter())
-                    .chain(chars[pos + delete..].iter())
-                    .collect();
-                n.richtext = Value::Null;
+                // The marks of the untouched text stay, as on the server.
+                let spans = notes::apply_edit(&node_spans(n), pos, delete, &insert);
+                n.text = notes::text_of(&spans);
+                n.richtext = marked_delta(&spans);
             }
-            SceneOp::Move { .. } | SceneOp::Mark { .. } => {
+            SceneOp::Mark {
+                node,
+                start,
+                end,
+                key,
+                value,
+            } => {
+                let node = resolve(&named, &node);
+                let n = find(resp, &node).ok_or(format!("node not found: {node}"))?;
+                if start > end || end > n.text.chars().count() {
+                    return Err(format!("mark range out of bounds on {node}"));
+                }
+                let spans = notes::apply_mark(&node_spans(n), start, end, &key, &value);
+                n.richtext = marked_delta(&spans);
+            }
+            SceneOp::Move { .. } => {
                 return Err("unsupported local op".into());
             }
         }
@@ -1085,6 +1229,8 @@ mod tests {
             spans: Vec::new(),
             pos: 0,
             level,
+            list: ListStyle::Bullet,
+            checked: false,
             x: None,
             y: None,
             w: None,
@@ -1828,6 +1974,8 @@ mod tests {
             spans: vec![cboard_core::notes::Span::plain("hello")],
             pos: 0,
             level: 1,
+            list: ListStyle::Bullet,
+            checked: false,
             x: None,
             y: None,
             w: None,
@@ -1845,5 +1993,147 @@ mod tests {
             top1 > top2 && top2 > top_p,
             "bigger headings open more space"
         );
+    }
+
+    fn list_item(id: &str, list: ListStyle, checked: bool) -> Block {
+        Block {
+            id: id.into(),
+            kind: RichBlockKind::List,
+            list,
+            checked,
+            ..block(RichBlockKind::List, 1)
+        }
+    }
+
+    #[test]
+    fn numbered_and_task_items_are_their_own_block_types_stored_beside_list() {
+        let bullet = list_item("1@1", ListStyle::Bullet, false);
+        let numbered = list_item("2@1", ListStyle::Numbered, false);
+        let task = list_item("3@1", ListStyle::Task, true);
+        assert_eq!(DocBlock::of(&bullet), DocBlock::List);
+        assert_eq!(DocBlock::of(&numbered), DocBlock::Numbered);
+        assert_eq!(DocBlock::of(&task), DocBlock::Task);
+        assert!(DocBlock::ALL.iter().filter(|b| b.is_list()).count() == 3);
+        assert_eq!(DocBlock::Numbered.label(), "1. List");
+
+        // A paragraph becomes a numbered item: the server only knows `list`, so the style is meta.
+        let para = block(RichBlockKind::Paragraph, 1);
+        let ops = set_block_type_ops(&para, DocBlock::Numbered).unwrap();
+        assert_eq!(ops[0]["value"], "list");
+        assert_eq!(
+            (ops[1]["key"].as_str(), ops[1]["value"].as_str()),
+            (Some("list"), Some("numbered"))
+        );
+        // A bullet needs no marker; leaving a task clears the marker and the tick.
+        let ops = set_block_type_ops(&para, DocBlock::List).unwrap();
+        assert_eq!(ops.as_array().unwrap().len(), 1);
+        let ops = set_block_type_ops(&task, DocBlock::Paragraph).unwrap();
+        let keys: Vec<_> = ops
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, ["block", "list", "checked"]);
+        assert_eq!(ops[1]["value"], Value::Null);
+        // Task to numbered keeps nothing of the tick; the same type is a no-op.
+        assert!(set_block_type_ops(&numbered, DocBlock::Numbered).is_none());
+        let ops = set_block_type_ops(&task, DocBlock::Numbered).unwrap();
+        assert_eq!(ops.as_array().unwrap().last().unwrap()["key"], "checked");
+        // Bullet to numbered changes only the marker.
+        let ops = set_block_type_ops(&bullet, DocBlock::Numbered).unwrap();
+        assert_eq!(ops[1]["value"], "numbered");
+    }
+
+    #[test]
+    fn a_numbered_run_counts_from_one_and_restarts_after_any_other_block() {
+        let n = |id: &str| list_item(id, ListStyle::Numbered, false);
+        let blocks = vec![
+            n("1@1"),
+            n("2@1"),
+            block(RichBlockKind::Paragraph, 1),
+            n("3@1"),
+            list_item("4@1", ListStyle::Task, true),
+            list_item("5@1", ListStyle::Task, false),
+            list_item("6@1", ListStyle::Bullet, false),
+            n("7@1"),
+        ];
+        assert_eq!(
+            list_markers(&blocks),
+            [
+                ListMarker::Number(1),
+                ListMarker::Number(2),
+                ListMarker::None,
+                ListMarker::Number(1),
+                ListMarker::Task { checked: true },
+                ListMarker::Task { checked: false },
+                ListMarker::Bullet,
+                ListMarker::Number(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn ticking_a_task_flips_meta_checked() {
+        let open = list_item("3@1", ListStyle::Task, false);
+        assert_eq!(toggle_task_ops(&open)[0]["value"], true);
+        let done = list_item("3@1", ListStyle::Task, true);
+        assert_eq!(toggle_task_ops(&done)[0]["value"], false);
+    }
+
+    #[test]
+    fn the_local_scene_applies_marks_and_edits_keep_them() {
+        let mut resp: SceneResponse = serde_json::from_value(json!({"nodes": [
+            {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "D"},
+            {"id": "2@1", "kind": "SpatialCanvas", "parent": "1@1", "position": 0, "meta": {"template": "doc"}},
+            {"id": "3@1", "kind": "RichBlock", "parent": "2@1", "position": 0, "text": "hello world"}
+        ]})).unwrap();
+        let mut seq = 0;
+        apply_local_ordered(
+            &mut resp,
+            &json!([{"op": "mark", "node": "3@1", "start": 6, "end": 11, "key": "bold", "value": true}]),
+            &mut seq,
+        )
+        .unwrap();
+        let spans = |r: &SceneResponse| node_spans(r.nodes.iter().find(|n| n.id == "3@1").unwrap());
+        let bold = |t: &str| {
+            let mut s = cboard_core::notes::Span::plain(t);
+            s.marks.insert("bold".into(), json!(true));
+            s
+        };
+        assert_eq!(
+            spans(&resp),
+            vec![cboard_core::notes::Span::plain("hello "), bold("world")]
+        );
+        // Typing at the start leaves the bold run alone; the text is the plain text of the spans.
+        apply_local_ordered(
+            &mut resp,
+            &json!([{"op": "edit_text", "node": "3@1", "pos": 0, "insert": "oh "}]),
+            &mut seq,
+        )
+        .unwrap();
+        let node = resp.nodes.iter().find(|n| n.id == "3@1").unwrap();
+        assert_eq!(node.text, "oh hello world");
+        assert_eq!(spans(&resp).last(), Some(&bold("world")));
+        // Unmarking everything returns to plain text.
+        apply_local_ordered(
+            &mut resp,
+            &json!([{"op": "mark", "node": "3@1", "start": 9, "end": 14, "key": "bold", "value": null}]),
+            &mut seq,
+        )
+        .unwrap();
+        assert!(resp
+            .nodes
+            .iter()
+            .find(|n| n.id == "3@1")
+            .unwrap()
+            .richtext
+            .is_null());
+        assert!(apply_local_ordered(
+            &mut resp,
+            &json!([{"op": "mark", "node": "3@1", "start": 0, "end": 99, "key": "bold", "value": true}]),
+            &mut seq
+        )
+        .is_err());
     }
 }

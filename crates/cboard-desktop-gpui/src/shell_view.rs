@@ -16,7 +16,10 @@ use crate::{
         SettingsSection, SidebarState, Surface, Toast, ToastKind, REFRESH_SPIN_PERIOD, TOAST_SECS,
     },
     notebooks_model::NotebookSelection,
-    notebooks_view::{NotebookSelectionChanged, NotebooksView, StartNotebooksSidebarResize},
+    notebooks_view::{
+        NotebookSelectionChanged, NotebooksView, OpenCiteTarget, StartNotebooksSidebarResize,
+        ToggleBold, ToggleCode, ToggleItalic, ToggleStrike, ToggleUnderline, DOC_FIELD_CONTEXT,
+    },
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
     scene::{
@@ -116,6 +119,17 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-z", Redo, Some("NotebooksWorkspace")),
         KeyBinding::new("ctrl-y", Redo, Some("NotebooksWorkspace")),
         KeyBinding::new("cmd-y", Redo, Some("NotebooksWorkspace")),
+        // Marks in a document block (Ctrl+K, Link, is taken by the field itself: see `doc_field`).
+        KeyBinding::new("ctrl-b", ToggleBold, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-b", ToggleBold, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-i", ToggleItalic, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-i", ToggleItalic, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-u", ToggleUnderline, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-u", ToggleUnderline, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-shift-x", ToggleStrike, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-shift-x", ToggleStrike, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-e", ToggleCode, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-e", ToggleCode, Some(DOC_FIELD_CONTEXT)),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -714,6 +728,42 @@ impl CboardApp {
         self.notebooks = None;
         self.notebooks_seed = Some(scene);
         cx.notify();
+    }
+
+    /// Puts the Workspace reader on `open` with a body and pointer counts, without a server
+    /// read (tests).
+    #[doc(hidden)]
+    pub fn seed_docs_for_test(
+        &mut self,
+        docs: &[(&str, &str)],
+        open: &str,
+        body: &str,
+        pointers: &[(&str, usize)],
+        cx: &mut Context<Self>,
+    ) {
+        // The app has no server in tests, so the reader is built here instead of in render.
+        let view = self.docs.get_or_insert_with(|| {
+            cx.new(|_| {
+                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").expect("client"));
+                DocsView::new_unloaded(api, "test".into())
+            })
+        });
+        let view = view.clone();
+        view.update(cx, |d, cx| d.seed_for_test(docs, open, body, pointers, cx));
+    }
+
+    /// The inbound pointer count of the file open in the Workspace reader (tests).
+    #[doc(hidden)]
+    pub fn docs_pointer_count_for_test(&self, cx: &gpui_kit::App) -> Option<usize> {
+        self.docs.as_ref().and_then(|d| d.read(cx).pointer_count())
+    }
+
+    /// The file open in the Workspace reader (tests).
+    #[doc(hidden)]
+    pub fn docs_open_path_for_test(&self, cx: &gpui_kit::App) -> Option<String> {
+        self.docs
+            .as_ref()
+            .and_then(|d| d.read(cx).selected_for_test().map(str::to_owned))
     }
 
     pub fn notebook_selection(&self) -> &NotebookSelection {
@@ -3740,6 +3790,22 @@ impl Render for CboardApp {
                         this.start_sidebar_resize(ResizeSide::Left, ev.0, cx);
                     })
                     .detach();
+                    // A cite chip: a repo doc opens in Workspace docs, a graph node in the graph.
+                    cx.subscribe(&view, |this, _, ev: &OpenCiteTarget, cx| {
+                        match crate::doc_text::parse_target(&ev.0) {
+                            crate::doc_text::CiteTarget::Workspace(path) => {
+                                this.open_doc_path = Some(path);
+                                this.docs_mine = false;
+                                this.switch_surface(Surface::Documents, None, cx);
+                            }
+                            crate::doc_text::CiteTarget::Graph(id) => {
+                                this.jump = Some(id);
+                                this.switch_surface(Surface::Graph, None, cx);
+                            }
+                            crate::doc_text::CiteTarget::Document(_) => {}
+                        }
+                    })
+                    .detach();
                     self.user_docs = Some(view);
                 }
                 if let Some(mine) = self.user_docs.as_ref() {
@@ -3969,6 +4035,18 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
                 if this.modal.is_some() {
                     return;
+                }
+                // Ctrl+K is Link while a document block is open (a binding without a context
+                // outranks one with it, so the redirect lives here). Escape then Ctrl+K opens the palette.
+                if this.surface == Surface::Documents && !this.palette_open {
+                    if let Some(docs) = this.user_docs.clone() {
+                        if docs.read(cx).is_editing_block() {
+                            docs.update(cx, |n, cx| {
+                                n.toggle_mark(crate::doc_text::Mark::Link, window, cx)
+                            });
+                            return;
+                        }
+                    }
                 }
                 if this.palette_open {
                     this.close_palette(window, cx);

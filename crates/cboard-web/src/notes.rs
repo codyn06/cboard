@@ -128,10 +128,42 @@ pub struct Block {
     pub pos: usize,
     /// Heading depth 1 to 3 (`meta.level`, #316); 1 when unset or out of range.
     pub level: u8,
+    /// How a `list` block is marked (`meta.list`); a bullet when unset (what /next draws).
+    pub list: ListStyle,
+    /// Whether a task item is ticked (`meta.checked`).
+    pub checked: bool,
     /// Free-placed boxes (non-`doc` pages) only; page-local.
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub w: Option<f64>,
+}
+
+/// The marker of a `list` block. Stored beside `meta.block: "list"` (the server rejects unknown
+/// block kinds), so an older client still shows a numbered or task item as a bullet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListStyle {
+    #[default]
+    Bullet,
+    Numbered,
+    Task,
+}
+
+impl ListStyle {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "numbered" => Self::Numbered,
+            "task" => Self::Task,
+            _ => Self::Bullet,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bullet => "bullet",
+            Self::Numbered => "numbered",
+            Self::Task => "task",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -371,6 +403,16 @@ fn block_of(n: &SceneNode) -> Block {
             .and_then(Value::as_u64)
             .filter(|l| (1..=3).contains(l))
             .map_or(1, |l| l as u8),
+        list: n
+            .meta
+            .get("list")
+            .and_then(Value::as_str)
+            .map_or(ListStyle::Bullet, ListStyle::parse),
+        checked: n
+            .meta
+            .get("checked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         x: num(&n.meta, "x"),
         y: num(&n.meta, "y"),
         w: num(&n.meta, "w"),
@@ -1141,7 +1183,16 @@ pub fn picker_rows(reply: &Value) -> Vec<(String, String, String)> {
 /// block goes right after `b` by its real child index, which hidden or non-text siblings
 /// (ink strokes) can make differ from its index among the page's blocks.
 pub fn split_ops(page: &str, b: &Block, at: usize) -> Vec<SceneOp> {
-    split_block_ops(&b.id, page, b.pos, Some(b.kind), &b.spans, at, "split")
+    let mut ops = split_block_ops(&b.id, page, b.pos, Some(b.kind), &b.spans, at, "split");
+    // The core builder copies only `meta.block`: a numbered or task item continues as one (unticked).
+    if b.kind == RichBlockKind::List && b.list != ListStyle::Bullet {
+        ops.push(SceneOp::SetMeta {
+            node: "$split".into(),
+            key: "list".into(),
+            value: json!(b.list.as_str()),
+        });
+    }
+    ops
 }
 
 pub fn merge_ops(prev: &Block, cur: &Block) -> Vec<SceneOp> {
@@ -2038,6 +2089,8 @@ mod tests {
             spans: vec![Span::plain("abc")],
             pos: 2,
             level: 1,
+            list: ListStyle::Bullet,
+            checked: false,
             x: None,
             y: None,
             w: None,
@@ -2054,6 +2107,68 @@ mod tests {
         assert_eq!(
             merge_ops(&prev, &b).last(),
             Some(&SceneOp::Delete { node: "4@1".into() })
+        );
+    }
+
+    #[test]
+    fn a_numbered_or_task_item_splits_into_the_same_list_style() {
+        let item = |list| Block {
+            list,
+            checked: true,
+            ..blk("4@1", RichBlockKind::List, 1, "abc")
+        };
+        let split_style = |b: &Block| {
+            split_ops("2@1", b, 1).into_iter().find_map(|op| match op {
+                SceneOp::SetMeta { node, key, value } if node == "$split" && key == "list" => {
+                    Some(value)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(
+            split_style(&item(ListStyle::Numbered)),
+            Some(json!("numbered"))
+        );
+        assert_eq!(split_style(&item(ListStyle::Task)), Some(json!("task")));
+        assert_eq!(
+            split_style(&item(ListStyle::Bullet)),
+            None,
+            "a bullet needs no marker"
+        );
+        let heading = Block {
+            list: ListStyle::Numbered,
+            ..blk("4@1", RichBlockKind::Heading, 1, "abc")
+        };
+        assert_eq!(
+            split_style(&heading),
+            None,
+            "only list blocks carry a style"
+        );
+    }
+
+    #[test]
+    fn block_meta_reads_the_list_style_and_ticked_state() {
+        let node = |meta: Value| SceneNode {
+            id: "1@1".into(),
+            kind: "RichBlock".into(),
+            parent: None,
+            position: 0,
+            title: String::new(),
+            text: "x".into(),
+            meta,
+            richtext: Value::Null,
+        };
+        let b = block_of(&node(
+            json!({"block": "list", "list": "task", "checked": true}),
+        ));
+        assert_eq!((b.list, b.checked), (ListStyle::Task, true));
+        let b = block_of(&node(json!({"block": "list", "list": "numbered"})));
+        assert_eq!((b.list, b.checked), (ListStyle::Numbered, false));
+        let b = block_of(&node(json!({"block": "list", "list": "bogus"})));
+        assert_eq!(
+            b.list,
+            ListStyle::Bullet,
+            "unknown styles fall back to a bullet"
         );
     }
 
@@ -2361,6 +2476,8 @@ mod tests {
             spans: vec![Span::plain(text)],
             pos: 0,
             level,
+            list: ListStyle::Bullet,
+            checked: false,
             x: None,
             y: None,
             w: None,

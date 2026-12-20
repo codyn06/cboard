@@ -420,6 +420,45 @@ impl ApiClient {
         Ok(())
     }
 
+    /// Graph nodes matching `text` for the `[[` picker, as (id, title, type), through the graph
+    /// query route the web notes use.
+    pub(crate) async fn search_graph_nodes(
+        &self,
+        project: &str,
+        text: &str,
+    ) -> Result<Vec<(String, String, String)>, String> {
+        let url = cboard_web::notes::picker_url(&percent_encode_component(project), text);
+        let reply: serde_json::Value = self.send_get(&url).await?;
+        Ok(cboard_web::notes::picker_rows(&reply))
+    }
+
+    /// How many graph nodes point at each workspace file: nodes whose repo provenance names it, or
+    /// whose import key is `doc:<path>#…`. The server has no filter by path, so this reads the
+    /// non-code layers page by page (bounded) through the existing query route.
+    pub(crate) async fn fetch_pointer_counts(
+        &self,
+        project: &str,
+    ) -> Result<std::collections::HashMap<String, usize>, String> {
+        const PAGE: usize = 300;
+        const MAX_PAGES: usize = 12;
+        let mut acc = std::collections::HashMap::new();
+        let mut cursor = String::new();
+        for _ in 0..MAX_PAGES {
+            let reply: serde_json::Value = self
+                .send_get(&format!(
+                    "/v1/graph/projects/{}/query?limit={PAGE}&layers=planning,research,handoff,whiteboard{cursor}",
+                    percent_encode_component(project)
+                ))
+                .await?;
+            crate::repo_md::add_pointers(&reply, &mut acc);
+            match reply["nextCursor"].as_str().filter(|c| !c.is_empty()) {
+                Some(next) => cursor = format!("&cursor={}", percent_encode_component(next)),
+                None => break,
+            }
+        }
+        Ok(acc.into_iter().map(|(k, v)| (k, v.len())).collect())
+    }
+
     pub(crate) async fn fetch_workspace_docs(
         &self,
         project: &str,
@@ -433,17 +472,19 @@ impl ApiClient {
         &self,
         project: &str,
         path: &str,
-    ) -> Result<String, ReadError> {
+    ) -> Result<(String, String), ReadError> {
         #[derive(Deserialize)]
         struct FileReply {
             text: String,
+            #[serde(default)]
+            sha256: String,
         }
         let pid = percent_encode_component(project);
         let path = percent_encode_component(path);
         let reply: FileReply = self
             .get_response(&format!("/v1/projects/{pid}/workspace/file?path={path}"))
             .await?;
-        Ok(reply.text)
+        Ok((reply.text, reply.sha256))
     }
 
     pub async fn fetch_workspace_root(&self, project_id: &str) -> Result<Option<String>, String> {
