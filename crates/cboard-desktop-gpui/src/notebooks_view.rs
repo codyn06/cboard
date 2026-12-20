@@ -6641,6 +6641,8 @@ impl NotebooksView {
         if ops.is_empty() {
             return;
         }
+        // A new action ends what the field's own Undo could still have given back.
+        self.field_undos = 0;
         let Some(block) = self.state.block(id).cloned() else {
             return;
         };
