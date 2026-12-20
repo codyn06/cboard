@@ -596,6 +596,48 @@ impl DocsView {
         }));
     }
 
+    /// A reader that has not read anything and reads nothing (tests).
+    pub(crate) fn new_unloaded(api: Arc<ApiClient>, project: String) -> Self {
+        Self::empty(api, project)
+    }
+
+    /// Shows `open` with `body` as the reader would after a listing and a read, and `pointers` as
+    /// the counts, and stops the reads that would replace them (tests).
+    pub(crate) fn seed_for_test(
+        &mut self,
+        docs: &[(&str, &str)],
+        open: &str,
+        body: &str,
+        pointers: &[(&str, usize)],
+        cx: &mut Context<Self>,
+    ) {
+        self.list = Some(Ok(Listing {
+            truncated: false,
+            entries: docs
+                .iter()
+                .map(|(path, title)| Entry {
+                    section: Section::Docs,
+                    path: (*path).into(),
+                    title: (*title).into(),
+                    size: body.len() as u64,
+                    mtime_ms: 1,
+                })
+                .collect(),
+        }));
+        self.selected = Some(open.into());
+        self.body = Some(Ok(body.into()));
+        self.pointers = Some(pointers.iter().map(|(p, n)| ((*p).into(), *n)).collect());
+        self.pointers_at = Some(Instant::now());
+        self.listing = Some(cx.spawn(async move |_, _| std::future::pending::<()>().await));
+        self.reading = None;
+        cx.notify();
+    }
+
+    /// The file open in the reader (tests).
+    pub(crate) fn selected_for_test(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
     /// How many graph nodes point at the open file, once the counts are in.
     pub fn pointer_count(&self) -> Option<usize> {
         let path = self.selected.as_ref()?;

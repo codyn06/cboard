@@ -730,6 +730,36 @@ impl CboardApp {
         cx.notify();
     }
 
+    /// Puts the Workspace reader on `open` with a body and pointer counts, without a server
+    /// read (tests).
+    #[doc(hidden)]
+    pub fn seed_docs_for_test(
+        &mut self,
+        docs: &[(&str, &str)],
+        open: &str,
+        body: &str,
+        pointers: &[(&str, usize)],
+        cx: &mut Context<Self>,
+    ) {
+        // The app has no server in tests, so the reader is built here instead of in render.
+        let view = self.docs.get_or_insert_with(|| {
+            cx.new(|_| {
+                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").expect("client"));
+                DocsView::new_unloaded(api, "test".into())
+            })
+        });
+        let view = view.clone();
+        view.update(cx, |d, cx| d.seed_for_test(docs, open, body, pointers, cx));
+    }
+
+    /// The file open in the Workspace reader (tests).
+    #[doc(hidden)]
+    pub fn docs_open_path_for_test(&self, cx: &gpui_kit::App) -> Option<String> {
+        self.docs
+            .as_ref()
+            .and_then(|d| d.read(cx).selected_for_test().map(str::to_owned))
+    }
+
     pub fn notebook_selection(&self) -> &NotebookSelection {
         &self.notebook_selection
     }

@@ -3249,6 +3249,95 @@ fn enter_on_an_empty_list_item_ends_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_cite_chip_opens_its_graph_node_or_workspace_doc(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::model::Surface;
+    for (token, graph) in [
+        ("[[cite:019a4000-0000-7000-8000-000000000013]] tail", true),
+        ("[[cite:ws:docs/guide.md]] tail", false),
+    ] {
+        let (window, app, _view) = open_spec_document(cx);
+        step(cx, window, |window, cx| {
+            window.click("doc-block-7@1", cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.input(token, cx);
+            window.press("enter", cx);
+        });
+        step(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            // The chip is first in the block: a click near its left edge lands on it.
+            window.click_at("doc-text-7@1", point(px(2.0), px(8.0)), cx);
+        });
+        step(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            if graph {
+                assert_eq!(app.read(cx).current_surface(), Surface::Graph);
+            } else {
+                assert_eq!(app.read(cx).current_surface(), Surface::Documents);
+                assert!(!app.read(cx).docs_mine(), "a repo doc opens in Workspace");
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn workspace_docs_show_how_many_graph_nodes_cite_the_file(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    step(cx, window, |window, cx| {
+        let xs = top_bar_xs(window);
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.click("docs-tab-workspace", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_top_bar_at(window, &xs, "Workspace docs");
+        app.update(cx, |a, cx| {
+            a.seed_docs_for_test(
+                &[("docs/a.md", "A"), ("docs/b.md", "B")],
+                "docs/a.md",
+                "# Alpha\nSee [B](b.md#deep).\n\n## Deep\ntext\n",
+                &[("docs/a.md", 3)],
+                cx,
+            )
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("docs-pointers").is_some(), "GRAPH POINTERS");
+        assert!(
+            window.try_find("docs-inbound").is_some(),
+            "N nodes cite this file"
+        );
+        assert!(
+            window.try_find("docs-heading-deep").is_some(),
+            "heading ids make an outline"
+        );
+        assert_top_bar_at(window, &xs, "Workspace docs with pointers");
+        // Another file that no node cites: zero is shown once the counts are in.
+        app.update(cx, |a, cx| {
+            a.seed_docs_for_test(
+                &[("docs/a.md", "A"), ("docs/b.md", "B")],
+                "docs/b.md",
+                "# Bee\n",
+                &[],
+                cx,
+            )
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).docs_open_path_for_test(cx).as_deref(),
+            Some("docs/b.md")
+        );
+        assert!(
+            window.try_find("docs-inbound").is_some(),
+            "zero is shown too once counted"
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn numbered_and_task_blocks_count_and_tick(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::notebooks_model::DocBlock;
     let (window, _app, view) = open_spec_document(cx);
