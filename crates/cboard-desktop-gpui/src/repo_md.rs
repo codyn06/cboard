@@ -42,6 +42,32 @@ fn atx_heading(line: &str) -> Option<(u8, &str)> {
     Some((hashes as u8, title))
 }
 
+/// The level a setext underline (`===` or `---`) gives the paragraph line above it.
+fn setext_level(line: &str) -> Option<u8> {
+    let rest = line.trim_start_matches(' ');
+    if line.len() - rest.len() > 3 {
+        return None;
+    }
+    let rest = rest.trim_end();
+    match rest.chars().next()? {
+        '=' if rest.chars().all(|c| c == '=') => Some(1),
+        '-' if rest.chars().all(|c| c == '-') => Some(2),
+        _ => None,
+    }
+}
+
+/// True when `line` can be the text of a one-line setext heading.
+fn setext_text(line: &str) -> bool {
+    let t = line.trim_start();
+    !t.is_empty()
+        && line.len() - t.len() <= 3
+        && atx_heading(line).is_none()
+        && fence(line).is_none()
+        && !is_link_definition(line)
+        && !t.starts_with(['>', '-', '*', '+', '|', '<'])
+        && !t.starts_with(|c: char| c.is_ascii_digit())
+}
+
 /// The fence a line opens or closes: its character and length.
 fn fence(line: &str) -> Option<(char, usize)> {
     let t = line.trim_start_matches(' ');
@@ -108,7 +134,7 @@ pub fn slugify(title: &str) -> String {
 }
 
 /// Splits `src` at its ATX headings (not inside code fences). Ids repeat as `name`, `name-1`,
-/// `name-2` like GitHub's. Setext headings (underlined with `===`) are not split.
+/// `name-2` like GitHub's. A one-line setext heading (underlined with `===` or `---`) splits too.
 pub fn sections(src: &str) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
@@ -131,11 +157,30 @@ pub fn sections(src: &str) -> Vec<Section> {
             }
             _ => {}
         }
-        let heading = if open_fence.is_none() && f.is_none() {
-            atx_heading(bare)
+        let mut heading: Option<(u8, String)> = if open_fence.is_none() && f.is_none() {
+            atx_heading(bare).map(|(l, t)| (l, t.to_owned()))
         } else {
             None
         };
+        // The text line above a setext underline becomes the heading's first line.
+        let mut carried = String::new();
+        if heading.is_none() && open_fence.is_none() {
+            if let Some(level) = setext_level(bare) {
+                let text = current.text.trim_end_matches(['\n', '\r']).to_owned();
+                let cut = text.rfind('\n').map_or(0, |i| i + 1);
+                let (before, last) = text.split_at(cut);
+                if setext_text(last)
+                    && (before.is_empty()
+                        || before.ends_with("\n\n")
+                        || before.lines().last().is_some_and(|l| l.trim().is_empty()))
+                {
+                    carried = format!("{last}\n");
+                    let keep = before.len();
+                    current.text.truncate(keep);
+                    heading = Some((level, last.trim().to_owned()));
+                }
+            }
+        }
         if open_fence.is_none() && f.is_none() && is_link_definition(bare) {
             defs.push_str(bare);
             defs.push('\n');
@@ -154,7 +199,7 @@ pub fn sections(src: &str) -> Vec<Section> {
             } else {
                 current.text.clear();
             }
-            let mut base = slugify(title);
+            let mut base = slugify(&title);
             if base.is_empty() {
                 base = "section".to_owned();
             }
@@ -172,9 +217,10 @@ pub fn sections(src: &str) -> Vec<Section> {
                 *n += 1;
             }
             current.id = Some(id);
-            current.title = plain_inline(title).trim().to_owned();
+            current.title = plain_inline(&title).trim().to_owned();
             current.level = level;
         }
+        current.text.push_str(&carried);
         current.text.push_str(line);
     }
     if current.id.is_some() || !current.text.trim().is_empty() {
@@ -432,6 +478,23 @@ mod tests {
             "once where it is"
         );
         assert!(!s[0].text.contains("[^1]"), "footnotes are not links");
+    }
+
+    #[test]
+    fn one_line_setext_headings_get_ids_and_sections() {
+        let s = sections("intro\n\nTitle\n=====\nbody\n\nSub *x*\n---\nmore\n\n---\nrule\n");
+        let ids: Vec<_> = s.iter().filter_map(|s| s.id.clone()).collect();
+        assert_eq!(ids, ["title", "sub-x"]);
+        assert_eq!((s[1].level, s[2].level), (1, 2));
+        assert!(s[1].text.starts_with("Title\n=====\n"));
+        assert!(
+            s[0].text.starts_with("intro"),
+            "text above stays out of the heading"
+        );
+        assert!(
+            s[2].text.contains("rule"),
+            "a bare `---` after a blank line is a rule, not a heading"
+        );
     }
 
     #[test]
