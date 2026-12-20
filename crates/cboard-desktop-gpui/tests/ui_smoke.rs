@@ -3050,6 +3050,13 @@ fn palette_creates_notebooks_and_documents_and_share_shows_the_relay(cx: &mut Te
             .len();
         assert_eq!(docs, 2, "the seed's one document plus the new one");
 
+        // The user chose Workspace on the Documents tab: a new notebook leaves that alone.
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.click("docs-tab-workspace", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).docs_mine());
+
         // Ctrl+Alt+N adds a notebook from anywhere in the project.
         window.press("ctrl-alt-n", cx);
         window.change_modifiers(Modifiers::default(), cx);
@@ -3057,6 +3064,7 @@ fn palette_creates_notebooks_and_documents_and_share_shows_the_relay(cx: &mut Te
         window.render_frame(cx);
         window.render_frame(cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+        assert!(!app.read(cx).docs_mine(), "still on Workspace");
         let books = app
             .read(cx)
             .notebooks_view()
@@ -3140,6 +3148,11 @@ fn right_click_and_long_press_menus_on_notebook_rows_pages_and_canvas_rows(
             window.try_find("nb-context-menu").is_some(),
             "release keeps it open"
         );
+        assert_eq!(
+            notebook_state(&app, cx).0.as_deref(),
+            Some("2@1"),
+            "the release of a hold is not a click on the row"
+        );
         // Delete asks first; Cancel leaves the notebook.
         window.click("nb-ctx-delete", cx);
         window.render_frame(cx);
@@ -3195,6 +3208,10 @@ fn right_click_and_long_press_menus_on_notebook_rows_pages_and_canvas_rows(
         assert!(window.try_find("nb-ctx-delete").is_some());
         window.pointer_up(center(window, "nb-page-row-5@1"), MouseButton::Left, cx);
         window.press("escape", cx);
+        assert!(
+            window.try_find("nb-context-menu").is_none(),
+            "Escape closes the menu"
+        );
     });
 
     // Canvas rail: a page row held 500 ms opens the same menu as a right-click.
@@ -3245,6 +3262,13 @@ fn right_click_and_long_press_menus_on_notebook_rows_pages_and_canvas_rows(
         window.click("rail-ctx-delete", cx);
         window.render_frame(cx);
         assert!(window.try_find("rail-context-menu").is_none());
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).scene().unwrap().get("frame-hero").is_none(),
+            "the held layer was deleted"
+        );
     });
 }
 
@@ -3486,7 +3510,45 @@ fn a_document_edits_as_one_page_enter_splits_backspace_joins_and_arrows_cross_bl
     });
     // Enter on an empty paragraph is a new blank paragraph, not a deletion.
     press_and_settle(cx, window, "enter");
-    step(cx, window, |_, cx| assert_eq!(doc_texts(&app, cx).len(), 5));
+    step(cx, window, |window, cx| {
+        assert_eq!(doc_texts(&app, cx).len(), 5);
+        // An empty quote goes back to a paragraph on Backspace; it is not joined upward.
+        window.click("doc-fmt-quote", cx);
+    });
+    step(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        let last = doc_texts(&app, cx).len() - 1;
+        let id = app
+            .read(cx)
+            .user_docs_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .pages[0]
+            .blocks[last]
+            .id
+            .clone();
+        let kind = DocBlock::of(
+            app.read(cx)
+                .user_docs_view()
+                .unwrap()
+                .read(cx)
+                .state()
+                .block(&id)
+                .unwrap(),
+        );
+        assert_eq!(kind, DocBlock::Quote);
+        window.click(format!("doc-block-{id}"), cx);
+    });
+    press_and_settle(cx, window, "backspace");
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx).len(), 5, "converted, not joined");
+        let v = app.read(cx).user_docs_view().unwrap().read(cx);
+        let last = v.state().pages[0].blocks.last().unwrap();
+        assert_eq!(DocBlock::of(last), DocBlock::Paragraph);
+    });
 }
 
 #[gpui_kit::test]

@@ -1191,7 +1191,10 @@ impl NotebooksView {
         let Some(cur) = self.state.block(&id).cloned() else {
             return false;
         };
-        if DocBlock::of(&cur) != DocBlock::Paragraph {
+        let has_prev = self.state.doc_neighbours(&id).0.is_some();
+        // An empty heading, list item, quote or code block goes back to a paragraph; so does a
+        // non-empty one with nothing above it. Otherwise the block joins the one above.
+        if DocBlock::of(&cur) != DocBlock::Paragraph && (text.is_empty() || !has_prev) {
             let mut ops = doc_edit_ops(&cur, &text);
             if let Some(Value::Array(more)) = set_block_type_ops(&cur, DocBlock::Paragraph) {
                 ops.extend(more);
@@ -1503,9 +1506,16 @@ impl NotebooksView {
     }
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {
-        if self.context_menu.take().is_some() {
+        self.close_context_menu(cx);
+    }
+
+    /// Closes the row menu; false when none was open (so Escape can go on to other work).
+    pub fn close_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_open = self.context_menu.take().is_some();
+        if was_open {
             cx.notify();
         }
+        was_open
     }
 
     /// A press on a row or thumbnail: held for half a second it opens the menu.
@@ -3215,6 +3225,7 @@ impl NotebooksView {
             .flex_1()
             .flex()
             .flex_col();
+        let mono_family = Theme::global(cx).mono_font_family.clone();
         let mut last_page = None;
         for page in &self.state.pages {
             last_page = Some(page.id.clone());
@@ -3253,6 +3264,7 @@ impl NotebooksView {
                         .line_height(px(size * 1.5))
                         .text_color(color)
                         .when(bold, |this| this.font_weight(FontWeight::BOLD))
+                        .when(mono, |this| this.font_family(mono_family.clone()))
                         .when(self.editable && !editing, |this| {
                             this.cursor_text().on_click(
                                 cx.listener(move |view, _, _, cx| view.begin_edit(&id, cx)),

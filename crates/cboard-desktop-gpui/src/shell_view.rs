@@ -1855,7 +1855,10 @@ impl CboardApp {
         if self.active_project_id.is_none() {
             return;
         }
-        self.docs_mine = document;
+        // A new document shows in My documents; a new notebook leaves the Documents tab alone.
+        if document {
+            self.docs_mine = true;
+        }
         self.pending_create = Some(document);
         self.switch_surface(
             if document {
@@ -4013,6 +4016,16 @@ impl Render for CboardApp {
                         .update(cx, |rail, cx| rail.close_context_menu(cx))
                 {
                     // Closed left-rail context menu.
+                } else if this
+                    .notebooks
+                    .as_ref()
+                    .is_some_and(|n| n.update(cx, |n, cx| n.close_context_menu(cx)))
+                    || this
+                        .user_docs
+                        .as_ref()
+                        .is_some_and(|n| n.update(cx, |n, cx| n.close_context_menu(cx)))
+                {
+                    // Closed a Notebooks or Documents row menu.
                 } else if this.surface == Surface::Graph {
                     if let Some(graph) = &this.graph {
                         if !graph.update(cx, |g, cx| g.clear_selection(cx)) {
