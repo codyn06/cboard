@@ -1736,8 +1736,9 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         window.click("nb-page-open-6@1", cx);
         window.render_frame(cx);
         assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+        // Every page of the notebook is in the one scrolling column, not only the open one.
         assert!(window.try_find("nb-page-6@1").is_some());
-        assert!(window.try_find("nb-block-7@1").is_none());
+        assert!(window.try_find("nb-page-5@1").is_some());
         window.click("nb-next-page", cx);
         assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
         window.click("nb-prev-page", cx);
@@ -1766,6 +1767,9 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
     // Edit an existing text box (multibyte text) and commit with Enter. Key and input events
     // reach the view's subscriptions when their update ends, so each commit gets its own step.
     step(cx, window, |window, cx| {
+        // The pen is the default tool and inks over text; Text mode edits and moves boxes.
+        window.click("nb-tool-text", cx);
+        window.render_frame(cx);
         window.click("nb-block-7@1", cx);
         window.render_frame(cx);
         assert!(app
@@ -1801,8 +1805,8 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         assert!(block_text(&app, cx, "7@1").is_none());
         assert!(window.try_find("nb-block-7@1").is_none());
 
-        // Add a text box: it opens for typing at the next free spot.
-        window.click("nb-add-text", cx);
+        // A click on empty paper in Text mode opens a box there; it is saved once it has text.
+        window.click_at("nb-page-5@1", point(px(300.0), px(150.0)), cx);
         window.render_frame(cx);
         window.input("New note", cx);
         window.press("enter", cx);
@@ -1813,20 +1817,30 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         let blocks = &view.state().selected_page().unwrap().blocks;
         assert_eq!(blocks.len(), 1);
         assert_eq!(cboard_web::notes::text_of(&blocks[0].spans), "New note");
-        assert_eq!((blocks[0].x, blocks[0].y), (Some(48.0), Some(48.0)));
+        // 300 px and 150 px into the card at zoom 0.9 is page (333.3, 166.7): the box starts 5 px
+        // left of the pointer, on the ruled row it is in (the rule at 160, plus 2).
+        assert_eq!((blocks[0].x, blocks[0].y), (Some(328.0), Some(162.0)));
 
         // Add a page, then delete it (the second press confirms).
         window.click("nb-add-page", cx);
         window.render_frame(cx);
         let page = notebook_state(&app, cx).1.unwrap();
         assert_ne!(page, "5@1");
-        window.click(format!("nb-page-delete-{page}"), cx);
+        // No inline trash on the thumbnail: the right-click menu offers Delete, which asks first.
+        assert!(window.try_find(format!("nb-page-delete-{page}")).is_none());
+        window.right_click(format!("nb-page-row-{page}"), cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("nb-ctx-rename").is_none(),
+            "pages have no name"
+        );
+        window.click("nb-ctx-delete", cx);
         window.render_frame(cx);
         assert!(window
             .try_find(format!("nb-page-delete-hint-{page}"))
             .is_some());
         assert!(window.try_find(format!("nb-page-row-{page}")).is_some());
-        window.click(format!("nb-page-delete-{page}"), cx);
+        window.click(format!("nb-page-delete-confirm-{page}"), cx);
         window.render_frame(cx);
         assert!(window.try_find(format!("nb-page-row-{page}")).is_none());
         assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
@@ -1834,7 +1848,13 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
 
     // Rename, create and delete notebooks.
     step(cx, window, |window, cx| {
-        window.click("nb-rename-2@1", cx);
+        assert!(
+            window.try_find("nb-rename-2@1").is_none(),
+            "no inline pencil"
+        );
+        window.right_click("nb-row-2@1", cx);
+        window.render_frame(cx);
+        window.click("nb-ctx-rename", cx);
         window.render_frame(cx);
         assert_eq!(window.find("nb-rename-input").value(), Some("Beta"));
         window.press("ctrl-a", cx);
@@ -1862,10 +1882,16 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         );
         assert_eq!(view.state().pages.len(), 1);
 
-        window.click(format!("nb-delete-{nb}"), cx);
+        assert!(
+            window.try_find(format!("nb-delete-{nb}")).is_none(),
+            "no inline trash"
+        );
+        window.right_click(format!("nb-row-{nb}"), cx);
+        window.render_frame(cx);
+        window.click("nb-ctx-delete", cx);
         window.render_frame(cx);
         assert!(window.try_find(format!("nb-delete-hint-{nb}")).is_some());
-        window.click(format!("nb-delete-{nb}"), cx);
+        window.click(format!("nb-delete-confirm-{nb}"), cx);
         window.render_frame(cx);
         assert!(window.try_find(format!("nb-row-{nb}")).is_none());
         assert_eq!(notebook_state(&app, cx).0.as_deref(), Some("1@1"));
@@ -1884,13 +1910,14 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
     });
 }
 
-const TOP_BAR_IDS: [&str; 9] = [
+const TOP_BAR_IDS: [&str; 10] = [
     "brand-home-btn",
     "nav-tab-Canvas",
     "nav-tab-Notebooks",
     "nav-tab-Documents",
     "nav-tab-Graph",
     "palette-trigger",
+    "share-btn",
     "live-status-pill",
     "settings-btn",
     "theme-toggle-btn",
@@ -1977,5 +2004,1595 @@ fn notebooks_sidebar_toggle_drag_collapse_and_zero_top_bar_shift(cx: &mut TestAp
             window.render_frame(cx);
             assert_top_bar_at(window, &xs, tab);
         }
+    });
+}
+
+fn nb<'a>(
+    app: &Entity<CboardApp>,
+    cx: &'a gpui_kit::App,
+) -> &'a cboard_desktop_gpui::notebooks_view::NotebooksView {
+    app.read(cx)
+        .notebooks_view()
+        .expect("notebooks view")
+        .read(cx)
+}
+
+/// Opens the Notebooks surface on notebook "Beta" (pages 5@1 ruled, 6@1 grid).
+fn open_beta(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    window.render_frame(cx);
+    window.click("nav-tab-Notebooks", cx);
+    window.render_frame(cx);
+    window.click("nb-open-2@1", cx);
+    window.render_frame(cx);
+}
+
+fn strokes_of(
+    app: &Entity<CboardApp>,
+    cx: &gpui_kit::App,
+    page: &str,
+) -> Vec<cboard_web::notes::Stroke> {
+    nb(app, cx)
+        .state()
+        .pages
+        .iter()
+        .find(|p| p.id == page)
+        .map(|p| p.strokes.clone())
+        .unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn notebooks_ribbon_switches_tools_swatches_widths_templates_and_zoom(cx: &mut TestAppContext) {
+    use cboard_core::scene::PageTemplate;
+    use cboard_desktop_gpui::notebooks_model::Tool;
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        // The ribbon replaces the bare "Add text" header button.
+        assert!(window.try_find("nb-add-text").is_none());
+        for id in [
+            "nb-ribbon",
+            "nb-tool-pen",
+            "nb-tool-highlighter",
+            "nb-tool-eraser",
+            "nb-tool-text",
+            "nb-tool-select",
+            "nb-color-0",
+            "nb-color-4",
+            "nb-width-0",
+            "nb-width-2",
+            "nb-undo",
+            "nb-redo",
+            "nb-template-blank",
+            "nb-template-ruled",
+            "nb-template-grid",
+            "nb-template-dotted",
+            "nb-ribbon-add-page",
+            "nb-zoom-out",
+            "nb-zoom-in",
+        ] {
+            assert!(
+                window.try_find(id).is_some(),
+                "{id} missing from the ribbon"
+            );
+        }
+
+        // Tool switching.
+        assert_eq!(nb(&app, cx).tool(), Tool::Pen);
+        for tool in [
+            Tool::Highlighter,
+            Tool::Eraser,
+            Tool::Text,
+            Tool::Select,
+            Tool::Pen,
+        ] {
+            window.click(format!("nb-tool-{}", tool.key()), cx);
+            window.render_frame(cx);
+            assert_eq!(nb(&app, cx).tool(), tool);
+            // Ink tools put a drawing layer over each page; text tools do not.
+            assert_eq!(
+                window.try_find("nb-ink-5@1").is_some(),
+                tool.inks(),
+                "{tool:?}"
+            );
+            assert_eq!(
+                window.try_find("nb-text-layer-5@1").is_some(),
+                tool == Tool::Text,
+                "{tool:?}"
+            );
+        }
+
+        // Swatches and widths.
+        window.click("nb-color-2", cx);
+        window.click("nb-width-1", cx);
+        assert_eq!(nb(&app, cx).nib_choice(), (2, 1));
+
+        // The template switcher changes the open page and nothing else.
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+        let template = |cx: &gpui_kit::App, page: &str| {
+            nb(&app, cx)
+                .state()
+                .pages
+                .iter()
+                .find(|p| p.id == page)
+                .map(|p| p.template)
+        };
+        for (id, want) in [
+            ("nb-template-dotted", PageTemplate::Dotted),
+            ("nb-template-blank", PageTemplate::Blank),
+            ("nb-template-ruled", PageTemplate::Ruled),
+        ] {
+            window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(template(cx, "5@1"), Some(want), "{id}");
+            assert_eq!(template(cx, "6@1"), Some(PageTemplate::Grid));
+        }
+        // Undo walks the template back, redo forward again.
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(template(cx, "5@1"), Some(PageTemplate::Blank));
+        window.click("nb-redo", cx);
+        window.render_frame(cx);
+        assert_eq!(template(cx, "5@1"), Some(PageTemplate::Ruled));
+
+        // Add page and zoom.
+        window.click("nb-ribbon-add-page", cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).state().pages.len(), 3);
+        assert_eq!(
+            notebook_state(&app, cx).1.as_deref(),
+            nb(&app, cx).state().pages.last().map(|p| p.id.as_str())
+        );
+        // The buttons step through zooms where the ruling lands on whole device pixels.
+        let s = f64::from(window.scale_factor());
+        let crisp = |z: f32| {
+            let v = 8.0 * f64::from(z) * s;
+            (v - v.round()).abs() < 1e-3
+        };
+        window.click("nb-zoom-out", cx);
+        let out = nb(&app, cx).zoom();
+        assert!(
+            out < 0.9 && crisp(out),
+            "zoom out stops at a crisp zoom: {out}"
+        );
+        window.click("nb-zoom-in", cx);
+        window.click("nb-zoom-in", cx);
+        let up = nb(&app, cx).zoom();
+        assert!(up > 0.9 && crisp(up), "zoom in stops at a crisp zoom: {up}");
+        window.click("nb-zoom-fit", cx);
+        assert!(crisp(nb(&app, cx).zoom()), "fit lands on a crisp zoom");
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_pen_highlighter_and_eraser_draw_sweep_and_undo(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let seed = strokes_of(&app, cx, "5@1");
+        assert_eq!(seed.len(), 1);
+        let card = window.find("nb-page-5@1").bounds().origin;
+        let at = |x: f32, y: f32| card + point(px(x), px(y));
+
+        // Pen: a drag draws one stroke in the chosen colour and width.
+        window.click("nb-color-1", cx);
+        window.click("nb-width-1", cx);
+        window.drag(at(120.0, 120.0), at(320.0, 220.0), cx);
+        window.render_frame(cx);
+        let strokes = strokes_of(&app, cx, "5@1");
+        assert_eq!(strokes.len(), 2);
+        let pen = strokes.iter().find(|s| s.id != seed[0].id).unwrap().clone();
+        assert_eq!(
+            (pen.color.as_str(), pen.stroke_width, pen.highlighter),
+            ("#2563eb", 4.0, false)
+        );
+        assert!(pen.samples.len() >= 2);
+        // The stroke lies where it was drawn: page px are screen px over the 0.9 zoom.
+        let (min_x, max_x) = pen
+            .samples
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), s| {
+                (lo.min(s.x), hi.max(s.x))
+            });
+        assert!(
+            ((max_x - min_x) - 200.0 / 0.9).abs() < 2.0,
+            "{min_x} {max_x}"
+        );
+
+        // Highlighter: wider and translucent (flagged), saved beside the pen stroke.
+        window.click("nb-tool-highlighter", cx);
+        window.click("nb-color-4", cx);
+        window.drag(at(120.0, 300.0), at(320.0, 300.0), cx);
+        window.render_frame(cx);
+        let strokes = strokes_of(&app, cx, "5@1");
+        assert_eq!(strokes.len(), 3);
+        let hl = strokes.last().unwrap();
+        assert!(hl.highlighter);
+        assert_eq!((hl.color.as_str(), hl.stroke_width), ("#ca8a04", 4.0 * 6.0));
+
+        // Eraser: sweeping across the pen stroke removes only the strokes it touches.
+        window.click("nb-tool-eraser", cx);
+        window.drag(at(120.0, 120.0), at(320.0, 220.0), cx);
+        window.render_frame(cx);
+        let left: Vec<_> = strokes_of(&app, cx, "5@1")
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(!left.contains(&pen.id));
+        assert!(left.contains(&seed[0].id));
+
+        // A click with the eraser removes the stroke under it.
+        window.click_at("nb-ink-5@1", point(px(220.0), px(300.0)), cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 1);
+
+        // Undo brings the erased highlighter back, then the erased pen stroke; redo erases again.
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        let ids: Vec<_> = strokes_of(&app, cx, "5@1")
+            .into_iter()
+            .map(|s| s.highlighter)
+            .collect();
+        assert_eq!(ids.len(), 3);
+        window.click("nb-redo", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+        // The keyboard does the same on this surface.
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+        window.press("ctrl-shift-z", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+
+        // Select draws nothing: a lasso over empty paper leaves the ink as it was.
+        window.click("nb-tool-select", cx);
+        window.drag(at(120.0, 500.0), at(320.0, 560.0), cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+        assert!(!nb(&app, cx).has_selection());
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    let block_count = |app: &Entity<CboardApp>, cx: &gpui_kit::App| {
+        nb(app, cx)
+            .state()
+            .pages
+            .iter()
+            .find(|p| p.id == "6@1")
+            .map_or(0, |p| p.blocks.len())
+    };
+    // Page 6@1 is empty; the second page of the notebook sits below the first, so it is made
+    // the open one and scrolled to before pointing at it.
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        window.click("nb-tool-text", cx);
+        window.click("nb-page-open-6@1", cx);
+        for _ in 0..40 {
+            window.render_frame(cx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        window.click_at("nb-page-6@1", point(px(200.0), px(120.0)), cx);
+        window.render_frame(cx);
+        // Borderless: nothing frames the box except the editing outline.
+        assert!(window.try_find("nb-block-draft").is_some());
+        assert_eq!(block_count(&app, cx), 0, "not saved before it has text");
+        window.input("Draft", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 1);
+        assert!(window.try_find("nb-block-draft").is_none());
+        let block = nb(&app, cx).state().pages[1].blocks[0].clone();
+        assert_eq!(cboard_web::notes::text_of(&block.spans), "Draft");
+        let before = (block.x.unwrap(), block.y.unwrap());
+
+        // Select mode: dragging the box moves it; a plain click edits it instead.
+        window.click("nb-tool-select", cx);
+        let id = format!("nb-block-{}", block.id);
+        let from = window.find(id.clone()).bounds().center();
+        window.drag(from, from + point(px(90.0), px(45.0)), cx);
+        window.render_frame(cx);
+        let moved = nb(&app, cx).state().block(&block.id).unwrap().clone();
+        let (dx, dy) = (moved.x.unwrap() - before.0, moved.y.unwrap() - before.1);
+        assert!(
+            (dx - 100.0).abs() < 1.5 && (dy - 50.0).abs() < 1.5,
+            "moved by {dx},{dy}"
+        );
+        assert!(!nb(&app, cx).is_editing_block(), "a drag is not an edit");
+
+        // Text mode: a press puts the caret in the box at once. Escape drops the edit.
+        window.click("nb-tool-text", cx);
+        window.click(id.clone(), cx);
+        window.render_frame(cx);
+        assert!(nb(&app, cx).is_editing_block());
+        window.input(" more", cx);
+        window.press("escape", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(!nb(&app, cx).is_editing_block());
+        let block = nb(&app, cx).state().pages[1].blocks[0].clone();
+        assert_eq!(cboard_web::notes::text_of(&block.spans), "Draft");
+
+        // An empty draft leaves no box, and picking another tool saves a typed one.
+        window.click_at("nb-page-6@1", point(px(250.0), px(300.0)), cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 1);
+        window.click_at("nb-page-6@1", point(px(250.0), px(300.0)), cx);
+        window.render_frame(cx);
+        window.input("Saved on tool change", cx);
+        window.click("nb-tool-select", cx);
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 2);
+        // The text box can be undone away and back.
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 1);
+        window.click("nb-redo", cx);
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 2);
+
+        // A coloured box is one undo step too, and keeps its colour.
+        window.click("nb-tool-text", cx);
+        window.click("nb-color-2", cx);
+        window.click_at("nb-page-6@1", point(px(100.0), px(200.0)), cx);
+        window.render_frame(cx);
+        window.input("Red", cx);
+        window.click("nb-tool-select", cx);
+        window.render_frame(cx);
+        assert_eq!(block_count(&app, cx), 3);
+        let red = nb(&app, cx)
+            .state()
+            .block_colors
+            .values()
+            .filter(|c| c.as_str() == "#dc2626")
+            .count();
+        assert_eq!(red, 1);
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            block_count(&app, cx),
+            2,
+            "colour did not make it uncapturable"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_select_lassos_clicks_moves_deletes_clears_and_pans(cx: &mut TestAppContext) {
+    use gpui_kit::{test::TestEventExt, MouseButton};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let card = window.find("nb-page-5@1").bounds().origin;
+        let at = |x: f32, y: f32| card + point(px(x), px(y));
+        // Two pen strokes, A above B, clear of the seeded stroke and text box.
+        window.drag(at(300.0, 300.0), at(420.0, 300.0), cx);
+        window.drag(at(300.0, 420.0), at(420.0, 420.0), cx);
+        let strokes = strokes_of(&app, cx, "5@1");
+        assert_eq!(strokes.len(), 3);
+        let (a, b) = (strokes[1].clone(), strokes[2].clone());
+        window.click("nb-tool-select", cx);
+        assert!(!nb(&app, cx).has_selection());
+
+        // A free-hand lasso around A picks it and nothing else.
+        window.pointer_down(at(280.0, 270.0), MouseButton::Left, cx);
+        for (x, y) in [(440.0, 270.0), (440.0, 330.0), (280.0, 330.0)] {
+            window.pointer_move(at(x, y), Some(MouseButton::Left), cx);
+        }
+        window.pointer_up(at(280.0, 300.0), MouseButton::Left, cx);
+        assert_eq!(nb(&app, cx).selected_count(), 1);
+
+        // Dragging inside the frame moves it: 40 screen px is 44.4 page px at 0.9.
+        window.pointer_down(at(360.0, 300.0), MouseButton::Left, cx);
+        window.pointer_move(at(360.0, 340.0), Some(MouseButton::Left), cx);
+        window.pointer_up(at(360.0, 340.0), MouseButton::Left, cx);
+        let moved = strokes_of(&app, cx, "5@1");
+        let a2 = moved.iter().find(|s| s.id == a.id).unwrap();
+        let b2 = moved.iter().find(|s| s.id == b.id).unwrap();
+        assert!((a2.y - a.y - 40.0 / 0.9).abs() < 1.0, "{} -> {}", a.y, a2.y);
+        assert_eq!((b2.x, b2.y), (b.x, b.y), "B stays where it was");
+        // One undo step puts it back, and drops the selection.
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        let back = strokes_of(&app, cx, "5@1");
+        assert!((back.iter().find(|s| s.id == a.id).unwrap().y - a.y).abs() < 0.2);
+        assert!(!nb(&app, cx).has_selection());
+
+        // A click picks the stroke under it; Delete removes it; undo brings it back.
+        window.pointer_down(at(360.0, 420.0), MouseButton::Left, cx);
+        window.pointer_up(at(360.0, 420.0), MouseButton::Left, cx);
+        assert_eq!(nb(&app, cx).selected_count(), 1);
+        window.press("delete", cx);
+        window.render_frame(cx);
+        let left: Vec<_> = strokes_of(&app, cx, "5@1")
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(left.len(), 2);
+        assert!(!left.contains(&b.id));
+        assert!(!nb(&app, cx).has_selection());
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+
+        // The ribbon's Delete does the same; Escape just clears the selection.
+        window.pointer_down(at(360.0, 300.0), MouseButton::Left, cx);
+        window.pointer_up(at(360.0, 300.0), MouseButton::Left, cx);
+        assert_eq!(nb(&app, cx).selected_count(), 1);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!nb(&app, cx).has_selection());
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+        window.pointer_down(at(360.0, 300.0), MouseButton::Left, cx);
+        window.pointer_up(at(360.0, 300.0), MouseButton::Left, cx);
+        window.click("nb-delete-selection", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+
+        // Panning is Space + drag or the middle button; neither selects or moves anything.
+        assert_eq!(nb(&app, cx).scroll_top(), 0.0);
+        window.pointer_move(at(120.0, 300.0), None, cx);
+        window.key_down("space", false, cx);
+        window.drag(at(120.0, 300.0), at(120.0, 150.0), cx);
+        window.key_up("space", cx);
+        let panned = nb(&app, cx).scroll_top();
+        assert!((panned - 150.0).abs() < 1.0, "space-dragged by {panned}");
+        let pos = window.find("nb-page-scroll").bounds().center();
+        window.pointer_down(pos, MouseButton::Middle, cx);
+        window.pointer_move(
+            pos + point(px(0.0), px(100.0)),
+            Some(MouseButton::Middle),
+            cx,
+        );
+        window.pointer_up(pos + point(px(0.0), px(100.0)), MouseButton::Middle, cx);
+        let back_up = nb(&app, cx).scroll_top();
+        assert!((back_up - 50.0).abs() < 1.0, "middle-dragged to {back_up}");
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+        assert!(!nb(&app, cx).has_selection());
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_text_click_beside_a_box_edits_it_and_elsewhere_starts_a_new_one(
+    cx: &mut TestAppContext,
+) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        window.click("nb-tool-text", cx);
+        // Choosing Text spawns nothing.
+        window.render_frame(cx);
+        assert!(window.try_find("nb-block-draft").is_none());
+        assert!(!nb(&app, cx).is_editing_block());
+        // The seeded box is at page (40, 60), 300 wide: a click 12 page px below its first line
+        // (within the 24 px reach) puts the caret in it instead of starting another.
+        let card = window.find("nb-page-5@1").bounds().origin;
+        let near = card + point(px((40.0 + 100.0) * 0.9), px((60.0 + 32.0 + 12.0) * 0.9));
+        window.click_at("nb-page-5@1", near - card, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-block-draft").is_none());
+        assert!(nb(&app, cx).is_editing_block());
+        window.press("escape", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        // Far from every box a click starts a draft.
+        window.click_at("nb-page-5@1", point(px(300.0), px(500.0)), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-block-draft").is_some());
+        window.press("escape", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-block-draft").is_none());
+        assert_eq!(
+            nb(&app, cx).state().selected_page().unwrap().blocks.len(),
+            1
+        );
+    });
+}
+
+/// Ctrl + wheel (a Windows or Linux precision touchpad's pinch) and a native pinch zoom Canvas
+/// and Notebooks about the pointer; a plain wheel still scrolls the Notebooks pages.
+#[gpui_kit::test]
+fn ctrl_wheel_and_pinch_zoom_canvas_and_notebooks_about_the_pointer(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, Modifiers, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase};
+    let (window, app) = mount_notebooks(cx);
+    let ctrl_wheel = |position, dy: f32| {
+        ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+            modifiers: Modifiers::control(),
+            touch_phase: TouchPhase::Moved,
+            source: Default::default(),
+        }
+        .to_platform_input()
+    };
+    let pinch = |position, delta: f32| {
+        PinchEvent {
+            position,
+            delta,
+            modifiers: Modifiers::default(),
+            phase: TouchPhase::Moved,
+        }
+        .to_platform_input()
+    };
+    step(cx, window, |window, cx| {
+        // Canvas: in with Ctrl + wheel up, back out with Ctrl + wheel down, in with a pinch.
+        window.render_frame(cx);
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        let pos = point(px(700.0), px(450.0));
+        let z0 = app.read(cx).camera().zoom();
+        window.draw(cx).clear(cx);
+        let rail = app.read(cx).left_rail_render_count();
+        window.dispatch_event(ctrl_wheel(pos, 120.0), cx);
+        window.draw(cx).clear(cx);
+        assert!(app.read(cx).camera().zoom() > z0);
+        window.dispatch_event(ctrl_wheel(pos, -120.0), cx);
+        window.draw(cx).clear(cx);
+        assert!((app.read(cx).camera().zoom() - z0).abs() < 1e-6);
+        window.dispatch_event(pinch(pos, 0.25), cx);
+        window.draw(cx).clear(cx);
+        let pinched = app.read(cx).camera().zoom();
+        assert!((pinched / z0 - 1.25).abs() < 1e-6, "{pinched} / {z0}");
+        window.dispatch_event(pinch(pos, -0.2), cx);
+        window.draw(cx).clear(cx);
+        assert!(app.read(cx).camera().zoom() < pinched);
+        assert_eq!(
+            app.read(cx).left_rail_render_count(),
+            rail,
+            "left rail untouched"
+        );
+
+        // Notebooks: zoom follows the pointer, the readout shows it, and the range holds.
+        open_beta(window, cx);
+        let scroll = window.find("nb-page-scroll").bounds();
+        let pointer = scroll.center();
+        let z0 = nb(&app, cx).zoom();
+        window.dispatch_event(ctrl_wheel(pointer, 120.0), cx);
+        window.render_frame(cx);
+        let z1 = nb(&app, cx).zoom();
+        assert!(z1 > z0, "{z0} -> {z1}");
+        // The page point under the pointer stayed under it: from the top of the column the
+        // scroll is (pointer y) * (z1 / z0 - 1), apart from the fixed page padding.
+        let want = f32::from(pointer.y - scroll.origin.y) * (z1 / z0 - 1.0);
+        let got = nb(&app, cx).scroll_top();
+        assert!((got - want).abs() < 1.0, "scrolled {got}, wanted {want}");
+
+        // Without Ctrl the wheel only scrolls: the zoom does not move. (Dispatching a Ctrl event
+        // leaves Ctrl held in the test window, so release it.)
+        gpui_kit::test::TestEventExt::change_modifiers(window, Modifiers::default(), cx);
+        let before = nb(&app, cx).scroll_top();
+        window.scroll(
+            "nb-page-scroll",
+            ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).zoom(), z1);
+        assert!(nb(&app, cx).scroll_top() > before + 100.0);
+        window.dispatch_event(ctrl_wheel(pointer, -400.0), cx);
+        window.render_frame(cx);
+        assert!(nb(&app, cx).zoom() < z0);
+        window.dispatch_event(pinch(pointer, 0.2), cx);
+        window.render_frame(cx);
+        assert!(nb(&app, cx).zoom() > 0.0);
+        for _ in 0..40 {
+            window.dispatch_event(pinch(pointer, 0.5), cx);
+        }
+        window.render_frame(cx);
+        assert!(
+            (nb(&app, cx).zoom() - cboard_desktop_gpui::notebooks_model::ZOOM_MAX as f32).abs()
+                < 1e-4
+        );
+        for _ in 0..80 {
+            window.dispatch_event(pinch(pointer, -0.5), cx);
+        }
+        window.render_frame(cx);
+        assert!(
+            (nb(&app, cx).zoom() - cboard_desktop_gpui::notebooks_model::ZOOM_MIN as f32).abs()
+                < 1e-4
+        );
+
+        // Fit width sizes the widest page to the pages area.
+        window.click("nb-zoom-fit", cx);
+        window.render_frame(cx);
+        let fit = nb(&app, cx).zoom();
+        assert!(
+            fit >= cboard_desktop_gpui::notebooks_model::ZOOM_MIN as f32
+                && fit <= cboard_desktop_gpui::notebooks_model::ZOOM_MAX as f32
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_pages_scroll_continuously_and_the_top_bar_never_shifts(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let xs = top_bar_xs(window);
+        open_beta(window, cx);
+        assert_top_bar_at(window, &xs, "Notebooks with the ribbon");
+        assert!(window.try_find("nb-ribbon").is_some());
+
+        // All pages are in the column, the first one open, the column at its top.
+        assert!(window.try_find("nb-page-5@1").is_some());
+        assert!(window.try_find("nb-page-6@1").is_some());
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+        assert_eq!(nb(&app, cx).scroll_top(), 0.0);
+
+        // The rail scrolls the column to a page, smoothly (over several frames).
+        window.click("nb-page-open-6@1", cx);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            window.render_frame(cx);
+            seen.push(nb(&app, cx).scroll_top());
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        let end = *seen.last().unwrap();
+        assert!(end > 100.0, "scrolled to the second page: {seen:?}");
+        assert!(
+            seen.iter().any(|y| *y > 0.0 && *y < end),
+            "it eased in: {seen:?}"
+        );
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+
+        // Scrolling by hand moves the open page back as the first page fills the view.
+        window.scroll(
+            "nb-page-scroll",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(3000.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).scroll_top(), 0.0);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+        window.scroll(
+            "nb-page-scroll",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(-3000.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(nb(&app, cx).scroll_top() > 0.0);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+
+        // Every tool and every surface leaves the top bar where it was.
+        for tool in ["highlighter", "eraser", "text", "select", "pen"] {
+            window.click(format!("nb-tool-{tool}"), cx);
+            window.render_frame(cx);
+            assert_top_bar_at(window, &xs, tool);
+        }
+        for tab in [
+            "nav-tab-Documents",
+            "nav-tab-Graph",
+            "nav-tab-Canvas",
+            "nav-tab-Notebooks",
+        ] {
+            window.click(tab, cx);
+            window.render_frame(cx);
+            assert_top_bar_at(window, &xs, tab);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn notebooks_page_strip_bottom_bar_and_keyboard_shortcuts(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::Tool;
+    use gpui_kit::{test::TestEventExt, Modifiers};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let xs = top_bar_xs(window);
+        // The strip sits between the notebook list and the pages; collapsing it hides the
+        // thumbnails and keeps only its handle, and the top bar stays put.
+        let strip = window.find("nb-strip").bounds();
+        let pages = window.find("nb-page-scroll").bounds();
+        assert!(
+            strip.right() <= pages.left() + px(1.0),
+            "strip is left of the pages"
+        );
+        assert!(window.try_find("nb-page-open-5@1").is_some());
+        window.click("nb-strip-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-page-open-5@1").is_none());
+        assert!(window.find("nb-strip").bounds().size.width < strip.size.width);
+        assert_top_bar_at(window, &xs, "strip collapsed");
+        window.click("nb-strip-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-page-open-5@1").is_some());
+        window.click("nb-page-open-6@1", cx);
+        window.render_frame(cx);
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
+
+        // Page X of Y and the zoom bar live in one bar under the pages: the page in the
+        // middle, the zoom at the right.
+        let bar = window.find("nb-bottom-bar").bounds();
+        assert!(
+            bar.top() >= pages.bottom() - px(1.0),
+            "bar is under the pages"
+        );
+        let counter = window.find("nb-page-counter").bounds();
+        let zoom_in = window.find("nb-zoom-in").bounds();
+        let fit = window.find("nb-zoom-fit").bounds();
+        assert!(counter.right() < zoom_in.left() && zoom_in.right() <= fit.left() + px(1.0));
+        assert!(fit.right() <= bar.right());
+
+        // Tool keys act while the pointer is over the pages, and Ctrl + = / - / 0 zoom.
+        window.pointer_move(window.find("nb-page-scroll").bounds().center(), None, cx);
+        for (key, tool) in [
+            ("l", Tool::Select),
+            ("h", Tool::Highlighter),
+            ("e", Tool::Eraser),
+            ("t", Tool::Text),
+            ("p", Tool::Pen),
+        ] {
+            window.press(key, cx);
+            assert_eq!(nb(&app, cx).tool(), tool, "key {key}");
+        }
+        let z0 = nb(&app, cx).zoom();
+        window.press("ctrl-=", cx);
+        let z1 = nb(&app, cx).zoom();
+        assert!(z1 > z0);
+        window.press("ctrl--", cx);
+        assert!(nb(&app, cx).zoom() < z1);
+        window.press("ctrl-0", cx);
+        assert!((nb(&app, cx).zoom() - 1.0).abs() < 1e-6);
+        window.change_modifiers(Modifiers::default(), cx);
+    });
+}
+
+#[gpui_kit::test]
+fn backspace_in_another_text_field_never_deletes_the_selected_strokes(cx: &mut TestAppContext) {
+    use gpui_kit::{test::TestEventExt, MouseButton};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let card = window.find("nb-page-5@1").bounds().origin;
+        let at = |x: f32, y: f32| card + point(px(x), px(y));
+        window.drag(at(300.0, 300.0), at(420.0, 300.0), cx);
+        let before = strokes_of(&app, cx, "5@1").len();
+        window.click("nb-tool-select", cx);
+        window.pointer_down(at(360.0, 300.0), MouseButton::Left, cx);
+        window.pointer_up(at(360.0, 300.0), MouseButton::Left, cx);
+        assert_eq!(nb(&app, cx).selected_count(), 1);
+
+        // The command palette takes the keyboard. Moving the pointer back over the pages and
+        // pressing Backspace edits the palette's text, never the strokes.
+        window.press("ctrl-k", cx);
+        assert!(app.read(cx).is_palette_open());
+        window.pointer_move(at(360.0, 300.0), None, cx);
+        window.pointer_move(at(380.0, 320.0), None, cx);
+        window.press("backspace", cx);
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), before);
+        assert_eq!(nb(&app, cx).selected_count(), 1);
+        assert!(app.read(cx).is_palette_open());
+    });
+}
+
+#[gpui_kit::test]
+fn ctrl_digits_switch_surfaces_and_toasts_expire_or_close(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::model::ToastKind;
+    use gpui_kit::{test::TestEventExt, Modifiers};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        for (key, surface) in [
+            ("ctrl-4", Surface::Graph),
+            ("ctrl-3", Surface::Documents),
+            ("ctrl-2", Surface::Notebooks),
+            ("ctrl-1", Surface::Canvas),
+        ] {
+            window.press(key, cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).current_surface(), surface, "{key}");
+        }
+        window.change_modifiers(Modifiers::default(), cx);
+        assert_eq!(app.read(cx).status_pill_label(), "Live");
+
+        // Toasts stack bottom-right, close on click and expire on their own.
+        app.update(cx, |a, cx| {
+            a.toast(ToastKind::Success, "One", cx);
+            a.toast(ToastKind::Error, "Two", cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).toasts().len(), 2);
+        let first = app.read(cx).toasts()[0].id;
+        window.click(format!("toast-close-{first}"), cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).toasts().len(), 1);
+        assert!(window.try_find(format!("toast-{first}")).is_none());
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _, cx| {
+        assert!(app.read(cx).toasts().is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn share_dialog_opens_from_the_top_bar_toggles_visibility_and_closes(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    // The session is the project's owner, as after the session fetch.
+    app.update(cx, |a, _| a.set_session_principal_for_test("u-local"));
+    step(cx, window, |window, cx| {
+        assert!(app.read(cx).share_state().is_none());
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        let st = app.read(cx).share_state().expect("share open").clone();
+        assert!(!st.title.is_empty());
+        assert!(st.can_change, "the owner can change visibility");
+        assert!(window.try_find("share-dialog").is_some());
+        assert!(window.try_find("share-planned").is_some());
+
+        // Without a server the toggle flips the local copy and the project entry together.
+        let pid = st.project_id.clone();
+        let visibility = |app: &Entity<CboardApp>, cx: &gpui_kit::App| {
+            app.read(cx)
+                .projects()
+                .iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.visibility.clone())
+        };
+        let before = visibility(&app, cx);
+        window.click("share-visibility-toggle", cx);
+        window.render_frame(cx);
+        assert_ne!(app.read(cx).share_state().unwrap().public, st.public);
+        assert_ne!(visibility(&app, cx), before);
+
+        // Escape closes the dialog.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_none());
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        window.click("share-close", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_none());
+        assert!(window.try_find("share-dialog").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn tool_keys_type_into_a_text_box_instead_of_switching_tools(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::Tool;
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        window.click("nb-tool-text", cx);
+        window.render_frame(cx);
+        window.click("nb-block-7@1", cx);
+        window.render_frame(cx);
+        assert!(nb(&app, cx).is_editing_block());
+        window.press("ctrl-a", cx);
+        window.input("p", cx);
+        window.press("p", cx);
+        window.press("h", cx);
+        assert_eq!(nb(&app, cx).tool(), Tool::Text);
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_dock_sits_at_the_bottom_and_escape_returns_to_select(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::scene::CanvasTool;
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    step(cx, window, |window, cx| {
+        let dock = window.find("canvas-toolbar").bounds();
+        let tab = window.find("nav-tab-Canvas").bounds();
+        assert!(
+            dock.top() > tab.bottom() + px(300.0),
+            "the tool dock is at the bottom, not under the top bar"
+        );
+        window.click("tool-rect", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).viewport().read(cx).tool(), CanvasTool::Rect);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).viewport().read(cx).tool(), CanvasTool::Select);
+    });
+}
+
+fn documents_scene() -> cboard_web::model::SceneResponse {
+    serde_json::from_value(json!({"nodes": [
+        {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "Alpha", "meta": {"title": "Alpha", "format": "notebook"}},
+        {"id": "3@1", "kind": "NotebookDoc", "parent": null, "position": 1, "title": "Spec", "meta": {"title": "Spec", "format": "document"}},
+        {"id": "4@1", "kind": "SpatialCanvas", "parent": "1@1", "position": 0, "meta": {"template": "ruled"}},
+        {"id": "5@1", "kind": "SpatialCanvas", "parent": "3@1", "position": 0, "meta": {"template": "doc", "w": 816, "h": 1056}},
+        {"id": "6@1", "kind": "RichBlock", "parent": "5@1", "position": 0, "text": "Goals", "meta": {"block": "heading", "level": 1}},
+        {"id": "7@1", "kind": "RichBlock", "parent": "5@1", "position": 1, "text": "Ship it", "meta": {"block": "paragraph"}}
+    ]}))
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn my_documents_list_edit_continue_format_and_leave_notebooks_alone(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    use cboard_web::notes::text_of;
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    let docs = |app: &Entity<CboardApp>, cx: &gpui_kit::App| {
+        app.read(cx).user_docs_view().unwrap().clone()
+    };
+    step(cx, window, |window, cx| {
+        let xs = top_bar_xs(window);
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.click("docs-tab-mine", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_top_bar_at(window, &xs, "My documents");
+
+        // Only typed documents are listed, with the sheet, its heading outline and format bar.
+        let view = docs(&app, cx);
+        let titles: Vec<String> = view
+            .read(cx)
+            .state()
+            .list
+            .iter()
+            .map(|n| n.title.clone())
+            .collect();
+        assert_eq!(titles, ["Spec"]);
+        assert!(window.try_find("doc-sheet").is_some());
+        assert!(window.try_find("doc-outline-6@1").is_some());
+        assert!(window.try_find("doc-fmt-h1").is_some());
+        assert!(
+            window.try_find("nb-tool-pen").is_none(),
+            "no ink tools in a document"
+        );
+
+        // Edit the paragraph, then Enter saves it and opens a new paragraph after it.
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).is_editing_block());
+        window.press("ctrl-a", cx);
+        window.input("Ship it today", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let view = docs(&app, cx);
+        let blocks: Vec<String> = view.read(cx).state().pages[0]
+            .blocks
+            .iter()
+            .map(|b| text_of(&b.spans))
+            .collect();
+        assert_eq!(blocks, ["Goals", "Ship it today", ""]);
+        assert!(
+            view.read(cx).is_editing_block(),
+            "the new paragraph is open"
+        );
+
+        // The format bar turns the block being edited into a heading.
+        window.click("doc-fmt-h2", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let view = docs(&app, cx);
+        let last = view.read(cx).state().pages[0].blocks[2].clone();
+        assert_eq!(DocBlock::of(&last), DocBlock::Heading(2));
+
+        // + creates a typed document, and the Notebooks tab still lists only notebooks.
+        window.click("nb-new", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let n = docs(&app, cx).read(cx).state().list.len();
+        assert_eq!(n, 2);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let books = app
+            .read(cx)
+            .notebooks_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .list
+            .len();
+        assert_eq!(books, 1);
+    });
+}
+
+#[gpui_kit::test]
+fn palette_creates_notebooks_and_documents_and_share_shows_the_relay(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::model::{build_commands, CommandKind};
+    use gpui_kit::{test::TestEventExt, Modifiers};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        // The palette offers both, with the Ctrl+Alt+N hint on the notebook.
+        let cmds = build_commands(app.read(cx).projects(), true, true);
+        let nb = cmds
+            .iter()
+            .find(|c| c.kind == CommandKind::NewNotebook)
+            .unwrap();
+        assert_eq!(nb.hint, "Ctrl+Alt+N");
+        assert!(cmds.iter().any(|c| c.kind == CommandKind::NewDocument));
+
+        // New Document opens My documents and adds one.
+        app.update(cx, |a, cx| a.create_notes(true, None, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let docs = app
+            .read(cx)
+            .user_docs_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .list
+            .len();
+        assert_eq!(docs, 2, "the seed's one document plus the new one");
+
+        // The user chose Workspace on the Documents tab: a new notebook leaves that alone.
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.click("docs-tab-workspace", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).docs_mine());
+
+        // Ctrl+Alt+N adds a notebook from anywhere in the project.
+        window.press("ctrl-alt-n", cx);
+        window.change_modifiers(Modifiers::default(), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+        assert!(!app.read(cx).docs_mine(), "still on Workspace");
+        let books = app
+            .read(cx)
+            .notebooks_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .list
+            .len();
+        assert_eq!(books, 3);
+
+        // Share names the relay state (without a server: not shared).
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("share-relay").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn pages_strip_toggle_is_visible_at_the_header_and_collapses_and_restores(cx: &mut TestAppContext) {
+    let (window, _app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        // Open: 128 px wide, with the toggle right-aligned in the PAGES header.
+        let strip = window.find("nb-strip").bounds();
+        assert_eq!(strip.size.width, px(128.0));
+        let toggle = window.find("nb-strip-toggle").bounds();
+        assert!(toggle.size.width >= px(22.0) && toggle.size.height >= px(22.0));
+        assert!(toggle.right() <= strip.right() && toggle.left() > strip.left() + px(64.0));
+        assert!(window.try_find("nb-page-open-5@1").is_some());
+
+        // Collapsed: a narrow handle with the expand toggle at the left edge, no thumbnails.
+        window.click("nb-strip-toggle", cx);
+        window.render_frame(cx);
+        let handle = window.find("nb-strip").bounds();
+        assert_eq!(handle.size.width, px(28.0));
+        assert_eq!(handle.left(), strip.left());
+        let expand = window.find("nb-strip-toggle").bounds();
+        assert!(expand.left() >= handle.left() && expand.right() <= handle.right());
+        assert!(window.try_find("nb-page-open-5@1").is_none());
+
+        // Expanding restores the strip.
+        window.click("nb-strip-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("nb-strip").bounds().size.width, px(128.0));
+        assert!(window.try_find("nb-page-open-5@1").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn right_click_and_long_press_menus_on_notebook_rows_pages_and_canvas_rows(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{test::TestEventExt, MouseButton};
+    use std::time::Duration;
+    let (window, app) = mount_notebooks(cx);
+    let hold = |cx: &mut TestAppContext, ms: u64| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    let center = |window: &gpui_kit::Window, id: &str| window.find(id.to_owned()).bounds().center();
+
+    // Notebook row: held 500 ms opens the menu; a short press selects instead.
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let at = center(window, "nb-row-1@1");
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    });
+    hold(cx, 400);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-context-menu").is_none(), "not yet");
+    });
+    hold(cx, 150);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-context-menu").is_some(), "after 500 ms");
+        let at = center(window, "nb-row-1@1");
+        window.pointer_up(at, MouseButton::Left, cx);
+        assert!(
+            window.try_find("nb-context-menu").is_some(),
+            "release keeps it open"
+        );
+        assert_eq!(
+            notebook_state(&app, cx).0.as_deref(),
+            Some("2@1"),
+            "the release of a hold is not a click on the row"
+        );
+        // Delete asks first; Cancel leaves the notebook.
+        window.click("nb-ctx-delete", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-delete-hint-1@1").is_some());
+        window.click("nb-delete-cancel-1@1", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-delete-hint-1@1").is_none());
+        assert!(window.try_find("nb-row-1@1").is_some());
+    });
+
+    // Moving or releasing early cancels the timer.
+    step(cx, window, |window, cx| {
+        let at = center(window, "nb-row-2@1");
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_move(point(at.x + px(40.0), at.y), Some(MouseButton::Left), cx);
+    });
+    hold(cx, 700);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("nb-context-menu").is_none(),
+            "moved: a drag, not a hold"
+        );
+        let at = center(window, "nb-row-2@1");
+        window.pointer_up(at, MouseButton::Left, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+    hold(cx, 700);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("nb-context-menu").is_none(),
+            "released early"
+        );
+        assert_eq!(
+            notebook_state(&app, cx).0.as_deref(),
+            Some("2@1"),
+            "a short press still selects"
+        );
+
+        // A page thumbnail: held, then Delete is offered but not Rename.
+        let at = center(window, "nb-page-row-5@1");
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    });
+    hold(cx, 550);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-context-menu").is_some());
+        assert!(window.try_find("nb-ctx-rename").is_none());
+        assert!(window.try_find("nb-ctx-delete").is_some());
+        window.pointer_up(center(window, "nb-page-row-5@1"), MouseButton::Left, cx);
+        window.press("escape", cx);
+        assert!(
+            window.try_find("nb-context-menu").is_none(),
+            "Escape closes the menu"
+        );
+    });
+
+    // Canvas rail: a page row held 500 ms opens the same menu as a right-click.
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        let at = center(window, "page-page-1");
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    });
+    hold(cx, 550);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("rail-context-menu").is_some(),
+            "page row long-press"
+        );
+        assert!(window.try_find("rail-ctx-rename").is_some());
+        window.pointer_up(center(window, "page-page-1"), MouseButton::Left, cx);
+        window.click("rail-ctx-rename", cx);
+        window.render_frame(cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(
+            app.read(cx).active_modal(),
+            Some(AppModal::RenamePage { .. })
+        ));
+        window.press("escape", cx);
+
+        // A layer row held 500 ms selects it and opens the menu, with Delete.
+        let at = center(window, "layer-row-frame-hero");
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    });
+    hold(cx, 550);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("rail-context-menu").is_some(),
+            "layer row long-press"
+        );
+        window.pointer_up(
+            center(window, "layer-row-frame-hero"),
+            MouseButton::Left,
+            cx,
+        );
+        window.click("rail-ctx-delete", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("rail-context-menu").is_none());
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).scene().unwrap().get("frame-hero").is_none(),
+            "the held layer was deleted"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn documents_open_on_my_documents_and_rows_use_the_context_menu(cx: &mut TestAppContext) {
+    use gpui_kit::{test::TestEventExt, MouseButton};
+    use std::time::Duration;
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    step(cx, window, |window, cx| {
+        // No tab click: the Documents tab starts on My documents.
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).docs_mine());
+        assert!(window.try_find("doc-sheet").is_some());
+        assert!(window.try_find("nb-row-3@1").is_some());
+        // No inline pencil or trash on the document row.
+        assert!(window.try_find("nb-rename-3@1").is_none());
+        assert!(window.try_find("nb-delete-3@1").is_none());
+
+        // Right-click, Rename.
+        window.right_click("nb-row-3@1", cx);
+        window.render_frame(cx);
+        window.click("nb-ctx-rename", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("nb-rename-input").value(), Some("Spec"));
+        window.press("ctrl-a", cx);
+        window.input("Plan", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let titles: Vec<String> = app
+            .read(cx)
+            .user_docs_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .list
+            .iter()
+            .map(|n| n.title.clone())
+            .collect();
+        assert_eq!(titles, ["Plan"]);
+
+        // Long-press opens the menu too; Delete asks, then removes.
+        let at = window.find("nb-row-3@1").bounds().center();
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(550));
+    cx.run_until_parked();
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-context-menu").is_some());
+        let at = window.find("nb-row-3@1").bounds().center();
+        window.pointer_up(at, MouseButton::Left, cx);
+        window.click("nb-ctx-delete", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-delete-hint-3@1").is_some());
+        window.click("nb-delete-confirm-3@1", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("nb-row-3@1").is_none());
+
+        // The Workspace choice sticks while the session lasts.
+        window.click("docs-tab-workspace", cx);
+        window.render_frame(cx);
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).docs_mine());
+    });
+}
+
+/// The texts of the open document's blocks, in order.
+fn doc_texts(app: &Entity<CboardApp>, cx: &gpui_kit::App) -> Vec<String> {
+    app.read(cx)
+        .user_docs_view()
+        .unwrap()
+        .read(cx)
+        .state()
+        .pages[0]
+        .blocks
+        .iter()
+        .map(|b| cboard_web::notes::text_of(&b.spans))
+        .collect()
+}
+
+fn doc_editing(app: &Entity<CboardApp>, cx: &gpui_kit::App) -> Option<String> {
+    app.read(cx)
+        .user_docs_view()
+        .unwrap()
+        .read(cx)
+        .editing_block()
+        .map(str::to_owned)
+}
+
+/// Presses a key and lets the events it raised (a split, a join) run before the next step.
+fn press_and_settle(cx: &mut TestAppContext, window: WindowHandle<Root>, key: &'static str) {
+    step(cx, window, |window, cx| window.press(key, cx));
+    step(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+    });
+}
+
+fn input_and_settle(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &'static str) {
+    step(cx, window, |window, cx| window.input(text, cx));
+    step(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_edits_as_one_page_enter_splits_backspace_joins_and_arrows_cross_blocks(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    let text_of_block = |app: &Entity<CboardApp>, cx: &gpui_kit::App, id: &str| {
+        app.read(cx)
+            .user_docs_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .block(id)
+            .map(|b| cboard_web::notes::text_of(&b.spans))
+    };
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Documents", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        // No block chrome, and the blank page below the text is the click target.
+        assert!(window.try_find("doc-append").is_some());
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Ship it"]);
+        window.click("doc-block-7@1", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        window.press("ctrl-a", cx);
+        window.input("Hello world", cx);
+        for _ in 0..5 {
+            window.press("left", cx);
+        }
+    });
+    // Enter in the middle of a paragraph cuts it there; the tail opens with the caret first.
+    press_and_settle(cx, window, "enter");
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello ", "world"]);
+        assert!(doc_editing(&app, cx).is_some());
+    });
+    input_and_settle(cx, window, ">");
+    press_and_settle(cx, window, "up");
+    let above = step(cx, window, |_, cx| {
+        // Up on the first line moved into the block above.
+        let above = doc_editing(&app, cx).unwrap();
+        assert_eq!(text_of_block(&app, cx, &above).as_deref(), Some("Hello "));
+        above
+    });
+    press_and_settle(cx, window, "down");
+    step(cx, window, |_, cx| {
+        // The ">" typed in the tail was saved when the caret left it.
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello ", ">world"]);
+        assert_ne!(doc_editing(&app, cx).unwrap(), above);
+        // Down put the caret at the start of the block: Backspace joins it to the one above.
+    });
+    press_and_settle(cx, window, "backspace");
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world"]);
+        assert_eq!(doc_editing(&app, cx).as_deref(), Some(above.as_str()));
+    });
+    // The caret is at the join: typing lands there.
+    input_and_settle(cx, window, "-");
+    press_and_settle(cx, window, "escape");
+    step(cx, window, |window, cx| {
+        // Escape dropped the unsaved "-"; the saved join stands.
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world"]);
+        // Backspace at the start of a heading makes it a paragraph, and keeps the text.
+        window.click("doc-block-6@1", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        window.press("home", cx);
+    });
+    press_and_settle(cx, window, "backspace");
+    step(cx, window, |_, cx| {
+        let kind = {
+            let v = app.read(cx).user_docs_view().unwrap().read(cx);
+            DocBlock::of(v.state().block("6@1").unwrap())
+        };
+        assert_eq!(kind, DocBlock::Paragraph);
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world"]);
+        assert_eq!(doc_editing(&app, cx).as_deref(), Some("6@1"));
+    });
+    // At the start of the first block there is nothing to join.
+    press_and_settle(cx, window, "backspace");
+    step(cx, window, |window, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world"]);
+        // A click in the blank space under the text continues writing in a new paragraph.
+        window.click_at("doc-append", point(px(20.0), px(20.0)), cx);
+    });
+    step(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world", ""]);
+        window.input("More", cx);
+    });
+    press_and_settle(cx, window, "enter");
+    step(cx, window, |window, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world", "More", ""]);
+        // The last paragraph is empty, so a click below reuses it instead of adding another.
+        window.click_at("doc-append", point(px(20.0), px(20.0)), cx);
+    });
+    step(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        assert_eq!(doc_texts(&app, cx).len(), 4);
+    });
+    // Enter on an empty paragraph is a new blank paragraph, not a deletion.
+    press_and_settle(cx, window, "enter");
+    step(cx, window, |window, cx| {
+        assert_eq!(doc_texts(&app, cx).len(), 5);
+        // An empty quote goes back to a paragraph on Backspace; it is not joined upward.
+        window.click("doc-fmt-quote", cx);
+    });
+    step(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        let last = doc_texts(&app, cx).len() - 1;
+        let id = app
+            .read(cx)
+            .user_docs_view()
+            .unwrap()
+            .read(cx)
+            .state()
+            .pages[0]
+            .blocks[last]
+            .id
+            .clone();
+        let kind = DocBlock::of(
+            app.read(cx)
+                .user_docs_view()
+                .unwrap()
+                .read(cx)
+                .state()
+                .block(&id)
+                .unwrap(),
+        );
+        assert_eq!(kind, DocBlock::Quote);
+        window.click(format!("doc-block-{id}"), cx);
+    });
+    press_and_settle(cx, window, "backspace");
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx).len(), 5, "converted, not joined");
+        let v = app.read(cx).user_docs_view().unwrap().read(cx);
+        let last = v.state().pages[0].blocks.last().unwrap();
+        assert_eq!(DocBlock::of(last), DocBlock::Paragraph);
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_has_an_editable_title_on_its_sheet(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Documents", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        let sheet = window.find("doc-sheet").bounds();
+        let title = window.find("doc-title").bounds();
+        let first = window.find("doc-block-6@1").bounds();
+        assert!(
+            title.top() >= sheet.top() && title.bottom() <= first.top(),
+            "title heads the sheet"
+        );
+        assert_eq!(window.find("doc-title").value(), Some("Spec"));
+        assert!(
+            title.size.height >= px(34.0 * 1.4),
+            "the title box is taller than its text: {:?}",
+            title.size.height
+        );
+        window.click("doc-title", cx);
+        window.press("ctrl-a", cx);
+        window.input("Plan", cx);
+        window.press("enter", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let v = app.read(cx).user_docs_view().unwrap().read(cx);
+        assert_eq!(v.state().selected_notebook().unwrap().title, "Plan");
+        assert!(window.try_find("nb-row-3@1").is_some());
+        // Enter moved on to the first block.
+        assert_eq!(v.editing_block(), Some("6@1"));
     });
 }

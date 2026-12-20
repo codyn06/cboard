@@ -197,7 +197,8 @@ impl GraphView {
             size_slider,
             filters: GraphFilters::default(),
             kind_counts: [0; 6],
-            drawer_open: false,
+            // Open at once when the window is wide enough to leave the graph room.
+            drawer_open: window.viewport_size().width >= px(1280.0),
             drawer_collapsed: false,
             sec_filters_open: true,
             sec_groups_open: true,
@@ -274,6 +275,11 @@ impl GraphView {
             p.zoom_reset();
             cx.notify()
         });
+    }
+
+    /// Puts the cursor in the search box (the `/` shortcut).
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2062,6 +2068,13 @@ mod tests {
         });
         let graph = graph.unwrap();
         cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // A 1280 px window leaves room, so the drawer starts open; close it for the rest.
+            assert!(window.try_find("graph-drawer").is_some());
+            graph.update(cx, |v, cx| {
+                v.drawer_open = false;
+                cx.notify();
+            });
             window.render_frame(cx);
             assert!(window.try_find("graph-banner").is_none());
             assert!(window.find("graph-rev-chip").bounds().size.width > px(0.));

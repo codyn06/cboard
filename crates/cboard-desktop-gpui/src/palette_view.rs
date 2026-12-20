@@ -119,9 +119,11 @@ pub fn render_palette(
                                             IconName::Settings
                                         }
                                         CommandKind::GoSurface(_) => IconName::LayoutDashboard,
-                                        CommandKind::NewProject | CommandKind::NewPage => {
-                                            IconName::Plus
-                                        }
+                                        CommandKind::NewProject
+                                        | CommandKind::NewPage
+                                        | CommandKind::NewNotebook
+                                        | CommandKind::NewDocument => IconName::Plus,
+                                        CommandKind::Share => IconName::Globe,
                                         CommandKind::ToggleTheme => IconName::Sun,
                                         CommandKind::ToggleSidebars => IconName::PanelLeft,
                                         CommandKind::ZoomFit

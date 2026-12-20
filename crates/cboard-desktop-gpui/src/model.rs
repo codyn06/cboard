@@ -124,15 +124,17 @@ impl ProjectEntry {
 pub enum ProjectScope {
     #[default]
     All,
-    Active,
+    Owned,
+    Shared,
     Public,
     Archived,
 }
 
 impl ProjectScope {
-    pub const ALL: [(ProjectScope, &'static str); 4] = [
+    pub const ALL: [(ProjectScope, &'static str); 5] = [
         (ProjectScope::All, "All"),
-        (ProjectScope::Active, "Active"),
+        (ProjectScope::Owned, "Owned"),
+        (ProjectScope::Shared, "Shared"),
         (ProjectScope::Public, "Public"),
         (ProjectScope::Archived, "Archived"),
     ];
@@ -142,12 +144,16 @@ pub fn filter_projects<'a>(
     list: &'a [ProjectEntry],
     query: &str,
     scope: ProjectScope,
+    viewer: &str,
 ) -> Vec<&'a ProjectEntry> {
+    // Without a known session every project counts as the viewer's own.
+    let owned = |p: &ProjectEntry| viewer.is_empty() || p.owner_id == viewer;
     let q = query.trim().to_ascii_lowercase();
     list.iter()
         .filter(|p| match scope {
             ProjectScope::All => !p.archived,
-            ProjectScope::Active => !p.archived,
+            ProjectScope::Owned => !p.archived && owned(p),
+            ProjectScope::Shared => !p.archived && !owned(p),
             ProjectScope::Public => !p.archived && p.is_public(),
             ProjectScope::Archived => p.archived,
         })
@@ -178,6 +184,80 @@ impl ConnState {
             Self::Reconnecting => "Reconnecting",
             Self::Offline => "Offline",
         }
+    }
+}
+
+/// Colour family of the top-bar connection pill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillTone {
+    Live,
+    Warn,
+    Offline,
+}
+
+/// The top-bar connection pill. Home has no socket, so it reports the server instead of
+/// claiming "Live"; an offline project says how many edits wait; a refused edit says so.
+pub fn status_pill(
+    conn: ConnState,
+    has_project: bool,
+    queued: usize,
+    edit_refused: bool,
+) -> (String, PillTone) {
+    if !has_project {
+        return match conn {
+            ConnState::Offline => ("Offline".to_owned(), PillTone::Offline),
+            ConnState::Connecting => ("Connecting".to_owned(), PillTone::Warn),
+            _ => ("Local server".to_owned(), PillTone::Live),
+        };
+    }
+    if edit_refused {
+        return ("Edit refused".to_owned(), PillTone::Warn);
+    }
+    match conn {
+        ConnState::Offline if queued > 0 => {
+            (format!("Offline · {queued} queued"), PillTone::Offline)
+        }
+        ConnState::Offline => ("Offline".to_owned(), PillTone::Offline),
+        ConnState::Live => ("Live".to_owned(), PillTone::Live),
+        other => (other.label().to_owned(), PillTone::Warn),
+    }
+}
+
+/// Whether a write error means the server refused the edit (read-only or no permission).
+pub fn is_refused_error(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    // The server's 403 body is `FORBIDDEN` / "not allowed", and the client shows the message.
+    ["403", "forbidden", "not allowed", "read-only", "read only"]
+        .iter()
+        .any(|k| e.contains(k))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toast {
+    pub id: u64,
+    pub kind: ToastKind,
+    pub message: String,
+}
+
+/// How long a toast stays up before it fades.
+pub const TOAST_SECS: u64 = 5;
+/// Newest toasts kept on screen at once.
+pub const TOAST_MAX: usize = 4;
+
+/// Adds a toast and drops the oldest ones past [`TOAST_MAX`].
+pub fn push_toast(list: &mut Vec<Toast>, toast: Toast) {
+    list.push(toast);
+    if list.len() > TOAST_MAX {
+        let extra = list.len() - TOAST_MAX;
+        list.drain(..extra);
     }
 }
 
@@ -295,6 +375,9 @@ pub fn remaining_spin_duration(elapsed: Duration, period: Duration) -> Duration 
 pub enum CommandKind {
     OpenProject(String),
     GoSurface(Surface),
+    Share,
+    NewNotebook,
+    NewDocument,
     NewProject,
     NewPage,
     ToggleTheme,
@@ -365,6 +448,27 @@ pub fn build_commands(
     ];
 
     if has_active_project {
+        cmds.push(PaletteCommand {
+            id: "action:share".into(),
+            group: "Project",
+            title: "Share Project…".into(),
+            hint: "Access",
+            kind: CommandKind::Share,
+        });
+        cmds.push(PaletteCommand {
+            id: "action:new-notebook".into(),
+            group: "Create",
+            title: "New Notebook".into(),
+            hint: "Ctrl+Alt+N",
+            kind: CommandKind::NewNotebook,
+        });
+        cmds.push(PaletteCommand {
+            id: "action:new-document".into(),
+            group: "Create",
+            title: "New Document".into(),
+            hint: "Create",
+            kind: CommandKind::NewDocument,
+        });
         cmds.push(PaletteCommand {
             id: "action:new-page".into(),
             group: "Canvas",
@@ -486,6 +590,55 @@ pub fn step_selection(current: usize, count: usize, down: bool) -> usize {
 mod tests {
     use super::*;
 
+    #[test]
+    fn status_pill_reports_the_server_on_home_and_queued_edits_offline() {
+        use super::{status_pill, PillTone};
+        assert_eq!(
+            status_pill(ConnState::Live, false, 0, false),
+            ("Local server".to_owned(), PillTone::Live)
+        );
+        assert_eq!(
+            status_pill(ConnState::Offline, false, 0, false).0,
+            "Offline"
+        );
+        assert_eq!(status_pill(ConnState::Live, true, 0, false).0, "Live");
+        assert_eq!(
+            status_pill(ConnState::Offline, true, 3, false),
+            ("Offline · 3 queued".to_owned(), PillTone::Offline)
+        );
+        assert_eq!(status_pill(ConnState::Offline, true, 0, false).0, "Offline");
+        assert_eq!(
+            status_pill(ConnState::Reconnecting, true, 2, false).0,
+            "Reconnecting"
+        );
+        assert_eq!(
+            status_pill(ConnState::Live, true, 0, true),
+            ("Edit refused".to_owned(), PillTone::Warn)
+        );
+    }
+
+    #[test]
+    fn refused_errors_are_recognised_and_toasts_are_capped() {
+        use super::{is_refused_error, push_toast, Toast, ToastKind, TOAST_MAX};
+        assert!(is_refused_error("HTTP 403 Forbidden"));
+        assert!(is_refused_error("not allowed"));
+        assert!(is_refused_error("project is read-only"));
+        assert!(!is_refused_error("connection reset"));
+        let mut list = Vec::new();
+        for id in 0..(TOAST_MAX as u64 + 2) {
+            push_toast(
+                &mut list,
+                Toast {
+                    id,
+                    kind: ToastKind::Info,
+                    message: String::new(),
+                },
+            );
+        }
+        assert_eq!(list.len(), TOAST_MAX);
+        assert_eq!(list[0].id, 2);
+    }
+
     fn sample_projects() -> Vec<ProjectEntry> {
         vec![
             ProjectEntry {
@@ -509,16 +662,39 @@ mod tests {
                 owner_id: "u1".into(),
                 archived: true,
             },
+            ProjectEntry {
+                id: "019a4000-0000-7000-8000-000000000004".into(),
+                title: "Team Handbook".into(),
+                visibility: "private".into(),
+                owner_id: "u2".into(),
+                archived: false,
+            },
         ]
     }
 
     #[test]
     fn filters_projects_by_scope_and_query() {
         let list = sample_projects();
-        assert_eq!(filter_projects(&list, "", ProjectScope::All).len(), 2);
-        assert_eq!(filter_projects(&list, "", ProjectScope::Public).len(), 1);
-        assert_eq!(filter_projects(&list, "", ProjectScope::Archived).len(), 1);
-        let hits = filter_projects(&list, "road", ProjectScope::All);
+        assert_eq!(filter_projects(&list, "", ProjectScope::All, "").len(), 3);
+        // Owned and Shared split by the session's principal, and no longer mirror All.
+        let owned = filter_projects(&list, "", ProjectScope::Owned, "u1");
+        let shared = filter_projects(&list, "", ProjectScope::Shared, "u1");
+        assert_eq!(owned.len(), 2);
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].title, "Team Handbook");
+        assert_eq!(
+            filter_projects(&list, "", ProjectScope::Shared, "").len(),
+            0
+        );
+        assert_eq!(
+            filter_projects(&list, "", ProjectScope::Public, "").len(),
+            1
+        );
+        assert_eq!(
+            filter_projects(&list, "", ProjectScope::Archived, "").len(),
+            1
+        );
+        let hits = filter_projects(&list, "road", ProjectScope::All, "");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "Public Roadmap");
     }

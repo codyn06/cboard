@@ -1028,7 +1028,7 @@ mod tests {
         let page = c[1].node_id.clone();
         let code = |json: String| apply_ops(&d, &ops(&json)).unwrap_err().code();
         assert_eq!(
-            code(r#"[{"op":"create","kind":"SpatialCanvas","meta":{"template":"dotted"}}]"#.into()),
+            code(r#"[{"op":"create","kind":"SpatialCanvas","meta":{"template":"lined"}}]"#.into()),
             "INVALID_META"
         );
         assert_eq!(

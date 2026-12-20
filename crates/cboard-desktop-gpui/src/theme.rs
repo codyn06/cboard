@@ -71,6 +71,10 @@ pub struct Palette {
     pub warn: Hsla,
     pub danger: Hsla,
     pub offline: Hsla,
+    pub info: Hsla,
+    pub info_soft: Hsla,
+    pub warn_soft: Hsla,
+    pub focus_ring: Hsla,
     pub canvas: Hsla,
     pub notebooks: Hsla,
     pub documents: Hsla,
@@ -104,31 +108,41 @@ pub fn palette(mode: AppThemeMode) -> Palette {
             warn: hex(0xfbbf24),
             danger: hex(0xf87171),
             offline: hex(0x888894),
+            info: hex(0xa5b4fc),
+            info_soft: hex(0x2a2d4a),
+            warn_soft: hex(0x3a2f12),
+            focus_ring: hex(0x3b6fd4),
             canvas: hex(0xa78bfa),
             notebooks: hex(0x22d3ee),
             documents: hex(0x60a5fa),
             graph: hex(0xfb923c),
         },
         AppThemeMode::Light => Palette {
-            bg_app: hex(0xf4f4f5),
+            // The web client's light tokens (index.html :root, design Frame 1). text_3 is the
+            // web's muted-heading slate, not the frame's #94a3b8, which is too faint to read.
+            bg_app: hex(0xf1f5f9),
             surface: hex(0xffffff),
-            surface_sidebar: hex(0xfafafa),
-            surface_2: hex(0xf4f4f5),
-            surface_3: hex(0xe4e4e7),
-            border: hex(0xe4e4e7),
-            border_strong: hex(0xd4d4d8),
-            text: hex(0x18181b),
-            text_2: hex(0x52525b),
-            text_3: hex(0x5c5c66),
+            surface_sidebar: hex(0xf8fafc),
+            surface_2: hex(0xf1f5f9),
+            surface_3: hex(0xe2e8f0),
+            border: hex(0xe5e7eb),
+            border_strong: hex(0xcbd5e1),
+            text: hex(0x0f172a),
+            text_2: hex(0x475569),
+            text_3: hex(0x64748b),
             accent: hex(0x2563eb),
             accent_hover: hex(0x1d4ed8),
             accent_soft: hex(0xdbeafe),
             accent_text: hex(0x1d4ed8),
             on_accent: hex(0xffffff),
-            live: hex(0x15803d),
-            warn: hex(0xb45309),
-            danger: hex(0xdc2626),
-            offline: hex(0x71717a),
+            live: hex(0x16a34a),
+            warn: hex(0x92400e),
+            danger: hex(0xb91c1c),
+            offline: hex(0x64748b),
+            info: hex(0x3730a3),
+            info_soft: hex(0xe0e7ff),
+            warn_soft: hex(0xfef3c7),
+            focus_ring: hex(0x93c5fd),
             canvas: hex(0x7c3aed),
             notebooks: hex(0x0891b2),
             documents: hex(0x2563eb),
@@ -150,7 +164,7 @@ pub fn apply_theme(mode: AppThemeMode, window: Option<&mut Window>, cx: &mut App
         theme.colors.foreground = p.text;
         theme.colors.border = p.border;
         theme.colors.input = p.border_strong;
-        theme.colors.ring = p.accent;
+        theme.colors.ring = p.focus_ring;
         theme.colors.accent = p.surface_3;
         theme.colors.accent_foreground = p.text;
         theme.colors.primary = p.accent;
@@ -217,6 +231,62 @@ pub fn apply_theme(mode: AppThemeMode, window: Option<&mut Window>, cx: &mut App
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The value of a CSS custom property in the web client's light token block.
+    fn web_token(name: &str) -> u32 {
+        const CSS: &str = include_str!("../../cboard-web/index.html");
+        let light = CSS
+            .split("[data-theme=\"light\"]")
+            .nth(1)
+            .expect("light block");
+        let (_, rest) = light.split_once(&format!("--{name}:")).expect(name);
+        let value = rest
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .trim_start_matches('#');
+        let value = if value.len() == 3 {
+            value.chars().flat_map(|c| [c, c]).collect::<String>()
+        } else {
+            value.to_owned()
+        };
+        u32::from_str_radix(&value, 16).expect(name)
+    }
+
+    #[test]
+    fn light_palette_matches_the_web_clients_tokens() {
+        let p = palette(AppThemeMode::Light);
+        for (name, got) in [
+            ("bg-app", p.bg_app),
+            ("surface", p.surface),
+            ("surface-sidebar", p.surface_sidebar),
+            ("surface-2", p.surface_2),
+            ("surface-3", p.surface_3),
+            ("border", p.border),
+            ("border-strong", p.border_strong),
+            ("text", p.text),
+            ("text-2", p.text_2),
+            ("accent", p.accent),
+            ("accent-hover", p.accent_hover),
+            ("accent-soft", p.accent_soft),
+            ("accent-text", p.accent_text),
+            ("focus-ring", p.focus_ring),
+            ("info", p.info),
+            ("info-soft", p.info_soft),
+            ("live", p.live),
+            ("warn", p.warn),
+            ("warn-soft", p.warn_soft),
+            ("danger", p.danger),
+            ("offline", p.offline),
+            ("canvas", p.canvas),
+            ("notebooks", p.notebooks),
+            ("documents", p.documents),
+            ("graph", p.graph),
+        ] {
+            assert_eq!(got, hex(web_token(name)), "--{name}");
+        }
+    }
 
     #[test]
     fn theme_mode_toggles_and_parses() {

@@ -11,9 +11,9 @@ use crate::{
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
     modal_view::{new_modal_input, render_modal, AppModal},
     model::{
-        build_commands, filter_commands, remaining_spin_duration, step_selection, CommandKind,
-        ConnState, ProjectEntry, ProjectScope, SettingsSection, SidebarState, Surface,
-        REFRESH_SPIN_PERIOD,
+        build_commands, filter_commands, is_refused_error, push_toast, remaining_spin_duration,
+        status_pill, step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
+        SettingsSection, SidebarState, Surface, Toast, ToastKind, REFRESH_SPIN_PERIOD, TOAST_SECS,
     },
     notebooks_model::NotebookSelection,
     notebooks_view::{NotebookSelectionChanged, NotebooksView, StartNotebooksSidebarResize},
@@ -26,6 +26,7 @@ use crate::{
         CanvasTool, DesignPage, DesignScene, SceneOpsReply, SceneResponse,
     },
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
+    share_view::{render_share, ShareState},
     theme::{apply_theme, hex, palette, AppThemeMode},
 };
 use cboard_canvas::design::to_local;
@@ -109,6 +110,12 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-z", Redo, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-y", Redo, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-y", Redo, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-z", Undo, Some("NotebooksWorkspace")),
+        KeyBinding::new("cmd-z", Undo, Some("NotebooksWorkspace")),
+        KeyBinding::new("ctrl-shift-z", Redo, Some("NotebooksWorkspace")),
+        KeyBinding::new("cmd-shift-z", Redo, Some("NotebooksWorkspace")),
+        KeyBinding::new("ctrl-y", Redo, Some("NotebooksWorkspace")),
+        KeyBinding::new("cmd-y", Redo, Some("NotebooksWorkspace")),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -194,6 +201,18 @@ enum AppEvent {
         id: String,
         result: Result<String, String>,
     },
+    ShareMembers {
+        project_id: String,
+        result: Result<(Option<String>, Vec<crate::api::Member>), String>,
+    },
+    ShareVisibility {
+        project_id: String,
+        result: Result<String, String>,
+    },
+    ShareSync {
+        project_id: String,
+        result: Result<crate::api::SyncInfo, String>,
+    },
     ProjectArchived {
         id: String,
         archived: bool,
@@ -271,6 +290,13 @@ pub struct CboardApp {
     graph: Option<Entity<GraphView>>,
     docs: Option<Entity<DocsView>>,
     notebooks: Option<Entity<NotebooksView>>,
+    /// The Documents tab's own typed documents ("My documents"), next to the workspace files.
+    user_docs: Option<Entity<NotebooksView>>,
+    /// Whether the Documents tab shows "My documents" rather than workspace files.
+    docs_mine: bool,
+    /// A notebook (false) or document (true) to create once its view exists.
+    pending_create: Option<bool>,
+    user_doc_selection: NotebookSelection,
     /// The open notebook and page, kept here so they survive leaving the Notebooks surface.
     notebook_selection: NotebookSelection,
     /// A scene every new Notebooks view starts from when there is no server (tests).
@@ -332,7 +358,13 @@ pub struct CboardApp {
     workspace_error: Option<String>,
     workspace_input: Entity<InputState>,
     mcp_copied: bool,
-    status_notice: Option<String>,
+    toasts: Vec<Toast>,
+    share: Option<ShareState>,
+    next_toast_id: u64,
+    /// The session's principal id; Home's Owned and Shared filters compare it with project owners.
+    session_principal: String,
+    /// A scene write was refused (read-only or no permission); cleared by the next accepted write.
+    edit_refused: bool,
 
     left_rail_renders: Rc<Cell<usize>>,
 
@@ -552,6 +584,11 @@ impl CboardApp {
             graph: None,
             docs: None,
             notebooks: None,
+            user_docs: None,
+            // Documents opens on the user's own documents; the Workspace tab is one click away.
+            docs_mine: true,
+            pending_create: None,
+            user_doc_selection: NotebookSelection::default(),
             notebook_selection: NotebookSelection::default(),
             notebooks_seed: None,
             jump: None,
@@ -610,7 +647,11 @@ impl CboardApp {
             workspace_error: None,
             workspace_input,
             mcp_copied: false,
-            status_notice: None,
+            toasts: Vec::new(),
+            share: None,
+            next_toast_id: 0,
+            session_principal: String::new(),
+            edit_refused: false,
             left_rail_renders,
             _subscriptions: vec![
                 sub_search,
@@ -681,6 +722,17 @@ impl CboardApp {
 
     pub fn notebooks_view(&self) -> Option<&Entity<NotebooksView>> {
         self.notebooks.as_ref()
+    }
+
+    /// The Documents tab's own list of typed documents, once "My documents" is showing.
+    /// Whether the Documents tab shows the user's own documents (the default) and not the
+    /// workspace files.
+    pub fn docs_mine(&self) -> bool {
+        self.docs_mine
+    }
+
+    pub fn user_docs_view(&self) -> Option<&Entity<NotebooksView>> {
+        self.user_docs.as_ref()
     }
 
     pub fn camera(&self) -> Camera {
@@ -959,6 +1011,7 @@ impl CboardApp {
                 self.server_healthy = Some(res.unwrap_or(false));
             }
             AppEvent::SessionFetched(Ok(info)) => {
+                self.session_principal = info.principal_id.clone();
                 if !info.display_name.trim().is_empty() {
                     self.session_name = info.display_name;
                 }
@@ -1020,6 +1073,46 @@ impl CboardApp {
                     }
                 }
             }
+            AppEvent::ShareMembers { project_id, result } => {
+                if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
+                    match result {
+                        Ok((role, members)) => {
+                            st.can_change = role.as_deref() == Some("owner");
+                            st.members = Some(members);
+                        }
+                        Err(e) => {
+                            st.members = Some(Vec::new());
+                            st.error = Some(e);
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+            AppEvent::ShareSync { project_id, result } => {
+                if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
+                    // A failed read says nothing is shared rather than leaving "Checking…".
+                    st.sync = Some(result.unwrap_or_default());
+                    cx.notify();
+                }
+            }
+            AppEvent::ShareVisibility { project_id, result } => {
+                if let Ok(v) = &result {
+                    if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
+                        p.visibility = v.clone();
+                    }
+                }
+                if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
+                    st.busy = false;
+                    match result {
+                        Ok(v) => {
+                            st.public = v == "public";
+                            st.error = None;
+                        }
+                        Err(e) => st.error = Some(e),
+                    }
+                }
+                cx.notify();
+            }
             AppEvent::ProjectRenamed { id, result } => {
                 self.modal_busy = false;
                 match result {
@@ -1030,7 +1123,7 @@ impl CboardApp {
                         self.modal = None;
                         self.modal_error = None;
                         self.pending_root_focus = true;
-                        self.status_notice = Some("Project renamed".to_owned());
+                        self.toast(ToastKind::Success, "Project renamed", cx);
                         self.refresh_projects(cx);
                     }
                     Err(e) => {
@@ -1067,11 +1160,15 @@ impl CboardApp {
                         if archived && self.active_project_id.as_deref() == Some(id.as_str()) {
                             self.clear_active_project_state(cx);
                         }
-                        self.status_notice = Some(if archived {
-                            "Project archived".to_owned()
-                        } else {
-                            "Project restored".to_owned()
-                        });
+                        self.toast(
+                            ToastKind::Success,
+                            if archived {
+                                "Project archived"
+                            } else {
+                                "Project restored"
+                            },
+                            cx,
+                        );
                         self.refresh_projects(cx);
                     }
                     Err(e) => {
@@ -1079,7 +1176,7 @@ impl CboardApp {
                             self.modal_error = Some(e);
                         } else {
                             let verb = if archived { "archive" } else { "restore" };
-                            self.status_notice = Some(format!("Project {verb} failed: {e}"));
+                            self.toast(ToastKind::Error, format!("Project {verb} failed: {e}"), cx);
                         }
                     }
                 }
@@ -1095,7 +1192,7 @@ impl CboardApp {
                         if self.active_project_id.as_deref() == Some(id.as_str()) {
                             self.clear_active_project_state(cx);
                         }
-                        self.status_notice = Some("Project deleted".to_owned());
+                        self.toast(ToastKind::Success, "Project deleted", cx);
                         self.refresh_projects(cx);
                     }
                     Err(e) => {
@@ -1124,7 +1221,7 @@ impl CboardApp {
                         }
                     }
                     Err(e) => {
-                        self.status_notice = Some(format!("Page create failed: {e}"));
+                        self.toast(ToastKind::Error, format!("Page create failed: {e}"), cx);
                     }
                 }
             }
@@ -1215,9 +1312,13 @@ impl CboardApp {
     }
 
     fn reset_project_workspace_state(&mut self) {
+        self.edit_refused = false;
+        self.pending_create = None;
         self.graph = None;
         self.docs = None;
         self.notebooks = None;
+        self.user_docs = None;
+        self.user_doc_selection = NotebookSelection::default();
         self.notebook_selection = NotebookSelection::default();
         self.notebooks_seed = None;
         self.jump = None;
@@ -1318,6 +1419,148 @@ impl CboardApp {
                 cx,
             );
         }
+    }
+
+    /// Shows a bottom-right toast that fades after `TOAST_SECS`.
+    pub fn toast(&mut self, kind: ToastKind, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.next_toast_id += 1;
+        let id = self.next_toast_id;
+        push_toast(
+            &mut self.toasts,
+            Toast {
+                id,
+                kind,
+                message: message.into(),
+            },
+        );
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            executor
+                .timer(std::time::Duration::from_secs(TOAST_SECS))
+                .await;
+            let _ = this.update(cx, |app, cx| app.dismiss_toast(id, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        let before = self.toasts.len();
+        self.toasts.retain(|t| t.id != id);
+        if self.toasts.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// The top-bar pill's text.
+    pub fn status_pill_label(&self) -> String {
+        status_pill(
+            self.conn,
+            self.active_project_id.is_some(),
+            self.write_queue.len() + usize::from(self.in_flight_write.is_some()),
+            self.edit_refused,
+        )
+        .0
+    }
+
+    /// Stands in for the session fetch in headless tests.
+    pub fn set_session_principal_for_test(&mut self, principal: &str) {
+        self.session_principal = principal.to_owned();
+    }
+
+    pub fn share_state(&self) -> Option<&ShareState> {
+        self.share.as_ref()
+    }
+
+    /// Opens the Share dialog for the open project and loads who has access.
+    pub fn open_share(&mut self, cx: &mut Context<Self>) {
+        let Some(pid) = self.active_project_id.clone() else {
+            return;
+        };
+        let (title, public) = self
+            .projects
+            .iter()
+            .find(|p| p.id == pid)
+            .map(|p| (p.name().to_owned(), p.is_public()))
+            .unwrap_or_else(|| (pid.clone(), false));
+        let owner = self.project_role.as_deref() == Some("owner")
+            || self.projects.iter().any(|p| {
+                p.id == pid
+                    && !self.session_principal.is_empty()
+                    && p.owner_id == self.session_principal
+            });
+        self.share = Some(ShareState {
+            project_id: pid.clone(),
+            title,
+            public,
+            members: None,
+            can_change: owner,
+            busy: false,
+            error: None,
+            copied: false,
+            sync: None,
+        });
+        if let Some(api) = self.api.clone() {
+            let tx = self.event_tx.clone();
+            api.clone().spawn_future(async move {
+                let result = api.fetch_members(&pid).await;
+                let _ = tx.send(AppEvent::ShareMembers {
+                    project_id: pid.clone(),
+                    result,
+                });
+                let result = api.fetch_sync_status(&pid).await;
+                let _ = tx.send(AppEvent::ShareSync {
+                    project_id: pid,
+                    result,
+                });
+            });
+        } else if let Some(st) = self.share.as_mut() {
+            st.sync = Some(Default::default());
+        }
+        cx.notify();
+    }
+
+    pub fn close_share(&mut self, cx: &mut Context<Self>) {
+        if self.share.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn set_share_visibility(&mut self, visibility: &'static str, cx: &mut Context<Self>) {
+        let Some(st) = self.share.as_mut().filter(|st| st.can_change && !st.busy) else {
+            return;
+        };
+        let pid = st.project_id.clone();
+        if let Some(api) = self.api.clone() {
+            st.busy = true;
+            st.error = None;
+            let tx = self.event_tx.clone();
+            api.clone().spawn_future(async move {
+                let result = api.set_project_visibility(&pid, visibility).await;
+                let _ = tx.send(AppEvent::ShareVisibility {
+                    project_id: pid,
+                    result,
+                });
+            });
+        } else {
+            st.public = visibility == "public";
+            if let Some(p) = self.projects.iter_mut().find(|p| p.id == pid) {
+                p.visibility = visibility.to_owned();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn copy_share_link(&mut self, link: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link));
+        if let Some(st) = self.share.as_mut() {
+            st.copied = true;
+        }
+        cx.notify();
+    }
+
+    pub fn toasts(&self) -> &[Toast] {
+        &self.toasts
     }
 
     pub fn is_projects_refresh_spinning(&self) -> bool {
@@ -1602,6 +1845,32 @@ impl CboardApp {
         cx.notify();
     }
 
+    /// Opens Notebooks or My documents and creates one once its view exists (the next render).
+    pub fn create_notes(
+        &mut self,
+        document: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_project_id.is_none() {
+            return;
+        }
+        // A new document shows in My documents; a new notebook leaves the Documents tab alone.
+        if document {
+            self.docs_mine = true;
+        }
+        self.pending_create = Some(document);
+        self.switch_surface(
+            if document {
+                Surface::Documents
+            } else {
+                Surface::Notebooks
+            },
+            window,
+            cx,
+        );
+    }
+
     pub fn set_project_scope(&mut self, scope: ProjectScope, cx: &mut Context<Self>) {
         self.project_scope = scope;
         cx.notify();
@@ -1645,6 +1914,11 @@ impl CboardApp {
         if let Some(docs) = &self.docs {
             docs.update(cx, |d, cx| {
                 d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+            });
+        }
+        if let Some(mine) = &self.user_docs {
+            mine.update(cx, |n, cx| {
+                n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
             });
         }
         if let Some(graph) = &self.graph {
@@ -2122,7 +2396,7 @@ impl CboardApp {
                 return;
             }
             Err(e) => {
-                self.status_notice = Some(format!("Undo/Redo error: {e}"));
+                self.toast(ToastKind::Error, format!("Undo/Redo error: {e}"), cx);
                 self.sync_undo_redo_ui(cx);
                 return;
             }
@@ -2156,7 +2430,7 @@ impl CboardApp {
                 match history.capture(snap, &ops) {
                     Ok(p) => *pending = Some(p),
                     Err(e) => {
-                        self.status_notice = Some(format!("Undo capture skipped: {e}"));
+                        self.toast(ToastKind::Warn, format!("Undo capture skipped: {e}"), cx);
                     }
                 }
             }
@@ -2219,7 +2493,7 @@ impl CboardApp {
                     match history.capture(snap.as_ref(), &item.ops) {
                         Ok(p) => *pending = Some(p),
                         Err(e) => {
-                            self.status_notice = Some(format!("Undo capture skipped: {e}"));
+                            self.toast(ToastKind::Warn, format!("Undo capture skipped: {e}"), cx);
                         }
                     }
                 }
@@ -2272,6 +2546,7 @@ impl CboardApp {
     ) {
         let mut new_selection: Option<Vec<String>> = None;
         let mut inline_text_id: Option<String> = None;
+        self.edit_refused = false;
 
         match kind {
             WriteKind::Normal {
@@ -2295,7 +2570,7 @@ impl CboardApp {
                     }
                     let history = self.undo_histories.entry(page_id.to_owned()).or_default();
                     if let Err(e) = history.record(p, created) {
-                        self.status_notice = Some(format!("Undo record failed: {e}"));
+                        self.toast(ToastKind::Warn, format!("Undo record failed: {e}"), cx);
                     }
                 }
                 if select_created || enter_inline_text {
@@ -2350,7 +2625,16 @@ impl CboardApp {
                 WriteKind::Redo { .. } => history.cancel_redo(),
             }
         }
-        self.status_notice = Some(format!("Scene write failed: {err}"));
+        if is_refused_error(err) {
+            self.edit_refused = true;
+            self.toast(
+                ToastKind::Warn,
+                "Edit refused: this project is read-only for you",
+                cx,
+            );
+        } else {
+            self.toast(ToastKind::Error, format!("Scene write failed: {err}"), cx);
+        }
         if same_context {
             if optimistically_applied {
                 self.rebuild_optimistic_scene(cx);
@@ -3074,6 +3358,9 @@ impl CboardApp {
                 return;
             }
             CommandKind::NewPage => self.create_canvas_page(cx),
+            CommandKind::Share => self.open_share(cx),
+            CommandKind::NewNotebook => self.create_notes(false, window_opt.as_deref_mut(), cx),
+            CommandKind::NewDocument => self.create_notes(true, window_opt.as_deref_mut(), cx),
             CommandKind::ToggleTheme => {
                 let next = match self.theme_mode {
                     AppThemeMode::AshDark => ThemePreference::Light,
@@ -3322,6 +3609,62 @@ impl CboardApp {
             }
             return;
         }
+        let m = ev.keystroke.modifiers;
+        if self.share.is_some() {
+            return;
+        }
+        if m.control
+            && m.alt
+            && ev.keystroke.key == "n"
+            && self.active_project_id.is_some()
+            && self.modal.is_none()
+        {
+            self.create_notes(false, Some(window), cx);
+            return;
+        }
+        if (m.control || m.platform)
+            && !m.alt
+            && !m.shift
+            && self.active_project_id.is_some()
+            && self.modal.is_none()
+        {
+            let tab = match ev.keystroke.key.as_str() {
+                "1" => Some(0),
+                "2" => Some(1),
+                "3" => Some(2),
+                "4" => Some(3),
+                _ => None,
+            };
+            if let Some((surface, _)) = tab.and_then(|i| Surface::PROJECT_TABS.get(i).copied()) {
+                self.switch_surface(surface, Some(window), cx);
+                return;
+            }
+        }
+        if self.surface == Surface::Graph
+            && ev.keystroke.key == "1"
+            && m.shift
+            && !m.control
+            && !m.platform
+            && !m.alt
+            && !self.is_text_input_focused(window, cx)
+        {
+            if let Some(graph) = &self.graph {
+                graph.update(cx, |g, cx| g.fit(cx));
+            }
+            return;
+        }
+        if self.surface == Surface::Graph
+            && ev.keystroke.key == "/"
+            && !m.control
+            && !m.platform
+            && !m.alt
+            && !self.is_text_input_focused(window, cx)
+        {
+            if let Some(graph) = &self.graph {
+                graph.update(cx, |g, cx| g.focus_search(window, cx));
+            }
+            return;
+        }
         if self.surface != Surface::Canvas
             || self.is_text_input_focused(window, cx)
             || ev.keystroke.modifiers.control
@@ -3378,6 +3721,37 @@ impl Render for CboardApp {
         }
         if self.surface != Surface::Documents {
             self.docs = None;
+            self.user_docs = None;
+        } else if self.docs_mine {
+            self.docs = None;
+            if let Some(project) = self.active_project_id.clone() {
+                if self.user_docs.is_none() {
+                    let api = self.api.clone();
+                    let selection = self.user_doc_selection.clone();
+                    let seed = self.notebooks_seed.clone();
+                    let view = cx.new(|cx| {
+                        NotebooksView::new_documents(api, project, selection, seed, window, cx)
+                    });
+                    cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {
+                        this.user_doc_selection = ev.0.clone();
+                    })
+                    .detach();
+                    cx.subscribe(&view, |this, _, ev: &StartNotebooksSidebarResize, cx| {
+                        this.start_sidebar_resize(ResizeSide::Left, ev.0, cx);
+                    })
+                    .detach();
+                    self.user_docs = Some(view);
+                }
+                if let Some(mine) = self.user_docs.as_ref() {
+                    let editable = self.is_canvas_editable();
+                    mine.update(cx, |n, cx| {
+                        n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                        n.set_editable(editable, cx);
+                    });
+                }
+            }
+        } else {
+            self.user_docs = None;
         }
         if self.surface != Surface::Notebooks {
             self.notebooks = None;
@@ -3416,6 +3790,8 @@ impl Render for CboardApp {
                             cx.new(|cx| GraphView::new(api, project, self.theme_mode, window, cx));
                         cx.subscribe(&view, |this, _, ev: &OpenWorkspaceDoc, cx| {
                             this.open_doc_path = Some(ev.0.clone());
+                            // A repo file is a workspace doc, not one of the user's documents.
+                            this.docs_mine = false;
                             this.switch_surface(Surface::Documents, None, cx);
                         })
                         .detach();
@@ -3463,6 +3839,17 @@ impl Render for CboardApp {
                 _ => {}
             }
         }
+        if let Some(document) = self.pending_create {
+            let target = if document {
+                self.user_docs.clone()
+            } else {
+                self.notebooks.clone()
+            };
+            if let Some(view) = target {
+                self.pending_create = None;
+                view.update(cx, |n, cx| n.create_notebook(cx));
+            }
+        }
         let body: AnyElement = match self.surface {
             Surface::Home => render_home(
                 p,
@@ -3473,6 +3860,7 @@ impl Render for CboardApp {
                 self.projects_error.as_deref(),
                 &self.server_url,
                 self.project_scope,
+                &self.session_principal,
                 &self.search_input,
                 &self.search_query,
                 cx,
@@ -3522,15 +3910,25 @@ impl Render for CboardApp {
                         .child("Open a project to explore its graph")
                         .into_any_element()
                 }),
-            Surface::Documents => self
-                .docs
-                .clone()
-                .map(|v| v.into_any_element())
+            Surface::Documents => {
+                let content = if self.docs_mine {
+                    self.user_docs.clone().map(|v| v.into_any_element())
+                } else {
+                    self.docs.clone().map(|v| v.into_any_element())
+                }
                 .unwrap_or_else(|| {
                     div()
-                        .child("Open a project to read workspace documents")
+                        .child("Open a project to read its documents")
                         .into_any_element()
-                }),
+                });
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_docs_tabs(p, cx))
+                    .child(div().flex_1().min_h_0().child(content))
+                    .into_any_element()
+            }
             Surface::Notebooks => self
                 .notebooks
                 .clone()
@@ -3557,6 +3955,10 @@ impl Render for CboardApp {
                     && !self.palette_open
                     && !modal_open,
                 |this| this.key_context("CanvasWorkspace"),
+            )
+            .when(
+                self.surface == Surface::Notebooks && !self.palette_open && !modal_open,
+                |this| this.key_context("NotebooksWorkspace"),
             )
             .size_full()
             .relative()
@@ -3585,7 +3987,9 @@ impl Render for CboardApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
-                if this.modal.is_some() {
+                if this.share.is_some() {
+                    this.close_share(cx);
+                } else if this.modal.is_some() {
                     this.close_modal(Some(window), cx);
                 } else if this.palette_open {
                     this.close_palette(window, cx);
@@ -3612,6 +4016,16 @@ impl Render for CboardApp {
                         .update(cx, |rail, cx| rail.close_context_menu(cx))
                 {
                     // Closed left-rail context menu.
+                } else if this
+                    .notebooks
+                    .as_ref()
+                    .is_some_and(|n| n.update(cx, |n, cx| n.close_context_menu(cx)))
+                    || this
+                        .user_docs
+                        .as_ref()
+                        .is_some_and(|n| n.update(cx, |n, cx| n.close_context_menu(cx)))
+                {
+                    // Closed a Notebooks or Documents row menu.
                 } else if this.surface == Surface::Graph {
                     if let Some(graph) = &this.graph {
                         if !graph.update(cx, |g, cx| g.clear_selection(cx)) {
@@ -3620,6 +4034,11 @@ impl Render for CboardApp {
                     } else {
                         cx.propagate();
                     }
+                } else if this.surface == Surface::Canvas
+                    && this.viewport.read(cx).tool() != CanvasTool::Select
+                {
+                    this.viewport
+                        .update(cx, |vp, cx| vp.set_tool(CanvasTool::Select, cx));
                 } else if !this.selected_layers.is_empty() {
                     this.select_layer(None, cx);
                 } else {
@@ -3627,15 +4046,31 @@ impl Render for CboardApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &Undo, window, cx| {
-                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                if this.is_text_input_focused(window, cx) {
+                    cx.propagate();
+                } else if this.surface == Surface::Canvas {
                     this.trigger_undo(cx);
+                } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
+                    nb.update(cx, |n, cx| n.undo(cx));
+                } else if let (Surface::Documents, true, Some(nb)) =
+                    (this.surface, this.docs_mine, &this.user_docs)
+                {
+                    nb.update(cx, |n, cx| n.undo(cx));
                 } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &Redo, window, cx| {
-                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                if this.is_text_input_focused(window, cx) {
+                    cx.propagate();
+                } else if this.surface == Surface::Canvas {
                     this.trigger_redo(cx);
+                } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
+                    nb.update(cx, |n, cx| n.redo(cx));
+                } else if let (Surface::Documents, true, Some(nb)) =
+                    (this.surface, this.docs_mine, &this.user_docs)
+                {
+                    nb.update(cx, |n, cx| n.redo(cx));
                 } else {
                     cx.propagate();
                 }
@@ -3805,42 +4240,32 @@ impl Render for CboardApp {
                 ),
             )
             .child(self.render_topbar(p, active_title.as_deref(), cx))
+            .when(
+                self.active_project_id.is_some() && self.conn == ConnState::ReadOnly,
+                |this| {
+                    this.child(
+                        div()
+                            .id("read-only-banner")
+                            .test_support()
+                            .w_full()
+                            .flex_none()
+                            .px(px(16.0))
+                            .py(px(6.0))
+                            .bg(p.warn_soft)
+                            .border_b_1()
+                            .border_color(p.border)
+                            .text_size(px(12.5))
+                            .text_color(p.warn)
+                            .child("This project is read-only for you. You can look around but not edit."),
+                    )
+                },
+            )
             .child(body)
-            .when_some(self.status_notice.as_deref(), |this, msg| {
-                this.child(
-                    div()
-                        .id("status-notice")
-                        .absolute()
-                        .bottom(px(16.0))
-                        .left(px(16.0))
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(8.0))
-                        .bg(p.surface)
-                        .border_1()
-                        .border_color(p.border_strong)
-                        .shadow_md()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(p.text)
-                                .child(msg.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .id("status-notice-close")
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.status_notice = None;
-                                    cx.notify();
-                                }))
-                                .child(Icon::new(AssetIcon::X).xsmall().text_color(p.text_3)),
-                        ),
-                )
+            .when_some(self.share.clone(), |this, st| {
+                let link = format!("{}/next/?project={}", self.server_url, st.project_id);
+                this.child(render_share(p, &st, &link, cx))
             })
+            .when(!self.toasts.is_empty(), |this| this.child(self.render_toasts(p, cx)))
             .when(self.palette_open, |this| {
                 this.child(render_palette(
                     p,
@@ -3868,16 +4293,123 @@ impl Render for CboardApp {
 }
 
 impl CboardApp {
+    /// The two lists of the Documents tab: the workspace's files and the user's own documents.
+    fn render_docs_tabs(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("docs-tabs")
+            .test_support()
+            .h(px(36.0))
+            .flex_none()
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .bg(p.surface)
+            .border_b_1()
+            .border_color(p.border)
+            .children(
+                [
+                    (false, "Workspace", "docs-tab-workspace"),
+                    (true, "My documents", "docs-tab-mine"),
+                ]
+                .map(|(mine, label, id)| {
+                    let active = self.docs_mine == mine;
+                    div()
+                        .id(id)
+                        .test_support()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .font_weight(if active {
+                            gpui_kit::FontWeight::MEDIUM
+                        } else {
+                            gpui_kit::FontWeight::NORMAL
+                        })
+                        .text_color(if active { p.accent_text } else { p.text_2 })
+                        .bg(if active { p.accent_soft } else { p.surface })
+                        .hover(|st| if active { st } else { st.bg(p.surface_2) })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.docs_mine != mine {
+                                this.docs_mine = mine;
+                                cx.notify();
+                            }
+                        }))
+                        .child(label)
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn render_toasts(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("toasts")
+            .absolute()
+            .bottom(px(16.0))
+            .right(px(16.0))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(8.0))
+            .children(self.toasts.iter().map(|t| {
+                let id = t.id;
+                let (bg, fg, edge) = match t.kind {
+                    ToastKind::Info => (p.surface, p.text, p.border_strong),
+                    ToastKind::Success => (p.surface, p.text, p.live),
+                    ToastKind::Warn => (p.warn_soft, p.warn, p.warn),
+                    ToastKind::Error => (p.surface, p.danger, p.danger),
+                };
+                div()
+                    .id(format!("toast-{id}"))
+                    .test_support()
+                    .max_w(px(360.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(edge)
+                    .shadow_md()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(fg)
+                            .child(t.message.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(format!("toast-close-{id}"))
+                            .test_support()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dismiss_toast(id, cx);
+                            }))
+                            .child(Icon::new(AssetIcon::X).xsmall().text_color(p.text_3)),
+                    )
+            }))
+            .into_any_element()
+    }
+
     fn render_topbar(
         &self,
         p: crate::theme::Palette,
         project_title: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let conn_dot = match self.conn {
-            ConnState::Live => p.live,
-            ConnState::ReadOnly | ConnState::Connecting | ConnState::Reconnecting => p.warn,
-            ConnState::Offline => p.offline,
+        let (pill_label, tone) = status_pill(
+            self.conn,
+            self.active_project_id.is_some(),
+            self.write_queue.len() + usize::from(self.in_flight_write.is_some()),
+            self.edit_refused,
+        );
+        let conn_dot = match tone {
+            PillTone::Live => p.live,
+            PillTone::Warn => p.warn,
+            PillTone::Offline => p.offline,
         };
         let settings_active = self.surface == Surface::Settings;
 
@@ -4109,6 +4641,29 @@ impl CboardApp {
                                     .child("Ctrl+K"),
                             ),
                     )
+                    .child({
+                        // Present on every surface so the bar keeps its width; inert without a project.
+                        let can_share = self.active_project_id.is_some();
+                        div()
+                            .id("share-btn")
+                            .test_support()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(if can_share { p.accent } else { p.border })
+                            .bg(if can_share { p.accent_soft } else { p.surface })
+                            .text_size(px(12.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(if can_share { p.accent_text } else { p.text_3 })
+                            .when(can_share, |this| {
+                                this.cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_share(cx);
+                                    }))
+                            })
+                            .child("Share")
+                    })
                     .child(
                         div()
                             .id("live-status-pill")
@@ -4128,7 +4683,7 @@ impl CboardApp {
                                     .text_size(px(11.5))
                                     .font_weight(gpui_kit::FontWeight::MEDIUM)
                                     .text_color(p.text_2)
-                                    .child(self.conn.label()),
+                                    .child(pill_label),
                             ),
                     )
                     .child(

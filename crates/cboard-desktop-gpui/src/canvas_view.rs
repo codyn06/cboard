@@ -1,3 +1,4 @@
+use crate::context_menu::PendingPress;
 use crate::{
     color_picker::{rgba_to_hex, ColorPickerView},
     inspector_view::{ColorTarget, InspectorView},
@@ -32,9 +33,10 @@ use gpui_kit::{
     px, relative, rgba, size, svg, uniform_list, AnyElement, AnyView, AppContext as _, Bounds,
     ContentMask, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
     IntoElement, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Render, Rgba, ScrollDelta, ScrollEvent,
-    ScrollStrategy, ShapedLine, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, Subscription, TextAlign, TextRun, UniformListScrollHandle, WeakEntity, Window,
+    MouseUpEvent, ParentElement as _, PathBuilder, PinchEvent, Pixels, Render, Rgba, ScrollDelta,
+    ScrollEvent, ScrollStrategy, ShapedLine, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, TextAlign, TextRun, UniformListScrollHandle,
+    WeakEntity, Window,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -65,6 +67,16 @@ pub fn wheel_zoom_factor(delta: ScrollDelta) -> Option<f64> {
         return None;
     }
     Some((dy * 0.0015).clamp(-4.0, 4.0).exp())
+}
+
+/// Zoom factor of one trackpad pinch (magnify) event, whose `delta` is the fractional change
+/// (0.1 is 10% larger). A step is capped so one bad event cannot fling the camera.
+pub fn pinch_zoom_factor(delta: f32) -> Option<f64> {
+    let d = f64::from(delta);
+    if !d.is_finite() || d == 0.0 {
+        return None;
+    }
+    Some((1.0 + d).clamp(0.5, 2.0))
 }
 
 pub(crate) fn quantize_font_px(raw_px: f32) -> f32 {
@@ -215,6 +227,10 @@ pub struct LeftRailView {
     collapsed_layers: HashSet<String>,
     known_containers: HashSet<String>,
     context_menu: Option<RailContextMenu>,
+    /// A press on a page or layer row that becomes the menu if it is held.
+    press: Option<PendingPress<RailContextTarget>>,
+    /// A long press just opened the menu: the release that ends it is not a click.
+    suppress_click: bool,
     frames_only: bool,
     editable: bool,
     renders: Rc<Cell<usize>>,
@@ -233,10 +249,42 @@ impl LeftRailView {
             collapsed_layers: HashSet::new(),
             known_containers: HashSet::new(),
             context_menu: None,
+            press: None,
+            suppress_click: false,
             frames_only: false,
             editable: true,
             renders,
         }
+    }
+
+    /// A press on a page or layer row: held for half a second it opens the Rename and Delete menu,
+    /// as a right-click does.
+    fn start_press(
+        &mut self,
+        target: RailContextTarget,
+        at: gpui_kit::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editable || self.context_menu.is_some() {
+            return;
+        }
+        self.press = Some(PendingPress::start(target, at, cx, |this, cx| {
+            let Some(press) = this.press.take() else {
+                return;
+            };
+            if let RailContextTarget::Layer { id, .. } = &press.target {
+                if !this.selected_layers.iter().any(|s| s == id) {
+                    this.selected_layers = vec![id.clone()];
+                    cx.emit(LeftRailEvent::SelectLayers(vec![id.clone()]));
+                }
+            }
+            this.context_menu = Some(RailContextMenu {
+                position: press.origin(),
+                target: press.target.clone(),
+            });
+            this.suppress_click = true;
+            cx.notify();
+        }));
     }
 
     pub fn close_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -426,6 +474,25 @@ impl Render for LeftRailView {
 
         div()
             .id("canvas-left-rail")
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+                if this.press.as_ref().is_some_and(|p| p.drifted(ev.position)) {
+                    this.press = None;
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.press = None;
+                    this.suppress_click = false;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.press = None;
+                    this.suppress_click = false;
+                }),
+            )
             .size_full()
             .bg(p.surface_sidebar)
             .flex()
@@ -511,6 +578,7 @@ impl Render for LeftRailView {
                                 let page_id = page.id.clone();
                                 let page_for_dbl = page.clone();
                                 let page_for_ctx = page.clone();
+                                let page_for_press = page.clone();
                                 div()
                                     .id(format!("page-{}", page.id))
                                     .test_support()
@@ -529,6 +597,16 @@ impl Render for LeftRailView {
                                     .justify_between()
                                     .gap(px(4.0))
                                     .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            this.start_press(
+                                                RailContextTarget::Page(page_for_press.clone()),
+                                                ev.position,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                             if !editable {
@@ -546,6 +624,9 @@ impl Render for LeftRailView {
                                     )
                                     .on_click(cx.listener(
                                         move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+                                            if this.suppress_click {
+                                                return;
+                                            }
                                             this.context_menu = None;
                                             if editable && ev.click_count() >= 2 {
                                                 cx.emit(LeftRailEvent::RenamePage(
@@ -1385,6 +1466,21 @@ impl CanvasViewportView {
         cx.notify();
     }
 
+    /// A trackpad pinch (macOS magnify) zooms about the pointer. Windows and Linux precision
+    /// touchpads send Ctrl + wheel instead, which `on_wheel` handles.
+    pub fn on_pinch(&mut self, ev: &PinchEvent, cx: &mut Context<Self>) {
+        self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
+        let Some(factor) = pinch_zoom_factor(ev.delta) else {
+            return;
+        };
+        let anchor = self.local_canvas_point(ev.position);
+        let mut cam = self.camera.get();
+        cam.zoom_at(anchor, factor);
+        self.camera.set(cam);
+        self.eyedropper_hover = None;
+        cx.notify();
+    }
+
     pub fn on_mouse_down(
         &mut self,
         button: MouseButton,
@@ -2090,6 +2186,9 @@ impl Render for CanvasViewportView {
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 this.on_wheel(ev, cx);
             }))
+            .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
+                this.on_pinch(ev, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -2263,7 +2362,7 @@ impl Render for CanvasViewportView {
                 this.child(
                     div()
                         .absolute()
-                        .top(px(12.0))
+                        .bottom(px(14.0))
                         .left_0()
                         .right_0()
                         .flex()
@@ -2450,15 +2549,42 @@ impl Render for CanvasViewportView {
                             .justify_center()
                             .child(
                                 div()
-                                    .px(px(18.0))
-                                    .py(px(12.0))
+                                    .id("canvas-empty")
+                                    .test_support()
+                                    .px(px(22.0))
+                                    .py(px(16.0))
                                     .rounded(px(8.0))
                                     .bg(p.surface)
                                     .border_1()
                                     .border_color(p.border)
-                                    .text_size(px(13.0))
-                                    .text_color(p.text_2)
-                                    .child("This design page is empty."),
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child("Start with a frame"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(p.text_2)
+                                            .child("This page is empty. A frame holds the layers of one screen."),
+                                    )
+                                    .when(self.editable, |this| {
+                                        this.child(
+                                            Button::new("canvas-empty-add-frame")
+                                                .primary()
+                                                .small()
+                                                .label("Add frame")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.set_tool(CanvasTool::Frame, cx);
+                                                })),
+                                        )
+                                    }),
                             ),
                     )
                 },
@@ -2657,7 +2783,9 @@ impl CanvasViewportView {
         div()
             .id(id)
             .test_support()
-            .size(px(28.0))
+            .h(px(28.0))
+            .px(px(7.0))
+            .gap(px(4.0))
             .rounded(px(6.0))
             .flex()
             .items_center()
@@ -2676,6 +2804,13 @@ impl CanvasViewportView {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
             })
             .child(svg().path(icon_path).size(px(14.0)).text_color(icon_color))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .text_color(if active { p.accent_text } else { p.text_3 })
+                    .child(tool.shortcut()),
+            )
             .into_any_element()
     }
 }
@@ -2805,6 +2940,22 @@ pub fn render_layer_row(
         .items_center()
         .gap(px(4.0))
         .on_mouse_down(
+            MouseButton::Left,
+            cx.listener({
+                let (id, name) = (ctx_id.clone(), ctx_name.clone());
+                move |this, ev: &MouseDownEvent, _, cx| {
+                    this.start_press(
+                        RailContextTarget::Layer {
+                            id: id.clone(),
+                            current_name: name.clone(),
+                        },
+                        ev.position,
+                        cx,
+                    );
+                }
+            }),
+        )
+        .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 if !this.editable {
@@ -2826,6 +2977,9 @@ pub fn render_layer_row(
             }),
         )
         .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
+            if this.suppress_click {
+                return;
+            }
             this.context_menu = None;
             if ev.click_count() >= 2 {
                 this.selected_layers = vec![id.clone()];
@@ -3921,6 +4075,18 @@ mod tests {
             wheel_zoom_factor(ScrollDelta::Pixels(point(px(0.0), px(f32::INFINITY)))),
             None
         );
+    }
+
+    #[test]
+    fn pinch_factor_follows_the_gesture_and_rejects_bad_deltas() {
+        assert!((pinch_zoom_factor(0.1).unwrap() - 1.1).abs() < 1e-6);
+        assert!((pinch_zoom_factor(-0.1).unwrap() - 0.9).abs() < 1e-6);
+        // One step is capped.
+        assert_eq!(pinch_zoom_factor(9.0), Some(2.0));
+        assert_eq!(pinch_zoom_factor(-9.0), Some(0.5));
+        assert_eq!(pinch_zoom_factor(0.0), None);
+        assert_eq!(pinch_zoom_factor(f32::NAN), None);
+        assert_eq!(pinch_zoom_factor(f32::INFINITY), None);
     }
 
     #[test]
