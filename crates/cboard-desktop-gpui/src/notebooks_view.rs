@@ -1429,7 +1429,16 @@ impl NotebooksView {
         // non-empty one with nothing above it. Otherwise the block joins the one above.
         if DocBlock::of(&cur) != DocBlock::Paragraph && (text.is_empty() || !has_prev) {
             let mut ops = doc_edit_ops(&cur, &text);
-            if let Some(Value::Array(more)) = set_block_type_ops(&cur, DocBlock::Paragraph) {
+            // An indented list item steps out one level first, as in Google Docs.
+            if let Some(Value::Array(out)) = DocBlock::of(&cur)
+                .is_list()
+                .then(|| indent_ops(&cur, -1))
+                .flatten()
+            {
+                let look = look_after(cur.look, &id, &out);
+                self.state.set_block_look(&id, look);
+                ops.extend(out);
+            } else if let Some(Value::Array(more)) = set_block_type_ops(&cur, DocBlock::Paragraph) {
                 ops.extend(more);
             }
             self.state.set_doc_block_text(&id, &text);
@@ -1601,6 +1610,7 @@ impl NotebooksView {
         let Some(id) = self.editing.take() else {
             return;
         };
+        self.field_undos = 0;
         let text = self.edit_value(cx);
         if id == DRAFT_ID {
             if let Some(draft) = self.draft.take() {
@@ -5930,10 +5940,13 @@ impl NotebooksView {
         let caret = doc_text::byte_to_char(&text, st.cursor());
         let before = std::mem::replace(&mut self.field_prev_len, text.chars().count());
         // New typing drops the field's redo stack, so its count of undone steps goes too.
-        if !std::mem::take(&mut self.field_undo_moved) && self.pending_edit_text.is_none() {
+        let moved = std::mem::take(&mut self.field_undo_moved);
+        if !moved && self.pending_edit_text.is_none() {
             self.field_undos = 0;
         }
-        if self.pending_edit_text.is_none()
+        // Text the field's own undo or redo restored is not a prefix just typed.
+        if !moved
+            && self.pending_edit_text.is_none()
             && self.try_markdown_shortcut(&block, &text, caret, before, cx)
         {
             return;
@@ -7045,12 +7058,16 @@ impl NotebooksView {
         let block = hits[cur].block.clone();
         self.write_block_ops(&block, ops, window, cx);
         // A replacement that still matches is stepped over; otherwise the hit is gone.
-        let still = with
-            .to_lowercase()
-            .contains(&self.find_query(cx).to_lowercase());
-        self.find_cur = cur + usize::from(still);
+        // The replacement may carry the query any number of times; those new hits come first.
+        let query = self.find_query(cx).to_lowercase();
+        let added = if query.is_empty() {
+            0
+        } else {
+            with.to_lowercase().matches(&query).count()
+        };
+        self.find_cur = cur + added;
         // Past the last hit the counter wraps to the first.
-        if self.find_cur >= hits.len() - usize::from(!still) {
+        if self.find_cur >= hits.len() - 1 + added {
             self.find_cur = 0;
         }
         self.find_note = None;
