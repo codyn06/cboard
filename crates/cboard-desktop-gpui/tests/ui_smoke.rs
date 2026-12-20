@@ -2962,7 +2962,7 @@ fn my_documents_list_edit_continue_format_and_leave_notebooks_alone(cx: &mut Tes
         assert_eq!(titles, ["Spec"]);
         assert!(window.try_find("doc-sheet").is_some());
         assert!(window.try_find("doc-outline-6@1").is_some());
-        assert!(window.try_find("doc-fmt-h1").is_some());
+        assert!(window.try_find("doc-style").is_some());
         assert!(
             window.try_find("nb-tool-pen").is_none(),
             "no ink tools in a document"
@@ -2992,6 +2992,9 @@ fn my_documents_list_edit_continue_format_and_leave_notebooks_alone(cx: &mut Tes
         );
 
         // The format bar turns the block being edited into a heading.
+        window.click("doc-style", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         window.click("doc-fmt-h2", cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -4039,6 +4042,9 @@ fn a_document_edits_as_one_page_enter_splits_backspace_joins_and_arrows_cross_bl
     step(cx, window, |window, cx| {
         assert_eq!(doc_texts(&app, cx).len(), 5);
         // An empty quote goes back to a paragraph on Backspace; it is not joined upward.
+        window.click("doc-style", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         window.click("doc-fmt-quote", cx);
     });
     step(cx, window, |window, cx| {
@@ -4146,8 +4152,8 @@ fn the_list_block_buttons_are_icons_not_text_labels(cx: &mut TestAppContext) {
                 "doc-fmt-{id} is an icon button, not a text label: {w:?} against {mark:?}"
             );
         }
-        // The other block types keep their text.
-        assert!(window.find("doc-fmt-h1").bounds().size.width > px(0.0));
+        // The other block types are in the Style menu, which shows the current one by name.
+        assert!(window.find("doc-style").bounds().size.width > mark);
     });
 }
 
@@ -4168,9 +4174,184 @@ fn settle(cx: &mut TestAppContext, window: WindowHandle<Root>) {
     });
 }
 
+#[gpui_kit::test]
+fn the_format_bar_is_one_row_with_style_and_align_menus_even_in_a_narrow_window(
+    cx: &mut TestAppContext,
+) {
+    let (window, _app, _view) = open_spec_document(cx);
+    let wide = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("doc-bar-row-2").is_none(),
+            "one row, not two"
+        );
+        // Block types and alignments are menus, not rows of buttons.
+        for id in [
+            "doc-fmt-h1",
+            "doc-fmt-quote",
+            "doc-align-left",
+            "doc-align-justify",
+        ] {
+            assert!(window.try_find(id).is_none(), "{id} belongs in a menu");
+        }
+        for id in [
+            "doc-undo",
+            "doc-redo",
+            "doc-style",
+            "doc-font",
+            "doc-size-down",
+            "doc-size-up",
+            "doc-mark-bold",
+            "doc-mark-italic",
+            "doc-mark-underline",
+            "doc-mark-strike",
+            "doc-mark-code",
+            "doc-mark-link",
+            "doc-text-color",
+            "doc-highlight",
+            "doc-align",
+            "doc-fmt-list",
+            "doc-fmt-numbered",
+            "doc-fmt-task",
+            "doc-indent",
+            "doc-outdent",
+            "doc-divider",
+            "doc-find-open",
+            "doc-annotate",
+        ] {
+            assert!(window.try_find(id).is_some(), "{id} is on the bar");
+        }
+        let row = window.find("doc-bar-row-1").bounds();
+        let undo = window.find("doc-undo").bounds();
+        let annotate = window.find("doc-annotate").bounds();
+        assert_eq!(undo.origin.y, annotate.origin.y, "everything on one line");
+        (window.find("doc-bar").bounds().size.height, row.size.height)
+    });
+    assert!(
+        wide.0 <= px(40.0),
+        "the bar is one 38 px row and its rule: {:?}",
+        wide.0
+    );
+    // A narrower window keeps the bar one row high: what does not fit moves to the "more" menu.
+    assert!(
+        window_has(cx, window, "doc-fmt-list"),
+        "all of it fits a wide window"
+    );
+    assert!(!window_has(cx, window, "doc-more"));
+    cx.simulate_window_resize(window.into(), gpui_kit::size(px(1100.0), px(700.0)));
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(window.try_find("doc-bar-row-2").is_none());
+        assert_eq!(
+            window.find("doc-bar").bounds().size.height,
+            wide.0,
+            "the bar grew"
+        );
+        let undo = window.find("doc-undo").bounds();
+        let annotate = window.find("doc-annotate").bounds();
+        assert_eq!(
+            undo.origin.y, annotate.origin.y,
+            "wrapped onto a second line"
+        );
+        assert!(
+            window.try_find("doc-more").is_some(),
+            "the overflow has a menu"
+        );
+        assert!(
+            window.try_find("doc-fmt-list").is_none(),
+            "the list buttons moved to it"
+        );
+        window.click("doc-more", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        for id in [
+            "doc-fmt-list",
+            "doc-fmt-numbered",
+            "doc-fmt-task",
+            "doc-indent",
+            "doc-outdent",
+            "doc-clear-format",
+            "doc-divider",
+        ] {
+            assert!(window.try_find(id).is_some(), "{id} is in the more menu");
+        }
+        // The menu holds a row of buttons, one line high.
+        let a = window.find("doc-fmt-list").bounds().origin.y;
+        let b = window.find("doc-divider").bounds().origin.y;
+        assert_eq!(a, b);
+    });
+    click_and_settle(cx, window, "doc-fmt-task");
+    cx.simulate_window_resize(window.into(), gpui_kit::size(px(1280.0), px(820.0)));
+    settle(cx, window);
+    // The style menu names the block and sets it; the align menu does likewise.
+    pick_menu(cx, window, "doc-style", "doc-fmt-quote");
+    pick_menu(cx, window, "doc-align", "doc-align-center");
+}
+
+fn window_has(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) -> bool {
+    step(cx, window, |window, _| window.try_find(id).is_some())
+}
+
+/// Opens a menu of the format bar and picks one of its items.
+fn pick_menu(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    menu: &'static str,
+    item: &'static str,
+) {
+    click_and_settle(cx, window, menu);
+    click_and_settle(cx, window, item);
+}
+
 fn click_and_settle(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
     step(cx, window, |window, cx| window.click(id, cx));
     settle(cx, window);
+}
+
+#[gpui_kit::test]
+fn the_open_block_keeps_its_text_where_it_was_drawn_before_it_opened(cx: &mut TestAppContext) {
+    let (window, _app, view) = open_spec_document(cx);
+    let drawn = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let b = window.find("doc-text-7@1").bounds();
+        let other = window.find("doc-text-6@1").bounds();
+        (b.origin, other.origin)
+    });
+    // The first line's baseline box, as the field lays its text out once the block is open.
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+    });
+    settle(cx, window);
+    let opened = cx
+        .update_window(window.into(), |_, _, cx| {
+            view.read(cx).field_text_origin(cx)
+        })
+        .unwrap()
+        .expect("the open field has laid its text out");
+    assert_eq!(
+        opened.x, drawn.0.x,
+        "text jumped sideways when the block opened"
+    );
+    assert_eq!(
+        opened.y, drawn.0.y,
+        "text jumped down when the block opened"
+    );
+    // Typing and Enter leave the next line in the same column as every other line.
+    step(cx, window, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("Typed line", cx);
+        window.press("enter", cx);
+    });
+    settle(cx, window);
+    let (next, column) = step(cx, window, |window, cx| {
+        let next = view.read(cx).field_text_origin(cx).expect("new line open");
+        (next, window.find("doc-text-6@1").bounds().origin.x)
+    });
+    assert_eq!(next.x, column, "the new line is not in the text column");
+    assert_eq!(drawn.1.x, column);
 }
 
 #[gpui_kit::test]
@@ -4192,8 +4373,8 @@ fn undo_and_redo_take_back_text_splits_formats_alignment_and_indent_step_by_step
     });
     settle(cx, window);
     // Each of these is one step: the new paragraph becomes a heading, centred, indented.
-    click_and_settle(cx, window, "doc-fmt-h2");
-    click_and_settle(cx, window, "doc-align-center");
+    pick_menu(cx, window, "doc-style", "doc-fmt-h2");
+    pick_menu(cx, window, "doc-align", "doc-align-center");
     click_and_settle(cx, window, "doc-indent");
     let (v, last) = cx
         .update_window(window.into(), |_, _, cx| {
@@ -4379,7 +4560,7 @@ fn alignment_shortcuts_and_buttons_and_tab_nesting_in_lists(cx: &mut TestAppCont
             .unwrap();
         assert_eq!(got, (want, true), "{key} keeps the block open");
     }
-    click_and_settle(cx, window, "doc-align-right");
+    pick_menu(cx, window, "doc-align", "doc-align-right");
     let right = cx
         .update_window(window.into(), |_, _, cx| {
             view.read(cx).state().block("7@1").unwrap().look.align
@@ -4555,7 +4736,7 @@ fn markdown_prefixes_and_three_dashes_convert_a_block_as_you_type(cx: &mut TestA
         }
         assert_eq!(kind(cx), (want, String::new()), "{typed:?}");
         // Back to a paragraph for the next one.
-        click_and_settle(cx, window, "doc-fmt-paragraph");
+        pick_menu(cx, window, "doc-style", "doc-fmt-paragraph");
         step(cx, window, |window, cx| {
             window.click("doc-block-7@1", cx);
             window.render_frame(cx);
@@ -4573,7 +4754,7 @@ fn markdown_prefixes_and_three_dashes_convert_a_block_as_you_type(cx: &mut TestA
         window.click("doc-block-7@1", cx);
         window.render_frame(cx);
     });
-    click_and_settle(cx, window, "doc-fmt-paragraph");
+    pick_menu(cx, window, "doc-style", "doc-fmt-paragraph");
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
         window.render_frame(cx);

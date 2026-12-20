@@ -367,6 +367,8 @@ pub struct NotebooksView {
     /// The format bar's open popover, and where each popover button was last painted.
     doc_menu: Option<DocMenu>,
     bar_rects: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    /// The bar buttons that did not fit the row, for the "more" menu drawn after the bar.
+    bar_overflow: RefCell<Vec<AnyElement>>,
     /// Find and Replace: whether the bar is open, its two fields, and the hit in view.
     find_open: bool,
     find_input: Entity<InputState>,
@@ -405,6 +407,9 @@ enum DocMenu {
     TextColor,
     Highlight,
     Font,
+    Style,
+    Align,
+    More,
 }
 
 impl DocMenu {
@@ -413,6 +418,9 @@ impl DocMenu {
             DocMenu::TextColor => "doc-text-color",
             DocMenu::Highlight => "doc-highlight",
             DocMenu::Font => "doc-font",
+            DocMenu::Style => "doc-style",
+            DocMenu::Align => "doc-align",
+            DocMenu::More => "doc-more",
         }
     }
 }
@@ -641,6 +649,7 @@ impl NotebooksView {
             doc_overlay: Rc::default(),
             doc_menu: None,
             bar_rects: Rc::default(),
+            bar_overflow: RefCell::default(),
             find_open: false,
             find_input,
             replace_input,
@@ -1573,7 +1582,12 @@ impl NotebooksView {
     }
 
     /// The format bar: turns the block last edited into `to`.
-    fn set_doc_block(&mut self, to: crate::notebooks_model::DocBlock, cx: &mut Context<Self>) {
+    fn set_doc_block(
+        &mut self,
+        to: crate::notebooks_model::DocBlock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.editing.clone().or_else(|| self.doc_focus.clone()) else {
             return;
         };
@@ -1585,6 +1599,8 @@ impl NotebooksView {
         if let Some(ops) = ops {
             self.commit_edit(cx);
             self.write_recorded(ops, After::Nothing, cx);
+            // The field that held the focus is gone: keys (Ctrl+Z, Ctrl+Y) go to the view.
+            self.view_focus.focus(window, cx);
         }
     }
 
@@ -3520,9 +3536,9 @@ impl NotebooksView {
             .id(id)
             .test_support()
             .h(px(28.0))
-            .min_w(px(28.0))
+            .min_w(px(26.0))
             .flex_none()
-            .px(px(5.0))
+            .px(px(4.0))
             .rounded(px(6.0))
             .flex()
             .items_center()
@@ -3580,9 +3596,9 @@ impl NotebooksView {
                 .id(id)
                 .test_support()
                 .h(px(28.0))
-                .min_w(px(30.0))
+                .min_w(px(28.0))
                 .flex_none()
-                .px(px(8.0))
+                .px(px(6.0))
                 .rounded(px(6.0))
                 .flex()
                 .items_center()
@@ -3703,9 +3719,21 @@ impl NotebooksView {
                 .into_any_element();
         }
 
-        // Row one: history, font, size, inline marks and colours.
+        // One row, so the bar never takes a second line: when the window is narrower than the row it
+        // scrolls sideways. History, style, font, size, marks, colours, align, lists, indent, find.
         let (can_undo, can_redo) = (self.can_doc_undo(cx), self.can_doc_redo());
-        let mut top = row("doc-bar-row-1");
+        // The tools scroll sideways when the window is narrow; Find and Annotate stay in reach.
+        let mut top = div()
+            .id("doc-bar-scroll")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .pl(px(8.0))
+            .overflow_x_scroll();
         let mut undo = self.bar_icon(
             p,
             "doc-undo",
@@ -3752,10 +3780,52 @@ impl NotebooksView {
             }
             b
         };
+        let style_open = self.doc_menu == Some(DocMenu::Style);
+        let style_button = button("doc-style".to_owned(), style_open)
+            .relative()
+            .w(px(94.0))
+            .justify_between()
+            .gap(px(4.0))
+            .when(editable, |this| {
+                this.cursor_pointer()
+                    .hover(|st| st.bg(p.surface_2))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_menu(DocMenu::Style, cx)))
+            })
+            .child(self.bar_anchor("doc-style"))
+            .child(current.map_or("Normal", style_label))
+            .child(
+                Icon::new(AssetIcon::ChevronDown)
+                    .xsmall()
+                    .text_color(p.text_3),
+            );
+        let align_open = self.doc_menu == Some(DocMenu::Align);
+        let align_button = button("doc-align".to_owned(), align_open)
+            .relative()
+            .w(px(46.0))
+            .justify_between()
+            .gap(px(1.0))
+            .when(editable, |this| {
+                this.cursor_pointer()
+                    .hover(|st| st.bg(p.surface_2))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_menu(DocMenu::Align, cx)))
+            })
+            .child(self.bar_anchor("doc-align"))
+            .child(
+                Icon::new(align_icon(look.align))
+                    .xsmall()
+                    .text_color(p.text_2),
+            )
+            .child(
+                Icon::new(AssetIcon::ChevronDown)
+                    .xsmall()
+                    .text_color(p.text_3),
+            );
         let font_open = self.doc_menu == Some(DocMenu::Font);
         let font_button = button("doc-font".to_owned(), font_open)
             .relative()
-            .w(px(78.0))
+            .w(px(66.0))
             .justify_between()
             .gap(px(4.0))
             .when(editable, |this| {
@@ -3774,8 +3844,8 @@ impl NotebooksView {
         top = top
             .child(undo)
             .child(redo)
-            .child(clear)
             .child(rule())
+            .child(style_button)
             .child(font_button)
             .child(step("doc-size-down", AssetIcon::Minus, "Smaller text", -1))
             .child(
@@ -3854,25 +3924,22 @@ impl NotebooksView {
             );
         }
 
-        // Row two: block type, alignment, indent, divider, find and Annotate.
-        let mut bottom = row("doc-bar-row-2");
-        for kind in DocBlock::ALL {
-            // A thin rule between paragraph, headings and the block styles.
-            if matches!(
-                kind,
-                DocBlock::Heading(1) | DocBlock::List | DocBlock::Quote
-            ) {
-                bottom = bottom.child(rule());
-            }
+        // Lists stay on the bar as icons; the other block types are in the Style menu.
+        top = top.child(rule()).child(align_button);
+        // The rest are plain buttons: when the row is too narrow for them they move to the
+        // "more" menu, last group first, so the bar never wraps.
+        let mut lists: Vec<AnyElement> = Vec::new();
+        let mut indents: Vec<AnyElement> = Vec::new();
+        for kind in [DocBlock::List, DocBlock::Numbered, DocBlock::Task] {
             let active = current == Some(kind);
-            bottom = bottom.child(
+            lists.push(
                 button(format!("doc-fmt-{}", kind.id()), active)
                     .when(editable, |this| {
                         this.cursor_pointer()
                             .hover(|st| st.bg(if active { p.accent_soft } else { p.surface_2 }))
-                            .on_click(
-                                cx.listener(move |view, _, _, cx| view.set_doc_block(kind, cx)),
-                            )
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.set_doc_block(kind, window, cx)
+                            }))
                     })
                     .when_some(doc_block_icon(kind), |this, (icon, tip)| {
                         this.tooltip(move |window, cx| {
@@ -3886,47 +3953,9 @@ impl NotebooksView {
                             }),
                         )
                     })
-                    .when(doc_block_icon(kind).is_none(), |this| {
-                        this.child(kind.label())
-                    }),
+                    .into_any_element(),
             );
         }
-        bottom = bottom.child(rule());
-        for (align, id, icon, tip) in [
-            (
-                Align::Left,
-                "doc-align-left",
-                AssetIcon::TextAlignStart,
-                "Align left (Ctrl+Shift+L)",
-            ),
-            (
-                Align::Center,
-                "doc-align-center",
-                AssetIcon::TextAlignCenter,
-                "Center (Ctrl+Shift+E)",
-            ),
-            (
-                Align::Right,
-                "doc-align-right",
-                AssetIcon::TextAlignEnd,
-                "Align right (Ctrl+Shift+R)",
-            ),
-            (
-                Align::Justify,
-                "doc-align-justify",
-                AssetIcon::TextAlignJustify,
-                "Justify (Ctrl+Shift+J)",
-            ),
-        ] {
-            let mut b = self.bar_icon(p, id, icon, tip, look.align == align, editable);
-            if editable {
-                b = b.on_click(
-                    cx.listener(move |view, _, window, cx| view.set_align(align, window, cx)),
-                );
-            }
-            bottom = bottom.child(b);
-        }
-        bottom = bottom.child(rule());
         for (delta, id, icon, tip) in [
             (
                 -1i8,
@@ -3947,7 +3976,7 @@ impl NotebooksView {
                     cx.listener(move |view, _, window, cx| view.indent_block(delta, window, cx)),
                 );
             }
-            bottom = bottom.child(b);
+            indents.push(b.into_any_element());
         }
         let mut divider = self.bar_icon(
             p,
@@ -3977,13 +4006,76 @@ impl NotebooksView {
                 view.open_find(false, cx);
             }
         }));
-        bottom = bottom
+        // What fits: the full bar is WIDE px; each group that does not fit goes to "more".
+        let room = self
+            .bar_rects
+            .borrow()
+            .get("doc-bar-row")
+            .map_or(f32::MAX, |r| f32::from(r.size.width));
+        let mut need = BAR_WIDE;
+        let mut hidden = [false; 4]; // divider, clear, indent, lists
+        for (ix, width) in [BAR_DIVIDER, BAR_CLEAR, BAR_INDENT, BAR_LISTS]
+            .into_iter()
+            .enumerate()
+        {
+            if need > room {
+                need -= width - if ix == 0 { BAR_MORE } else { 0.0 };
+                hidden[ix] = true;
+            }
+        }
+        let mut more: Vec<AnyElement> = Vec::new();
+        let groups = [
+            (3, vec![divider.into_any_element()]),
+            (2, vec![clear.into_any_element()]),
+            (1, indents),
+            (0, lists),
+        ];
+        // Bar order: lists, indent, clear, divider.
+        for (ix, items) in groups.into_iter().rev() {
+            if hidden[3 - ix] {
+                more.extend(items);
+            } else {
+                top = top.child(rule()).children(items);
+            }
+        }
+        if !more.is_empty() {
+            let open = self.doc_menu == Some(DocMenu::More);
+            top = top.child(rule()).child(
+                self.bar_icon(p, "doc-more", AssetIcon::Ellipsis, "More", open, true)
+                    .relative()
+                    .child(self.bar_anchor("doc-more"))
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_menu(DocMenu::More, cx))),
+            );
+        }
+        *self.bar_overflow.borrow_mut() = more;
+        let end = div()
+            .id("doc-bar-end")
+            .test_support()
+            .flex_none()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .px(px(8.0))
             .child(rule())
-            .child(divider)
             .child(find)
-            .child(rule())
             .child(annotate_button);
-        outer.child(top).child(bottom).into_any_element()
+        outer
+            .child(
+                div()
+                    .id("doc-bar-row-1")
+                    .test_support()
+                    .relative()
+                    .h(px(38.0))
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(self.bar_anchor("doc-bar-row"))
+                    .child(top)
+                    .child(end),
+            )
+            .into_any_element()
     }
 
     /// The popover of the format bar that is open: a colour palette or the font list, under the
@@ -4062,6 +4154,105 @@ impl NotebooksView {
                             "No highlight"
                         }),
                 );
+            }
+            DocMenu::Style => {
+                let now = self
+                    .doc_target()
+                    .and_then(|id| self.state.block(&id))
+                    .map(crate::notebooks_model::DocBlock::of);
+                for kind in [
+                    DocBlock::Paragraph,
+                    DocBlock::Heading(1),
+                    DocBlock::Heading(2),
+                    DocBlock::Heading(3),
+                    DocBlock::Quote,
+                    DocBlock::Code,
+                ] {
+                    let on = now == Some(kind);
+                    panel = panel.child(
+                        div()
+                            .id(format!("doc-fmt-{}", kind.id()))
+                            .test_support()
+                            .w(px(150.0))
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .text_size(px(match kind {
+                                DocBlock::Heading(1) => 16.0,
+                                DocBlock::Heading(2) => 14.5,
+                                _ => 13.0,
+                            }))
+                            .font_weight(if matches!(kind, DocBlock::Heading(_)) {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(p.text)
+                            .when(on, |this| this.bg(p.accent_soft))
+                            .hover(|st| st.bg(p.surface_2))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.doc_menu = None;
+                                view.set_doc_block(kind, window, cx);
+                            }))
+                            .child(style_label(kind))
+                            .when(on, |this| {
+                                this.child(
+                                    Icon::new(AssetIcon::Check)
+                                        .xsmall()
+                                        .text_color(p.accent_text),
+                                )
+                            }),
+                    );
+                }
+            }
+            DocMenu::More => {
+                let items: Vec<AnyElement> = self.bar_overflow.take();
+                panel = panel.child(div().flex().items_center().gap(px(2.0)).children(items));
+            }
+            DocMenu::Align => {
+                let now = self
+                    .doc_target()
+                    .and_then(|id| self.state.block(&id))
+                    .map(|b| b.look.align);
+                for (align, id, tip) in [
+                    (Align::Left, "doc-align-left", "Align left  Ctrl+Shift+L"),
+                    (Align::Center, "doc-align-center", "Center  Ctrl+Shift+E"),
+                    (Align::Right, "doc-align-right", "Align right  Ctrl+Shift+R"),
+                    (Align::Justify, "doc-align-justify", "Justify  Ctrl+Shift+J"),
+                ] {
+                    let on = now == Some(align);
+                    panel = panel.child(
+                        div()
+                            .id(id)
+                            .test_support()
+                            .w(px(220.0))
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .text_color(p.text)
+                            .when(on, |this| this.bg(p.accent_soft))
+                            .hover(|st| st.bg(p.surface_2))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.doc_menu = None;
+                                view.set_align(align, window, cx);
+                            }))
+                            .child(Icon::new(align_icon(align)).xsmall().text_color(if on {
+                                p.accent_text
+                            } else {
+                                p.text_2
+                            }))
+                            .child(div().flex_1().child(tip)),
+                    );
+                }
             }
             DocMenu::Font => {
                 let now = self
@@ -4211,6 +4402,7 @@ impl NotebooksView {
                     bold,
                     family: family.clone(),
                     align,
+                    italic: kind == DocBlock::Quote,
                 };
                 drawn.push(rendered.text.clone());
                 // Find's hits in this block, as ranges of the drawn text.
@@ -4236,16 +4428,18 @@ impl NotebooksView {
                     let bolded = !strike.is_empty();
                     let styled = StyledText::new(rendered.text.clone()).with_highlights(base);
                     *self.doc_overlay.borrow_mut() = Some(styled.layout().clone());
-                    let copy = |left: f32, text: StyledText| {
+                    // The field's text sits at its inset; the field is pulled out by that much, so the
+                    // copies start at the block's own edge, where the drawn text is.
+                    let copy = |dx: f32, text: StyledText| {
                         div()
                             .absolute()
                             .text_align(align)
-                            .top(px(DOC_FIELD_INSET.1))
-                            .left(px(left))
+                            .top(px(0.0))
+                            .left(px(dx))
                             // Both copies are as wide as the field's text, so they wrap alike.
-                            .right(px(DOC_FIELD_INSET.0 - (left - DOC_FIELD_INSET.0)))
+                            .right(px(-dx))
                             // The strike copy draws only its bold runs: its gaps stay clear.
-                            .text_color(if left == DOC_FIELD_INSET.0 {
+                            .text_color(if dx == 0.0 {
                                 color
                             } else {
                                 gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)
@@ -4257,10 +4451,10 @@ impl NotebooksView {
                         .test_support()
                         .relative()
                         .w_full()
-                        .child(copy(DOC_FIELD_INSET.0, styled))
+                        .child(copy(0.0, styled))
                         .when(bolded, |this| {
                             this.child(copy(
-                                DOC_FIELD_INSET.0 + 0.6,
+                                0.6,
                                 StyledText::new(rendered.text.clone()).with_highlights(strike),
                             ))
                         })
@@ -5397,8 +5591,12 @@ impl NotebooksView {
     /// start and Up/Down at the edge lines are taken before the text engine sees them.
     fn doc_field(&self, text_color: Hsla, look: FieldLook, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity();
-        div()
-            .w_full()
+        // The text component pads its text by its size's inset, which would push the text of an
+        // open block right and down of where it is drawn when it is shut. The field is pulled out
+        // by that inset (the column it stands in stretches it back), so the text does not move.
+        let field = div()
+            .mx(px(-DOC_FIELD_INSET.0))
+            .my(px(-DOC_FIELD_INSET.1))
             .key_context(DOC_FIELD_CONTEXT)
             .on_action(cx.listener(|view, _: &ToggleBold, window, cx| {
                 view.toggle_mark(Mark::Bold, window, cx)
@@ -5464,12 +5662,18 @@ impl NotebooksView {
                     .p_0()
                     .text_align(look.align)
                     .when(look.bold, |this| this.font_weight(FontWeight::BOLD))
+                    .when(look.italic, |this| this.italic())
                     .when_some(look.family, |this, family| this.font_family(family))
                     .on_token_click(move |ev, _, app| {
                         let target = ev.token().id().to_string();
                         me.update(app, |view, cx| view.open_target(&target, cx));
                     }),
-            )
+            );
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(field)
             .into_any_element()
     }
 
@@ -5487,6 +5691,41 @@ impl NotebooksView {
                     .text_color(text_color),
             )
             .into_any_element()
+    }
+}
+
+// The widths of the bar (logical px): all of it, and the groups that move to "more" when the row
+// is narrower, in the order they leave.
+const BAR_WIDE: f32 = 1000.0;
+const BAR_DIVIDER: f32 = 36.0;
+const BAR_CLEAR: f32 = 36.0;
+const BAR_INDENT: f32 = 64.0;
+const BAR_LISTS: f32 = 100.0;
+const BAR_MORE: f32 = 36.0;
+
+/// What the Style menu calls a block type.
+fn style_label(kind: crate::notebooks_model::DocBlock) -> &'static str {
+    use crate::notebooks_model::DocBlock;
+    match kind {
+        DocBlock::Paragraph => "Normal",
+        DocBlock::Heading(1) => "Heading 1",
+        DocBlock::Heading(2) => "Heading 2",
+        DocBlock::Heading(_) => "Heading 3",
+        DocBlock::Quote => "Quote",
+        DocBlock::Code => "Code",
+        DocBlock::List => "Bulleted",
+        DocBlock::Numbered => "Numbered",
+        DocBlock::Task => "Tasks",
+    }
+}
+
+/// The icon of an alignment.
+fn align_icon(align: Align) -> AssetIcon {
+    match align {
+        Align::Left => AssetIcon::TextAlignStart,
+        Align::Center => AssetIcon::TextAlignCenter,
+        Align::Right => AssetIcon::TextAlignEnd,
+        Align::Justify => AssetIcon::TextAlignJustify,
     }
 }
 
@@ -5540,6 +5779,7 @@ struct FieldLook {
     /// The font family the block is drawn in (mono for code and the Mono font), else the app's.
     family: Option<gpui_kit::SharedString>,
     align: gpui_kit::TextAlign,
+    italic: bool,
 }
 
 /// The serif face of the font menu; a machine without it falls back to its default.
@@ -6984,6 +7224,12 @@ impl NotebooksView {
     pub fn find_counts(&self, cx: &gpui_kit::App) -> (usize, usize) {
         let len = self.hits(cx).len();
         (len, self.find_cur.min(len.saturating_sub(1)))
+    }
+
+    /// Where the text of the open field starts on screen, so a test can compare it with where the
+    /// same text is drawn when the block is not open.
+    pub fn field_text_origin(&self, cx: &gpui_kit::App) -> Option<Point<Pixels>> {
+        self.doc_input.read(cx).text_bounds().map(|b| b.origin)
     }
 
     /// The words and characters of the sheet as drawn.

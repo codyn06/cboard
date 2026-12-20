@@ -61,7 +61,8 @@ icon_assets!(
         TextAlignCenter,
         TextAlignEnd,
         TextAlignJustify,
-        TextAlignStart
+        TextAlignStart,
+        Ellipsis
     ]
 );
 
