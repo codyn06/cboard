@@ -4781,3 +4781,105 @@ fn undo_takes_back_a_colour_and_clear_formatting_and_ctrl_backslash_clears_an_op
         "clear formatting undone"
     );
 }
+
+#[gpui_kit::test]
+fn replacing_one_hit_with_text_that_holds_the_query_steps_over_the_new_hits(
+    cx: &mut TestAppContext,
+) {
+    let (window, app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("xa xa", cx);
+        window.press("ctrl-f", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        window.input("xa", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert_eq!(view.read(cx).find_counts(cx), (2, 0));
+        window.click("doc-replace-input", cx);
+        window.input("xaxa", cx);
+        window.click("doc-replace", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert_eq!(doc_texts(&app, cx)[1], "xaxa xa");
+        // The two new hits are behind us: the cursor sits on the original second one.
+        assert_eq!(view.read(cx).find_counts(cx), (3, 2));
+        window.click("doc-replace", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx)[1], "xaxa xaxa");
+        assert_eq!(
+            view.read(cx).find_counts(cx),
+            (4, 0),
+            "wraps past the last hit"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn enter_on_an_empty_indented_list_item_steps_out_before_it_ends_the_list(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+    });
+    click_and_settle(cx, window, "doc-fmt-numbered");
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("tab", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+    });
+    settle(cx, window);
+    let state = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| {
+            let b = view.read(cx).state().block("7@1").unwrap().clone();
+            (DocBlock::of(&b), b.look.indent)
+        })
+        .unwrap()
+    };
+    assert_eq!(state(cx), (DocBlock::Numbered, 1));
+    press_and_settle(cx, window, "enter");
+    assert_eq!(
+        state(cx),
+        (DocBlock::Numbered, 0),
+        "one level out, still a list"
+    );
+    press_and_settle(cx, window, "enter");
+    assert_eq!(state(cx), (DocBlock::Paragraph, 0), "then the list ends");
+}
+
+#[gpui_kit::test]
+fn redo_is_not_offered_once_the_block_that_was_undone_in_is_left(cx: &mut TestAppContext) {
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("abc", cx);
+        window.press("ctrl-z", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        assert!(
+            view.read(cx).can_doc_redo(),
+            "the field has a redo of its own"
+        );
+    });
+    click_and_settle(cx, window, "doc-block-6@1");
+    step(cx, window, |_, cx| {
+        assert!(!view.read(cx).can_doc_redo(), "leaving the block drops it");
+    });
+}

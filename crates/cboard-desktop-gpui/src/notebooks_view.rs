@@ -387,8 +387,9 @@ pub struct NotebooksView {
     field_prev_len: usize,
     /// Undos the field's own text engine took since the block opened: its Redo is the next one.
     field_undos: usize,
-    /// The field's own Undo or Redo just ran, so its next Change event is not new typing.
-    field_undo_moved: bool,
+    /// When the field's own Undo or Redo last ran: the Change events right after it are the
+    /// action's, not new typing.
+    field_undo_at: Option<std::time::Instant>,
     emitted: NotebookSelection,
     select_last_page: bool,
     list_gen: u64,
@@ -652,7 +653,7 @@ impl NotebooksView {
             pending_title_text: None,
             field_prev_len: 0,
             field_undos: 0,
-            field_undo_moved: false,
+            field_undo_at: None,
             pending_edit_text: None,
             renaming: None,
             rename_input,
@@ -5940,7 +5941,10 @@ impl NotebooksView {
         let caret = doc_text::byte_to_char(&text, st.cursor());
         let before = std::mem::replace(&mut self.field_prev_len, text.chars().count());
         // New typing drops the field's redo stack, so its count of undone steps goes too.
-        let moved = std::mem::take(&mut self.field_undo_moved);
+        // shortcut: a time window, because the field does not say what raised a Change event.
+        let moved = self
+            .field_undo_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(150));
         if !moved && self.pending_edit_text.is_none() {
             self.field_undos = 0;
         }
@@ -6603,7 +6607,7 @@ impl NotebooksView {
             } else {
                 self.field_undos - 1
             };
-            self.field_undo_moved = true;
+            self.field_undo_at = Some(std::time::Instant::now());
             return; // the field's text engine handles it
         }
         cx.stop_propagation();
