@@ -313,7 +313,7 @@ pub struct DocsView {
     /// The reader's scroll, to jump to a heading.
     scroll: ScrollHandle,
     /// A heading id to scroll to once the file being opened has arrived.
-    pending_fragment: Option<String>,
+    pending_fragment: Option<(String, String)>,
     /// The last heading jumped to (its section index), for tests.
     last_jump: Option<usize>,
     /// A link that did not lead anywhere, shown under the file's header.
@@ -523,6 +523,13 @@ impl DocsView {
             self.body = None;
             self.file_warning = None;
             self.link_notice = None;
+            if self
+                .pending_fragment
+                .as_ref()
+                .is_some_and(|(p, _)| *p != path)
+            {
+                self.pending_fragment = None;
+            }
             self.scroll.set_offset(Default::default());
         }
         self.selected = Some(path.clone());
@@ -543,8 +550,11 @@ impl DocsView {
                 .unwrap_or_else(|e| Err(crate::api::ReadError::temporary(e.to_string())));
             let _ = this.update(cx, |view, cx| {
                 view.received(result);
-                if let Some(fragment) = view.pending_fragment.take() {
-                    view.jump_to(&fragment);
+                // Only for the file the link named: another one opened since drops it.
+                if let Some((path, fragment)) = view.pending_fragment.take() {
+                    if view.selected.as_deref() == Some(path.as_str()) {
+                        view.jump_to(&fragment);
+                    }
                 }
                 cx.notify();
             });
@@ -636,7 +646,7 @@ impl DocsView {
             }
             LinkTarget::Doc { path, fragment } => {
                 self.link_notice = None;
-                self.pending_fragment = fragment;
+                self.pending_fragment = fragment.map(|f| (path.clone(), f));
                 self.open(path, cx);
             }
             LinkTarget::Unresolved => {
@@ -1196,26 +1206,26 @@ impl Render for DocsView {
                                 .id("docs-outline")
                                 .test_support()
                                 .mt_1()
+                                .max_h(px(72.0))
+                                .overflow_y_scroll()
                                 .flex()
                                 .flex_wrap()
                                 .gap_x_2()
-                                .children(headings.into_iter().take(16).map(
-                                    |(id, title, level)| {
-                                        let target = id.clone();
-                                        div()
-                                            .id(format!("docs-heading-{id}"))
-                                            .test_support()
-                                            .cursor_pointer()
-                                            .text_xs()
-                                            .pl(px(f32::from(level.saturating_sub(1)) * 8.0))
-                                            .text_color(p.accent_text)
-                                            .child(title)
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                view.jump_to(&target);
-                                                cx.notify();
-                                            }))
-                                    },
-                                )),
+                                .children(headings.into_iter().map(|(id, title, level)| {
+                                    let target = id.clone();
+                                    div()
+                                        .id(format!("docs-heading-{id}"))
+                                        .test_support()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .pl(px(f32::from(level.saturating_sub(1)) * 8.0))
+                                        .text_color(p.accent_text)
+                                        .child(title)
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.jump_to(&target);
+                                            cx.notify();
+                                        }))
+                                })),
                         );
                     }
                     if entry.section == Section::Runs {
@@ -1581,7 +1591,10 @@ mod tests {
             // A relative path to a listed file opens it, remembering the heading to jump to.
             view.update(cx, |v, cx| v.follow_link("b.md#deep", cx));
             assert_eq!(view.read(cx).selected.as_deref(), Some("docs/b.md"));
-            assert_eq!(view.read(cx).pending_fragment.as_deref(), Some("deep"));
+            assert_eq!(
+                view.read(cx).pending_fragment,
+                Some(("docs/b.md".to_owned(), "deep".to_owned()))
+            );
             // A path that is not listed does not leave the workspace or open anything.
             view.update(cx, |v, cx| v.follow_link("../../etc/passwd", cx));
             assert_eq!(view.read(cx).selected.as_deref(), Some("docs/b.md"));

@@ -481,6 +481,10 @@ pub fn picker_items(
     out.extend(
         workspace
             .iter()
+            // A path whose token would be longer than the scene allows cannot be linked.
+            .filter(|(p, _)| {
+                workspace_target(p).chars().count() <= cboard_core::scene::MAX_LINK_TARGET
+            })
             .filter(|(p, t)| hit(t, p))
             .map(|(path, title)| PickerItem {
                 kind: PickerKind::Workspace,
@@ -789,6 +793,18 @@ mod tests {
         );
         assert_eq!(hits[1].target, "g-1");
         assert_eq!(picker_items("", &ws, &docs, &graph, 2).len(), 2);
+    }
+
+    #[test]
+    fn a_workspace_path_too_long_for_a_token_is_not_offered() {
+        let long = format!("docs/{}.md", "very long name ".repeat(12));
+        let ws = vec![
+            (long, "Long".to_owned()),
+            ("docs/ok.md".to_owned(), "Ok".to_owned()),
+        ];
+        let items = picker_items("", &ws, &[], &[], 10);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Ok");
     }
 
     #[test]

@@ -112,6 +112,8 @@ pub fn slugify(title: &str) -> String {
 pub fn sections(src: &str) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut used: HashSet<String> = HashSet::new();
+    let mut defs = String::new();
     let mut open_fence: Option<(char, usize)> = None;
     let mut current = Section {
         id: None,
@@ -134,6 +136,10 @@ pub fn sections(src: &str) -> Vec<Section> {
         } else {
             None
         };
+        if open_fence.is_none() && f.is_none() && is_link_definition(bare) {
+            defs.push_str(bare);
+            defs.push('\n');
+        }
         if let Some((level, title)) = heading {
             if current.id.is_some() || !current.text.trim().is_empty() {
                 out.push(std::mem::replace(
@@ -148,14 +154,23 @@ pub fn sections(src: &str) -> Vec<Section> {
             } else {
                 current.text.clear();
             }
-            let base = slugify(title);
+            let mut base = slugify(title);
+            if base.is_empty() {
+                base = "section".to_owned();
+            }
+            // `name`, then `name-1`, `name-2`; a heading that is itself called `name-1` is not reused.
             let n = seen.entry(base.clone()).or_insert(0);
-            let id = if *n == 0 {
+            let mut id = if *n == 0 {
                 base.clone()
             } else {
                 format!("{base}-{n}")
             };
             *n += 1;
+            while !used.insert(id.clone()) {
+                let n = seen.entry(base.clone()).or_insert(0);
+                id = format!("{base}-{n}");
+                *n += 1;
+            }
             current.id = Some(id);
             current.title = plain_inline(title).trim().to_owned();
             current.level = level;
@@ -165,7 +180,37 @@ pub fn sections(src: &str) -> Vec<Section> {
     if current.id.is_some() || !current.text.trim().is_empty() {
         out.push(current);
     }
+    // Each section is drawn on its own, so a `[x][ref]` link finds its `[ref]: url` line in the
+    // same text. Definitions draw nothing.
+    if !defs.is_empty() {
+        for s in &mut out {
+            for line in defs.lines() {
+                if !s.text.lines().any(|l| l == line) {
+                    if !s.text.ends_with('\n') {
+                        s.text.push('\n');
+                    }
+                    s.text.push('\n');
+                    s.text.push_str(line);
+                }
+            }
+        }
+    }
     out
+}
+
+/// A reference-style link definition: `[label]: target` (not a footnote, `[^1]: …`).
+fn is_link_definition(line: &str) -> bool {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 || !t.starts_with('[') || t.starts_with("[^") {
+        return false;
+    }
+    match t.split_once("]:") {
+        Some((label, target)) => {
+            let label = &label[1..];
+            !label.is_empty() && !label.contains('[') && !target.trim().is_empty()
+        }
+        None => false,
+    }
 }
 
 /// Where a link in a workspace doc goes.
@@ -335,6 +380,35 @@ mod tests {
             joined,
             "intro\n\n# Plan\ntext\n## Step *one*: Go!\n## Step *one*: Go!\n"
         );
+    }
+
+    #[test]
+    fn heading_ids_stay_unique_and_never_empty() {
+        let ids =
+            |src: &str| -> Vec<String> { sections(src).into_iter().filter_map(|s| s.id).collect() };
+        assert_eq!(
+            ids("# A\n# A\n# A-1\n"),
+            ["a", "a-1", "a-1-1"].map(String::from)
+        );
+        assert_eq!(
+            ids("# ???\n# !!!\n"),
+            ["section", "section-1"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn reference_link_definitions_follow_into_every_section() {
+        let s = sections("# A\nsee [x][r]\n# B\ntext\n\n[r]: https://x.dev\n[^1]: a note\n");
+        assert!(
+            s[0].text.contains("[r]: https://x.dev"),
+            "the first section can resolve [x][r]"
+        );
+        assert_eq!(
+            s[1].text.matches("[r]: https://x.dev").count(),
+            1,
+            "not twice where it is"
+        );
+        assert!(!s[0].text.contains("[^1]"), "footnotes are not links");
     }
 
     #[test]

@@ -3164,6 +3164,91 @@ fn clicking_inside_a_block_puts_the_caret_at_that_character(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn marks_and_the_caret_stay_right_after_a_cite_chip(cx: &mut TestAppContext) {
+    use cboard_web::notes::{has_mark, text_of};
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("See [[cite:notebook:3@1]] end", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        // The chip shows the document's title, not the token.
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert_eq!(text_of(&b.spans), "See [[cite:notebook:3@1]] end");
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // Select the last three letters after the chip and bold them.
+        for _ in 0..3 {
+            window.press("shift-left", cx);
+        }
+        window.click("doc-mark-bold", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        let n = text_of(&b.spans).chars().count();
+        assert!(has_mark(&b.spans, n - 3, n, "bold"), "{:?}", b.spans);
+        assert!(!has_mark(&b.spans, 0, n - 3, "bold"), "{:?}", b.spans);
+    });
+}
+
+#[gpui_kit::test]
+fn the_format_bar_does_nothing_when_no_block_is_open(cx: &mut TestAppContext) {
+    use cboard_web::notes::has_mark;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("typed then dropped", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!view.read(cx).is_editing_block());
+        // The field still holds the dropped text; a mark must not save it.
+        window.click("doc-mark-bold", cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert_eq!(cboard_web::notes::text_of(&b.spans), "Ship it");
+        assert!(!has_mark(&b.spans, 0, 7, "bold"));
+    });
+}
+
+#[gpui_kit::test]
+fn enter_on_an_empty_list_item_ends_the_list(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.click("doc-fmt-numbered", cx);
+        window.render_frame(cx);
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // Enter on "Ship it" adds a second numbered item; Enter on that empty one ends the list.
+        let blocks = view.read(cx).state().pages[0].blocks.clone();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(DocBlock::of(&blocks[2]), DocBlock::Numbered);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let blocks = view.read(cx).state().pages[0].blocks.clone();
+        assert_eq!(blocks.len(), 3, "no further item");
+        assert_eq!(DocBlock::of(&blocks[2]), DocBlock::Paragraph);
+    });
+}
+
+#[gpui_kit::test]
 fn numbered_and_task_blocks_count_and_tick(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::notebooks_model::DocBlock;
     let (window, _app, view) = open_spec_document(cx);

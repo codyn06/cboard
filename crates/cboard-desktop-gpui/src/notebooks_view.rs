@@ -330,7 +330,7 @@ pub struct NotebooksView {
     /// Titles of graph nodes and workspace docs that `[[cite:…]]` chips show.
     cite_titles: HashMap<String, String>,
     requested_titles: HashSet<String>,
-    title_task: Option<Task<()>>,
+    title_tasks: Vec<Task<()>>,
     /// The `[[` picker, its search field, and what it can list.
     picker: Option<Picker>,
     picker_input: Entity<InputState>,
@@ -548,7 +548,7 @@ impl NotebooksView {
             pending_link_focus: false,
             cite_titles: HashMap::new(),
             requested_titles: HashSet::new(),
-            title_task: None,
+            title_tasks: Vec::new(),
             picker: None,
             picker_input,
             pending_picker_focus: false,
@@ -1260,6 +1260,16 @@ impl NotebooksView {
             return;
         };
         let text = self.edit_value(cx);
+        // Enter on an empty list item ends the list: it becomes a paragraph instead of another item.
+        if text.is_empty()
+            && self
+                .state
+                .block(&id)
+                .is_some_and(|b| crate::notebooks_model::DocBlock::of(b).is_list())
+            && self.backspace_at_start(cx)
+        {
+            return;
+        }
         let caret = self.doc_input.read(cx).cursor().min(text.len());
         let caret = (0..=caret)
             .rev()
@@ -3363,6 +3373,7 @@ impl NotebooksView {
                 .test_support()
                 .h(px(28.0))
                 .min_w(px(30.0))
+                .flex_none()
                 .px(px(8.0))
                 .rounded(px(6.0))
                 .flex()
@@ -3379,7 +3390,14 @@ impl NotebooksView {
                 .text_color(if active { p.accent_text } else { p.text_2 })
                 .bg(if active { p.accent_soft } else { p.surface })
         };
-        let rule = || div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(p.border);
+        let rule = || {
+            div()
+                .w(px(1.0))
+                .h(px(18.0))
+                .mx(px(4.0))
+                .flex_none()
+                .bg(p.border)
+        };
         let mut bar = div()
             .id("doc-bar")
             .test_support()
@@ -3387,9 +3405,10 @@ impl NotebooksView {
             .flex_none()
             .flex()
             .items_center()
-            .justify_center()
             .gap(px(2.0))
-            .overflow_hidden()
+            .px(px(8.0))
+            // Wider than a narrow window: it scrolls instead of clipping Annotate off.
+            .overflow_x_scroll()
             .bg(p.surface)
             .border_b_1()
             .border_color(p.border);
@@ -3529,6 +3548,18 @@ impl NotebooksView {
             .flex_col();
         let mono_family = Theme::global(cx).mono_font_family.clone();
         let mut last_page = None;
+        // Blocks that are gone leave no place for ink to hang on.
+        {
+            let live: HashSet<&str> = self
+                .state
+                .pages
+                .iter()
+                .flat_map(|p| p.blocks.iter().map(|b| b.id.as_str()))
+                .collect();
+            self.block_rects
+                .borrow_mut()
+                .retain(|id, _| live.contains(id.as_str()));
+        }
         for page in &self.state.pages {
             last_page = Some(page.id.clone());
             let markers: HashMap<String, ListMarker> = page
@@ -3542,15 +3573,22 @@ impl NotebooksView {
                 let (size, bold, mono) = doc_block_style(kind);
                 let (top, bottom) = doc_block_spacing(kind);
                 let editing = self.editing.as_deref() == Some(b.id.as_str());
-                let text = text_of(&b.spans);
+                // The block being edited shows what is in the field (marks kept), the rest what was saved.
+                let live = editing.then(|| self.doc_input.read(cx).value().to_string());
                 let id = b.id.clone();
                 let color = if kind == DocBlock::Quote {
                     p.text_2
                 } else {
                     p.text
                 };
-                let spans = doc_text::spans_after_text(&b.spans, &text);
-                let rendered = render_spans(&spans, &|t| self.cite_label(t));
+                let rendered = match &live {
+                    Some(typed) => {
+                        render_spans(&doc_text::spans_after_text(&b.spans, typed), &|t| {
+                            self.cite_label(t)
+                        })
+                    }
+                    None => render_spans(&b.spans, &|t| self.cite_label(t)),
+                };
                 let rich = editing && rendered.is_rich() && !self.annotate;
                 let body = if editing {
                     let field = self.doc_field(color, cx);
@@ -3594,9 +3632,9 @@ impl NotebooksView {
                         .w_full()
                         .min_h(px(size * 1.5))
                         .child(styled)
-                        .when(self.editable && !self.annotate, |this| {
-                            this.cursor_text().on_click(cx.listener(
-                                move |view, ev: &ClickEvent, _, cx| {
+                        .when(!self.annotate, |this| {
+                            this.when(self.editable, |this| this.cursor_text())
+                                .on_click(cx.listener(move |view, ev: &ClickEvent, _, cx| {
                                     let at = match layout.index_for_position(ev.position()) {
                                         Ok(i) | Err(i) => i,
                                     };
@@ -3613,8 +3651,7 @@ impl NotebooksView {
                                         view.begin_edit_at(&id, Caret::Chars(n), cx);
                                     }
                                     cx.stop_propagation();
-                                },
-                            ))
+                                }))
                         })
                         .into_any_element()
                 };
@@ -4655,13 +4692,6 @@ fn run_highlights(r: &Rendered, p: Palette) -> Vec<(std::ops::Range<usize>, High
 const PICKER_ROWS: usize = 8;
 
 impl NotebooksView {
-    /// The block the format bar and shortcuts act on: the one being edited, else the last edited.
-    fn doc_target_block(&self) -> Option<String> {
-        self.editing_block()
-            .map(str::to_owned)
-            .or_else(|| self.doc_focus.clone())
-    }
-
     fn doc_selection(&self, cx: &gpui_kit::App) -> (String, std::ops::Range<usize>) {
         let st = self.doc_input.read(cx);
         (st.value().to_string(), st.selected_range())
@@ -4675,7 +4705,7 @@ impl NotebooksView {
 
     /// The marks the selection of the block being edited carries (for the format bar).
     pub fn active_doc_marks(&self, cx: &gpui_kit::App) -> Vec<Mark> {
-        let Some(block) = self.doc_target_block().and_then(|id| self.state.block(&id)) else {
+        let Some(block) = self.editing_block().and_then(|id| self.state.block(id)) else {
             return Vec::new();
         };
         let (text, sel) = self.doc_selection(cx);
@@ -4688,7 +4718,9 @@ impl NotebooksView {
         if !self.documents || !self.editable || self.annotate {
             return;
         }
-        let Some(id) = self.doc_target_block() else {
+        // Only the open block: the field holds nothing else, so its text and selection would be
+        // another session's.
+        let Some(id) = self.editing_block().map(str::to_owned) else {
             return;
         };
         if mark == Mark::Link {
@@ -4778,7 +4810,7 @@ impl NotebooksView {
             return;
         };
         self.link_entry = None;
-        if let Some(id) = self.doc_target_block() {
+        if let Some(id) = self.editing_block().map(str::to_owned) {
             self.apply_mark(&id, Mark::Link, Some(&href), Some(sel), window, cx);
         }
         cx.notify();
@@ -4894,7 +4926,8 @@ impl NotebooksView {
         }) else {
             return;
         };
-        self.title_task = Some(cx.spawn(async move |this, cx| {
+        // Each batch keeps running; a later one does not cancel it.
+        self.title_tasks.push(cx.spawn(async move |this, cx| {
             let found = job.await.unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
                 view.cite_titles.extend(found);
@@ -5623,6 +5656,143 @@ mod tests {
                 .unwrap();
             st.apply_list(&api.fetch_notes_scene(&project, None).await.unwrap());
             assert!(st.list.is_empty());
+        });
+        drop(api);
+        server.shutdown();
+    }
+
+    #[test]
+    fn document_lists_marks_cites_and_margin_ink_persist_through_the_embedded_server() {
+        use crate::{
+            doc_text::{mark_ops, Mark},
+            notebooks_model::{
+                create_document_ops, finish_anchored_stroke_ops, set_block_type_ops,
+                toggle_task_ops, DocBlock,
+            },
+        };
+        use cboard_web::notes::has_mark;
+        let data = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let api = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let project = api.create_project("Docs", "private").await.unwrap().id;
+            let reply = api
+                .write_scene_ops(&project, create_document_ops("Doc"))
+                .await
+                .unwrap();
+            let nb = reply
+                .created
+                .iter()
+                .find(|c| c.client_id.as_deref() == Some("nb"))
+                .map(|c| c.node_id.clone())
+                .unwrap();
+            let mut st = NotebookState::for_documents(Default::default());
+            st.apply_list(&api.fetch_notes_scene(&project, None).await.unwrap());
+            load_pages(&api, &project, &nb, &mut st).await;
+            let page = st.pages[0].id.clone();
+            let reply = api
+                .write_scene_ops(
+                    &project,
+                    cboard_web::notes::add_block_ops(&page, Some(0), None),
+                )
+                .await
+                .unwrap();
+            let block = reply
+                .created
+                .iter()
+                .find(|c| c.client_id.as_deref() == Some("b"))
+                .map(|c| c.node_id.clone())
+                .unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            let cite = "Plan [[cite:notebook:3@1]] done";
+            let ops = edit_block_ops(st.block(&block).unwrap(), cite).unwrap();
+            api.write_scene_ops(&project, ops).await.unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            assert_eq!(text_of(&st.block(&block).unwrap().spans), cite);
+
+            // List styles and the tick: stored beside meta.block "list", cleared when leaving.
+            for (to, expect_checked) in [(DocBlock::Numbered, false), (DocBlock::Task, false)] {
+                let ops = set_block_type_ops(st.block(&block).unwrap(), to).unwrap();
+                api.write_scene_ops(&project, ops).await.unwrap();
+                load_pages(&api, &project, &nb, &mut st).await;
+                let b = st.block(&block).unwrap();
+                assert_eq!(DocBlock::of(b), to);
+                assert_eq!(b.checked, expect_checked);
+            }
+            api.write_scene_ops(&project, toggle_task_ops(st.block(&block).unwrap()))
+                .await
+                .unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            assert!(st.block(&block).unwrap().checked, "ticked");
+            let ops = set_block_type_ops(st.block(&block).unwrap(), DocBlock::List).unwrap();
+            api.write_scene_ops(&project, ops).await.unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            let b = st.block(&block).unwrap();
+            assert_eq!(DocBlock::of(b), DocBlock::List);
+            assert!(!b.checked, "leaving Task clears the tick");
+
+            // Marks over the first word and a link over the last, with the text unchanged.
+            let ops = mark_ops(st.block(&block).unwrap(), cite, 0..4, Mark::Bold, None).unwrap();
+            api.write_scene_ops(&project, Value::Array(ops))
+                .await
+                .unwrap();
+            let end = cite.len();
+            let ops = mark_ops(
+                st.block(&block).unwrap(),
+                cite,
+                end - 4..end,
+                Mark::Link,
+                Some("https://example.org/x"),
+            )
+            .unwrap();
+            api.write_scene_ops(&project, Value::Array(ops))
+                .await
+                .unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            let b = st.block(&block).unwrap();
+            assert_eq!(text_of(&b.spans), cite);
+            let n = cite.chars().count();
+            assert!(has_mark(&b.spans, 0, 4, "bold"), "{:?}", b.spans);
+            assert!(has_mark(&b.spans, n - 4, n, "link"), "{:?}", b.spans);
+            assert!(!has_mark(&b.spans, 5, 10, "bold"));
+
+            // Typing inside the bold word keeps it bold, as the editor writes it.
+            let typed = "Plaxn [[cite:notebook:3@1]] done";
+            let ops = edit_block_ops(st.block(&block).unwrap(), typed).unwrap();
+            api.write_scene_ops(&project, ops).await.unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            let b = st.block(&block).unwrap();
+            assert_eq!(text_of(&b.spans), typed);
+            assert!(has_mark(&b.spans, 0, 5, "bold"), "{:?}", b.spans);
+
+            // Margin ink hangs on its block: the offset from the block's top-left is stored.
+            let samples: Vec<cboard_canvas::ink::Sample> = (0..6)
+                .map(|i| cboard_canvas::ink::Sample::new(40.0 + f64::from(i) * 10.0, 120.0, 0.5))
+                .collect();
+            let ops = finish_anchored_stroke_ops(
+                &st.pages[0],
+                &samples,
+                false,
+                "#2563eb",
+                4.0,
+                Some((block.as_str(), (68.0, 100.0))),
+            )
+            .unwrap();
+            api.write_scene_ops(&project, ops).await.unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            let stroke = &st.pages[0].strokes[0];
+            let (anchor, ax, ay) = stroke.anchor.clone().expect("anchored");
+            assert_eq!(anchor, block);
+            assert!(
+                (ax - (stroke.x - 68.0)).abs() < 0.01 && (ay - (stroke.y - 100.0)).abs() < 0.01
+            );
+            // It follows the block when the block moves down the sheet.
+            let moved = stroke.origin(Some(cboard_canvas::Point::new(68.0, 300.0)));
+            assert!((moved.y - (stroke.y + 200.0)).abs() < 0.01);
         });
         drop(api);
         server.shutdown();
