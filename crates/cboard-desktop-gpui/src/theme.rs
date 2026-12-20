@@ -151,6 +151,12 @@ pub fn palette(mode: AppThemeMode) -> Palette {
     }
 }
 
+/// The colour a text selection is painted in. See through: a document block that has marks draws
+/// its styled text under a clear-text field, and an opaque highlight would hide that text.
+pub fn selection_color(p: &Palette) -> Hsla {
+    p.accent.alpha(0.35)
+}
+
 /// Synchronize `gpui-component`'s global `Theme` with our Ash Dark or Neutral Light palette.
 pub fn apply_theme(mode: AppThemeMode, window: Option<&mut Window>, cx: &mut App) {
     let gpui_mode = match mode {
@@ -194,7 +200,7 @@ pub fn apply_theme(mode: AppThemeMode, window: Option<&mut Window>, cx: &mut App
         theme.colors.title_bar = p.surface;
         theme.colors.title_bar_border = p.border;
         theme.colors.caret = p.accent;
-        theme.colors.selection = p.accent_soft;
+        theme.colors.selection = selection_color(&p);
         theme.colors.slider_bar = p.accent;
         theme.colors.slider_thumb = hex(0xffffff);
         theme.tokens.slider_bar = p.accent.into();
@@ -231,6 +237,18 @@ pub fn apply_theme(mode: AppThemeMode, window: Option<&mut Window>, cx: &mut App
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A document block with marks is drawn under its field, so the selection over it must let
+    /// the text through, in both themes.
+    #[test]
+    fn the_selection_is_see_through_in_both_themes() {
+        for mode in [AppThemeMode::AshDark, AppThemeMode::Light] {
+            let p = palette(mode);
+            let sel = selection_color(&p);
+            assert!(sel.a > 0.0 && sel.a < 0.6, "{mode:?}: alpha {}", sel.a);
+            assert_eq!((sel.h, sel.s, sel.l), (p.accent.h, p.accent.s, p.accent.l));
+        }
+    }
 
     /// The value of a CSS custom property in the web client's light token block.
     fn web_token(name: &str) -> u32 {

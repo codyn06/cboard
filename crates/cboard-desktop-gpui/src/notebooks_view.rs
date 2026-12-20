@@ -35,7 +35,6 @@ use cboard_web::{
     model::SceneResponse,
     notes::{nearest_block, text_of, Eraser, Page, Stroke, BOX_W, NEAR_BLOCK_PX},
 };
-use gpui_kit::Focusable as _;
 use gpui_kit::{
     actions, anchored,
     assets::IconName as AssetIcon,
@@ -344,9 +343,6 @@ pub struct NotebooksView {
     block_rects: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// The layout of the styled copy drawn under the field of the block being edited (tests).
     doc_overlay: Rc<RefCell<Option<gpui_kit::TextLayout>>>,
-    /// The document's title above the first block, and the notebook and title it last showed.
-    title_input: Entity<InputState>,
-    title_synced: Option<(String, String)>,
     emitted: NotebookSelection,
     select_last_page: bool,
     list_gen: u64,
@@ -480,16 +476,6 @@ impl NotebooksView {
             },
         )
         .detach();
-        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Untitled document"));
-        cx.subscribe(&title_input, |view, _, ev: &InputEvent, cx| match ev {
-            InputEvent::PressEnter { .. } => {
-                view.commit_title(cx);
-                view.edit_first_block(cx);
-            }
-            InputEvent::Blur => view.commit_title(cx),
-            _ => {}
-        })
-        .detach();
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Notebook name"));
         cx.subscribe(&rename_input, |view, _, ev: &InputEvent, cx| match ev {
             InputEvent::PressEnter { .. } | InputEvent::Blur => view.commit_rename(cx),
@@ -560,8 +546,6 @@ impl NotebooksView {
             annotate: false,
             block_rects: Rc::default(),
             doc_overlay: Rc::default(),
-            title_input,
-            title_synced: None,
             pending_edit_text: None,
             renaming: None,
             rename_input,
@@ -1435,38 +1419,6 @@ impl NotebooksView {
             .map_or(0, |p| p.blocks.len());
         let ops = cboard_web::notes::add_block_ops(page, Some(end), None);
         self.write_recorded(ops, After::EditNewBlock, cx);
-    }
-
-    /// Enter in the title moves on to the first block of the document.
-    fn edit_first_block(&mut self, cx: &mut Context<Self>) {
-        let first = self
-            .state
-            .pages
-            .first()
-            .and_then(|p| p.blocks.first())
-            .map(|b| b.id.clone());
-        if let Some(id) = first {
-            self.begin_edit(&id, cx);
-            self.pending_cursor = Some(Caret::Start);
-        }
-    }
-
-    /// Saves the document's title as typed above the sheet.
-    fn commit_title(&mut self, cx: &mut Context<Self>) {
-        let Some((id, current)) = self.title_synced.clone() else {
-            return;
-        };
-        let title = self.title_input.read(cx).value().to_string();
-        match rename_ops(&id, &current, &title) {
-            Some(ops) => {
-                self.state.set_title(&id, &title);
-                self.title_synced = Some((id, title.trim().to_owned()));
-                self.write(ops, After::Nothing, cx);
-            }
-            // Emptied or unchanged: show the saved title again.
-            None => self.title_synced = None,
-        }
-        cx.notify();
     }
 
     /// The format bar: turns the block last edited into `to`.
@@ -2524,24 +2476,6 @@ impl Render for NotebooksView {
                 });
             }
         }
-        if self.documents {
-            // The title input shows the open document's title unless it is being typed in.
-            let want = self
-                .state
-                .selected_notebook()
-                .map(|n| (n.id.clone(), n.title.clone()));
-            let switched = want.as_ref().map(|w| &w.0) != self.title_synced.as_ref().map(|s| &s.0);
-            if want != self.title_synced
-                && (switched || !self.title_input.focus_handle(cx).is_focused(window))
-            {
-                if let Some((_, title)) = &want {
-                    let title = title.clone();
-                    self.title_input
-                        .update(cx, |input, cx| input.set_value(title, window, cx));
-                }
-                self.title_synced = want;
-            }
-        }
         if std::mem::take(&mut self.pending_link_focus) {
             self.link_input.update(cx, |input, cx| {
                 input.set_value("https://", window, cx);
@@ -2628,8 +2562,6 @@ impl Render for NotebooksView {
 /// A document's sheet and the column of text on it, in logical pixels.
 const DOC_SHEET_W: f32 = 816.0;
 const DOC_COLUMN_W: f32 = 680.0;
-/// The title's type size; its box is 1.5 times that so large text and descenders are not clipped.
-const DOC_TITLE_SIZE: f32 = 34.0;
 
 /// Width of the page thumbnail strip, and of its collapsed handle.
 const STRIP_W: f32 = 128.0;
@@ -3475,7 +3407,21 @@ impl NotebooksView {
                                     cx.listener(move |view, _, _, cx| view.set_doc_block(kind, cx)),
                                 )
                         })
-                        .child(kind.label()),
+                        .when_some(doc_block_icon(kind), |this, (icon, tip)| {
+                            this.tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                            })
+                            .child(
+                                Icon::new(icon).xsmall().text_color(if active {
+                                    p.accent_text
+                                } else {
+                                    p.text_2
+                                }),
+                            )
+                        })
+                        .when(doc_block_icon(kind).is_none(), |this| {
+                            this.child(kind.label())
+                        }),
                 );
             }
             bar = bar.child(rule());
@@ -3535,8 +3481,8 @@ impl NotebooksView {
         bar.into_any_element()
     }
 
-    /// The open document as one continuous page: a sheet 816 px wide with the title and the text
-    /// in a 680 px column. The blank space under the last block is part of the page, so a click
+    /// The open document as one continuous page: a sheet 816 px wide with the text in a 680 px
+    /// column (the title is in the bar above, renamed from the list). The blank space under the last block is part of the page, so a click
     /// there just continues writing.
     fn render_doc_sheet(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         use crate::notebooks_model::{
@@ -3823,37 +3769,6 @@ impl NotebooksView {
                     .on_click(cx.listener(move |view, _, _, cx| view.append_block(&page, cx))),
             );
         }
-        let title = if self.editable {
-            // Taller than the text (line height 1.3, a little extra below) so descenders are not cut.
-            // (`Input::h` only sizes multi-line fields, so the height goes through `Styled`.)
-            let field = Input::new(&self.title_input)
-                .id("doc-title")
-                .appearance(false)
-                .bordered(false);
-            // The field adds its own vertical padding (8 px at the default size), which would leave
-            // less than one line of room in the box, so it is zeroed.
-            gpui_kit::Styled::h(field, px(DOC_TITLE_SIZE * 1.5))
-                .py_0()
-                .text_size(px(DOC_TITLE_SIZE))
-                .line_height(px(DOC_TITLE_SIZE * 1.3))
-                .font_weight(FontWeight::BOLD)
-                .text_color(p.text)
-                .into_any_element()
-        } else {
-            div()
-                .id("doc-title")
-                .test_support()
-                .text_size(px(DOC_TITLE_SIZE))
-                .line_height(px(DOC_TITLE_SIZE * 1.3))
-                .font_weight(FontWeight::BOLD)
-                .child(
-                    self.state
-                        .selected_notebook()
-                        .map(|n| n.title.clone())
-                        .unwrap_or_default(),
-                )
-                .into_any_element()
-        };
         div()
             .id("doc-scroll")
             .test_support()
@@ -3878,14 +3793,6 @@ impl NotebooksView {
                         .flex()
                         .flex_col()
                         .relative()
-                        .child(
-                            div()
-                                .id("doc-title-row")
-                                .test_support()
-                                .w_full()
-                                .mb(px(16.0))
-                                .child(title),
-                        )
                         .child(column)
                         // Margin ink: over the text, and only catches the pointer in Annotate mode.
                         .when_some(self.render_doc_ink(p, cx), |this, ink| this.child(ink))
@@ -4663,6 +4570,17 @@ impl NotebooksView {
                     .text_color(text_color),
             )
             .into_any_element()
+    }
+}
+
+/// The block types the format bar draws as an icon (with a tooltip) instead of a text label.
+fn doc_block_icon(kind: crate::notebooks_model::DocBlock) -> Option<(AssetIcon, &'static str)> {
+    use crate::notebooks_model::DocBlock;
+    match kind {
+        DocBlock::List => Some((AssetIcon::List, "Bulleted list")),
+        DocBlock::Numbered => Some((AssetIcon::ListOrdered, "Numbered list")),
+        DocBlock::Task => Some((AssetIcon::ListChecks, "Task list")),
+        _ => None,
     }
 }
 

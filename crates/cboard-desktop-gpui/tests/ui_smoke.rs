@@ -4078,7 +4078,7 @@ fn a_document_edits_as_one_page_enter_splits_backspace_joins_and_arrows_cross_bl
 }
 
 #[gpui_kit::test]
-fn a_document_has_an_editable_title_on_its_sheet(cx: &mut TestAppContext) {
+fn a_document_sheet_has_no_title_block_and_is_renamed_from_the_list(cx: &mut TestAppContext) {
     let (window, app, project_id) = mount_test_app(cx);
     seed_canvas(cx, window, &app, &project_id);
     cx.update_window(window.into(), |_, _, cx| {
@@ -4092,33 +4092,61 @@ fn a_document_has_an_editable_title_on_its_sheet(cx: &mut TestAppContext) {
         for _ in 0..3 {
             window.render_frame(cx);
         }
+        // The title is in the bar above the sheet, not repeated on it: the first block sits right
+        // under the sheet's own top padding.
+        assert!(window.try_find("doc-title").is_none());
+        assert!(window.try_find("doc-title-row").is_none());
         let sheet = window.find("doc-sheet").bounds();
-        let title = window.find("doc-title").bounds();
         let first = window.find("doc-block-6@1").bounds();
+        let gap = first.top() - sheet.top();
         assert!(
-            title.top() >= sheet.top() && title.bottom() <= first.top(),
-            "title heads the sheet"
+            gap >= px(68.0) && gap < px(110.0),
+            "the first block heads the sheet, under its padding and nothing else: {gap:?}"
         );
-        assert_eq!(window.find("doc-title").value(), Some("Spec"));
-        assert!(
-            title.size.height >= px(34.0 * 1.4),
-            "the title box is taller than its text: {:?}",
-            title.size.height
-        );
-        window.click("doc-title", cx);
+        window.right_click("nb-row-3@1", cx);
+        window.render_frame(cx);
+        window.click("nb-ctx-rename", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("nb-rename-input").value(), Some("Spec"));
         window.press("ctrl-a", cx);
         window.input("Plan", cx);
         window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
         for _ in 0..3 {
             window.render_frame(cx);
         }
-    });
-    step(cx, window, |window, cx| {
-        window.render_frame(cx);
         let v = app.read(cx).user_docs_view().unwrap().read(cx);
         assert_eq!(v.state().selected_notebook().unwrap().title, "Plan");
-        assert!(window.try_find("nb-row-3@1").is_some());
-        // Enter moved on to the first block.
-        assert_eq!(v.editing_block(), Some("6@1"));
+    });
+}
+
+#[gpui_kit::test]
+fn the_list_block_buttons_are_icons_not_text_labels(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Documents", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        // "• List", "1. List" and "Tasks" would each be 60 px or wider in the test font; an
+        // icon button is as narrow as the mark buttons next to it.
+        let mark = window.find("doc-mark-bold").bounds().size.width;
+        for id in ["list", "numbered", "task"] {
+            let w = window.find(format!("doc-fmt-{id}")).bounds().size.width;
+            assert!(
+                w <= mark + px(8.0),
+                "doc-fmt-{id} is an icon button, not a text label: {w:?} against {mark:?}"
+            );
+        }
+        // The other block types keep their text.
+        assert!(window.find("doc-fmt-h1").bounds().size.width > px(0.0));
     });
 }
