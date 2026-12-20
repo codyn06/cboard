@@ -17,8 +17,8 @@ use crate::{
     },
     notebooks_model::NotebookSelection,
     notebooks_view::{
-        AlignCenter, AlignJustify, AlignLeft, AlignRight, ClearFormatting, DocRedo, DocUndo,
-        FindInDoc, NotebookSelectionChanged, NotebooksView, OpenCiteTarget, ReplaceInDoc,
+        AlignCenter, AlignJustify, AlignLeft, AlignRight, DocRedo, DocUndo, FindInDoc,
+        NotebookSelectionChanged, NotebooksView, OpenCiteTarget, ReplaceInDoc,
         StartNotebooksSidebarResize, ToggleBold, ToggleCode, ToggleItalic, ToggleStats,
         ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT, DOC_FIELD_CONTEXT,
     },
@@ -154,7 +154,6 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-r", AlignRight, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("ctrl-shift-j", AlignJustify, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("cmd-shift-j", AlignJustify, Some(DOCS_VIEW_CONTEXT)),
-        KeyBinding::new("ctrl-\\", ClearFormatting, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),

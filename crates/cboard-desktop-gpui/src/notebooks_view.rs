@@ -387,6 +387,8 @@ pub struct NotebooksView {
     field_prev_len: usize,
     /// Undos the field's own text engine took since the block opened: its Redo is the next one.
     field_undos: usize,
+    /// The field's own Undo or Redo just ran, so its next Change event is not new typing.
+    field_undo_moved: bool,
     emitted: NotebookSelection,
     select_last_page: bool,
     list_gen: u64,
@@ -650,6 +652,7 @@ impl NotebooksView {
             pending_title_text: None,
             field_prev_len: 0,
             field_undos: 0,
+            field_undo_moved: false,
             pending_edit_text: None,
             renaming: None,
             rename_input,
@@ -3519,7 +3522,10 @@ impl NotebooksView {
                     .hover(|st| st.bg(if active { p.accent_soft } else { p.surface_2 }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
-            .when(!enabled, |this| this.opacity(0.4))
+            .when(!enabled, |this| {
+                this.opacity(0.4)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
             })
@@ -5923,6 +5929,10 @@ impl NotebooksView {
         let text = st.value().to_string();
         let caret = doc_text::byte_to_char(&text, st.cursor());
         let before = std::mem::replace(&mut self.field_prev_len, text.chars().count());
+        // New typing drops the field's redo stack, so its count of undone steps goes too.
+        if !std::mem::take(&mut self.field_undo_moved) && self.pending_edit_text.is_none() {
+            self.field_undos = 0;
+        }
         if self.pending_edit_text.is_none()
             && self.try_markdown_shortcut(&block, &text, caret, before, cx)
         {
@@ -6580,6 +6590,7 @@ impl NotebooksView {
             } else {
                 self.field_undos - 1
             };
+            self.field_undo_moved = true;
             return; // the field's text engine handles it
         }
         cx.stop_propagation();
@@ -7033,12 +7044,14 @@ impl NotebooksView {
         let ops = doc_tools::replace_ops(&[&hits[cur]], &with);
         let block = hits[cur].block.clone();
         self.write_block_ops(&block, ops, window, cx);
-        // A replacement that still matches is stepped over.
-        if with
+        // A replacement that still matches is stepped over; otherwise the hit is gone.
+        let still = with
             .to_lowercase()
-            .contains(&self.find_query(cx).to_lowercase())
-        {
-            self.find_cur = cur + 1;
+            .contains(&self.find_query(cx).to_lowercase());
+        self.find_cur = cur + usize::from(still);
+        // Past the last hit the counter wraps to the first.
+        if self.find_cur >= hits.len() - usize::from(!still) {
+            self.find_cur = 0;
         }
         self.find_note = None;
         self.reveal_hit(cx);

@@ -4729,3 +4729,55 @@ fn the_font_menu_and_the_size_stepper_change_the_block(cx: &mut TestAppContext) 
         assert_eq!(b.look.size, None, "back at the block's own size");
     });
 }
+
+#[gpui_kit::test]
+fn undo_takes_back_a_colour_and_clear_formatting_and_ctrl_backslash_clears_an_open_block(
+    cx: &mut TestAppContext,
+) {
+    use cboard_web::notes::has_mark;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Hello brave world", cx);
+        window.press("ctrl-a", cx);
+        window.click("doc-mark-bold", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| window.click("doc-text-color", cx));
+    settle(cx, window);
+    click_and_settle(cx, window, "doc-text-color-2");
+    let marked = |cx: &mut TestAppContext, key: &'static str| {
+        cx.update_window(window.into(), |_, _, cx| {
+            let b = view.read(cx).state().block("7@1").unwrap().clone();
+            has_mark(&b.spans, 0, 17, key)
+        })
+        .unwrap()
+    };
+    assert!(marked(cx, "color") && marked(cx, "bold"));
+    // The colour step is taken back alone; the bold before it stays.
+    click_and_settle(cx, window, "doc-undo");
+    assert!(
+        !marked(cx, "color") && marked(cx, "bold"),
+        "colour undone alone"
+    );
+    click_and_settle(cx, window, "doc-redo");
+    assert!(marked(cx, "color"), "colour redone");
+    // Ctrl+\ clears the open block's marks (it is also the sidebar toggle, which waits for no
+    // block being open), and Undo brings them back.
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).is_editing_block());
+        window.press("ctrl-a", cx);
+        window.press("ctrl-\\", cx);
+    });
+    settle(cx, window);
+    assert!(!marked(cx, "color") && !marked(cx, "bold"), "cleared");
+    click_and_settle(cx, window, "doc-undo");
+    assert!(
+        marked(cx, "color") && marked(cx, "bold"),
+        "clear formatting undone"
+    );
+}

@@ -1236,8 +1236,28 @@ impl SceneSnapshot for SceneView<'_> {
         kids.into_iter().map(|n| n.id.clone()).collect()
     }
 
-    fn mark_runs(&self, _node: &str, _key: &str) -> Vec<MarkRun> {
-        Vec::new()
+    fn mark_runs(&self, node: &str, key: &str) -> Vec<MarkRun> {
+        let Some(n) = self.0.nodes.iter().find(|n| n.id == node) else {
+            return Vec::new();
+        };
+        // Undo of a mark (a colour, Clear formatting) is only admitted against the runs it saw.
+        let mut runs: Vec<MarkRun> = Vec::new();
+        let mut at = 0;
+        for span in node_spans(n) {
+            let len = span.text.chars().count();
+            if let Some(v) = span.marks.get(key).filter(|v| !v.is_null()) {
+                match runs.last_mut() {
+                    Some(l) if l.end == at && l.value == *v => l.end += len,
+                    _ => runs.push(MarkRun {
+                        start: at,
+                        end: at + len,
+                        value: v.clone(),
+                    }),
+                }
+            }
+            at += len;
+        }
+        runs
     }
 }
 
