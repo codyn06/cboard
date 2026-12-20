@@ -5017,6 +5017,15 @@ impl NotebooksView {
         )
     }
 
+    /// The caret of the block being edited, in bytes.
+    pub fn doc_cursor(&self, cx: &gpui_kit::App) -> usize {
+        self.doc_input.read(cx).cursor()
+    }
+
+    pub fn link_open(&self) -> bool {
+        self.link_entry.is_some()
+    }
+
     pub fn picker_open(&self) -> bool {
         self.picker.is_some()
     }
@@ -5309,17 +5318,18 @@ impl NotebooksView {
     fn doc_anchor(&self, page: &str, at: (f64, f64)) -> Option<(String, (f64, f64))> {
         let p = self.page(page)?;
         let tops = self.sheet_geometry(page)?;
-        let rects = self.block_rects.borrow();
-        p.blocks
+        let placed: Vec<(&String, (f64, f64))> = p
+            .blocks
             .iter()
-            .filter_map(|b| {
-                let (x, y) = *tops.get(&b.id)?;
-                let h = f64::from(f32::from(rects.get(&b.id)?.size.height));
-                Some((b.id.clone(), (x, y), h))
-            })
-            .filter(|(_, (_, y), _)| *y <= at.1)
+            .filter_map(|b| Some((&b.id, *tops.get(&b.id)?)))
+            .collect();
+        // The last block at or above the start; ink above the first block hangs on the first.
+        placed
+            .iter()
+            .filter(|(_, (_, y))| *y <= at.1)
             .max_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
-            .map(|(id, tl, _)| (id, tl))
+            .or_else(|| placed.iter().min_by(|a, b| a.1 .1.total_cmp(&b.1 .1)))
+            .map(|(id, tl)| ((*id).clone(), *tl))
     }
 
     /// The page with each anchored stroke moved to where its block is now, so the eraser and the
@@ -5434,12 +5444,29 @@ impl NotebooksView {
                 .when_some(live, |this, live| this.child(live))
                 .when(self.annotate, |this| {
                     let page = page_id.clone();
-                    this.occlude().cursor_crosshair().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
-                            view.ink_down(&page, ev.position, cx);
-                        }),
-                    )
+                    this.occlude()
+                        .cursor_crosshair()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
+                                view.ink_down(&page, ev.position, cx);
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(|view, ev: &MouseMoveEvent, _, cx| {
+                            view.pointer_moved(ev, cx);
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|view, ev: &MouseUpEvent, _, cx| {
+                                view.pointer_up(ev.position, cx)
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|view, ev: &MouseUpEvent, _, cx| {
+                                view.pointer_up(ev.position, cx)
+                            }),
+                        )
                 })
                 .into_any_element(),
         )

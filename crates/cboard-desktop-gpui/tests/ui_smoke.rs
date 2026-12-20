@@ -3020,6 +3020,274 @@ fn my_documents_list_edit_continue_format_and_leave_notebooks_alone(cx: &mut Tes
     });
 }
 
+/// Opens the seeded "Spec" document on My documents and returns its view.
+fn open_spec_document(
+    cx: &mut TestAppContext,
+) -> (
+    WindowHandle<Root>,
+    Entity<CboardApp>,
+    Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>,
+) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.click("docs-tab-mine", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    let view = cx
+        .update_window(window.into(), |_, _, cx| {
+            app.read(cx).user_docs_view().unwrap().clone()
+        })
+        .unwrap();
+    (window, app, view)
+}
+
+#[gpui_kit::test]
+fn document_marks_apply_from_the_bar_and_the_keyboard_and_survive_enter(cx: &mut TestAppContext) {
+    use cboard_web::notes::{has_mark, text_of};
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Hello brave world", cx);
+        window.press("ctrl-a", cx);
+        // The bar button marks the whole selection.
+        window.click("doc-mark-bold", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert_eq!(text_of(&b.spans), "Hello brave world");
+        assert!(has_mark(&b.spans, 0, 17, "bold"), "{:?}", b.spans);
+        assert!(
+            view.read(cx).is_editing_block(),
+            "the bar keeps the block open"
+        );
+        assert!(window.try_find("doc-mark-bold").is_some());
+        assert!(view
+            .read(cx)
+            .active_doc_marks(cx)
+            .contains(&cboard_desktop_gpui::doc_text::Mark::Bold));
+        // Ctrl+B takes it off again; Ctrl+I and Ctrl+U add theirs.
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert!(!has_mark(&b.spans, 0, 17, "bold"));
+        window.press("ctrl-i", cx);
+        window.press("ctrl-u", cx);
+        window.press("ctrl-shift-x", cx);
+        window.press("ctrl-e", cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        for mark in ["italic", "underline", "strike", "code"] {
+            assert!(has_mark(&b.spans, 0, 17, mark), "{mark}: {:?}", b.spans);
+        }
+    });
+    step(cx, window, |window, cx| {
+        // Enter in the middle splits the block; the tail keeps its marks.
+        window.press("home", cx);
+        for _ in 0..5 {
+            window.press("right", cx);
+        }
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let blocks = view.read(cx).state().pages[0].blocks.clone();
+        assert_eq!(text_of(&blocks[1].spans), "Hello");
+        assert_eq!(text_of(&blocks[2].spans), " brave world");
+        assert!(
+            has_mark(&blocks[2].spans, 1, 12, "italic"),
+            "{:?}",
+            blocks[2].spans
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_link_needs_an_address_and_ctrl_k_opens_it_in_the_field_context(cx: &mut TestAppContext) {
+    use cboard_web::notes::has_mark;
+    let (window, app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        // Ctrl+K is Link while a block is open, not the command palette.
+        window.press("ctrl-k", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).is_palette_open(), "Ctrl+K is not the palette here");
+        assert!(view.read(cx).link_open(), "the address field is open");
+        assert!(window.try_find("doc-link-entry").is_some());
+        window.input("example.com/a", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert!(has_mark(&b.spans, 0, 7, "link"), "{:?}", b.spans);
+        assert!(window.try_find("doc-link-entry").is_none());
+        assert!(view.read(cx).is_editing_block());
+    });
+}
+
+#[gpui_kit::test]
+fn clicking_inside_a_block_puts_the_caret_at_that_character(cx: &mut TestAppContext) {
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        // The block reads "Ship it": a click near its left edge is not a caret at the end.
+        window.click_at("doc-text-7@1", point(px(2.0), px(8.0)), cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).is_editing_block());
+        let at = view.read(cx).doc_cursor(cx);
+        assert!(at < 3, "caret near the start, not the end (7): {at}");
+    });
+}
+
+#[gpui_kit::test]
+fn numbered_and_task_blocks_count_and_tick(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.click("doc-fmt-numbered", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert_eq!(DocBlock::of(&b), DocBlock::Numbered);
+        assert!(window.try_find("doc-marker-7@1").is_some(), "the 1. marker");
+        window.click("doc-fmt-task", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert_eq!(DocBlock::of(&b), DocBlock::Task);
+        assert!(!b.checked);
+        // The box ticks on a click, without opening the block for editing.
+        window.click("doc-task-7@1", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert!(b.checked, "ticked");
+        window.click("doc-task-7@1", cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert!(!b.checked, "unticked");
+    });
+}
+
+#[gpui_kit::test]
+fn double_bracket_opens_the_picker_and_picking_inserts_a_cite_chip(cx: &mut TestAppContext) {
+    use cboard_web::notes::text_of;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("See ", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.input("[[", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).picker_open(), "[[ opens the picker");
+        assert!(window.try_find("doc-picker").is_some());
+        let rows = view.read(cx).picker_rows();
+        assert!(
+            rows.iter().any(|r| r.title == "Spec"),
+            "user documents are listed: {rows:?}"
+        );
+        // Filtering keeps the matches.
+        window.input("spe", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let rows = view.read(cx).picker_rows();
+        assert!(
+            !rows.is_empty() && rows.iter().all(|r| r.title.to_lowercase().contains("spe")),
+            "{rows:?}"
+        );
+        window.click("doc-picker-row-0", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(!view.read(cx).picker_open());
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        let text = text_of(&b.spans);
+        assert_eq!(
+            text, "See [[cite:notebook:3@1]]",
+            "the two brackets became one token"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn annotate_inks_into_the_margin_and_off_restores_editing(cx: &mut TestAppContext) {
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        assert!(window.try_find("doc-annotate").is_some());
+        assert!(
+            window.try_find("doc-ink-pen").is_none(),
+            "no ink tools until Annotate is on"
+        );
+        window.click("doc-annotate", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).annotating());
+        assert!(window.try_find("doc-ink-pen").is_some());
+        // A drag over the sheet's margin draws one stroke anchored to a block.
+        let sheet = window.find("doc-sheet").bounds().origin;
+        let at = |x: f32, y: f32| sheet + point(px(x), px(y));
+        window.drag(at(20.0, 150.0), at(60.0, 260.0), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let strokes = view.read(cx).state().pages[0].strokes.clone();
+        assert_eq!(strokes.len(), 1, "one stroke");
+        assert!(
+            strokes[0].anchor.is_some(),
+            "anchored to a block: {:?}",
+            strokes[0]
+        );
+        // The outline counts it under its section.
+        assert!(window.try_find("doc-annotate-count").is_some());
+        // Typing is not possible while annotating: a click does not open a block.
+        window.click("doc-block-7@1", cx);
+        assert!(!view.read(cx).is_editing_block());
+        // Off: editing is back at once.
+        window.click("doc-annotate", cx);
+        window.render_frame(cx);
+        assert!(!view.read(cx).annotating());
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).is_editing_block());
+        assert!(window.try_find("doc-ink-pen").is_none());
+    });
+}
+
 #[gpui_kit::test]
 fn palette_creates_notebooks_and_documents_and_share_shows_the_relay(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::model::{build_commands, CommandKind};
