@@ -60,7 +60,7 @@ fn setext_level(line: &str) -> Option<u8> {
 fn setext_text(line: &str) -> bool {
     let t = line.trim_start();
     !t.is_empty()
-        && line.len() - t.len() <= 3
+        && line.len() == t.len()
         && atx_heading(line).is_none()
         && fence(line).is_none()
         && !is_link_definition(line)
@@ -166,15 +166,19 @@ pub fn sections(src: &str) -> Vec<Section> {
         let mut carried = String::new();
         if heading.is_none() && open_fence.is_none() {
             if let Some(level) = setext_level(bare) {
-                let text = current.text.trim_end_matches(['\n', '\r']).to_owned();
+                let raw = current.text.clone();
+                let text = raw.trim_end_matches(['\n', '\r']).to_owned();
+                // The underline must touch the text line: a blank line between them is a rule.
+                let touching = matches!(&raw[text.len()..], "\n" | "\r\n");
                 let cut = text.rfind('\n').map_or(0, |i| i + 1);
                 let (before, last) = text.split_at(cut);
-                if setext_text(last)
+                if touching
+                    && setext_text(last)
                     && (before.is_empty()
                         || before.ends_with("\n\n")
                         || before.lines().last().is_some_and(|l| l.trim().is_empty()))
                 {
-                    carried = format!("{last}\n");
+                    carried = format!("{last}{}", &raw[text.len()..]);
                     let keep = before.len();
                     current.text.truncate(keep);
                     heading = Some((level, last.trim().to_owned()));
@@ -495,6 +499,32 @@ mod tests {
             s[2].text.contains("rule"),
             "a bare `---` after a blank line is a rule, not a heading"
         );
+        // A blank line between the text and the underline makes it a rule.
+        for src in [
+            "## A\n\npara\n\n---\n",
+            "intro\n\n===\n",
+            "## A\n\npara\n\n---\r\nx\n",
+        ] {
+            let s = sections(src);
+            assert_eq!(
+                s.iter().filter(|s| s.id.is_some()).count(),
+                usize::from(src.starts_with("##")),
+                "{src:?}"
+            );
+            assert!(
+                s.iter().all(|s| s.title != "para" && s.title != "intro"),
+                "{src:?}"
+            );
+        }
+        assert_eq!(
+            sections("# H\n\nPara one.\n\n---\n\nPara two.").len(),
+            1,
+            "one section, rule kept"
+        );
+        // CRLF files still split.
+        let s = sections("Title\r\n=====\r\nbody\r\n");
+        assert_eq!(s[0].id.as_deref(), Some("title"));
+        assert!(s[0].text.starts_with("Title\r\n=====\r\n"));
     }
 
     #[test]

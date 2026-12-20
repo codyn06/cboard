@@ -522,7 +522,12 @@ impl DocsView {
             Err(err) if err.transient && matches!(self.body, Some(Ok(_))) => {
                 self.file_warning = Some(err.message)
             }
-            other => self.body = Some(other.map_err(|e| e.message)),
+            other => {
+                if other.is_err() {
+                    self.sha = None;
+                }
+                self.body = Some(other.map_err(|e| e.message))
+            }
         }
     }
     fn open(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1452,13 +1457,22 @@ mod tests {
     fn failed_file_refresh_retains_the_last_good_version_until_retry() {
         let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
         let mut view = DocsView::empty(api, "demo".into());
-        view.received(Ok(("previous".into(), String::new())));
+        view.received(Ok(("previous".into(), "aaaaaaaa".into())));
         view.received(Err(crate::api::ReadError::temporary("unavailable".into())));
         assert!(view.file_warning.is_some());
         assert_eq!(view.body.as_ref().unwrap().as_deref(), Ok("previous"));
+        assert_eq!(
+            view.sha.as_deref(),
+            Some("aaaaaaaa"),
+            "the old version keeps its hash"
+        );
         view.received(Ok(("current".into(), String::new())));
         assert!(view.file_warning.is_none());
-        assert_eq!(view.body.unwrap().unwrap(), "current");
+        assert_eq!(view.body.clone().unwrap().unwrap(), "current");
+        assert_eq!(view.sha, None, "no hash from the server shows no chip");
+        view.received(Ok(("current".into(), "bbbbbbbb".into())));
+        view.received(Err(crate::api::ReadError::invalid("gone")));
+        assert_eq!(view.sha, None, "a hash never sits beside an error");
     }
     #[test]
     fn reads_explicit_metadata_and_rejects_unrelated_links() {
