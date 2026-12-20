@@ -170,6 +170,13 @@ pub struct Pending {
     creates: Vec<String>,
 }
 
+impl Pending {
+    /// How many nodes the captured batch creates (the server reports them in order).
+    pub fn create_count(&self) -> usize {
+        self.creates.len()
+    }
+}
+
 /// The operations to send for one undo or redo.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "send the operations"]

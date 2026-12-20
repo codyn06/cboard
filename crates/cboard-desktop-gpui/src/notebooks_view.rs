@@ -941,36 +941,69 @@ impl NotebooksView {
     }
 
     /// Captures the inverse of ops against the last read, before they are applied.
-    fn capture(&mut self, ops: &Value) -> Option<(String, Pending)> {
+    fn capture(&mut self, groups: &[Value]) -> Option<(String, Vec<Pending>)> {
         let nb = self.state.selection.notebook.clone()?;
-        let parsed = parse_ops(ops).ok()?;
         let scene = self.local.as_ref().or(self.state.scene.as_ref())?;
         let history = self.histories.entry(nb.clone()).or_default();
-        history
-            .capture(&SceneView(scene), &parsed)
-            .ok()
-            .map(|pending| (nb, pending))
+        let steps = crate::notebooks_model::capture_steps(history, scene, groups);
+        (!steps.is_empty()).then_some((nb, steps))
     }
 
     fn record(
         &mut self,
-        pending: Option<(String, Pending)>,
+        pending: Option<(String, Vec<Pending>)>,
         created: &[cboard_core::undo::CreatedNode],
     ) {
-        if let Some((nb, pending)) = pending {
+        if let Some((nb, steps)) = pending {
             if let Some(history) = self.histories.get_mut(&nb) {
-                let _ = history.record(pending, created);
+                crate::notebooks_model::record_steps(history, steps, created);
             }
         }
     }
 
+    /// Several groups of ops in one request, each its own undo step: Ctrl+Z takes them back one
+    /// at a time. A text edit and the split after it are two steps, so is each word typed.
+    fn write_steps(&mut self, groups: Vec<Vec<Value>>, after: After, cx: &mut Context<Self>) {
+        let groups: Vec<Value> = groups
+            .into_iter()
+            .filter(|g| !g.is_empty())
+            .map(Value::Array)
+            .collect();
+        if groups.is_empty() {
+            return;
+        }
+        self.write_groups(groups, after, true, cx);
+    }
+
     fn write_with(&mut self, ops: Value, after: After, record: bool, cx: &mut Context<Self>) {
+        self.write_groups(vec![ops], after, record, cx);
+    }
+
+    fn write_groups(
+        &mut self,
+        groups: Vec<Value>,
+        after: After,
+        record: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.editable {
             self.error = Some("This project is read only.".to_owned());
             cx.notify();
             return;
         }
-        let pending = if record { self.capture(&ops) } else { None };
+        let pending = if record { self.capture(&groups) } else { None };
+        let ops = match groups.len() {
+            1 => groups.into_iter().next().unwrap_or_default(),
+            _ => Value::Array(
+                groups
+                    .into_iter()
+                    .flat_map(|g| match g {
+                        Value::Array(ops) => ops,
+                        one => vec![one],
+                    })
+                    .collect(),
+            ),
+        };
         if let Some(local) = self.local.as_mut() {
             match apply_local_ordered(local, &ops, &mut self.local_seq) {
                 Ok(created) => {
@@ -1189,6 +1222,7 @@ impl NotebooksView {
     }
 
     pub fn select_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.doc_all = false;
         self.commit_edit(cx);
         self.delete_armed = None;
         if self.state.select_notebook(id) {
@@ -1205,6 +1239,7 @@ impl NotebooksView {
 
     /// Opens a page from the rail: scrolls the column to it.
     pub fn select_page(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.doc_all = false;
         self.commit_edit(cx);
         if self.state.select_page(id) {
             self.emit_selection(cx);
@@ -1419,22 +1454,20 @@ impl NotebooksView {
             self.commit_edit(cx);
             return;
         };
-        let typed = crate::notebooks_model::doc_edit_ops(&block, &text);
+        // The typing is steps of its own, a word each: Ctrl+Z in the new line takes the line back
+        // and leaves what was typed, and the next ones take it back word by word.
+        let mut steps = crate::notebooks_model::typing_steps(&block, &text);
         // The marks of the typed-over text stay, so a bold tail is still bold in the new block.
         block.spans = doc_text::spans_after_text(&block.spans, &text);
-        if !typed.is_empty() {
-            // The typing is a step of its own: Ctrl+Z in the new line takes the line back and
-            // leaves what was typed, instead of taking both.
-            self.state.set_doc_block_text(&id, &text);
-            self.write_recorded(Value::Array(typed), After::Nothing, cx);
-        }
-        let ops: Vec<Value> = cboard_web::notes::split_ops(&page, &block, at)
-            .iter()
-            .filter_map(|op| serde_json::to_value(op).ok())
-            .collect();
+        steps.push(
+            cboard_web::notes::split_ops(&page, &block, at)
+                .iter()
+                .filter_map(|op| serde_json::to_value(op).ok())
+                .collect(),
+        );
         self.state.set_doc_block_text(&id, &text[..caret]);
         self.editing = None;
-        self.write_recorded(Value::Array(ops), After::EditNewBlock, cx);
+        self.write_steps(steps, After::EditNewBlock, cx);
     }
 
     /// Backspace with the caret at the start of a document block. A heading, list item, quote or
@@ -1658,14 +1691,14 @@ impl NotebooksView {
         }
         if self.documents {
             // A document keeps its emptied paragraphs: they are blank lines.
-            let ops = self
+            let steps = self
                 .state
                 .block(&id)
-                .map(|block| crate::notebooks_model::doc_edit_ops(block, &text))
-                .filter(|ops| !ops.is_empty());
-            if let Some(ops) = ops {
+                .map(|block| crate::notebooks_model::typing_steps(block, &text))
+                .filter(|steps| !steps.is_empty());
+            if let Some(steps) = steps {
                 self.state.set_doc_block_text(&id, &text);
-                self.write_recorded(Value::Array(ops), After::Nothing, cx);
+                self.write_steps(steps, After::Nothing, cx);
             }
             cx.notify();
             return;
@@ -2721,9 +2754,14 @@ impl Render for NotebooksView {
             .track_focus(&self.view_focus)
             .when(self.documents, |this| {
                 this.key_context(DOCS_VIEW_CONTEXT)
+                    // A click anywhere ends a selected document (the bar and its menus keep it).
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, cx| view.clear_doc_all(cx)),
+                    )
                     // Escape closes Find (or a popover) wherever the focus is in the view.
                     .on_key_down(cx.listener(|view, ev: &KeyDownEvent, window, cx| {
-                        if view.doc_all && view.doc_all_key(ev, cx) {
+                        if view.doc_all && view.doc_all_key(ev, window, cx) {
                             cx.stop_propagation();
                             return;
                         }
@@ -6644,6 +6682,7 @@ impl NotebooksView {
     /// The Annotate toggle: on, a drag on the sheet inks into the margin and the text is not
     /// edited; off, selection and editing are back at once.
     pub fn set_annotate(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.doc_all = false;
         if !self.documents || self.annotate == on || (on && !self.editable) {
             return;
         }
@@ -7063,6 +7102,14 @@ impl NotebooksView {
         self.doc_all
     }
 
+    /// Ends the whole-document selection (a click, Find, another page or document, Annotate).
+    fn clear_doc_all(&mut self, cx: &mut Context<Self>) {
+        if self.doc_all {
+            self.doc_all = false;
+            cx.notify();
+        }
+    }
+
     /// Ctrl+A in a block that is already all selected or empty, or with no block open: selects
     /// every block, so Copy, Delete and the format bar act on the whole document.
     pub fn select_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -7092,7 +7139,11 @@ impl NotebooksView {
 
     /// The keys of a selected document: delete, copy, cut, typing over it, bold and the like.
     /// True when the key was taken.
-    fn doc_all_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+    fn doc_all_key(&mut self, ev: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+        // Only while the view itself holds the keys: not in Find, the title or a popover's input.
+        if !self.view_focus.is_focused(window) {
+            return false;
+        }
         let m = ev.keystroke.modifiers;
         let cmd = m.control || m.platform;
         let key = ev.keystroke.key.as_str();
@@ -7517,6 +7568,7 @@ impl NotebooksView {
     /// Ctrl+F (find) and Ctrl+H (replace): the bar opens top right and takes the focus, with the
     /// selected text as the query.
     pub fn open_find(&mut self, replace: bool, cx: &mut Context<Self>) {
+        self.doc_all = false;
         if !self.documents {
             return;
         }
@@ -7691,6 +7743,7 @@ impl NotebooksView {
 
     /// A click on the document's title in the header: it becomes a field.
     pub fn begin_title_edit(&mut self, cx: &mut Context<Self>) {
+        self.doc_all = false;
         if !self.documents || !self.editable || self.title_edit {
             return;
         }
@@ -7953,6 +8006,182 @@ mod tests {
                 .unwrap();
             st.apply_list(&api.fetch_notes_scene(&project, None).await.unwrap());
             assert!(st.list.is_empty());
+        });
+        drop(api);
+        server.shutdown();
+    }
+
+    /// Writes `groups` as one request, each an undo step, and reads the document back.
+    async fn write_steps_to(
+        api: &ApiClient,
+        project: &str,
+        nb: &str,
+        st: &mut NotebookState,
+        history: &mut cboard_core::undo::UndoHistory,
+        groups: Vec<Value>,
+    ) {
+        let scene = st.scene.clone().unwrap();
+        let steps = crate::notebooks_model::capture_steps(history, &scene, &groups);
+        assert_eq!(steps.len(), groups.len(), "every group is captured");
+        let flat: Vec<Value> = groups
+            .into_iter()
+            .flat_map(|g| g.as_array().cloned().unwrap_or_default())
+            .collect();
+        let reply = api
+            .write_scene_ops(project, Value::Array(flat))
+            .await
+            .unwrap();
+        crate::notebooks_model::record_steps(
+            history,
+            steps,
+            &crate::scene::created_nodes_from_reply(&reply),
+        );
+        load_pages(api, project, nb, st).await;
+    }
+
+    /// One undo or redo, as the view does it: replay the inverse, then read back.
+    async fn replay_to(
+        api: &ApiClient,
+        project: &str,
+        nb: &str,
+        st: &mut NotebookState,
+        history: &mut cboard_core::undo::UndoHistory,
+        undo: bool,
+    ) {
+        let scene = st.scene.clone().unwrap();
+        let snapshot = SceneView(&scene);
+        let replay = if undo {
+            history.undo(&snapshot)
+        } else {
+            history.redo(&snapshot)
+        }
+        .unwrap()
+        .expect("a step to replay");
+        let reply = api
+            .write_scene_ops(project, serde_json::to_value(&replay.ops).unwrap())
+            .await
+            .unwrap();
+        history.resolve(&replay, &crate::scene::created_nodes_from_reply(&reply));
+        load_pages(api, project, nb, st).await;
+    }
+
+    fn doc_texts_of(st: &NotebookState) -> Vec<String> {
+        st.pages[0]
+            .blocks
+            .iter()
+            .map(|b| text_of(&b.spans))
+            .collect()
+    }
+
+    #[test]
+    fn typed_words_and_enter_undo_one_step_at_a_time_on_the_embedded_server() {
+        use crate::notebooks_model::{create_document_ops, typing_steps};
+        use cboard_core::undo::UndoHistory;
+        let data = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let api = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let project = api.create_project("Undo", "private").await.unwrap().id;
+            let reply = api
+                .write_scene_ops(&project, create_document_ops("Doc"))
+                .await
+                .unwrap();
+            let nb = reply
+                .created
+                .iter()
+                .find(|c| c.client_id.as_deref() == Some("nb"))
+                .map(|c| c.node_id.clone())
+                .unwrap();
+            let mut st = NotebookState::for_documents(Default::default());
+            st.apply_list(&api.fetch_notes_scene(&project, None).await.unwrap());
+            load_pages(&api, &project, &nb, &mut st).await;
+            let page = st.pages[0].id.clone();
+            api.write_scene_ops(
+                &project,
+                cboard_web::notes::add_block_ops(&page, Some(0), None),
+            )
+            .await
+            .unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            let first = st.pages[0].blocks[0].clone();
+            let mut history = UndoHistory::new();
+
+            // A line typed and Enter: one write, a step per word and one for the split.
+            let line = "Brand new line";
+            let mut groups: Vec<Value> = typing_steps(&first, line)
+                .into_iter()
+                .map(Value::Array)
+                .collect();
+            assert_eq!(groups.len(), 3, "a step per word");
+            let mut typed = first.clone();
+            typed.spans = crate::doc_text::spans_after_text(&first.spans, line);
+            groups.push(Value::Array(
+                cboard_web::notes::split_ops(&page, &typed, line.chars().count())
+                    .iter()
+                    .filter_map(|op| serde_json::to_value(op).ok())
+                    .collect(),
+            ));
+            write_steps_to(&api, &project, &nb, &mut st, &mut history, groups).await;
+            assert_eq!(doc_texts_of(&st), [line, ""]);
+
+            // Each Ctrl+Z takes back one step: the new line, then a word at a time.
+            for expect in [
+                vec!["Brand new line"],
+                vec!["Brand new "],
+                vec!["Brand "],
+                vec![""],
+            ] {
+                replay_to(&api, &project, &nb, &mut st, &mut history, true).await;
+                assert_eq!(doc_texts_of(&st), expect);
+            }
+            replay_to(&api, &project, &nb, &mut st, &mut history, false).await;
+            assert_eq!(doc_texts_of(&st), ["Brand "]);
+
+            // The whole document deleted but its first block, then one undo: every block is back.
+            let more = ["Second", "Third"];
+            for i in 0..more.len() {
+                api.write_scene_ops(
+                    &project,
+                    cboard_web::notes::add_block_ops(&page, Some(i + 1), None),
+                )
+                .await
+                .unwrap();
+            }
+            load_pages(&api, &project, &nb, &mut st).await;
+            for (i, t) in more.iter().enumerate() {
+                let ops = crate::notebooks_model::doc_edit_ops(&st.pages[0].blocks[i + 1], t);
+                api.write_scene_ops(&project, Value::Array(ops))
+                    .await
+                    .unwrap();
+            }
+            load_pages(&api, &project, &nb, &mut st).await;
+            assert_eq!(doc_texts_of(&st), ["Brand ", "Second", "Third"]);
+            let mut ops: Vec<Value> = Vec::new();
+            for b in &st.pages[0].blocks[1..] {
+                ops.extend(delete_ops(&b.id).as_array().cloned().unwrap_or_default());
+            }
+            ops.extend(crate::notebooks_model::doc_edit_ops(
+                &st.pages[0].blocks[0],
+                "",
+            ));
+            write_steps_to(
+                &api,
+                &project,
+                &nb,
+                &mut st,
+                &mut history,
+                vec![Value::Array(ops)],
+            )
+            .await;
+            assert_eq!(doc_texts_of(&st), [""]);
+            replay_to(&api, &project, &nb, &mut st, &mut history, true).await;
+            assert_eq!(doc_texts_of(&st), ["Brand ", "Second", "Third"]);
+            replay_to(&api, &project, &nb, &mut st, &mut history, false).await;
+            assert_eq!(doc_texts_of(&st), [""]);
         });
         drop(api);
         server.shutdown();

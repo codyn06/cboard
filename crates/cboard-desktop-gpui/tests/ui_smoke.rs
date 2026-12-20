@@ -4349,38 +4349,92 @@ fn ctrl_z_takes_back_typing_a_word_or_a_pause_at_a_time_not_the_whole_line(
 }
 
 #[gpui_kit::test]
-fn ctrl_z_in_a_new_line_takes_the_line_back_and_keeps_the_text_typed_before_enter(
+fn ctrl_z_after_enter_takes_the_line_back_then_the_typed_words_one_at_a_time(
     cx: &mut TestAppContext,
 ) {
-    let (window, app, _view) = open_spec_document(cx);
+    let (window, app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
         window.render_frame(cx);
-        window.press("ctrl-a", cx);
+        window.press("end", cx);
     });
-    type_by_character(cx, window, "Brand new line");
+    type_by_character(cx, window, " is new here");
+    assert_eq!(field_text(&view, cx, window), "Ship it is new here");
     step(cx, window, |window, cx| window.press("enter", cx));
     settle(cx, window);
     let texts = cx
         .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
         .unwrap();
-    assert_eq!(texts, ["Goals", "Brand new line", ""]);
-    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    assert_eq!(texts, ["Goals", "Ship it is new here", ""]);
+    // The new line goes first and the text stays; then the words go from the end, one per press.
+    for expect in [
+        "Ship it is new here",
+        "Ship it is new ",
+        "Ship it is ",
+        "Ship it",
+    ] {
+        step(cx, window, |window, cx| window.press("ctrl-z", cx));
+        settle(cx, window);
+        let texts = cx
+            .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+            .unwrap();
+        assert_eq!(texts.get(1).map(String::as_str), Some(expect), "{texts:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_selected_document_ignores_keys_meant_for_other_fields_and_ends_with_the_context(
+    cx: &mut TestAppContext,
+) {
+    let (window, app, view) = open_spec_document(cx);
+    let is_all = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| view.read(cx).doc_all())
+            .unwrap()
+    };
+    let select = |cx: &mut TestAppContext| {
+        step(cx, window, |window, cx| {
+            window.click("doc-block-7@1", cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.press("ctrl-a", cx);
+        });
+        settle(cx, window);
+    };
+    // Ctrl+F opens Find and ends the selection: typing there cannot reach the document.
+    select(cx);
+    assert!(is_all(cx));
+    step(cx, window, |window, cx| window.press("ctrl-f", cx));
     settle(cx, window);
+    assert!(!is_all(cx), "Find ended the selection");
+    step(cx, window, |window, cx| {
+        window.press("s", cx);
+        window.press("backspace", cx);
+    });
     let texts = cx
         .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
         .unwrap();
     assert_eq!(
         texts,
-        ["Goals", "Brand new line"],
-        "the whole line was not wiped"
+        ["Goals", "Ship it"],
+        "nothing typed in Find reached the document"
     );
-    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    step(cx, window, |window, cx| window.press("escape", cx));
+    // A click on the sheet ends it too, and so does moving to another page or document.
+    select(cx);
+    step(cx, window, |window, cx| window.click("doc-append", cx));
     settle(cx, window);
+    assert!(!is_all(cx), "a click ended the selection");
+    select(cx);
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |v, cx| v.select_notebook("1@1", cx))
+    })
+    .unwrap();
+    assert!(!is_all(cx), "another document ended the selection");
     let texts = cx
         .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
         .unwrap();
-    assert_eq!(texts, ["Goals", "Ship it"], "the typing is the next step");
+    // The click on the empty sheet earlier added a line; nothing was deleted or typed over.
+    assert_eq!(texts, ["Goals", "Ship it", ""]);
 }
 
 #[gpui_kit::test]

@@ -9,7 +9,7 @@ use cboard_canvas::{
 };
 use cboard_core::{
     scene::{PageTemplate, RichBlockKind, SceneNodeKind, SceneOp},
-    undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
+    undo::{CreatedNode, MarkRun, NodeState, Pending, SceneSnapshot, UndoHistory},
 };
 use cboard_web::{
     model::{SceneNode, SceneResponse},
@@ -662,6 +662,98 @@ pub fn doc_edit_ops(block: &Block, new_text: &str) -> Vec<Value> {
             json!({"op": "edit_text", "node": block.id, "pos": pos, "delete": delete, "insert": insert}),
         ],
         None => Vec::new(),
+    }
+}
+
+/// A typed run of more words than this is one undo step (a paste, not typing).
+const MAX_TYPING_STEPS: usize = 40;
+
+/// `text` cut after each run of spaces: "Brand new line" is "Brand ", "new ", "line" (and
+/// " today" stays whole).
+fn word_chunks(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut after_space = false;
+    for ch in text.chars() {
+        // Spaces before the first word belong to it: " today" is one chunk.
+        if after_space && !ch.is_whitespace() && cur.chars().any(|c| !c.is_whitespace()) {
+            out.push(std::mem::take(&mut cur));
+        }
+        cur.push(ch);
+        after_space = ch.is_whitespace();
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The ops that turn a block's text into `new_text`, as undo steps: text typed in (nothing
+/// replaced) is one step per word, so Ctrl+Z after Enter or a click away takes back a word, not
+/// the whole line; any other edit is one step. Each step is a list of ops for one write.
+pub fn typing_steps(block: &Block, new_text: &str) -> Vec<Vec<Value>> {
+    let old = notes::text_of(&block.spans);
+    let Some((pos, delete, insert)) = notes::diff_edit(&old, new_text) else {
+        return Vec::new();
+    };
+    let chunks = if delete == 0 {
+        word_chunks(&insert)
+    } else {
+        Vec::new()
+    };
+    if chunks.len() < 2 || chunks.len() > MAX_TYPING_STEPS {
+        return vec![doc_edit_ops(block, new_text)];
+    }
+    let mut at = pos;
+    chunks
+        .into_iter()
+        .map(|chunk| {
+            let step = vec![json!({
+                "op": "edit_text", "node": block.id, "pos": at, "delete": 0, "insert": chunk,
+            })];
+            at += chunk.chars().count();
+            step
+        })
+        .collect()
+}
+
+/// Captures each group of ops as an undo step of its own, each against the scene the groups
+/// before it leave (the server has not applied them yet). Empty when a group cannot be captured.
+pub fn capture_steps(
+    history: &mut UndoHistory,
+    scene: &SceneResponse,
+    groups: &[Value],
+) -> Vec<Pending> {
+    let mut later: Option<SceneResponse> = None;
+    let mut seq = u64::MAX / 2; // ids of the nodes a group creates in the scratch copy
+    let mut out = Vec::new();
+    for (i, group) in groups.iter().enumerate() {
+        let Ok(parsed) = parse_ops(group) else {
+            return Vec::new();
+        };
+        let before = later.as_ref().unwrap_or(scene);
+        let Ok(pending) = history.capture(&SceneView(before), &parsed) else {
+            return Vec::new();
+        };
+        out.push(pending);
+        if i + 1 < groups.len() {
+            let scratch = later.get_or_insert_with(|| scene.clone());
+            if apply_local_ordered(scratch, group, &mut seq).is_err() {
+                return Vec::new();
+            }
+        }
+    }
+    out
+}
+
+/// Records captured steps once their one write succeeded: the nodes it created go to the steps in
+/// order.
+pub fn record_steps(history: &mut UndoHistory, steps: Vec<Pending>, created: &[CreatedNode]) {
+    let mut rest = created;
+    for step in steps {
+        let (mine, tail) = rest.split_at(step.create_count().min(rest.len()));
+        let _ = history.record(step, mine);
+        rest = tail;
     }
 }
 
@@ -1970,6 +2062,34 @@ mod tests {
         assert!(near_view(layout[0], 0.0, view, 0.0));
         assert!(!near_view(layout[2], 0.0, view, 100.0));
         assert!(near_view(layout[2], layout[1].0 + 300.0, view, 100.0));
+    }
+
+    #[test]
+    fn typed_text_is_a_step_per_word_and_only_when_nothing_is_replaced() {
+        assert_eq!(word_chunks("Brand new line"), ["Brand ", "new ", "line"]);
+        assert_eq!(word_chunks(" today"), [" today"]);
+        assert_eq!(word_chunks("a  b "), ["a  ", "b "]);
+        let mut b = block(RichBlockKind::Paragraph, 0);
+        b.spans = vec![cboard_core::notes::Span::plain("Ship it")];
+        let steps = typing_steps(&b, "Ship it is new here");
+        let inserted: Vec<&str> = steps
+            .iter()
+            .map(|s| s[0]["insert"].as_str().unwrap())
+            .collect();
+        assert_eq!(inserted, [" is ", "new ", "here"]);
+        let at: Vec<u64> = steps
+            .iter()
+            .map(|s| s[0]["pos"].as_u64().unwrap())
+            .collect();
+        assert_eq!(at, [7, 11, 15], "each lands after the one before");
+        // A word typed over another, a deletion and a one-word insert are one step each.
+        assert_eq!(typing_steps(&b, "Ship at").len(), 1);
+        assert_eq!(typing_steps(&b, "Ship").len(), 1);
+        assert_eq!(typing_steps(&b, "Ship it now").len(), 1);
+        assert!(typing_steps(&b, "Ship it").is_empty(), "nothing changed");
+        // A pasted wall of text is one step, not forty.
+        let wall = "w ".repeat(60);
+        assert_eq!(typing_steps(&b, &format!("Ship it {wall}")).len(), 1);
     }
 
     #[test]
