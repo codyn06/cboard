@@ -3128,7 +3128,10 @@ fn a_link_needs_an_address_and_ctrl_k_opens_it_in_the_field_context(cx: &mut Tes
     step(cx, window, |window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        assert!(!app.read(cx).is_palette_open(), "Ctrl+K is not the palette here");
+        assert!(
+            !app.read(cx).is_palette_open(),
+            "Ctrl+K is not the palette here"
+        );
         assert!(view.read(cx).link_open(), "the address field is open");
         assert!(window.try_find("doc-link-entry").is_some());
         window.input("example.com/a", cx);

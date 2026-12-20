@@ -16,6 +16,7 @@ pub mod notebooks_model;
 pub mod notebooks_view;
 pub mod palette_view;
 pub mod prefs;
+pub mod repo_md;
 pub mod runtime;
 pub mod scene;
 pub mod settings_view;

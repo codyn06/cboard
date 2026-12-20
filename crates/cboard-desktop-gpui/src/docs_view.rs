@@ -1,7 +1,8 @@
 use crate::{
     api::{AbortOnDrop, ApiClient},
-    markdown::markdown,
+    markdown::markdown_linked,
     model::{remaining_spin_duration, REFRESH_SPIN_PERIOD},
+    repo_md::{self, LinkTarget},
     theme::{palette, AppThemeMode},
 };
 use gpui_kit::{
@@ -16,13 +17,13 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Transformation,
-    Window,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
+    Transformation, Window,
 };
 use serde::Deserialize;
 use std::{
     cmp::Ordering,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -309,7 +310,22 @@ pub struct DocsView {
     spin_started: Option<Instant>,
     spin_gen: u64,
     spin_stop_task: Option<Task<()>>,
+    /// The reader's scroll, to jump to a heading.
+    scroll: ScrollHandle,
+    /// A heading id to scroll to once the file being opened has arrived.
+    pending_fragment: Option<String>,
+    /// The last heading jumped to (its section index), for tests.
+    last_jump: Option<usize>,
+    /// A link that did not lead anywhere, shown under the file's header.
+    link_notice: Option<String>,
+    /// How many graph nodes point at each file, and when that was read.
+    pointers: Option<HashMap<String, usize>>,
+    pointers_at: Option<Instant>,
+    pointers_task: Option<Task<()>>,
 }
+
+/// How long a read of the pointer counts is used before the next open reads them again.
+const POINTERS_TTL: Duration = Duration::from_secs(60);
 
 impl DocsView {
     fn empty(api: Arc<ApiClient>, project: String) -> Self {
@@ -335,6 +351,13 @@ impl DocsView {
             spin_started: None,
             spin_gen: 0,
             spin_stop_task: None,
+            scroll: ScrollHandle::new(),
+            pending_fragment: None,
+            last_jump: None,
+            link_notice: None,
+            pointers: None,
+            pointers_at: None,
+            pointers_task: None,
         }
     }
 
@@ -499,6 +522,8 @@ impl DocsView {
         if self.selected.as_ref() != Some(&path) {
             self.body = None;
             self.file_warning = None;
+            self.link_notice = None;
+            self.scroll.set_offset(Default::default());
         }
         self.selected = Some(path.clone());
         let api = self.api.clone();
@@ -518,9 +543,107 @@ impl DocsView {
                 .unwrap_or_else(|e| Err(crate::api::ReadError::temporary(e.to_string())));
             let _ = this.update(cx, |view, cx| {
                 view.received(result);
+                if let Some(fragment) = view.pending_fragment.take() {
+                    view.jump_to(&fragment);
+                }
                 cx.notify();
             });
         }));
+        self.read_pointers(cx);
+        cx.notify();
+    }
+
+    /// Reads how many graph nodes point at each file, unless that was read a moment ago.
+    fn read_pointers(&mut self, cx: &mut Context<Self>) {
+        if self.pointers_task.is_some()
+            || self
+                .pointers_at
+                .is_some_and(|at| at.elapsed() < POINTERS_TTL)
+        {
+            return;
+        }
+        let api = self.api.clone();
+        let project = self.project.clone();
+        let Some(job) = self
+            .api
+            .spawn_future(async move { api.fetch_pointer_counts(&project).await })
+        else {
+            return;
+        };
+        let abort = AbortOnDrop(job.abort_handle());
+        self.pointers_task = Some(cx.spawn(async move |this, cx| {
+            let _abort = abort;
+            let counts = job.await.ok().and_then(Result::ok);
+            let _ = this.update(cx, |view, cx| {
+                view.pointers_task = None;
+                view.pointers_at = Some(Instant::now());
+                // A failed read keeps the last counts; none yet means none are shown.
+                if let Some(counts) = counts {
+                    view.pointers = Some(counts);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// How many graph nodes point at the open file, once the counts are in.
+    pub fn pointer_count(&self) -> Option<usize> {
+        let path = self.selected.as_ref()?;
+        Some(self.pointers.as_ref()?.get(path).copied().unwrap_or(0))
+    }
+
+    /// The section a heading id names, in the file being read.
+    fn section_index(&self, id: &str) -> Option<usize> {
+        let Some(Ok(text)) = &self.body else {
+            return None;
+        };
+        repo_md::sections(text)
+            .iter()
+            .position(|s| s.id.as_deref() == Some(id))
+    }
+
+    /// Scrolls the reader to the heading with this id.
+    fn jump_to(&mut self, id: &str) -> bool {
+        let Some(ix) = self.section_index(id) else {
+            self.link_notice = Some(format!("No heading #{id} in this file."));
+            return false;
+        };
+        // A run's output has one line before the sections.
+        let lead = usize::from(self.current().is_some_and(|e| e.section == Section::Runs));
+        self.scroll.scroll_to_top_of_item(lead + ix);
+        self.last_jump = Some(ix);
+        self.link_notice = None;
+        true
+    }
+
+    /// The section the last heading jump went to, for tests.
+    #[cfg(test)]
+    pub fn last_jump(&self) -> Option<usize> {
+        self.last_jump
+    }
+
+    /// A click on a link in the file being read.
+    fn follow_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        let Some(from) = self.selected.clone() else {
+            return;
+        };
+        let known =
+            |p: &str| matches!(&self.list, Some(Ok(l)) if l.entries.iter().any(|e| e.path == p));
+        match repo_md::resolve_link(&from, url, &known) {
+            LinkTarget::External(url) => cx.open_url(&url),
+            LinkTarget::Anchor(id) => {
+                self.jump_to(&id);
+            }
+            LinkTarget::Doc { path, fragment } => {
+                self.link_notice = None;
+                self.pending_fragment = fragment;
+                self.open(path, cx);
+            }
+            LinkTarget::Unresolved => {
+                self.link_notice =
+                    Some(format!("Cannot open {url}: not a file in this workspace."));
+            }
+        }
         cx.notify();
     }
 }
@@ -999,6 +1122,7 @@ impl Render for DocsView {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&self.scroll)
                 .p_4();
             match &self.body {
                 None => output = output.child("Loading file…"),
@@ -1016,25 +1140,117 @@ impl Render for DocsView {
                             );
                         }
                     }
-                    if let Some(node) = linked_node(text, &self.project).map(str::to_owned) {
+                    let node = linked_node(text, &self.project).map(str::to_owned);
+                    let inbound = (entry.section == Section::Docs)
+                        .then(|| self.pointer_count())
+                        .flatten();
+                    if node.is_some() || inbound.is_some() {
+                        // Outbound: the graph node this file names. Inbound: the nodes that name it.
+                        let mut pointers = div()
+                            .id("docs-pointers")
+                            .test_support()
+                            .mt_1()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x_3()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text_3)
+                                    .child("GRAPH POINTERS"),
+                            );
+                        if let Some(node) = node {
+                            pointers = pointers.child(
+                                div()
+                                    .id("docs-jump")
+                                    .test_support()
+                                    .cursor_pointer()
+                                    .text_color(p.accent_text)
+                                    .child(format!("Open graph node  ·  {node}"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(JumpToNode(node.clone()))
+                                    })),
+                            );
+                        }
+                        if let Some(n) = inbound {
+                            pointers = pointers.child(
+                                div()
+                                    .id("docs-inbound")
+                                    .test_support()
+                                    .text_color(p.text_2)
+                                    .child(repo_md::pointer_label(n)),
+                            );
+                        }
+                        header = header.child(pointers);
+                    }
+                    let sections = repo_md::sections(text);
+                    let headings: Vec<_> = sections
+                        .iter()
+                        .filter_map(|s| s.id.clone().map(|id| (id, s.title.clone(), s.level)))
+                        .collect();
+                    if headings.len() >= 2 {
                         header = header.child(
                             div()
-                                .id("docs-jump")
+                                .id("docs-outline")
                                 .test_support()
-                                .cursor_pointer()
-                                .text_color(p.accent_text)
-                                .child(format!("Open graph node  ·  {node}"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(JumpToNode(node.clone()))
-                                })),
+                                .mt_1()
+                                .flex()
+                                .flex_wrap()
+                                .gap_x_2()
+                                .children(headings.into_iter().take(16).map(
+                                    |(id, title, level)| {
+                                        let target = id.clone();
+                                        div()
+                                            .id(format!("docs-heading-{id}"))
+                                            .test_support()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .pl(px(f32::from(level.saturating_sub(1)) * 8.0))
+                                            .text_color(p.accent_text)
+                                            .child(title)
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.jump_to(&target);
+                                                cx.notify();
+                                            }))
+                                    },
+                                )),
                         );
                     }
                     if entry.section == Section::Runs {
                         output =
                             output.child(div().pb_2().text_color(p.text_2).child("Run output"));
                     }
-                    output = output.child(markdown(text, cx));
+                    // Each section is its own view, so a heading can be scrolled to.
+                    let path = entry.path.clone();
+                    for (ix, section) in sections.iter().enumerate() {
+                        let weak = cx.weak_entity();
+                        output = output.child(
+                            div().id(format!("docs-section-{ix}")).test_support().child(
+                                markdown_linked(
+                                    format!("docs-md-{path}-{ix}"),
+                                    &section.text,
+                                    move |url, _, app| {
+                                        let url = url.to_owned();
+                                        let _ =
+                                            weak.update(app, |view, cx| view.follow_link(&url, cx));
+                                    },
+                                ),
+                            ),
+                        );
+                    }
                 }
+            }
+            if let Some(notice) = &self.link_notice {
+                header = header.child(
+                    div()
+                        .id("docs-link-notice")
+                        .test_support()
+                        .text_xs()
+                        .text_color(p.warn)
+                        .child(notice.clone()),
+                );
             }
             reader = reader.child(header).child(output);
         } else {
@@ -1107,6 +1323,8 @@ mod tests {
                     "# Guide"
                 );
             }
+            // The inbound pointer read goes through the same query route: a fresh project has none.
+            assert!(api.fetch_pointer_counts(&project).await.unwrap().is_empty());
             for code in [false, true] {
                 for inactive in [false, true] {
                     let graph = api
@@ -1299,6 +1517,105 @@ mod tests {
         .map(|e| e.title.as_str())
         .collect();
         assert_eq!(live_runs, vec!["Live Run"]);
+    }
+
+    /// A reader on `docs/a.md` (three headings, two links) with `docs/b.md` listed too.
+    fn reader_with_two_docs(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<DocsView>) {
+        cx.update(gpui_kit::init);
+        let holder = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let hold = holder.clone();
+        let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+            let view = cx.new(|_| {
+                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let mut view = DocsView::empty(api, "test".into());
+                let entry = |path: &str| Entry {
+                    section: Section::Docs,
+                    path: path.into(),
+                    title: path.into(),
+                    size: 10,
+                    mtime_ms: 1,
+                };
+                view.list = Some(Ok(Listing {
+                    truncated: false,
+                    entries: vec![entry("docs/a.md"), entry("docs/b.md")],
+                }));
+                view.selected = Some("docs/a.md".into());
+                view.body = Some(Ok(concat!(
+                    "# Alpha\nSee [the second part](#second-part) and [B](b.md#deep).\n\n",
+                    "## Second part\ntext\n\n## Second part\nagain\n"
+                )
+                .into()));
+                view
+            });
+            *hold.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = holder.borrow().as_ref().unwrap().clone();
+        (window, view)
+    }
+
+    #[gpui_kit::test]
+    fn headings_get_ids_and_relative_links_navigate_inside_the_app(cx: &mut TestAppContext) {
+        let (window, view) = reader_with_two_docs(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // Every heading has an id; repeats are numbered like GitHub's.
+            for id in ["alpha", "second-part", "second-part-1"] {
+                assert!(
+                    window.try_find(format!("docs-heading-{id}")).is_some(),
+                    "outline entry {id}"
+                );
+            }
+            assert!(window.try_find("docs-section-2").is_some());
+            // An outline click and an in-file anchor both scroll to the section.
+            window.click("docs-heading-second-part-1", cx);
+            assert_eq!(view.read(cx).last_jump(), Some(2));
+            view.update(cx, |v, cx| v.follow_link("#second-part", cx));
+            assert_eq!(view.read(cx).last_jump(), Some(1));
+            // A heading that is not there says so.
+            view.update(cx, |v, cx| v.follow_link("#nope", cx));
+            window.render_frame(cx);
+            assert!(window.try_find("docs-link-notice").is_some());
+            // A relative path to a listed file opens it, remembering the heading to jump to.
+            view.update(cx, |v, cx| v.follow_link("b.md#deep", cx));
+            assert_eq!(view.read(cx).selected.as_deref(), Some("docs/b.md"));
+            assert_eq!(view.read(cx).pending_fragment.as_deref(), Some("deep"));
+            // A path that is not listed does not leave the workspace or open anything.
+            view.update(cx, |v, cx| v.follow_link("../../etc/passwd", cx));
+            assert_eq!(view.read(cx).selected.as_deref(), Some("docs/b.md"));
+            window.render_frame(cx);
+            assert!(window.try_find("docs-link-notice").is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn graph_pointers_show_how_many_nodes_cite_the_open_file(cx: &mut TestAppContext) {
+        let (window, view) = reader_with_two_docs(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                view.read(cx).pointer_count(),
+                None,
+                "nothing is shown before the read"
+            );
+            assert!(window.try_find("docs-inbound").is_none());
+            view.update(cx, |v, cx| {
+                v.pointers = Some(HashMap::from([("docs/a.md".to_owned(), 3)]));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).pointer_count(), Some(3));
+            assert!(window.try_find("docs-pointers").is_some());
+            assert!(window.try_find("docs-inbound").is_some());
+            assert!(
+                window.try_find("docs-jump").is_none(),
+                "no outbound node in this file"
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
