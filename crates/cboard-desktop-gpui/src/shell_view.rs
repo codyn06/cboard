@@ -17,8 +17,8 @@ use crate::{
     },
     notebooks_model::NotebookSelection,
     notebooks_view::{
-        AlignCenter, AlignJustify, AlignLeft, AlignRight, DocRedo, DocUndo, FindInDoc,
-        NotebookSelectionChanged, NotebooksView, OpenCiteTarget, ReplaceInDoc,
+        AlignCenter, AlignJustify, AlignLeft, AlignRight, DocRedo, DocSelectAll, DocUndo,
+        FindInDoc, NotebookSelectionChanged, NotebooksView, OpenCiteTarget, ReplaceInDoc,
         StartNotebooksSidebarResize, ToggleBold, ToggleCode, ToggleItalic, ToggleStats,
         ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT, DOC_FIELD_CONTEXT,
     },
@@ -134,6 +134,8 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-e", ToggleCode, Some(DOC_FIELD_CONTEXT)),
         // The Documents view: shortcuts that need no block open, and the ones the field's own
         // bindings would otherwise take (the field hands those back to the view).
+        KeyBinding::new("ctrl-a", DocSelectAll, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-a", DocSelectAll, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("ctrl-z", DocUndo, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("cmd-z", DocUndo, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("ctrl-y", DocRedo, Some(DOCS_VIEW_CONTEXT)),
@@ -4064,7 +4066,7 @@ impl Render for CboardApp {
                 // outranks one with it, so the redirect lives here). Escape then Ctrl+K opens the palette.
                 if this.surface == Surface::Documents && !this.palette_open {
                     if let Some(docs) = this.user_docs.clone() {
-                        if docs.read(cx).is_editing_block() {
+                        if docs.read(cx).is_editing_block() || docs.read(cx).doc_all() {
                             docs.update(cx, |n, cx| {
                                 n.toggle_mark(crate::doc_text::Mark::Link, window, cx)
                             });

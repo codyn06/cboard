@@ -4265,7 +4265,7 @@ fn the_format_bar_is_one_row_with_style_and_align_menus_even_in_a_narrow_window(
         window.click("doc-more", cx);
     });
     settle(cx, window);
-    step(cx, window, |window, cx| {
+    step(cx, window, |window, _| {
         for id in [
             "doc-fmt-list",
             "doc-fmt-numbered",
@@ -4294,7 +4294,11 @@ fn window_has(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static 
     step(cx, window, |window, _| window.try_find(id).is_some())
 }
 
-fn field_text(view: &Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>, cx: &mut TestAppContext, window: WindowHandle<Root>) -> String {
+fn field_text(
+    view: &Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>,
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+) -> String {
     cx.update_window(window.into(), |_, _, cx| view.read(cx).field_text(cx))
         .unwrap()
 }
@@ -4319,7 +4323,11 @@ fn ctrl_z_takes_back_typing_a_word_or_a_pause_at_a_time_not_the_whole_line(
     assert_eq!(field_text(&view, cx, window), "one two three");
     step(cx, window, |window, cx| window.press("ctrl-z", cx));
     settle(cx, window);
-    assert_eq!(field_text(&view, cx, window), "one two ", "the last word only");
+    assert_eq!(
+        field_text(&view, cx, window),
+        "one two ",
+        "the last word only"
+    );
     step(cx, window, |window, cx| window.press("ctrl-z", cx));
     settle(cx, window);
     assert_eq!(field_text(&view, cx, window), "one ", "then the one before");
@@ -4333,7 +4341,11 @@ fn ctrl_z_takes_back_typing_a_word_or_a_pause_at_a_time_not_the_whole_line(
     type_by_character(cx, window, "ur");
     step(cx, window, |window, cx| window.press("ctrl-z", cx));
     settle(cx, window);
-    assert_eq!(field_text(&view, cx, window), "one two fo", "the typing after the pause");
+    assert_eq!(
+        field_text(&view, cx, window),
+        "one two fo",
+        "the typing after the pause"
+    );
 }
 
 #[gpui_kit::test]
@@ -4349,16 +4361,133 @@ fn ctrl_z_in_a_new_line_takes_the_line_back_and_keeps_the_text_typed_before_ente
     type_by_character(cx, window, "Brand new line");
     step(cx, window, |window, cx| window.press("enter", cx));
     settle(cx, window);
-    let texts = cx.update_window(window.into(), |_, _, cx| doc_texts(&app, cx)).unwrap();
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
     assert_eq!(texts, ["Goals", "Brand new line", ""]);
     step(cx, window, |window, cx| window.press("ctrl-z", cx));
     settle(cx, window);
-    let texts = cx.update_window(window.into(), |_, _, cx| doc_texts(&app, cx)).unwrap();
-    assert_eq!(texts, ["Goals", "Brand new line"], "the whole line was not wiped");
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
+    assert_eq!(
+        texts,
+        ["Goals", "Brand new line"],
+        "the whole line was not wiped"
+    );
     step(cx, window, |window, cx| window.press("ctrl-z", cx));
     settle(cx, window);
-    let texts = cx.update_window(window.into(), |_, _, cx| doc_texts(&app, cx)).unwrap();
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
     assert_eq!(texts, ["Goals", "Ship it"], "the typing is the next step");
+}
+
+#[gpui_kit::test]
+fn ctrl_a_twice_selects_the_document_so_marks_copy_delete_and_typing_apply_to_all_of_it(
+    cx: &mut TestAppContext,
+) {
+    use cboard_web::notes::has_mark;
+    let (window, app, view) = open_spec_document(cx);
+    let all_marked = |cx: &mut TestAppContext, key: &'static str| {
+        cx.update_window(window.into(), |_, _, cx| {
+            view.read(cx).state().pages[0].blocks.iter().all(|b| {
+                has_mark(
+                    &b.spans,
+                    0,
+                    cboard_web::notes::text_of(&b.spans).chars().count(),
+                    key,
+                )
+            })
+        })
+        .unwrap()
+    };
+    let is_all = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| view.read(cx).doc_all())
+            .unwrap()
+    };
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+    });
+    settle(cx, window);
+    assert!(!is_all(cx), "the first Ctrl+A selects the block's own text");
+    step(cx, window, |window, cx| window.press("ctrl-a", cx));
+    settle(cx, window);
+    assert!(is_all(cx), "the second selects every block");
+    let editing = cx
+        .update_window(window.into(), |_, _, cx| view.read(cx).is_editing_block())
+        .unwrap();
+    assert!(!editing, "no single block is open");
+    // Bold from the keyboard: on for both blocks, then off for both.
+    step(cx, window, |window, cx| window.press("ctrl-b", cx));
+    settle(cx, window);
+    assert!(all_marked(cx, "bold"), "bold on every block");
+    step(cx, window, |window, cx| window.press("ctrl-b", cx));
+    settle(cx, window);
+    assert!(!all_marked(cx, "bold") && !all_marked(cx, "italic"));
+    // A colour from the bar, one write.
+    click_and_settle(cx, window, "doc-text-color");
+    click_and_settle(cx, window, "doc-text-color-2");
+    assert!(all_marked(cx, "color"), "the colour is on every block");
+    assert!(is_all(cx), "the bar keeps the selection");
+    // Copy puts every block on the clipboard, one per line.
+    step(cx, window, |window, cx| window.press("ctrl-c", cx));
+    let copied = cx
+        .update_window(window.into(), |_, _, cx| {
+            cx.read_from_clipboard().and_then(|c| c.text())
+        })
+        .unwrap();
+    assert_eq!(copied.as_deref(), Some("Goals\nShip it"));
+    // Delete leaves one empty block with the caret in it, and one Ctrl+Z gives it all back.
+    step(cx, window, |window, cx| window.press("backspace", cx));
+    settle(cx, window);
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
+    assert_eq!(texts, [""], "the whole document is gone");
+    assert!(!is_all(cx));
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, window);
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
+    assert_eq!(
+        texts,
+        ["Goals", "Ship it"],
+        "one step takes the delete back"
+    );
+    // Typing over a selected document replaces it.
+    let second = cx
+        .update_window(window.into(), |_, _, cx| {
+            view.read(cx).state().pages[0].blocks[1].id.clone()
+        })
+        .unwrap();
+    step(cx, window, |window, cx| {
+        window.click(format!("doc-block-{second}"), cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.press("ctrl-a", cx);
+    });
+    settle(cx, window);
+    assert!(is_all(cx));
+    step(cx, window, |window, cx| window.press("q", cx));
+    settle(cx, window);
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
+    assert_eq!(texts, ["q"]);
+    // Ctrl+A in an empty block goes straight to the document, and Escape ends the selection.
+    step(cx, window, |window, cx| {
+        window.press("backspace", cx);
+        window.press("ctrl-a", cx);
+    });
+    settle(cx, window);
+    assert!(is_all(cx), "Ctrl+A in an empty block selects the document");
+    step(cx, window, |window, cx| window.press("escape", cx));
+    settle(cx, window);
+    assert!(!is_all(cx));
 }
 
 /// Opens a menu of the format bar and picks one of its items.
@@ -4487,7 +4616,11 @@ fn undo_and_redo_take_back_text_splits_formats_alignment_and_indent_step_by_step
     let texts = cx
         .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
         .unwrap();
-    assert_eq!(texts, ["Goals", "Ship it today"], "the split is taken back alone");
+    assert_eq!(
+        texts,
+        ["Goals", "Ship it today"],
+        "the split is taken back alone"
+    );
     click_and_settle(cx, window, "doc-undo");
     let texts = cx
         .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))

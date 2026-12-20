@@ -49,7 +49,8 @@ use gpui_kit::{
         input::{
             Backspace, IndentInline, InlineToken, Input, InputContent, InputEvent, InputState,
             MoveDown, MoveUp, OutdentInline, Position, Redo as InputRedo, Replace as InputReplace,
-            Search as InputSearch, Textarea, TextareaState, Undo as InputUndo,
+            Search as InputSearch, SelectAll as InputSelectAll, Textarea, TextareaState,
+            Undo as InputUndo,
         },
         theme::Theme,
         Icon, Sizable as _,
@@ -91,7 +92,8 @@ actions!(
         ReplaceInDoc,
         ToggleStats,
         DocUndo,
-        DocRedo
+        DocRedo,
+        DocSelectAll
     ]
 );
 
@@ -388,6 +390,9 @@ pub struct NotebooksView {
     /// space just typed.
     field_prev_len: usize,
     /// Undos the field's own text engine took since the block opened: its Redo is the next one.
+    /// Ctrl+A twice: the whole document is selected, not one block. It takes the keys until a
+    /// click, Escape or an arrow ends it.
+    doc_all: bool,
     field_undos: usize,
     /// When the field's own Undo or Redo last ran: the Change events right after it are the
     /// action's, not new typing.
@@ -664,6 +669,7 @@ impl NotebooksView {
             title_input,
             pending_title_text: None,
             field_prev_len: 0,
+            doc_all: false,
             field_undos: 0,
             field_undo_at: None,
             pending_edit_text: None,
@@ -1337,6 +1343,7 @@ impl NotebooksView {
     }
 
     fn begin_edit(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.doc_all = false;
         if !self.editable || self.editing.as_deref() == Some(id) {
             return;
         }
@@ -1596,6 +1603,11 @@ impl NotebooksView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.doc_all && self.docs_live() {
+            self.look_all(|b| crate::notebooks_model::set_block_type_ops(b, to), cx);
+            self.view_focus.focus(window, cx);
+            return;
+        }
         let Some(id) = self.editing.clone().or_else(|| self.doc_focus.clone()) else {
             return;
         };
@@ -2711,6 +2723,10 @@ impl Render for NotebooksView {
                 this.key_context(DOCS_VIEW_CONTEXT)
                     // Escape closes Find (or a popover) wherever the focus is in the view.
                     .on_key_down(cx.listener(|view, ev: &KeyDownEvent, window, cx| {
+                        if view.doc_all && view.doc_all_key(ev, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
                         if ev.keystroke.key != "escape" {
                             return;
                         }
@@ -2726,6 +2742,9 @@ impl Render for NotebooksView {
                     .on_action(
                         cx.listener(|view, _: &DocRedo, window, cx| view.doc_redo(window, cx)),
                     )
+                    .on_action(cx.listener(|view, _: &DocSelectAll, window, cx| {
+                        view.select_document(window, cx)
+                    }))
                     .on_action(cx.listener(|view, _: &FindInDoc, _, cx| view.open_find(false, cx)))
                     .on_action(
                         cx.listener(|view, _: &ReplaceInDoc, _, cx| view.open_find(true, cx)),
@@ -4639,6 +4658,10 @@ impl NotebooksView {
                                 .when(kind == DocBlock::Task && ticked, |this| {
                                     this.text_color(p.text_3).line_through()
                                 })
+                                // Ctrl+A twice: the whole document is selected.
+                                .when(self.doc_all && !b.look.divider, |this| {
+                                    this.bg(p.accent_soft).rounded(px(3.0))
+                                })
                                 .child(body),
                         ),
                 );
@@ -5602,81 +5625,95 @@ impl NotebooksView {
         // The text component pads its text by its size's inset, which would push the text of an
         // open block right and down of where it is drawn when it is shut. The field is pulled out
         // by that inset (the column it stands in stretches it back), so the text does not move.
-        let field = div()
-            .mx(px(-DOC_FIELD_INSET.0))
-            .my(px(-DOC_FIELD_INSET.1))
-            .key_context(DOC_FIELD_CONTEXT)
-            .on_action(cx.listener(|view, _: &ToggleBold, window, cx| {
-                view.toggle_mark(Mark::Bold, window, cx)
-            }))
-            .on_action(cx.listener(|view, _: &ToggleItalic, window, cx| {
-                view.toggle_mark(Mark::Italic, window, cx)
-            }))
-            .on_action(cx.listener(|view, _: &ToggleUnderline, window, cx| {
-                view.toggle_mark(Mark::Underline, window, cx)
-            }))
-            .on_action(cx.listener(|view, _: &ToggleStrike, window, cx| {
-                view.toggle_mark(Mark::Strike, window, cx)
-            }))
-            .on_action(cx.listener(|view, _: &ToggleCode, window, cx| {
-                view.toggle_mark(Mark::Code, window, cx)
-            }))
-            .on_action(cx.listener(|view, _: &ToggleLink, window, cx| {
-                view.toggle_mark(Mark::Link, window, cx)
-            }))
-            .on_key_down(cx.listener(|view, ev: &gpui_kit::KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
-                    view.cancel_edit(cx);
-                }
-            }))
-            .capture_action(cx.listener(|view, _: &Backspace, _, cx| {
-                view.doc_action(DocKey::Backspace, cx);
-            }))
-            // The field's own bindings (undo, redo, find, replace, Tab) belong to the document.
-            .capture_action(cx.listener(|view, _: &InputUndo, window, cx| view.field_undo_key(true, window, cx)))
-            .capture_action(
-                cx.listener(|view, _: &InputRedo, window, cx| view.field_undo_key(false, window, cx)),
-            )
-            .capture_action(cx.listener(|view, _: &InputSearch, _, cx| {
-                view.open_find(false, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|view, _: &InputReplace, _, cx| {
-                view.open_find(true, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|view, _: &IndentInline, window, cx| {
-                view.indent_block(1, window, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|view, _: &OutdentInline, window, cx| {
-                view.indent_block(-1, window, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
-                view.doc_action(DocKey::Up, cx);
-            }))
-            .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
-                view.doc_action(DocKey::Down, cx);
-            }))
-            .child(
-                Textarea::new(&self.doc_input)
-                    .appearance(false)
-                    .bordered(false)
-                    .text_color(text_color)
-                    // The block's own type, so the field's text sits where the drawn text does.
-                    .text_size(px(look.size))
-                    .line_height(px(doc_line_height(look.size)))
-                    .p_0()
-                    .text_align(look.align)
-                    .when(look.bold, |this| this.font_weight(FontWeight::BOLD))
-                    .when(look.italic, |this| this.italic())
-                    .when_some(look.family, |this, family| this.font_family(family))
-                    .on_token_click(move |ev, _, app| {
-                        let target = ev.token().id().to_string();
-                        me.update(app, |view, cx| view.open_target(&target, cx));
-                    }),
-            );
+        let field =
+            div()
+                .mx(px(-DOC_FIELD_INSET.0))
+                .my(px(-DOC_FIELD_INSET.1))
+                .key_context(DOC_FIELD_CONTEXT)
+                .on_action(cx.listener(|view, _: &ToggleBold, window, cx| {
+                    view.toggle_mark(Mark::Bold, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ToggleItalic, window, cx| {
+                    view.toggle_mark(Mark::Italic, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ToggleUnderline, window, cx| {
+                    view.toggle_mark(Mark::Underline, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ToggleStrike, window, cx| {
+                    view.toggle_mark(Mark::Strike, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ToggleCode, window, cx| {
+                    view.toggle_mark(Mark::Code, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ToggleLink, window, cx| {
+                    view.toggle_mark(Mark::Link, window, cx)
+                }))
+                .on_key_down(cx.listener(|view, ev: &gpui_kit::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        view.cancel_edit(cx);
+                    }
+                }))
+                .capture_action(cx.listener(|view, _: &Backspace, _, cx| {
+                    view.doc_action(DocKey::Backspace, cx);
+                }))
+                // The field's own bindings (undo, redo, find, replace, Tab) belong to the document.
+                .capture_action(cx.listener(|view, _: &InputUndo, window, cx| {
+                    view.field_undo_key(true, window, cx)
+                }))
+                .capture_action(cx.listener(|view, _: &InputRedo, window, cx| {
+                    view.field_undo_key(false, window, cx)
+                }))
+                // Ctrl+A in a block that is all selected (or empty) selects the whole document.
+                .capture_action(cx.listener(|view, _: &InputSelectAll, window, cx| {
+                    let (text, sel) = view.doc_selection(cx);
+                    if view.documents
+                        && view.pending_edit_text.is_none()
+                        && (text.is_empty() || (sel.start == 0 && sel.end == text.len()))
+                    {
+                        view.select_document(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_action(cx.listener(|view, _: &InputSearch, _, cx| {
+                    view.open_find(false, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|view, _: &InputReplace, _, cx| {
+                    view.open_find(true, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|view, _: &IndentInline, window, cx| {
+                    view.indent_block(1, window, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|view, _: &OutdentInline, window, cx| {
+                    view.indent_block(-1, window, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
+                    view.doc_action(DocKey::Up, cx);
+                }))
+                .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
+                    view.doc_action(DocKey::Down, cx);
+                }))
+                .child(
+                    Textarea::new(&self.doc_input)
+                        .appearance(false)
+                        .bordered(false)
+                        .text_color(text_color)
+                        // The block's own type, so the field's text sits where the drawn text does.
+                        .text_size(px(look.size))
+                        .line_height(px(doc_line_height(look.size)))
+                        .p_0()
+                        .text_align(look.align)
+                        .when(look.bold, |this| this.font_weight(FontWeight::BOLD))
+                        .when(look.italic, |this| this.italic())
+                        .when_some(look.family, |this, family| this.font_family(family))
+                        .on_token_click(move |ev, _, app| {
+                            let target = ev.token().id().to_string();
+                            me.update(app, |view, cx| view.open_target(&target, cx));
+                        }),
+                );
         div()
             .w_full()
             .flex()
@@ -5957,6 +5994,10 @@ impl NotebooksView {
     /// Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+E, Ctrl+K and the format bar: toggles `mark` over the selection.
     pub fn toggle_mark(&mut self, mark: Mark, window: &mut Window, cx: &mut Context<Self>) {
         if !self.documents || !self.editable || self.annotate {
+            return;
+        }
+        if self.doc_all {
+            self.mark_all(mark, cx);
             return;
         }
         // Only the open block: the field holds nothing else, so its text and selection would be
@@ -6845,6 +6886,7 @@ impl NotebooksView {
     /// first, character run by character run; once it matches the scene, each press takes back
     /// one saved step (text, block split or join, format, alignment, indent).
     pub fn doc_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc_all = false;
         if self.field_dirty(cx) {
             self.refocus_field(None, window, cx);
             window.dispatch_action(InputUndo.boxed_clone(), cx);
@@ -6856,6 +6898,7 @@ impl NotebooksView {
     }
 
     pub fn doc_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc_all = false;
         if self.field_undos > 0 && self.editing_block().is_some() {
             self.refocus_field(None, window, cx);
             window.dispatch_action(InputRedo.boxed_clone(), cx);
@@ -6952,8 +6995,12 @@ impl NotebooksView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        build: impl FnOnce(&Block) -> Option<Value>,
+        build: impl Fn(&Block) -> Option<Value>,
     ) {
+        if self.doc_all && self.docs_live() {
+            self.look_all(build, cx);
+            return;
+        }
         if !self.docs_live() || self.pending_edit_text.is_some() {
             return;
         }
@@ -7009,9 +7056,233 @@ impl NotebooksView {
         });
     }
 
+    // ---- The whole document selected (Ctrl+A twice) ----------------------------------------
+
+    /// Whether the whole document is selected.
+    pub fn doc_all(&self) -> bool {
+        self.doc_all
+    }
+
+    /// Ctrl+A in a block that is already all selected or empty, or with no block open: selects
+    /// every block, so Copy, Delete and the format bar act on the whole document.
+    pub fn select_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.documents || self.annotate {
+            return;
+        }
+        self.commit_edit(cx);
+        if self.editing.is_some() {
+            return; // the block is still opening
+        }
+        self.doc_menu = None;
+        self.doc_all = self.state.pages.iter().any(|p| !p.blocks.is_empty());
+        self.view_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The text blocks of the document, in order (a divider has no text).
+    fn doc_all_blocks(&self) -> Vec<Block> {
+        self.state
+            .pages
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .filter(|b| !b.look.divider)
+            .cloned()
+            .collect()
+    }
+
+    /// The keys of a selected document: delete, copy, cut, typing over it, bold and the like.
+    /// True when the key was taken.
+    fn doc_all_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let m = ev.keystroke.modifiers;
+        let cmd = m.control || m.platform;
+        let key = ev.keystroke.key.as_str();
+        match key {
+            "escape" | "left" | "right" | "up" | "down" | "home" | "end" | "pageup"
+            | "pagedown" => {
+                self.doc_all = false;
+                cx.notify();
+                // Escape also closes Find or a popover: let it through.
+                return key != "escape" || (!self.find_open && self.doc_menu.is_none());
+            }
+            "backspace" | "delete" if !cmd => self.replace_document(String::new(), cx),
+            "enter" if !cmd => self.replace_document(String::new(), cx),
+            "c" if cmd && !m.shift => self.copy_document(cx),
+            "x" if cmd && !m.shift => {
+                self.copy_document(cx);
+                self.replace_document(String::new(), cx);
+            }
+            "b" if cmd && !m.shift => self.mark_all(Mark::Bold, cx),
+            "i" if cmd && !m.shift => self.mark_all(Mark::Italic, cx),
+            "u" if cmd && !m.shift => self.mark_all(Mark::Underline, cx),
+            "e" if cmd && !m.shift => self.mark_all(Mark::Code, cx),
+            "x" if cmd && m.shift => self.mark_all(Mark::Strike, cx),
+            _ => {
+                // Typing replaces the document, as in any editor.
+                let typed = ev
+                    .keystroke
+                    .key_char
+                    .as_deref()
+                    .filter(|c| !cmd && !m.alt && c.chars().all(|ch| !ch.is_control()));
+                match typed {
+                    Some(c) => self.replace_document(c.to_owned(), cx),
+                    None => return false,
+                }
+            }
+        }
+        true
+    }
+
+    fn copy_document(&self, cx: &mut Context<Self>) {
+        let text: Vec<String> = self
+            .doc_all_blocks()
+            .iter()
+            .map(|b| text_of(&b.spans))
+            .collect();
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.join("\n")));
+    }
+
+    /// Delete (or typing) over the selected document: the first block keeps `with` as its text and
+    /// is a plain paragraph again, every other block goes, as one undo step. The caret is in it.
+    fn replace_document(&mut self, with: String, cx: &mut Context<Self>) {
+        if !self.docs_live() {
+            return;
+        }
+        let blocks = self.doc_all_blocks();
+        let Some(first) = blocks.first().cloned() else {
+            return;
+        };
+        let mut ops: Vec<Value> = Vec::new();
+        for b in self
+            .state
+            .pages
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .filter(|b| b.id != first.id)
+        {
+            match delete_ops(&b.id) {
+                Value::Array(more) => ops.extend(more),
+                one => ops.push(one),
+            }
+        }
+        ops.extend(crate::notebooks_model::doc_edit_ops(&first, &with));
+        if let Some(Value::Array(more)) =
+            crate::notebooks_model::set_block_type_ops(&first, DocBlock::Paragraph)
+        {
+            ops.extend(more);
+        }
+        ops.extend(clear_look_ops(&first));
+        self.doc_all = false;
+        self.field_undos = 0;
+        self.state.set_doc_block_text(&first.id, &with);
+        self.write_recorded(Value::Array(ops), After::Nothing, cx);
+        self.begin_edit_at(&first.id, Caret::End, cx);
+        cx.notify();
+    }
+
+    /// Writes the ops of several blocks as one undo step, showing the marks and looks at once.
+    fn write_each(&mut self, per_block: Vec<(String, Vec<Value>)>, cx: &mut Context<Self>) {
+        let mut all = Vec::new();
+        for (id, ops) in per_block {
+            let Some(block) = self.state.block(&id).cloned() else {
+                continue;
+            };
+            if let Ok(parsed) = parse_ops(&Value::Array(ops.clone())) {
+                let spans = cboard_web::notes::apply_local(&block.spans, &id, &parsed);
+                self.state.set_block_spans(&id, spans);
+            }
+            self.state
+                .set_block_look(&id, look_after(block.look, &id, &ops));
+            all.extend(ops);
+        }
+        if all.is_empty() {
+            return;
+        }
+        self.field_undos = 0;
+        self.write_recorded(Value::Array(all), After::Nothing, cx);
+        cx.notify();
+    }
+
+    /// Toggles `mark` over the whole document: off when every block has it, else on everywhere.
+    fn mark_all(&mut self, mark: Mark, cx: &mut Context<Self>) {
+        if mark == Mark::Link || !self.docs_live() {
+            return; // a link needs its address, from one block
+        }
+        let blocks: Vec<Block> = self
+            .doc_all_blocks()
+            .into_iter()
+            .filter(|b| !text_of(&b.spans).is_empty())
+            .collect();
+        let has = |b: &Block| {
+            let n = text_of(&b.spans).chars().count();
+            cboard_web::notes::has_mark(&b.spans, 0, n, mark.key())
+        };
+        let remove = blocks.iter().all(has);
+        let per = blocks
+            .iter()
+            .filter(|b| remove || !has(b))
+            .filter_map(|b| {
+                let text = text_of(&b.spans);
+                mark_ops(b, &text, 0..text.len(), mark, None).map(|ops| (b.id.clone(), ops))
+            })
+            .collect();
+        self.write_each(per, cx);
+    }
+
+    fn color_all(&mut self, kind: ColorMark, value: Option<&str>, cx: &mut Context<Self>) {
+        let per = self
+            .doc_all_blocks()
+            .iter()
+            .filter_map(|b| {
+                let text = text_of(&b.spans);
+                set_mark_value_ops(b, &text, 0..text.len(), kind.key(), value)
+                    .map(|ops| (b.id.clone(), ops))
+            })
+            .collect();
+        self.write_each(per, cx);
+    }
+
+    fn clear_all(&mut self, cx: &mut Context<Self>) {
+        let per = self
+            .doc_all_blocks()
+            .iter()
+            .map(|b| {
+                let text = text_of(&b.spans);
+                let mut ops = clear_marks_ops(b, &text, 0..text.len());
+                if let Some(Value::Array(more)) =
+                    crate::notebooks_model::set_block_type_ops(b, DocBlock::Paragraph)
+                {
+                    ops.extend(more);
+                }
+                ops.extend(clear_look_ops(b));
+                (b.id.clone(), ops)
+            })
+            .collect();
+        self.write_each(per, cx);
+    }
+
+    /// A look change (alignment, indent, font, size, block type) on every block.
+    fn look_all(&mut self, build: impl Fn(&Block) -> Option<Value>, cx: &mut Context<Self>) {
+        let per = self
+            .doc_all_blocks()
+            .iter()
+            .filter_map(|b| {
+                let ops = match build(b)? {
+                    Value::Array(ops) => ops,
+                    one => vec![one],
+                };
+                Some((b.id.clone(), ops))
+            })
+            .collect();
+        self.write_each(per, cx);
+    }
+
     /// Strips the inline marks of the selection (the whole block when none is open) and puts the
     /// block back to a plain paragraph.
     pub fn clear_formatting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.doc_all && self.docs_live() {
+            self.clear_all(cx);
+            return;
+        }
         if !self.docs_live() || self.pending_edit_text.is_some() {
             return;
         }
@@ -7056,6 +7327,10 @@ impl NotebooksView {
     ) {
         self.doc_menu = None;
         cx.notify();
+        if self.doc_all && self.docs_live() {
+            self.color_all(kind, value, cx);
+            return;
+        }
         if !self.docs_live() || self.pending_edit_text.is_some() {
             return;
         }
@@ -7267,6 +7542,11 @@ impl NotebooksView {
     pub fn find_counts(&self, cx: &gpui_kit::App) -> (usize, usize) {
         let len = self.hits(cx).len();
         (len, self.find_cur.min(len.saturating_sub(1)))
+    }
+
+    /// The last write error shown to the user, if any.
+    pub fn last_error(&self) -> Option<String> {
+        self.error.clone()
     }
 
     /// The text in the open field (what is typed, before it is saved).
