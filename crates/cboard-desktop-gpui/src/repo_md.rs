@@ -184,7 +184,7 @@ pub fn sections(src: &str) -> Vec<Section> {
     // same text. Definitions draw nothing; only the ones a section uses are copied in.
     if !defs.is_empty() {
         for s in &mut out {
-            let lower = s.text.to_lowercase();
+            let lower = fold_label(&s.text);
             for line in defs.lines() {
                 let label = line
                     .trim_start()
@@ -192,7 +192,9 @@ pub fn sections(src: &str) -> Vec<Section> {
                     .and_then(|l| l.split_once("]:"))
                     .map_or("", |(l, _)| l)
                     .to_lowercase();
-                if lower.contains(&format!("[{label}]")) && !s.text.lines().any(|l| l == line) {
+                if lower.contains(&format!("[{}]", fold_label(&label)))
+                    && !s.text.lines().any(|l| l == line)
+                {
                     if !s.text.ends_with('\n') {
                         s.text.push('\n');
                     }
@@ -203,6 +205,14 @@ pub fn sections(src: &str) -> Vec<Section> {
         }
     }
     out
+}
+
+/// A label as CommonMark compares it: case folded, runs of whitespace as one space.
+fn fold_label(s: &str) -> String {
+    s.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A reference-style link definition: `[label]: target` (not a footnote, `[^1]: …`).
@@ -422,6 +432,14 @@ mod tests {
             "once where it is"
         );
         assert!(!s[0].text.contains("[^1]"), "footnotes are not links");
+    }
+
+    #[test]
+    fn link_definition_labels_match_like_commonmark() {
+        let s =
+            sections("# A\nsee [text][my   REF]\n# B\nnone\n# C\nend\n\n[My Ref]: https://x.dev\n");
+        assert!(s[0].text.contains("[My Ref]: https://x.dev"));
+        assert!(!s[1].text.contains("[My Ref]"));
     }
 
     #[test]

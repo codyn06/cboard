@@ -3305,6 +3305,7 @@ fn workspace_docs_show_how_many_graph_nodes_cite_the_file(cx: &mut TestAppContex
         });
         window.render_frame(cx);
         window.render_frame(cx);
+        assert_eq!(app.read(cx).docs_pointer_count_for_test(cx), Some(3));
         assert!(window.try_find("docs-pointers").is_some(), "GRAPH POINTERS");
         assert!(
             window.try_find("docs-inbound").is_some(),

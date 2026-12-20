@@ -752,6 +752,12 @@ impl CboardApp {
         view.update(cx, |d, cx| d.seed_for_test(docs, open, body, pointers, cx));
     }
 
+    /// The inbound pointer count of the file open in the Workspace reader (tests).
+    #[doc(hidden)]
+    pub fn docs_pointer_count_for_test(&self, cx: &gpui_kit::App) -> Option<usize> {
+        self.docs.as_ref().and_then(|d| d.read(cx).pointer_count())
+    }
+
     /// The file open in the Workspace reader (tests).
     #[doc(hidden)]
     pub fn docs_open_path_for_test(&self, cx: &gpui_kit::App) -> Option<String> {
