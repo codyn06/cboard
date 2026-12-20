@@ -16,7 +16,11 @@ use crate::{
         SettingsSection, SidebarState, Surface, Toast, ToastKind, REFRESH_SPIN_PERIOD, TOAST_SECS,
     },
     notebooks_model::NotebookSelection,
-    notebooks_view::{NotebookSelectionChanged, NotebooksView, StartNotebooksSidebarResize},
+    notebooks_view::{
+        NotebookSelectionChanged, NotebooksView, OpenCiteTarget, StartNotebooksSidebarResize,
+        ToggleBold, ToggleCode, ToggleItalic, ToggleLink, ToggleStrike, ToggleUnderline,
+        DOC_FIELD_CONTEXT,
+    },
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
     scene::{
@@ -116,6 +120,20 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-z", Redo, Some("NotebooksWorkspace")),
         KeyBinding::new("ctrl-y", Redo, Some("NotebooksWorkspace")),
         KeyBinding::new("cmd-y", Redo, Some("NotebooksWorkspace")),
+        // Marks in a document block. The field's context is deeper than the app-wide Ctrl+K, so
+        // Ctrl+K is Link while a block is being edited.
+        KeyBinding::new("ctrl-b", ToggleBold, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-b", ToggleBold, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-i", ToggleItalic, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-i", ToggleItalic, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-u", ToggleUnderline, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-u", ToggleUnderline, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-shift-x", ToggleStrike, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-shift-x", ToggleStrike, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-e", ToggleCode, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-e", ToggleCode, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-k", ToggleLink, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-k", ToggleLink, Some(DOC_FIELD_CONTEXT)),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -3738,6 +3756,22 @@ impl Render for CboardApp {
                     .detach();
                     cx.subscribe(&view, |this, _, ev: &StartNotebooksSidebarResize, cx| {
                         this.start_sidebar_resize(ResizeSide::Left, ev.0, cx);
+                    })
+                    .detach();
+                    // A cite chip: a repo doc opens in Workspace docs, a graph node in the graph.
+                    cx.subscribe(&view, |this, _, ev: &OpenCiteTarget, cx| {
+                        match crate::doc_text::parse_target(&ev.0) {
+                            crate::doc_text::CiteTarget::Workspace(path) => {
+                                this.open_doc_path = Some(path);
+                                this.docs_mine = false;
+                                this.switch_surface(Surface::Documents, None, cx);
+                            }
+                            crate::doc_text::CiteTarget::Graph(id) => {
+                                this.jump = Some(id);
+                                this.switch_surface(Surface::Graph, None, cx);
+                            }
+                            crate::doc_text::CiteTarget::Document(_) => {}
+                        }
                     })
                     .detach();
                     self.user_docs = Some(view);

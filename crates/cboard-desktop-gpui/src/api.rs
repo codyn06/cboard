@@ -420,6 +420,18 @@ impl ApiClient {
         Ok(())
     }
 
+    /// Graph nodes matching `text` for the `[[` picker, as (id, title, type), through the graph
+    /// query route the web notes use.
+    pub(crate) async fn search_graph_nodes(
+        &self,
+        project: &str,
+        text: &str,
+    ) -> Result<Vec<(String, String, String)>, String> {
+        let url = cboard_web::notes::picker_url(&percent_encode_component(project), text);
+        let reply: serde_json::Value = self.send_get(&url).await?;
+        Ok(cboard_web::notes::picker_rows(&reply))
+    }
+
     pub(crate) async fn fetch_workspace_docs(
         &self,
         project: &str,

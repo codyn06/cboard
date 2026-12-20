@@ -227,6 +227,17 @@ pub(crate) struct Listing {
     truncated: bool,
 }
 
+impl Listing {
+    /// The workspace docs (not the runs) as (path, title), for the `[[` picker.
+    pub(crate) fn docs(&self) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .filter(|e| e.section == Section::Docs)
+            .map(|e| (e.path.clone(), e.display_name().to_owned()))
+            .collect()
+    }
+}
+
 fn run_status(text: &str) -> Option<&str> {
     text.lines().take(32).find_map(|line| {
         let (key, value) = line.split_once(':')?;
