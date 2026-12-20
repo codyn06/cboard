@@ -136,6 +136,119 @@ pub struct Block {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub w: Option<f64>,
+    /// Alignment, indent, font, size and divider of a document block: all optional meta, so a
+    /// block written before they existed reads as the default.
+    pub look: BlockLook,
+}
+
+/// How a block of a document is laid out (`meta.align`, `indent`, `font`, `size`, `divider`).
+/// None is stored when it is the default, so older clients and /next see the block as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BlockLook {
+    pub align: Align,
+    /// Nesting depth, 0 to [`MAX_INDENT`].
+    pub indent: u8,
+    pub font: DocFont,
+    /// Text size override in px, 8 to 72; None keeps the block type's own size.
+    pub size: Option<u8>,
+    /// A horizontal rule: stored as an empty `paragraph` with `meta.divider`, so a client that
+    /// does not know it shows a blank line (the server rejects unknown `block` kinds).
+    pub divider: bool,
+}
+
+/// The deepest a block can be indented.
+pub const MAX_INDENT: u8 = 8;
+/// The size range of `meta.size`.
+pub const SIZE_RANGE: std::ops::RangeInclusive<u8> = 8..=72;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+impl Align {
+    pub const ALL: [Align; 4] = [Align::Left, Align::Center, Align::Right, Align::Justify];
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "center" => Self::Center,
+            "right" => Self::Right,
+            "justify" => Self::Justify,
+            _ => Self::Left,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+            Self::Justify => "justify",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DocFont {
+    #[default]
+    Sans,
+    Serif,
+    Mono,
+}
+
+impl DocFont {
+    pub const ALL: [DocFont; 3] = [DocFont::Sans, DocFont::Serif, DocFont::Mono];
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "serif" => Self::Serif,
+            "mono" => Self::Mono,
+            _ => Self::Sans,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sans => "sans",
+            Self::Serif => "serif",
+            Self::Mono => "mono",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sans => "Sans",
+            Self::Serif => "Serif",
+            Self::Mono => "Mono",
+        }
+    }
+}
+
+impl BlockLook {
+    /// Reads the look of a block from its meta; anything missing or out of range is the default.
+    pub fn from_meta(meta: &Value) -> Self {
+        let get = |k: &str| meta.get(k);
+        Self {
+            align: get("align")
+                .and_then(Value::as_str)
+                .map_or(Align::Left, Align::parse),
+            indent: get("indent")
+                .and_then(Value::as_u64)
+                .map_or(0, |i| i.min(u64::from(MAX_INDENT)) as u8),
+            font: get("font")
+                .and_then(Value::as_str)
+                .map_or(DocFont::Sans, DocFont::parse),
+            size: get("size")
+                .and_then(Value::as_u64)
+                .and_then(|s| u8::try_from(s).ok())
+                .filter(|s| SIZE_RANGE.contains(s)),
+            divider: get("divider").and_then(Value::as_bool).unwrap_or(false),
+        }
+    }
 }
 
 /// The marker of a `list` block. Stored beside `meta.block: "list"` (the server rejects unknown
@@ -416,6 +529,7 @@ fn block_of(n: &SceneNode) -> Block {
         x: num(&n.meta, "x"),
         y: num(&n.meta, "y"),
         w: num(&n.meta, "w"),
+        look: BlockLook::from_meta(&n.meta),
     }
 }
 
@@ -1192,6 +1306,21 @@ pub fn split_ops(page: &str, b: &Block, at: usize) -> Vec<SceneOp> {
             value: json!(b.list.as_str()),
         });
     }
+    // Enter keeps the alignment, indent, font and size (not the divider: it has no text to split).
+    let look = b.look;
+    let carried = [
+        (look.align != Align::Left).then(|| ("align", json!(look.align.as_str()))),
+        (look.indent > 0).then(|| ("indent", json!(look.indent))),
+        (look.font != DocFont::Sans).then(|| ("font", json!(look.font.as_str()))),
+        look.size.map(|s| ("size", json!(s))),
+    ];
+    for (key, value) in carried.into_iter().flatten() {
+        ops.push(SceneOp::SetMeta {
+            node: "$split".into(),
+            key: key.into(),
+            value,
+        });
+    }
     ops
 }
 
@@ -1536,6 +1665,77 @@ pub fn nearest_block(rects: &[(f64, f64, f64, f64)], pt: (f64, f64), max: f64) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_without_look_meta_reads_as_the_default_and_bad_values_are_ignored() {
+        assert_eq!(
+            BlockLook::from_meta(&json!({"block": "paragraph"})),
+            BlockLook::default()
+        );
+        let look = BlockLook::from_meta(
+            &json!({"align": "center", "indent": 3, "font": "serif", "size": 20, "divider": true}),
+        );
+        assert_eq!(
+            look,
+            BlockLook {
+                align: Align::Center,
+                indent: 3,
+                font: DocFont::Serif,
+                size: Some(20),
+                divider: true,
+            }
+        );
+        let odd = BlockLook::from_meta(
+            &json!({"align": "diagonal", "indent": 99, "font": "comic", "size": 400, "divider": "yes"}),
+        );
+        assert_eq!(odd.align, Align::Left);
+        assert_eq!(odd.indent, MAX_INDENT);
+        assert_eq!(odd.font, DocFont::Sans);
+        assert_eq!(odd.size, None);
+        assert!(!odd.divider);
+        for a in Align::ALL {
+            assert_eq!(Align::parse(a.as_str()), a);
+        }
+        for f in DocFont::ALL {
+            assert_eq!(DocFont::parse(f.as_str()), f);
+        }
+    }
+
+    #[test]
+    fn enter_keeps_the_alignment_indent_font_and_size_of_the_block() {
+        let mut b = blk("4@1", RichBlockKind::List, 1, "abc");
+        b.look = BlockLook {
+            align: Align::Right,
+            indent: 2,
+            font: DocFont::Mono,
+            size: Some(18),
+            divider: false,
+        };
+        let ops = split_ops("2@1", &b, 1);
+        let set: Vec<(&str, &Value)> = ops
+            .iter()
+            .filter_map(|op| match op {
+                SceneOp::SetMeta { node, key, value } if node == "$split" => {
+                    Some((key.as_str(), value))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            set,
+            [
+                ("align", &json!("right")),
+                ("indent", &json!(2)),
+                ("font", &json!("mono")),
+                ("size", &json!(18)),
+            ]
+        );
+        // A default block adds nothing.
+        let plain = blk("5@1", RichBlockKind::Paragraph, 1, "abc");
+        assert!(!split_ops("2@1", &plain, 1)
+            .iter()
+            .any(|op| matches!(op, SceneOp::SetMeta { .. })));
+    }
 
     fn mark(key: &str, value: Value) -> serde_json::Map<String, Value> {
         let mut m = serde_json::Map::new();
@@ -2094,6 +2294,7 @@ mod tests {
             x: None,
             y: None,
             w: None,
+            look: BlockLook::default(),
         };
         let ops = split_ops("2@1", &b, 1);
         assert!(
@@ -2481,6 +2682,7 @@ mod tests {
             x: None,
             y: None,
             w: None,
+            look: BlockLook::default(),
         }
     }
 

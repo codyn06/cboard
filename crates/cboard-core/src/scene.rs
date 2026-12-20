@@ -234,7 +234,7 @@ pub fn check_block_level(level: &Value) -> Result<(), SceneError> {
 }
 
 /// Text marks a `RichBlock` may carry; anything else is rejected.
-pub const TEXT_MARKS: [&str; 7] = [
+pub const TEXT_MARKS: [&str; 9] = [
     "bold",
     "italic",
     "underline",
@@ -242,7 +242,29 @@ pub const TEXT_MARKS: [&str; 7] = [
     "code",
     "link",
     "cite",
+    "color",
+    "highlight",
 ];
+
+/// Whether `value` is `#rrggbb`: the only form the `color` and `highlight` marks take.
+pub fn valid_hex_color(value: &str) -> bool {
+    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Value rules of the text marks that carry one: `color` and `highlight` hold `#rrggbb`, or
+/// null to clear. The other marks take any value, as before.
+pub fn check_mark_value(key: &str, value: &Value) -> Result<(), SceneError> {
+    if !matches!(key, "color" | "highlight") || value.is_null() {
+        return Ok(());
+    }
+    match value.as_str() {
+        Some(v) if valid_hex_color(v) => Ok(()),
+        _ => Err(SceneError::InvalidMeta {
+            key: key.into(),
+            reason: "expected a #rrggbb colour".into(),
+        }),
+    }
+}
 
 /// A node reference inside one batch: an existing tree id (`"12@345"`) or `"$name"`, the
 /// `client_id` of a node created earlier in the same batch.
@@ -478,6 +500,26 @@ pub fn parse_links(text: &str) -> Vec<Link> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colour_marks_take_only_a_hex_colour_or_null() {
+        for key in ["color", "highlight"] {
+            assert!(TEXT_MARKS.contains(&key));
+            for ok in [serde_json::json!("#1a2B3c"), Value::Null] {
+                assert!(check_mark_value(key, &ok).is_ok(), "{key} {ok}");
+            }
+            for bad in ["red", "#fff", "#12345g", "1a2b3c", "#1a2b3c4d"] {
+                assert!(
+                    check_mark_value(key, &serde_json::json!(bad)).is_err(),
+                    "{key} {bad}"
+                );
+            }
+            assert!(check_mark_value(key, &serde_json::json!(true)).is_err());
+        }
+        // The other marks keep taking any value.
+        assert!(check_mark_value("link", &serde_json::json!("https://example.com")).is_ok());
+        assert!(check_mark_value("bold", &serde_json::json!(true)).is_ok());
+    }
 
     #[test]
     fn page_template_is_checked_only_when_set() {

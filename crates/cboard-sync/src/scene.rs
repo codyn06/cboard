@@ -7,9 +7,9 @@
 
 use cboard_core::repo_path;
 use cboard_core::scene::{
-    check_block_level, check_notebook_meta, check_page_meta, parse_links, valid_journal_day,
-    valid_node_id, LinkKind, RichBlockKind, SceneError, SceneNodeKind, SceneOp, MAX_OPS_PER_CALL,
-    PROTECTED_META, TEXT_MARKS,
+    check_block_level, check_mark_value, check_notebook_meta, check_page_meta, parse_links,
+    valid_journal_day, valid_node_id, LinkKind, RichBlockKind, SceneError, SceneNodeKind, SceneOp,
+    MAX_OPS_PER_CALL, PROTECTED_META, TEXT_MARKS,
 };
 use loro::{
     Container, ExpandType, LoroDoc, LoroMap, LoroText, LoroTree, LoroValue, StyleConfig,
@@ -424,6 +424,7 @@ pub fn apply_ops_projected(
                 if !TEXT_MARKS.contains(&key.as_str()) {
                     return Err(SceneError::UnknownMark(key.clone()));
                 }
+                check_mark_value(key, value)?;
                 let id = cx.resolve(node)?;
                 let t = cx.text_of(id, node)?;
                 if start >= end || *end > t.len_unicode() {

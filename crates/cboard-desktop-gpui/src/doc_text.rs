@@ -4,7 +4,7 @@
 use crate::notebooks_model::doc_edit_ops;
 use cboard_core::{
     notes::Span,
-    scene::{parse_links, LinkKind},
+    scene::{parse_links, valid_hex_color, LinkKind},
 };
 use cboard_web::notes::{self, Block};
 use serde_json::{json, Map, Value};
@@ -171,6 +171,139 @@ pub fn mark_ops(
     Some(ops)
 }
 
+/// The two colour marks: text colour and the background behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorMark {
+    Text,
+    Highlight,
+}
+
+impl ColorMark {
+    pub fn key(self) -> &'static str {
+        match self {
+            ColorMark::Text => "color",
+            ColorMark::Highlight => "highlight",
+        }
+    }
+
+    pub fn swatches(self) -> &'static [&'static str] {
+        match self {
+            ColorMark::Text => &TEXT_COLORS,
+            ColorMark::Highlight => &HIGHLIGHT_COLORS,
+        }
+    }
+}
+
+pub const TEXT_COLORS: [&str; 10] = [
+    "#111827", "#6b7280", "#dc2626", "#ea580c", "#ca8a04", "#16a34a", "#0d9488", "#2563eb",
+    "#7c3aed", "#db2777",
+];
+
+pub const HIGHLIGHT_COLORS: [&str; 10] = [
+    "#fef08a", "#fde68a", "#fed7aa", "#fecaca", "#fbcfe8", "#e9d5ff", "#bfdbfe", "#a5f3fc",
+    "#bbf7d0", "#e5e7eb",
+];
+
+/// Sets `key` to `value` over the selection, or clears it for `None`, together with any text
+/// typed since the last write. `None` for a caret.
+pub fn set_mark_value_ops(
+    block: &Block,
+    text: &str,
+    sel: Range<usize>,
+    key: &str,
+    value: Option<&str>,
+) -> Option<Vec<Value>> {
+    let (s, e) = (byte_to_char(text, sel.start), byte_to_char(text, sel.end));
+    if s >= e {
+        return None;
+    }
+    let mut ops = doc_edit_ops(block, text);
+    ops.push(json!({
+        "op": "mark", "node": block.id, "start": s, "end": e, "key": key,
+        "value": value.map_or(Value::Null, |v| json!(v)),
+    }));
+    Some(ops)
+}
+
+/// The marks that Clear formatting removes: every inline mark but `cite`, which is the chip a
+/// token draws, not a style.
+const CLEARED_MARKS: [&str; 8] = [
+    "bold",
+    "italic",
+    "underline",
+    "strike",
+    "code",
+    "link",
+    "color",
+    "highlight",
+];
+
+/// The ops that strip every style mark from the selection (only the marks it carries), with the
+/// pending text edit. Empty for a caret or an unstyled selection.
+pub fn clear_marks_ops(block: &Block, text: &str, sel: Range<usize>) -> Vec<Value> {
+    let (s, e) = (byte_to_char(text, sel.start), byte_to_char(text, sel.end));
+    let mut ops = doc_edit_ops(block, text);
+    if s >= e {
+        return ops;
+    }
+    let spans = spans_after_text(&block.spans, text);
+    for key in CLEARED_MARKS {
+        if any_mark(&spans, s, e, key) {
+            ops.push(json!({
+                "op": "mark", "node": block.id, "start": s, "end": e, "key": key,
+                "value": Value::Null,
+            }));
+        }
+    }
+    ops
+}
+
+/// Whether any character in `start..end` carries `key`.
+pub fn any_mark(spans: &[Span], start: usize, end: usize, key: &str) -> bool {
+    let mut pos = 0;
+    spans.iter().any(|s| {
+        let n = s.text.chars().count();
+        let hit = pos < end && pos + n > start && s.marks.contains_key(key);
+        pos += n;
+        hit
+    })
+}
+
+/// The value of mark `key` when all of the selection (or, for a caret, the character before it)
+/// carries the same one.
+pub fn uniform_mark_value(
+    spans: &[Span],
+    text: &str,
+    sel: Range<usize>,
+    key: &str,
+) -> Option<String> {
+    let (s, e) = (byte_to_char(text, sel.start), byte_to_char(text, sel.end));
+    let (s, e) = if s == e {
+        (s.saturating_sub(1), s)
+    } else {
+        (s, e)
+    };
+    let mut pos = 0;
+    let mut found: Option<Option<String>> = None;
+    for span in spans {
+        let n = span.text.chars().count();
+        if pos < e && pos + n > s {
+            let v = span
+                .marks
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            match &found {
+                None => found = Some(v),
+                Some(prev) if *prev != v => return None,
+                _ => {}
+            }
+        }
+        pos += n;
+    }
+    found.flatten()
+}
+
 /// A rich-text delta (`[{"insert", "attributes"}]`) of spans, as the server reads them back.
 pub fn spans_to_delta(spans: &[Span]) -> Value {
     Value::Array(
@@ -201,6 +334,9 @@ pub struct RunStyle {
     pub code: bool,
     /// A web or mail address (a link with any other value is drawn plain).
     pub href: Option<String>,
+    /// Text and highlight colours, `#rrggbb` (anything else is drawn plain).
+    pub color: Option<String>,
+    pub highlight: Option<String>,
 }
 
 impl RunStyle {
@@ -217,12 +353,22 @@ impl RunStyle {
                 .and_then(Value::as_str)
                 .filter(|h| safe_href(h))
                 .map(str::to_owned),
+            color: hex_mark(marks, "color"),
+            highlight: hex_mark(marks, "highlight"),
         }
     }
 
     pub fn is_plain(&self) -> bool {
         *self == Self::default()
     }
+}
+
+fn hex_mark(marks: &Map<String, Value>, key: &str) -> Option<String> {
+    marks
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|v| valid_hex_color(v))
+        .map(str::to_owned)
 }
 
 /// A `[[cite:…]]` or `[[wikilink:…]]` token drawn as one chip.
@@ -551,6 +697,7 @@ mod tests {
             x: None,
             y: None,
             w: None,
+            look: Default::default(),
         }
     }
 
@@ -609,6 +756,71 @@ mod tests {
         let ops = mark_ops(&bold, "hello", 0..5, Mark::Bold, None).unwrap();
         assert_eq!(ops.len(), 1);
         assert_eq!(ops[0]["value"], Value::Null);
+    }
+
+    #[test]
+    fn a_colour_is_set_cleared_read_back_and_drawn_only_when_valid() {
+        let b = block(vec![Span::plain("hello world")]);
+        let ops = set_mark_value_ops(&b, "hello world", 6..11, "color", Some("#dc2626")).unwrap();
+        assert_eq!(
+            ops,
+            vec![
+                json!({"op": "mark", "node": "5@1", "start": 6, "end": 11, "key": "color", "value": "#dc2626"})
+            ]
+        );
+        // A caret has nothing to colour; clearing sends null.
+        assert!(set_mark_value_ops(&b, "hello world", 3..3, "color", Some("#dc2626")).is_none());
+        let cleared = set_mark_value_ops(&b, "hello world", 0..5, "highlight", None).unwrap();
+        assert_eq!(cleared[0]["value"], Value::Null);
+
+        let coloured = Span {
+            text: "red".into(),
+            marks: serde_json::from_value(json!({"color": "#dc2626", "highlight": "#fef08a"}))
+                .unwrap(),
+        };
+        let spans = vec![Span::plain("a "), coloured.clone(), Span::plain(" b")];
+        assert_eq!(
+            uniform_mark_value(&spans, "a red b", 2..5, "color").as_deref(),
+            Some("#dc2626")
+        );
+        assert_eq!(uniform_mark_value(&spans, "a red b", 0..5, "color"), None);
+        // A caret reads the character before it.
+        assert_eq!(
+            uniform_mark_value(&spans, "a red b", 4..4, "highlight").as_deref(),
+            Some("#fef08a")
+        );
+        let r = render_spans(&spans, &|t| t.to_owned());
+        let run = r.runs.iter().find(|(_, s)| s.color.is_some()).unwrap();
+        assert_eq!(run.1.color.as_deref(), Some("#dc2626"));
+        assert_eq!(run.1.highlight.as_deref(), Some("#fef08a"));
+        assert!(!run.1.is_plain());
+        // Anything but #rrggbb is drawn plain, never trusted.
+        let bad = Span {
+            text: "x".into(),
+            marks: serde_json::from_value(json!({"color": "red; bad", "highlight": 5})).unwrap(),
+        };
+        assert!(render_spans(&[bad], &|t| t.to_owned()).runs[0].1.is_plain());
+    }
+
+    #[test]
+    fn clear_formatting_unmarks_only_what_the_selection_carries() {
+        let marked = Span {
+            text: "hello".into(),
+            marks: serde_json::from_value(
+                json!({"bold": true, "color": "#dc2626", "link": "https://a.example"}),
+            )
+            .unwrap(),
+        };
+        let b = block(vec![marked, Span::plain(" plain")]);
+        let ops = clear_marks_ops(&b, "hello plain", 0..11);
+        let keys: Vec<&str> = ops.iter().filter_map(|o| o["key"].as_str()).collect();
+        assert_eq!(keys, ["bold", "link", "color"]);
+        assert!(ops.iter().all(|o| o["value"].is_null()));
+        // Selecting only the plain tail, or a caret, has no marks to strip.
+        assert!(clear_marks_ops(&b, "hello plain", 6..11).is_empty());
+        assert!(clear_marks_ops(&b, "hello plain", 2..2).is_empty());
+        assert!(any_mark(&b.spans, 0, 1, "bold"));
+        assert!(!any_mark(&b.spans, 5, 11, "bold"));
     }
 
     #[test]

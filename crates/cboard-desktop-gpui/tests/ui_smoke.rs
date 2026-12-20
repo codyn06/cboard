@@ -4150,3 +4150,582 @@ fn the_list_block_buttons_are_icons_not_text_labels(cx: &mut TestAppContext) {
         assert!(window.find("doc-fmt-h1").bounds().size.width > px(0.0));
     });
 }
+
+// ---- Google Docs-style editing (M3c.3) ---------------------------------------------------------
+
+fn doc_view(
+    app: &Entity<CboardApp>,
+    cx: &gpui_kit::App,
+) -> Entity<cboard_desktop_gpui::notebooks_view::NotebooksView> {
+    app.read(cx).user_docs_view().unwrap().clone()
+}
+
+fn settle(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+    step(cx, window, |window, cx| {
+        for _ in 0..4 {
+            window.render_frame(cx);
+        }
+    });
+}
+
+fn click_and_settle(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
+    step(cx, window, |window, cx| window.click(id, cx));
+    settle(cx, window);
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_take_back_text_splits_formats_alignment_and_indent_step_by_step(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    use cboard_web::notes::{text_of, Align};
+    let (window, app, _view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        let v = doc_view(&app, cx);
+        assert!(!v.read(cx).can_undo(), "nothing to undo yet");
+        assert!(window.try_find("doc-undo").is_some() && window.try_find("doc-redo").is_some());
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Ship it today", cx);
+        window.press("enter", cx);
+    });
+    settle(cx, window);
+    // Each of these is one step: the new paragraph becomes a heading, centred, indented.
+    click_and_settle(cx, window, "doc-fmt-h2");
+    click_and_settle(cx, window, "doc-align-center");
+    click_and_settle(cx, window, "doc-indent");
+    let (v, last) = cx
+        .update_window(window.into(), |_, _, cx| {
+            let v = doc_view(&app, cx);
+            let last = v.read(cx).state().pages[0].blocks[2].clone();
+            (v, last)
+        })
+        .unwrap();
+    assert_eq!(DocBlock::of(&last), DocBlock::Heading(2));
+    assert_eq!((last.look.align, last.look.indent), (Align::Center, 1));
+
+    let look = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| {
+            let b = v.read(cx).state().pages[0].blocks.clone();
+            let l = b.get(2).cloned();
+            (
+                b.len(),
+                l.map(|l| (DocBlock::of(&l), l.look.align, l.look.indent)),
+            )
+        })
+        .unwrap()
+    };
+    click_and_settle(cx, window, "doc-undo");
+    assert_eq!(
+        look(cx).1,
+        Some((DocBlock::Heading(2), Align::Center, 0)),
+        "indent undone"
+    );
+    click_and_settle(cx, window, "doc-undo");
+    assert_eq!(
+        look(cx).1,
+        Some((DocBlock::Heading(2), Align::Left, 0)),
+        "alignment undone"
+    );
+    click_and_settle(cx, window, "doc-undo");
+    assert_eq!(
+        look(cx).1,
+        Some((DocBlock::Paragraph, Align::Left, 0)),
+        "format undone"
+    );
+    // The split and the text typed with it are one step.
+    click_and_settle(cx, window, "doc-undo");
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
+    assert_eq!(
+        texts,
+        ["Goals", "Ship it"],
+        "split and typing taken back together"
+    );
+    // Redo brings them back in order, from the button and from the keyboard.
+    click_and_settle(cx, window, "doc-redo");
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
+    assert_eq!(texts, ["Goals", "Ship it today", ""]);
+    step(cx, window, |window, cx| window.press("ctrl-y", cx));
+    settle(cx, window);
+    assert_eq!(look(cx).1, Some((DocBlock::Heading(2), Align::Left, 0)));
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, window);
+    assert_eq!(look(cx).1, Some((DocBlock::Paragraph, Align::Left, 0)));
+    step(cx, window, |window, cx| window.press("ctrl-shift-z", cx));
+    settle(cx, window);
+    assert_eq!(look(cx).1, Some((DocBlock::Heading(2), Align::Left, 0)));
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
+    assert_eq!(
+        text_of(&[cboard_core::notes::Span::plain(&texts[1])]),
+        "Ship it today"
+    );
+}
+
+#[gpui_kit::test]
+fn text_and_highlight_colours_apply_to_the_selection_draw_in_place_and_clear(
+    cx: &mut TestAppContext,
+) {
+    use cboard_web::notes::text_of;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Hello brave world", cx);
+        window.press("home", cx);
+        for _ in 0..6 {
+            window.press("right", cx);
+        }
+        for _ in 0..5 {
+            window.press("shift-right", cx);
+        }
+        // Colours need a selection: the palette opens under its button.
+        window.click("doc-text-color", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(window.try_find("doc-text-color-menu").is_some());
+        window.click("doc-text-color-2", cx); // #dc2626
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert_eq!(text_of(&b.spans), "Hello brave world");
+        let red: Vec<&str> = b
+            .spans
+            .iter()
+            .filter(|s| s.marks.get("color").and_then(|v| v.as_str()) == Some("#dc2626"))
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(red, ["brave"], "{:?}", b.spans);
+        assert!(
+            window.try_find("doc-text-color-menu").is_none(),
+            "the palette closes"
+        );
+        assert!(
+            view.read(cx).is_editing_block(),
+            "the bar keeps the block open"
+        );
+        // While it is open the colour is drawn in place under the clear field text.
+        assert!(window.try_find("doc-inplace-7@1").is_some());
+        window.click("doc-highlight", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| window.click("doc-highlight-0", cx));
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        let both = b.spans.iter().find(|s| s.text == "brave").unwrap();
+        assert_eq!(
+            both.marks.get("highlight").and_then(|v| v.as_str()),
+            Some("#fef08a")
+        );
+        assert_eq!(
+            both.marks.get("color").and_then(|v| v.as_str()),
+            Some("#dc2626")
+        );
+        // The swatch under the button shows the colour of the selection.
+        assert_eq!(view.read(cx).active_doc_marks(cx).len(), 0);
+    });
+    // Clear formatting strips both marks from the selection and resets the block.
+    click_and_settle(cx, window, "doc-clear-format");
+    step(cx, window, |window, cx| {
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert!(
+            b.spans.iter().all(|s| s.marks.is_empty()),
+            "no mark left: {:?}",
+            b.spans
+        );
+        // Unfocused, a coloured block still draws as text with its colours.
+        window.press("escape", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, _| {
+        assert!(window.try_find("doc-text-7@1").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn alignment_shortcuts_and_buttons_and_tab_nesting_in_lists(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    use cboard_web::notes::Align;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+    });
+    for (key, want) in [
+        ("ctrl-shift-e", Align::Center),
+        ("ctrl-shift-r", Align::Right),
+        ("ctrl-shift-j", Align::Justify),
+        ("ctrl-shift-l", Align::Left),
+    ] {
+        step(cx, window, |window, cx| window.press(key, cx));
+        settle(cx, window);
+        let got = cx
+            .update_window(window.into(), |_, _, cx| {
+                (
+                    view.read(cx).state().block("7@1").unwrap().look.align,
+                    view.read(cx).is_editing_block(),
+                )
+            })
+            .unwrap();
+        assert_eq!(got, (want, true), "{key} keeps the block open");
+    }
+    click_and_settle(cx, window, "doc-align-right");
+    let right = cx
+        .update_window(window.into(), |_, _, cx| {
+            view.read(cx).state().block("7@1").unwrap().look.align
+        })
+        .unwrap();
+    assert_eq!(right, Align::Right);
+
+    // Tab and Shift+Tab indent a paragraph, and nest a numbered list under its parent.
+    step(cx, window, |window, cx| window.press("tab", cx));
+    settle(cx, window);
+    let indent = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| {
+            view.read(cx).state().block("7@1").unwrap().look.indent
+        })
+        .unwrap()
+    };
+    assert_eq!(indent(cx), 1);
+    step(cx, window, |window, cx| window.press("tab", cx));
+    settle(cx, window);
+    assert_eq!(indent(cx), 2);
+    step(cx, window, |window, cx| window.press("shift-tab", cx));
+    settle(cx, window);
+    assert_eq!(indent(cx), 1);
+    click_and_settle(cx, window, "doc-outdent");
+    assert_eq!(indent(cx), 0);
+    click_and_settle(cx, window, "doc-outdent");
+    assert_eq!(indent(cx), 0, "never below zero");
+
+    // Two numbered items: the second, tabbed in, counts a, b. under the first.
+    click_and_settle(cx, window, "doc-fmt-numbered");
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.press("enter", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| window.input("child", cx));
+    step(cx, window, |window, cx| window.press("tab", cx));
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        let blocks = view.read(cx).state().pages[0].blocks.clone();
+        assert_eq!(DocBlock::of(&blocks[2]), DocBlock::Numbered);
+        assert_eq!(blocks[2].look.indent, 1);
+        let marker = |id: &str, window: &mut gpui_kit::Window| {
+            window.try_find(format!("doc-marker-{id}")).is_some()
+        };
+        assert!(marker("7@1", window) && marker(&blocks[2].id, window));
+    });
+}
+
+#[gpui_kit::test]
+fn find_and_replace_highlights_counts_steps_replaces_one_or_all_and_closes_on_escape(
+    cx: &mut TestAppContext,
+) {
+    let (window, app, view) = open_spec_document(cx);
+    // "Ship it ship it" gives two hits of "ship" in one block next to "Goals".
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Ship it, ship it, ship", cx);
+        window.press("ctrl-f", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(view.read(cx).find_open(), "Ctrl+F in a block opens Find");
+        assert!(window.try_find("doc-find").is_some());
+        assert!(
+            !view.read(cx).is_editing_block(),
+            "every block draws as text"
+        );
+        window.input("ship", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert_eq!(view.read(cx).find_counts(cx), (3, 0));
+        window.press("enter", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert_eq!(view.read(cx).find_counts(cx), (3, 1), "Enter is next");
+        window.press("shift-enter", cx);
+        window.press("shift-enter", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert_eq!(
+            view.read(cx).find_counts(cx),
+            (3, 2),
+            "Shift+Enter is previous, wrapping"
+        );
+        window.click("doc-find-next", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert_eq!(view.read(cx).find_counts(cx), (3, 0));
+        // Replace the one in view, then the rest at once.
+        window.click("doc-replace-input", cx);
+        window.input("sail", cx);
+        window.click("doc-replace", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert_eq!(doc_texts(&app, cx)[1], "sail it, ship it, ship");
+        assert_eq!(view.read(cx).find_counts(cx).0, 2);
+        window.click("doc-replace-all", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert_eq!(doc_texts(&app, cx)[1], "sail it, sail it, sail");
+        assert_eq!(view.read(cx).find_counts(cx).0, 0);
+        // All of it is one undo step.
+        window.click("doc-undo", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx)[1], "sail it, ship it, ship");
+    });
+    // Escape closes the bar.
+    step(cx, window, |window, cx| window.press("escape", cx));
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(!view.read(cx).find_open());
+        assert!(window.try_find("doc-find").is_none());
+    });
+    // Ctrl+H opens it on the Replace field.
+    step(cx, window, |window, cx| {
+        window.click("doc-block-6@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-h", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(view.read(cx).find_open());
+        assert!(window.try_find("doc-replace-input").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn markdown_prefixes_and_three_dashes_convert_a_block_as_you_type(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+    });
+    settle(cx, window);
+    let kind = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| {
+            let b = view.read(cx).state().block("7@1").unwrap().clone();
+            (DocBlock::of(&b), cboard_web::notes::text_of(&b.spans))
+        })
+        .unwrap()
+    };
+    // Each prefix, typed a key at a time, becomes its block and leaves the prefix behind; Enter on
+    // the empty item then ends it so the next prefix starts on a paragraph again.
+    for (typed, want) in [
+        (&["#", " "][..], DocBlock::Heading(1)),
+        (&["#", "#", " "][..], DocBlock::Heading(2)),
+        (&["#", "#", "#", " "][..], DocBlock::Heading(3)),
+        (&["-", " "][..], DocBlock::List),
+        (&["*", " "][..], DocBlock::List),
+        (&["1", ".", " "][..], DocBlock::Numbered),
+        (&["[", "]", " "][..], DocBlock::Task),
+        (&[">", " "][..], DocBlock::Quote),
+    ] {
+        for key in typed {
+            let key: &'static str = key;
+            input_and_settle(cx, window, key);
+        }
+        assert_eq!(kind(cx), (want, String::new()), "{typed:?}");
+        // Back to a paragraph for the next one.
+        click_and_settle(cx, window, "doc-fmt-paragraph");
+        step(cx, window, |window, cx| {
+            window.click("doc-block-7@1", cx);
+            window.render_frame(cx);
+        });
+        settle(cx, window);
+    }
+    // A prefix with text after it keeps the text; one pasted in a single go is not a shortcut.
+    input_and_settle(cx, window, "#");
+    input_and_settle(cx, window, " ");
+    input_and_settle(cx, window, "Title");
+    // Leaving the block saves it: the heading keeps what was typed after the prefix.
+    click_and_settle(cx, window, "doc-block-6@1");
+    assert_eq!(kind(cx), (DocBlock::Heading(1), "Title".to_owned()));
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+    });
+    click_and_settle(cx, window, "doc-fmt-paragraph");
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("- pasted", cx);
+    });
+    settle(cx, window);
+    click_and_settle(cx, window, "doc-block-6@1");
+    assert_eq!(kind(cx), (DocBlock::Paragraph, "- pasted".to_owned()));
+
+    // "---" and Enter is a horizontal rule, and a paragraph opens after it.
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("---", cx);
+        window.press("enter", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        let blocks = view.read(cx).state().pages[0].blocks.clone();
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        assert!(blocks[1].look.divider, "{blocks:?}");
+        assert!(blocks[1].look.divider && cboard_web::notes::text_of(&blocks[1].spans).is_empty());
+        assert!(!blocks[2].look.divider);
+        assert!(
+            view.read(cx).is_editing_block(),
+            "the new paragraph is open"
+        );
+        assert!(window.try_find("doc-divider-7@1").is_some());
+        // Backspace at the start of the paragraph under a rule removes the rule.
+        window.press("backspace", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        let blocks = view.read(cx).state().pages[0].blocks.clone();
+        assert!(blocks.iter().all(|b| !b.look.divider), "the rule is gone");
+    });
+    // The bar's divider inserts one after the open block (and a paragraph to carry on in).
+    click_and_settle(cx, window, "doc-divider");
+    step(cx, window, |_, cx| {
+        let blocks = view.read(cx).state().pages[0].blocks.clone();
+        assert_eq!(blocks.iter().filter(|b| b.look.divider).count(), 1);
+        assert!(
+            !blocks.last().unwrap().look.divider,
+            "a paragraph follows the rule"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn the_title_in_the_header_renames_in_place_and_the_count_footer_toggles(cx: &mut TestAppContext) {
+    let (window, app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        let xs = top_bar_xs(window);
+        window.click("nb-header-title", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).title_editing());
+        assert_eq!(window.find("nb-header-rename").value(), Some("Spec"));
+        window.press("ctrl-a", cx);
+        window.input("Plan B", cx);
+        window.press("enter", cx);
+        assert_top_bar_at(window, &xs, "renaming in the header");
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(!view.read(cx).title_editing());
+        assert_eq!(
+            view.read(cx).state().selected_notebook().unwrap().title,
+            "Plan B"
+        );
+        assert!(window.try_find("nb-header-rename").is_none());
+        // Escape leaves the old title alone.
+        window.click("nb-header-title", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Nope", cx);
+        window.press("escape", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(!view.read(cx).title_editing());
+        assert_eq!(
+            view.read(cx).state().selected_notebook().unwrap().title,
+            "Plan B"
+        );
+        assert!(window.try_find("nb-header-title").is_some());
+        let _ = &app;
+    });
+
+    // "Goals" and "Ship it": three words and eleven characters.
+    step(cx, window, |window, cx| {
+        window.click("doc-sheet", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("doc-stats").is_some());
+        assert_eq!(view.read(cx).doc_counts(cx), (3, 12));
+        window.press("ctrl-shift-c", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(!view.read(cx).stats_open());
+        assert!(window.try_find("doc-stats").is_none());
+        window.press("ctrl-shift-c", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(window.try_find("doc-stats").is_some());
+        // Typing moves the count.
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("one two three four", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).doc_counts(cx), (5, 23));
+    });
+}
+
+#[gpui_kit::test]
+fn the_font_menu_and_the_size_stepper_change_the_block(cx: &mut TestAppContext) {
+    use cboard_web::notes::DocFont;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.click("doc-font", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(window.try_find("doc-font-menu").is_some());
+        window.click("doc-font-serif", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert_eq!(b.look.font, DocFont::Serif);
+        assert!(window.try_find("doc-font-menu").is_none());
+        assert!(view.read(cx).is_editing_block());
+        window.click("doc-size-up", cx);
+        window.click("doc-size-up", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert_eq!(b.look.size, Some(17), "15 px paragraph, two steps up");
+        window.click("doc-size-down", cx);
+        window.click("doc-size-down", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert_eq!(b.look.size, None, "back at the block's own size");
+    });
+}

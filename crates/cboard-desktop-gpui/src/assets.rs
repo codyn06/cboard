@@ -53,7 +53,15 @@ icon_assets!(
         RefreshCw,
         Search,
         SlidersHorizontal,
-        TriangleAlert
+        TriangleAlert,
+        Baseline,
+        ListIndentDecrease,
+        ListIndentIncrease,
+        RemoveFormatting,
+        TextAlignCenter,
+        TextAlignEnd,
+        TextAlignJustify,
+        TextAlignStart
     ]
 );
 
