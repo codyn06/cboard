@@ -15,10 +15,10 @@ use gpui_kit::{
     },
     div, percentage,
     prelude::FluentBuilder as _,
-    px, Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
-    Transformation, Window,
+    px, Animation, AnimationExt as _, AppContext as _, ClipboardItem, Context, Entity,
+    EventEmitter, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Task,
+    TestSupportExt as _, Transformation, Window,
 };
 use serde::Deserialize;
 use std::{
@@ -305,6 +305,8 @@ pub struct DocsView {
     list: Option<Result<Listing, String>>,
     selected: Option<String>,
     body: Option<Result<String, String>>,
+    /// The SHA-256 the server reports for the open file.
+    sha: Option<String>,
     reading: Option<Task<()>>,
     listing: Option<Task<()>>,
     spin_started: Option<Instant>,
@@ -346,6 +348,7 @@ impl DocsView {
             file_warning: None,
             selected: None,
             body: None,
+            sha: None,
             reading: None,
             listing: None,
             spin_started: None,
@@ -509,8 +512,12 @@ impl DocsView {
         cx.notify();
     }
 
-    fn received(&mut self, result: Result<String, crate::api::ReadError>) {
+    fn received(&mut self, result: Result<(String, String), crate::api::ReadError>) {
         self.file_warning = None;
+        let result = result.map(|(text, sha)| {
+            self.sha = (!sha.is_empty()).then_some(sha);
+            text
+        });
         match result {
             Err(err) if err.transient && matches!(self.body, Some(Ok(_))) => {
                 self.file_warning = Some(err.message)
@@ -521,6 +528,7 @@ impl DocsView {
     fn open(&mut self, path: String, cx: &mut Context<Self>) {
         if self.selected.as_ref() != Some(&path) {
             self.body = None;
+            self.sha = None;
             self.file_warning = None;
             self.link_notice = None;
             if self
@@ -626,6 +634,7 @@ impl DocsView {
         }));
         self.selected = Some(open.into());
         self.body = Some(Ok(body.into()));
+        self.sha = Some("0123456789abcdef".into());
         self.pointers = Some(pointers.iter().map(|(p, n)| ((*p).into(), *n)).collect());
         self.pointers_at = Some(Instant::now());
         self.listing = Some(cx.spawn(async move |_, _| std::future::pending::<()>().await));
@@ -1159,11 +1168,57 @@ impl Render for DocsView {
             } else {
                 format!("Updated {} d ago", age / 1440)
             };
+            let copy_path = entry.path.clone();
+            let reload_path = entry.path.clone();
             let mut header = div()
                 .p_3()
                 .border_b_1()
                 .border_color(p.border)
-                .child(entry.path.clone())
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(entry.path.clone()))
+                        .when_some(self.sha.clone(), |this, sha| {
+                            let short: String = sha.chars().take(7).collect();
+                            this.child(
+                                div()
+                                    .id("docs-sha")
+                                    .test_support()
+                                    .text_xs()
+                                    .text_color(p.text_2)
+                                    .child(short),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("docs-copy-path")
+                                .test_support()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(p.accent_text)
+                                .child("Copy path")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_path.clone(),
+                                    ));
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("docs-reload-file")
+                                .test_support()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(p.accent_text)
+                                .child("Refresh")
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.open(reload_path.clone(), cx);
+                                })),
+                        ),
+                )
                 .child(div().text_xs().text_color(p.text_2).child(format!(
                     "{}  ·  {} bytes  ·  {modified}  ·  Read only",
                     entry.badge(now),
@@ -1371,9 +1426,11 @@ mod tests {
             assert_eq!(listing.entries.len(), 2);
             for e in listing.entries {
                 assert_eq!(
-                    api.fetch_workspace_file(&project, &e.path).await.unwrap(),
+                    api.fetch_workspace_file(&project, &e.path).await.unwrap().0,
                     "# Guide"
                 );
+                let sha = api.fetch_workspace_file(&project, &e.path).await.unwrap().1;
+                assert_eq!(sha.len(), 64, "the server reports the file's SHA-256");
             }
             // The inbound pointer read goes through the same query route: a fresh project has none.
             assert!(api.fetch_pointer_counts(&project).await.unwrap().is_empty());
@@ -1395,11 +1452,11 @@ mod tests {
     fn failed_file_refresh_retains_the_last_good_version_until_retry() {
         let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
         let mut view = DocsView::empty(api, "demo".into());
-        view.received(Ok("previous".into()));
+        view.received(Ok(("previous".into(), String::new())));
         view.received(Err(crate::api::ReadError::temporary("unavailable".into())));
         assert!(view.file_warning.is_some());
         assert_eq!(view.body.as_ref().unwrap().as_deref(), Ok("previous"));
-        view.received(Ok("current".into()));
+        view.received(Ok(("current".into(), String::new())));
         assert!(view.file_warning.is_none());
         assert_eq!(view.body.unwrap().unwrap(), "current");
     }

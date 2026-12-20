@@ -472,17 +472,19 @@ impl ApiClient {
         &self,
         project: &str,
         path: &str,
-    ) -> Result<String, ReadError> {
+    ) -> Result<(String, String), ReadError> {
         #[derive(Deserialize)]
         struct FileReply {
             text: String,
+            #[serde(default)]
+            sha256: String,
         }
         let pid = percent_encode_component(project);
         let path = percent_encode_component(path);
         let reply: FileReply = self
             .get_response(&format!("/v1/projects/{pid}/workspace/file?path={path}"))
             .await?;
-        Ok(reply.text)
+        Ok((reply.text, reply.sha256))
     }
 
     pub async fn fetch_workspace_root(&self, project_id: &str) -> Result<Option<String>, String> {
