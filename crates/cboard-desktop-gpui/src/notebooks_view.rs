@@ -1297,7 +1297,14 @@ impl NotebooksView {
             crate::notebooks_model::DocBlock::of(b) == crate::notebooks_model::DocBlock::Paragraph
                 && b.spans.iter().all(|s| s.text.is_empty())
         }) {
-            self.begin_edit(&last.id, cx);
+            if self.editing.as_deref() == Some(last.id.as_str()) {
+                // Already the open block: the click took the focus away, so give it back.
+                self.pending_edit_text = Some(self.edit_value(cx));
+                self.pending_cursor = Some(Caret::End);
+                cx.notify();
+            } else {
+                self.begin_edit(&last.id, cx);
+            }
             return;
         }
         self.commit_edit(cx);
@@ -2458,6 +2465,8 @@ impl Render for NotebooksView {
 /// A document's sheet and the column of text on it, in logical pixels.
 const DOC_SHEET_W: f32 = 816.0;
 const DOC_COLUMN_W: f32 = 680.0;
+/// The title's type size; its box is 1.5 times that so large text and descenders are not clipped.
+const DOC_TITLE_SIZE: f32 = 34.0;
 
 /// Width of the page thumbnail strip, and of its collapsed handle.
 const STRIP_W: f32 = 128.0;
@@ -3307,11 +3316,15 @@ impl NotebooksView {
             );
         }
         let title = if self.editable {
-            Input::new(&self.title_input)
+            // Taller than the text (line height 1.3, a little extra below) so descenders are not cut.
+            // (`Input::h` only sizes multi-line fields, so the height goes through `Styled`.)
+            let field = Input::new(&self.title_input)
                 .id("doc-title")
                 .appearance(false)
-                .bordered(false)
-                .text_size(px(34.0))
+                .bordered(false);
+            gpui_kit::Styled::h(field, px(DOC_TITLE_SIZE * 1.5))
+                .text_size(px(DOC_TITLE_SIZE))
+                .line_height(px(DOC_TITLE_SIZE * 1.3))
                 .font_weight(FontWeight::BOLD)
                 .text_color(p.text)
                 .into_any_element()
@@ -3319,7 +3332,8 @@ impl NotebooksView {
             div()
                 .id("doc-title")
                 .test_support()
-                .text_size(px(34.0))
+                .text_size(px(DOC_TITLE_SIZE))
+                .line_height(px(DOC_TITLE_SIZE * 1.3))
                 .font_weight(FontWeight::BOLD)
                 .child(
                     self.state

@@ -3487,7 +3487,7 @@ fn a_document_edits_as_one_page_enter_splits_backspace_joins_and_arrows_cross_bl
     step(cx, window, |window, cx| {
         assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world"]);
         // A click in the blank space under the text continues writing in a new paragraph.
-        window.click("doc-append", cx);
+        window.click_at("doc-append", point(px(20.0), px(20.0)), cx);
     });
     step(cx, window, |window, cx| {
         for _ in 0..3 {
@@ -3500,7 +3500,7 @@ fn a_document_edits_as_one_page_enter_splits_backspace_joins_and_arrows_cross_bl
     step(cx, window, |window, cx| {
         assert_eq!(doc_texts(&app, cx), ["Goals", "Hello >world", "More", ""]);
         // The last paragraph is empty, so a click below reuses it instead of adding another.
-        window.click("doc-append", cx);
+        window.click_at("doc-append", point(px(20.0), px(20.0)), cx);
     });
     step(cx, window, |window, cx| {
         for _ in 0..3 {
@@ -3574,6 +3574,11 @@ fn a_document_has_an_editable_title_on_its_sheet(cx: &mut TestAppContext) {
             "title heads the sheet"
         );
         assert_eq!(window.find("doc-title").value(), Some("Spec"));
+        assert!(
+            title.size.height >= px(34.0 * 1.4),
+            "the title box is taller than its text: {:?}",
+            title.size.height
+        );
         window.click("doc-title", cx);
         window.press("ctrl-a", cx);
         window.input("Plan", cx);
