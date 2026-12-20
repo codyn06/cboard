@@ -3115,6 +3115,83 @@ fn document_marks_apply_from_the_bar_and_the_keyboard_and_survive_enter(cx: &mut
 }
 
 #[gpui_kit::test]
+fn marks_draw_in_place_under_the_field_text_and_line_up_with_it(cx: &mut TestAppContext) {
+    let (window, _app, view) = open_spec_document(cx);
+    // Long enough to wrap on the 816 px sheet, with marks that start mid-line and end on the next.
+    let text = "The quick brown fox jumps over the lazy dog and keeps running past the edge of the page until the line has to wrap onto a second row, then a third row of the same block.";
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input(text, cx);
+        window.press("home", cx);
+        for _ in 0..4 {
+            window.press("right", cx);
+        }
+        window.press("ctrl-shift-right", cx);
+        window.press("ctrl-b", cx);
+        window.press("ctrl-shift-right", cx);
+        window.press("ctrl-i", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("doc-inplace-7@1").is_some(),
+            "a block with marks shows them in place while it is edited"
+        );
+        assert!(
+            window.try_find("doc-preview-7@1").is_none(),
+            "no copy beside the field"
+        );
+        // Before, inside, after and across the marks, on each of the wrapped rows.
+        let at = [0, 4, 9, 12, 40, 90, 120, text.len() - 1];
+        let pos = view
+            .read(cx)
+            .doc_inplace_positions(&at, cx)
+            .expect("positions");
+        assert!(
+            pos.iter()
+                .map(|(c, _)| f32::from(c.y) as i32)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                >= 3,
+            "wraps onto rows"
+        );
+        for (i, (copy, field)) in at.iter().zip(&pos) {
+            assert!(
+                (copy.x - field.x).abs() < px(0.51),
+                "x at {i}: {copy:?} vs {field:?}"
+            );
+            assert!(
+                (copy.y - field.y).abs() < px(0.51),
+                "y at {i}: {copy:?} vs {field:?}"
+            );
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn a_block_with_a_chip_and_marks_keeps_the_copy_beside_the_field(cx: &mut TestAppContext) {
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("see [[cite:ws:docs/guide.md]] now", cx);
+        window.press("ctrl-a", cx);
+        window.press("ctrl-b", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).is_editing_block());
+        assert!(window.try_find("doc-preview-7@1").is_some());
+        assert!(window.try_find("doc-inplace-7@1").is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn a_link_needs_an_address_and_ctrl_k_opens_it_in_the_field_context(cx: &mut TestAppContext) {
     use cboard_web::notes::has_mark;
     let (window, app, view) = open_spec_document(cx);

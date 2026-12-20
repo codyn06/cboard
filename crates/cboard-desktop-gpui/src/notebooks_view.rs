@@ -342,6 +342,8 @@ pub struct NotebooksView {
     annotate: bool,
     /// Where each document block and the sheet were last painted, in window space.
     block_rects: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// The layout of the styled copy drawn under the field of the block being edited (tests).
+    doc_overlay: Rc<RefCell<Option<gpui_kit::TextLayout>>>,
     /// The document's title above the first block, and the notebook and title it last showed.
     title_input: Entity<InputState>,
     title_synced: Option<(String, String)>,
@@ -557,6 +559,7 @@ impl NotebooksView {
             picker_task: None,
             annotate: false,
             block_rects: Rc::default(),
+            doc_overlay: Rc::default(),
             title_input,
             title_synced: None,
             pending_edit_text: None,
@@ -3589,9 +3592,77 @@ impl NotebooksView {
                     }
                     None => render_spans(&b.spans, &|t| self.cite_label(t)),
                 };
-                let rich = editing && rendered.is_rich() && !self.annotate;
-                let body = if editing {
-                    let field = self.doc_field(color, cx);
+                let look = FieldLook {
+                    size,
+                    bold,
+                    mono: mono.then(|| mono_family.clone()),
+                };
+                let has_marks = rendered.runs.iter().any(|(_, s)| !s.is_plain());
+                let has_chips = !rendered.chips.is_empty();
+                // Marks show in place: the field's own text is clear and a styled copy of the
+                // block is drawn under it. A chip is drawn by the field at its own width, so a
+                // block with both keeps the styled copy beside the field instead.
+                let in_place = editing && has_marks && !has_chips && !self.annotate;
+                let rich = editing && has_marks && has_chips && !self.annotate;
+                let body = if in_place {
+                    // The field lays its text out in one weight, so bold is drawn by striking the
+                    // bold runs twice a hair apart: every glyph keeps the width the field gave it.
+                    let all = run_highlights(&rendered, p);
+                    let base: Vec<_> = all
+                        .iter()
+                        .cloned()
+                        .map(|(r, mut s)| {
+                            s.font_weight = None;
+                            (r, s)
+                        })
+                        .collect();
+                    let strike: Vec<_> = all
+                        .iter()
+                        .cloned()
+                        .map(|(r, s)| {
+                            if s.font_weight.is_some() {
+                                let mut s = s;
+                                s.font_weight = None;
+                                (r, s)
+                            } else {
+                                (
+                                    r,
+                                    HighlightStyle {
+                                        color: Some(gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)),
+                                        ..Default::default()
+                                    },
+                                )
+                            }
+                        })
+                        .collect();
+                    let bolded = all.iter().any(|(_, s)| s.font_weight.is_some());
+                    let styled = StyledText::new(rendered.text.clone()).with_highlights(base);
+                    *self.doc_overlay.borrow_mut() = Some(styled.layout().clone());
+                    let copy = |left: f32, text: StyledText| {
+                        div()
+                            .absolute()
+                            .top(px(DOC_FIELD_INSET.1))
+                            .left(px(left))
+                            .right(px(DOC_FIELD_INSET.0))
+                            .text_color(color)
+                            .child(text)
+                    };
+                    div()
+                        .id(format!("doc-inplace-{}", b.id))
+                        .test_support()
+                        .relative()
+                        .w_full()
+                        .child(copy(DOC_FIELD_INSET.0, styled))
+                        .when(bolded, |this| {
+                            this.child(copy(
+                                DOC_FIELD_INSET.0 + 0.6,
+                                StyledText::new(rendered.text.clone()).with_highlights(strike),
+                            ))
+                        })
+                        .child(self.doc_field(gpui_kit::hsla(0.0, 0.0, 0.0, 0.0), look.clone(), cx))
+                        .into_any_element()
+                } else if editing {
+                    let field = self.doc_field(color, look.clone(), cx);
                     if rich {
                         // The field cannot style a run, so a styled copy of the block is
                         // shown under it while it carries marks or chips.
@@ -3677,7 +3748,7 @@ impl NotebooksView {
                         .items_start()
                         .gap(px(8.0))
                         .text_size(px(size))
-                        .line_height(px(size * 1.5))
+                        .line_height(px(doc_line_height(size)))
                         .text_color(color)
                         .when(bold, |this| this.font_weight(FontWeight::BOLD))
                         .when(mono, |this| this.font_family(mono_family.clone()))
@@ -4542,7 +4613,7 @@ impl NotebooksView {
     /// the change.
     /// The wrapping field a document block is edited in. Escape drops the change; Backspace at the
     /// start and Up/Down at the edge lines are taken before the text engine sees them.
-    fn doc_field(&self, text_color: Hsla, cx: &mut Context<Self>) -> AnyElement {
+    fn doc_field(&self, text_color: Hsla, look: FieldLook, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity();
         div()
             .w_full()
@@ -4584,6 +4655,12 @@ impl NotebooksView {
                     .appearance(false)
                     .bordered(false)
                     .text_color(text_color)
+                    // The block's own type, so the field's text sits where the drawn text does.
+                    .text_size(px(look.size))
+                    .line_height(px(doc_line_height(look.size)))
+                    .p_0()
+                    .when(look.bold, |this| this.font_weight(FontWeight::BOLD))
+                    .when_some(look.mono, |this, family| this.font_family(family))
                     .on_token_click(move |ev, _, app| {
                         let target = ev.token().id().to_string();
                         me.update(app, |view, cx| view.open_target(&target, cx));
@@ -4607,6 +4684,23 @@ impl NotebooksView {
             )
             .into_any_element()
     }
+}
+
+/// The type a block is drawn in, which its field is given too.
+#[derive(Clone)]
+struct FieldLook {
+    size: f32,
+    bold: bool,
+    mono: Option<gpui_kit::SharedString>,
+}
+
+/// Where the field's text starts inside the field: the styled copy under it is drawn here.
+const DOC_FIELD_INSET: (f32, f32) = (10.0, 8.0);
+
+/// The line height of a block of text `size` px: whole pixels, so the field (which rounds) and
+/// the drawn text break and stack lines alike.
+fn doc_line_height(size: f32) -> f32 {
+    (size * 1.5).round()
 }
 
 /// "1 mark" or "N marks": what a section of the outline says about the ink in its margin.
@@ -5060,6 +5154,25 @@ impl NotebooksView {
     }
 
     /// The caret of the block being edited, in bytes.
+    /// Where the styled copy under the field and the field itself put the text at each byte of
+    /// the block being edited: (copy, field) per offset, for checking they sit on each other.
+    pub fn doc_inplace_positions(
+        &self,
+        offsets: &[usize],
+        cx: &gpui_kit::App,
+    ) -> Option<Vec<(Point<Pixels>, Point<Pixels>)>> {
+        let layout = self.doc_overlay.borrow().clone()?;
+        let field = self.doc_input.read(cx);
+        offsets
+            .iter()
+            .map(|&i| {
+                let copy = layout.position_for_index(i)?;
+                let theirs = field.range_to_bounds(&(i..i))?.origin;
+                Some((copy, theirs))
+            })
+            .collect()
+    }
+
     pub fn doc_cursor(&self, cx: &gpui_kit::App) -> usize {
         self.doc_input.read(cx).cursor()
     }
