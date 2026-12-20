@@ -512,6 +512,9 @@ impl NotebooksView {
             TextareaState::new(window, cx)
                 .auto_grow(1, 400)
                 .submit_on_enter(true)
+                // Typing is one undo step only until a pause: Ctrl+Z takes back the last few
+                // words, not the whole line (a space also ends a step, see after_doc_change).
+                .undo_group_interval(DOC_UNDO_PAUSE)
         });
         cx.subscribe(&doc_input, |view, _, ev: &InputEvent, cx| match ev {
             InputEvent::PressEnter { shift: false, .. } => view.split_block(cx),
@@ -1409,14 +1412,19 @@ impl NotebooksView {
             self.commit_edit(cx);
             return;
         };
-        let mut ops = crate::notebooks_model::doc_edit_ops(&block, &text);
+        let typed = crate::notebooks_model::doc_edit_ops(&block, &text);
         // The marks of the typed-over text stay, so a bold tail is still bold in the new block.
         block.spans = doc_text::spans_after_text(&block.spans, &text);
-        ops.extend(
-            cboard_web::notes::split_ops(&page, &block, at)
-                .iter()
-                .filter_map(|op| serde_json::to_value(op).ok()),
-        );
+        if !typed.is_empty() {
+            // The typing is a step of its own: Ctrl+Z in the new line takes the line back and
+            // leaves what was typed, instead of taking both.
+            self.state.set_doc_block_text(&id, &text);
+            self.write_recorded(Value::Array(typed), After::Nothing, cx);
+        }
+        let ops: Vec<Value> = cboard_web::notes::split_ops(&page, &block, at)
+            .iter()
+            .filter_map(|op| serde_json::to_value(op).ok())
+            .collect();
         self.state.set_doc_block_text(&id, &text[..caret]);
         self.editing = None;
         self.write_recorded(Value::Array(ops), After::EditNewBlock, cx);
@@ -5625,9 +5633,9 @@ impl NotebooksView {
                 view.doc_action(DocKey::Backspace, cx);
             }))
             // The field's own bindings (undo, redo, find, replace, Tab) belong to the document.
-            .capture_action(cx.listener(|view, _: &InputUndo, _, cx| view.field_undo_key(true, cx)))
+            .capture_action(cx.listener(|view, _: &InputUndo, window, cx| view.field_undo_key(true, window, cx)))
             .capture_action(
-                cx.listener(|view, _: &InputRedo, _, cx| view.field_undo_key(false, cx)),
+                cx.listener(|view, _: &InputRedo, window, cx| view.field_undo_key(false, window, cx)),
             )
             .capture_action(cx.listener(|view, _: &InputSearch, _, cx| {
                 view.open_find(false, cx);
@@ -5793,6 +5801,18 @@ fn text_align_of(align: Align) -> gpui_kit::TextAlign {
         Align::Left | Align::Justify => gpui_kit::TextAlign::Left,
     }
 }
+
+/// The byte `at` clamped into `text` and onto a character boundary.
+fn st_cursor_clamped(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// A pause this long in typing starts a new undo step in the open field.
+const DOC_UNDO_PAUSE: std::time::Duration = std::time::Duration::from_millis(900);
 
 /// How far a nesting level pushes a block in, in logical pixels.
 const INDENT_PX: f32 = 28.0;
@@ -6187,6 +6207,19 @@ impl NotebooksView {
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(150));
         if !moved && self.pending_edit_text.is_none() {
             self.field_undos = 0;
+        }
+        // A word typed and followed by a space is one undo step: the space ends it.
+        let word_end = !moved
+            && self.pending_edit_text.is_none()
+            && text.chars().count() > before
+            && text[..st_cursor_clamped(&text, self.doc_input.read(cx).cursor())]
+                .ends_with(char::is_whitespace);
+        if word_end {
+            self.doc_input.update(cx, |st, cx| {
+                // Setting the selection to itself ends the run of typing the field merges.
+                let range = st.selected_range();
+                st.set_selected_range(range, cx);
+            });
         }
         // Text the field's own undo or redo restored is not a prefix just typed.
         if !moved
@@ -6818,6 +6851,7 @@ impl NotebooksView {
         } else {
             self.field_undos = 0;
             self.undo(cx);
+            self.keys_to_view(window, cx);
         }
     }
 
@@ -6827,12 +6861,13 @@ impl NotebooksView {
             window.dispatch_action(InputRedo.boxed_clone(), cx);
         } else {
             self.redo(cx);
+            self.keys_to_view(window, cx);
         }
     }
 
     /// The field's own Undo reached the document field: it takes the key while it has typing to
     /// take back, else the saved history does.
-    fn field_undo_key(&mut self, undo: bool, cx: &mut Context<Self>) {
+    fn field_undo_key(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.documents {
             return;
         }
@@ -6856,6 +6891,14 @@ impl NotebooksView {
             self.undo(cx);
         } else {
             self.redo(cx);
+        }
+        self.keys_to_view(window, cx);
+    }
+
+    /// When no block is open the field is not drawn: the keys (the next Ctrl+Z) go to the view.
+    fn keys_to_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_block().is_none() {
+            self.view_focus.focus(window, cx);
         }
     }
 
@@ -7224,6 +7267,11 @@ impl NotebooksView {
     pub fn find_counts(&self, cx: &gpui_kit::App) -> (usize, usize) {
         let len = self.hits(cx).len();
         (len, self.find_cur.min(len.saturating_sub(1)))
+    }
+
+    /// The text in the open field (what is typed, before it is saved).
+    pub fn field_text(&self, cx: &gpui_kit::App) -> String {
+        self.doc_input.read(cx).value().to_string()
     }
 
     /// Where the text of the open field starts on screen, so a test can compare it with where the

@@ -4294,6 +4294,73 @@ fn window_has(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static 
     step(cx, window, |window, _| window.try_find(id).is_some())
 }
 
+fn field_text(view: &Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>, cx: &mut TestAppContext, window: WindowHandle<Root>) -> String {
+    cx.update_window(window.into(), |_, _, cx| view.read(cx).field_text(cx))
+        .unwrap()
+}
+
+fn type_by_character(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &str) {
+    for ch in text.chars() {
+        step(cx, window, |window, cx| window.input(&ch.to_string(), cx));
+    }
+}
+
+#[gpui_kit::test]
+fn ctrl_z_takes_back_typing_a_word_or_a_pause_at_a_time_not_the_whole_line(
+    cx: &mut TestAppContext,
+) {
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+    });
+    type_by_character(cx, window, "one two three");
+    assert_eq!(field_text(&view, cx, window), "one two three");
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, window);
+    assert_eq!(field_text(&view, cx, window), "one two ", "the last word only");
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, window);
+    assert_eq!(field_text(&view, cx, window), "one ", "then the one before");
+    // Redo puts a word back.
+    step(cx, window, |window, cx| window.press("ctrl-y", cx));
+    settle(cx, window);
+    assert_eq!(field_text(&view, cx, window), "one two ");
+    // A pause in typing is a step of its own, even inside a word.
+    type_by_character(cx, window, "fo");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    type_by_character(cx, window, "ur");
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, window);
+    assert_eq!(field_text(&view, cx, window), "one two fo", "the typing after the pause");
+}
+
+#[gpui_kit::test]
+fn ctrl_z_in_a_new_line_takes_the_line_back_and_keeps_the_text_typed_before_enter(
+    cx: &mut TestAppContext,
+) {
+    let (window, app, _view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+    });
+    type_by_character(cx, window, "Brand new line");
+    step(cx, window, |window, cx| window.press("enter", cx));
+    settle(cx, window);
+    let texts = cx.update_window(window.into(), |_, _, cx| doc_texts(&app, cx)).unwrap();
+    assert_eq!(texts, ["Goals", "Brand new line", ""]);
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, window);
+    let texts = cx.update_window(window.into(), |_, _, cx| doc_texts(&app, cx)).unwrap();
+    assert_eq!(texts, ["Goals", "Brand new line"], "the whole line was not wiped");
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, window);
+    let texts = cx.update_window(window.into(), |_, _, cx| doc_texts(&app, cx)).unwrap();
+    assert_eq!(texts, ["Goals", "Ship it"], "the typing is the next step");
+}
+
 /// Opens a menu of the format bar and picks one of its items.
 fn pick_menu(
     cx: &mut TestAppContext,
@@ -4415,17 +4482,23 @@ fn undo_and_redo_take_back_text_splits_formats_alignment_and_indent_step_by_step
         Some((DocBlock::Paragraph, Align::Left, 0)),
         "format undone"
     );
-    // The split and the text typed with it are one step.
+    // The split and the text typed before it are two steps: the line goes first, the text stays.
     click_and_settle(cx, window, "doc-undo");
     let texts = cx
         .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
         .unwrap();
-    assert_eq!(
-        texts,
-        ["Goals", "Ship it"],
-        "split and typing taken back together"
-    );
+    assert_eq!(texts, ["Goals", "Ship it today"], "the split is taken back alone");
+    click_and_settle(cx, window, "doc-undo");
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
+    assert_eq!(texts, ["Goals", "Ship it"], "then the typing");
     // Redo brings them back in order, from the button and from the keyboard.
+    click_and_settle(cx, window, "doc-redo");
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
+    assert_eq!(texts, ["Goals", "Ship it today"]);
     click_and_settle(cx, window, "doc-redo");
     let texts = cx
         .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
