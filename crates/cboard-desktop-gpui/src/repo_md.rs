@@ -521,6 +521,10 @@ mod tests {
             1,
             "one section, rule kept"
         );
+        // Indented text is left alone; CRLF files split mid-file too.
+        assert!(sections("  Title\n---\n").iter().all(|s| s.id.is_none()));
+        let s = sections("intro\r\n\r\nTitle\r\n===\r\n");
+        assert_eq!(s[1].id.as_deref(), Some("title"));
         // CRLF files still split.
         let s = sections("Title\r\n=====\r\nbody\r\n");
         assert_eq!(s[0].id.as_deref(), Some("title"));
