@@ -181,11 +181,18 @@ pub fn sections(src: &str) -> Vec<Section> {
         out.push(current);
     }
     // Each section is drawn on its own, so a `[x][ref]` link finds its `[ref]: url` line in the
-    // same text. Definitions draw nothing.
+    // same text. Definitions draw nothing; only the ones a section uses are copied in.
     if !defs.is_empty() {
         for s in &mut out {
+            let lower = s.text.to_lowercase();
             for line in defs.lines() {
-                if !s.text.lines().any(|l| l == line) {
+                let label = line
+                    .trim_start()
+                    .strip_prefix('[')
+                    .and_then(|l| l.split_once("]:"))
+                    .map_or("", |(l, _)| l)
+                    .to_lowercase();
+                if lower.contains(&format!("[{label}]")) && !s.text.lines().any(|l| l == line) {
                     if !s.text.ends_with('\n') {
                         s.text.push('\n');
                     }
@@ -397,16 +404,22 @@ mod tests {
     }
 
     #[test]
-    fn reference_link_definitions_follow_into_every_section() {
-        let s = sections("# A\nsee [x][r]\n# B\ntext\n\n[r]: https://x.dev\n[^1]: a note\n");
+    fn reference_link_definitions_follow_into_the_sections_that_use_them() {
+        let s = sections(
+            "# A\nsee [x][R]\n# B\nplain\n# C\ntext [r]\n\n[r]: https://x.dev\n[^1]: a note\n",
+        );
         assert!(
             s[0].text.contains("[r]: https://x.dev"),
-            "the first section can resolve [x][r]"
+            "A resolves [x][R]"
+        );
+        assert!(
+            !s[1].text.contains("[r]:"),
+            "B does not use it, so gets nothing"
         );
         assert_eq!(
-            s[1].text.matches("[r]: https://x.dev").count(),
+            s[2].text.matches("[r]: https://x.dev").count(),
             1,
-            "not twice where it is"
+            "once where it is"
         );
         assert!(!s[0].text.contains("[^1]"), "footnotes are not links");
     }

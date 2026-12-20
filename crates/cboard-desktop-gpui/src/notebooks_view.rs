@@ -4723,6 +4723,10 @@ impl NotebooksView {
         let Some(id) = self.editing_block().map(str::to_owned) else {
             return;
         };
+        // The block was opened this frame: the field still holds the previous one's text.
+        if self.pending_edit_text.is_some() {
+            return;
+        }
         if mark == Mark::Link {
             self.begin_link(&id, window, cx);
         } else {
@@ -4915,6 +4919,7 @@ impl NotebooksView {
             return;
         }
         let project = self.project.clone();
+        let again = missing.clone();
         let Some(job) = api.clone().spawn_future(async move {
             let mut found = Vec::new();
             for id in missing {
@@ -4924,6 +4929,10 @@ impl NotebooksView {
             }
             found
         }) else {
+            // No runtime to ask: let a later frame try again.
+            for t in &again {
+                self.requested_titles.remove(t);
+            }
             return;
         };
         // Each batch keeps running; a later one does not cancel it.
