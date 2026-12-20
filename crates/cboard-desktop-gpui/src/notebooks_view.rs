@@ -3322,7 +3322,10 @@ impl NotebooksView {
                 .id("doc-title")
                 .appearance(false)
                 .bordered(false);
+            // The field adds its own vertical padding (8 px at the default size), which would leave
+            // less than one line of room in the box, so it is zeroed.
             gpui_kit::Styled::h(field, px(DOC_TITLE_SIZE * 1.5))
+                .py_0()
                 .text_size(px(DOC_TITLE_SIZE))
                 .line_height(px(DOC_TITLE_SIZE * 1.3))
                 .font_weight(FontWeight::BOLD)
