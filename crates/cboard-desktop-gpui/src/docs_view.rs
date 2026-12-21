@@ -176,7 +176,7 @@ fn filter_and_sort_entries<'a>(
     sort_dir: SortDir,
     now: u64,
 ) -> Vec<&'a Entry> {
-    let mut out: Vec<&'a Entry> = entries
+    let out: Vec<&'a Entry> = entries
         .iter()
         .filter(|e| {
             if e.section != section || !e.matches(query) {
@@ -198,13 +198,22 @@ fn filter_and_sort_entries<'a>(
         })
         .collect();
 
-    out.sort_by(|a, b| {
+    // The lowercase names are made once per entry, not once per comparison.
+    let mut keyed: Vec<(String, &'a Entry)> = out
+        .into_iter()
+        .map(|e| {
+            let key = if sort_by == DocSortBy::Name {
+                e.display_name().to_lowercase()
+            } else {
+                String::new()
+            };
+            (key, e)
+        })
+        .collect();
+    keyed.sort_by(|(ka, a), (kb, b)| {
         let primary = match sort_by {
             DocSortBy::Date => a.mtime_ms.cmp(&b.mtime_ms),
-            DocSortBy::Name => a
-                .display_name()
-                .to_lowercase()
-                .cmp(&b.display_name().to_lowercase()),
+            DocSortBy::Name => ka.cmp(kb),
             DocSortBy::FileType => a.extension().cmp(&b.extension()),
             DocSortBy::Size => a.size.cmp(&b.size),
         };
@@ -219,7 +228,7 @@ fn filter_and_sort_entries<'a>(
         }
     });
 
-    out
+    keyed.into_iter().map(|(_, e)| e).collect()
 }
 
 #[derive(Deserialize)]
@@ -345,6 +354,8 @@ pub struct DocsView {
     /// How many graph nodes point at each file, and when that was read.
     pointers: Option<HashMap<String, usize>>,
     pointers_at: Option<Instant>,
+    /// The counts stopped at the read limit: a file's true count may be higher.
+    pointers_partial: bool,
     pointers_task: Option<Task<()>>,
 }
 
@@ -383,6 +394,7 @@ impl DocsView {
             link_notice: None,
             pointers: None,
             pointers_at: None,
+            pointers_partial: false,
             pointers_task: None,
         }
     }
@@ -626,8 +638,9 @@ impl DocsView {
                 view.pointers_task = None;
                 view.pointers_at = Some(Instant::now());
                 // A failed read keeps the last counts; none yet means none are shown.
-                if let Some(counts) = counts {
+                if let Some((counts, partial)) = counts {
                     view.pointers = Some(counts);
+                    view.pointers_partial = partial;
                 }
                 cx.notify();
             });
@@ -752,8 +765,12 @@ impl DocsView {
                 self.open(path, cx);
             }
             LinkTarget::Unresolved => {
-                self.link_notice =
-                    Some(format!("Cannot open {url}: not a file in this workspace."));
+                let partial = matches!(&self.list, Some(Ok(l)) if l.truncated);
+                self.link_notice = Some(if partial {
+                    format!("Cannot open {url}: it is not in the partial file list shown.")
+                } else {
+                    format!("Cannot open {url}: not a file in this workspace.")
+                });
             }
         }
         cx.notify();
@@ -1339,7 +1356,7 @@ impl Render for DocsView {
                                     .id("docs-inbound")
                                     .test_support()
                                     .text_color(p.text_2)
-                                    .child(repo_md::pointer_label(n)),
+                                    .child(repo_md::pointer_label(n, self.pointers_partial)),
                             );
                         }
                         header = header.child(pointers);
@@ -1492,7 +1509,12 @@ mod tests {
                 assert_eq!(sha.len(), 64, "the server reports the file's SHA-256");
             }
             // The inbound pointer read goes through the same query route: a fresh project has none.
-            assert!(api.fetch_pointer_counts(&project).await.unwrap().is_empty());
+            assert!(api
+                .fetch_pointer_counts(&project)
+                .await
+                .unwrap()
+                .0
+                .is_empty());
             for code in [false, true] {
                 for inactive in [false, true] {
                     let graph = api
