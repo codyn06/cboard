@@ -5652,6 +5652,28 @@ fn a_new_document_keeps_the_text_typed_a_moment_before(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn the_picker_opens_when_an_input_method_commits_two_brackets(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler as _;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "[[", None, window, cx);
+            assert!(!v.picker_open(), "still composing: no picker yet");
+            v.replace_text_in_range(None, "[[", window, cx);
+        });
+    })
+    .unwrap();
+    step(cx, window, |_, cx| {
+        assert!(view.read(cx).picker_open(), "the commit opens the picker");
+    });
+}
+
+#[gpui_kit::test]
 fn a_drag_selects_characters_across_blocks_and_shift_arrows_extend_it(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::doc_editor::Pos;
     let (window, app, view) = open_spec_document(cx);

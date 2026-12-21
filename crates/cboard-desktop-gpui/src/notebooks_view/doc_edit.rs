@@ -1289,6 +1289,8 @@ impl NotebooksView {
             .get(&blocks.last().map(|b| b.id.clone()).unwrap_or_default())
             .is_some_and(|r| ev.position.y > r.bottom());
         if below
+            && !ev.modifiers.shift
+            && ev.click_count <= 1
             && blocks
                 .last()
                 .is_some_and(|b| de::is_divider(b) || !de::text_of(b).is_empty())
