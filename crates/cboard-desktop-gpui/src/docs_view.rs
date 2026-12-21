@@ -288,7 +288,16 @@ fn linked_node<'a>(text: &'a str, project: &str) -> Option<&'a str> {
     })
 }
 
+/// What a file's text parses to for the reader. The text changes only when the file is read again,
+/// so it is parsed once and drawn from the copy on every frame in between.
+struct Parsed {
+    run_status: Option<String>,
+    node: Option<String>,
+    sections: Vec<repo_md::Section>,
+}
+
 pub struct DocsView {
+    parsed: std::cell::RefCell<Option<(u64, std::rc::Rc<Parsed>)>>,
     refresh_error: Option<String>,
     file_warning: Option<String>,
     api: Arc<ApiClient>,
@@ -337,6 +346,7 @@ impl DocsView {
             input: None,
             sort_select: None,
             query: String::new(),
+            parsed: std::cell::RefCell::new(None),
             sort_by: DocSortBy::Date,
             sort_dir: SortDir::Desc,
             section_filter: DocSectionFilter::All,
@@ -412,6 +422,8 @@ impl DocsView {
 
     fn refresh_manual(&mut self, cx: &mut Context<Self>) {
         self.start_refresh_spin(cx);
+        // The button asks for what is true now, so the graph counts are read again too.
+        self.pointers_at = None;
         self.refresh(cx);
         if self.listing.is_none() {
             self.finish_refresh_spin(cx);
@@ -650,6 +662,27 @@ impl DocsView {
     /// The file open in the reader (tests).
     pub(crate) fn selected_for_test(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+
+    /// The open file's text, parsed (once per text and project; see [Parsed]).
+    fn parsed_body(&self, text: &str) -> std::rc::Rc<Parsed> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        self.project.hash(&mut h);
+        let key = h.finish();
+        if let Some((k, p)) = self.parsed.borrow().as_ref() {
+            if *k == key {
+                return std::rc::Rc::clone(p);
+            }
+        }
+        let p = std::rc::Rc::new(Parsed {
+            run_status: run_status(text).map(str::to_owned),
+            node: linked_node(text, &self.project).map(str::to_owned),
+            sections: repo_md::sections(text),
+        });
+        *self.parsed.borrow_mut() = Some((key, std::rc::Rc::clone(&p)));
+        p
     }
 
     /// How many graph nodes point at the open file, once the counts are in.
@@ -1242,8 +1275,9 @@ impl Render for DocsView {
                     output = output.child(div().text_color(p.danger).child(err.clone()))
                 }
                 Some(Ok(text)) => {
+                    let parsed = self.parsed_body(text);
                     if entry.section == Section::Runs {
-                        if let Some(status) = run_status(text) {
+                        if let Some(status) = parsed.run_status.as_deref() {
                             header = header.child(
                                 div()
                                     .text_sm()
@@ -1252,7 +1286,7 @@ impl Render for DocsView {
                             );
                         }
                     }
-                    let node = linked_node(text, &self.project).map(str::to_owned);
+                    let node = parsed.node.clone();
                     let inbound = (entry.section == Section::Docs)
                         .then(|| self.pointer_count())
                         .flatten();
@@ -1297,7 +1331,7 @@ impl Render for DocsView {
                         }
                         header = header.child(pointers);
                     }
-                    let sections = repo_md::sections(text);
+                    let sections = &parsed.sections;
                     let headings: Vec<_> = sections
                         .iter()
                         .filter_map(|s| s.id.clone().map(|id| (id, s.title.clone(), s.level)))
