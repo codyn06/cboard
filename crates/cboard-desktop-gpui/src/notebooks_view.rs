@@ -5908,9 +5908,10 @@ impl NotebooksView {
         let placed: Vec<(&String, (f64, f64))> = p
             .blocks
             .iter()
+            .filter(|b| !crate::doc_editor::is_temp(&b.id))
             .filter_map(|b| Some((&b.id, *tops.get(&b.id)?)))
             .collect();
-        // The last block at or above the start; ink above the first block hangs on the first.
+        // The last block at or above the start (a block the server has not named yet cannot anchor); ink above the first block hangs on the first.
         placed
             .iter()
             .filter(|(_, (_, y))| *y <= at.1)
