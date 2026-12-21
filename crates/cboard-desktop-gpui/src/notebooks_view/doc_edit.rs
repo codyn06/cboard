@@ -1697,6 +1697,9 @@ impl NotebooksView {
             self.undo(cx);
             return;
         }
+        if !self.docs_live() || self.state.pages.is_empty() {
+            return;
+        }
         let current = self.ed_snapshot();
         if let Some(prev) = self.ed.history.undo(current) {
             self.ed_restore(prev, cx);
@@ -1707,6 +1710,9 @@ impl NotebooksView {
     pub fn doc_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.annotate {
             self.redo(cx);
+            return;
+        }
+        if !self.docs_live() || self.state.pages.is_empty() {
             return;
         }
         let current = self.ed_snapshot();
@@ -1980,7 +1986,7 @@ impl NotebooksView {
         if !self.docs_live() {
             return;
         }
-        let composing = marking || self.ed.marked.is_some();
+        let composing = marking;
         if let Some((block, r)) = self.ed.marked.take() {
             self.ed.sel = Sel {
                 anchor: Pos::new(block, r.start),
@@ -2313,6 +2319,8 @@ impl NotebooksView {
             let at = Pos::new(ix.min(blocks.len() - 1), 0);
             Some(if sel.head.block > ix {
                 Sel::caret(Pos::new(sel.head.block - 1, sel.head.byte))
+            } else if sel.head.block < ix {
+                Sel::caret(sel.head)
             } else {
                 Sel::caret(at)
             })
