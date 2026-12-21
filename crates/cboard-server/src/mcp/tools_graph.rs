@@ -104,7 +104,36 @@ pub enum Binding {
     Bad,
 }
 
+/// The project id of a `/mcp/p/<uuid>` path (lowercase), None for any other path or a bad id.
+pub fn project_in_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/mcp/p/")?;
+    // The hyphenated form only: `parse_rfc4122` must not be the one to decide what a URL may spell.
+    if rest.len() != 36 {
+        return None;
+    }
+    Id::parse_rfc4122(rest)
+        .ok()
+        .map(|id| id.to_string().to_ascii_lowercase())
+}
+
 impl Binding {
+    /// A `/mcp/p/<uuid>` path binds the request to that project; `X-Cboard-Project` may repeat
+    /// it but not name another one.
+    pub fn from_request(path: &str, headers: &HeaderMap) -> Self {
+        let from_header = Self::from_headers(headers);
+        if !path.starts_with("/mcp/p/") {
+            return from_header;
+        }
+        let Some(id) = project_in_path(path) else {
+            return Self::Bad;
+        };
+        match from_header {
+            Self::Open => Self::Project(id),
+            Self::Project(h) if h == id => Self::Project(id),
+            _ => Self::Bad,
+        }
+    }
+
     pub fn from_headers(headers: &HeaderMap) -> Self {
         let mut values = headers.get_all(PROJECT_HEADER).iter();
         match (values.next(), values.next()) {

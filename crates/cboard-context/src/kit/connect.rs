@@ -477,7 +477,12 @@ fn trim_eols(text: &str) -> &str {
 }
 
 /// `current` with the marked block replaced (or appended), keeping the file's own line endings.
-fn with_block(current: &str, start_mark: &str, end_mark: &str, lines: &[String]) -> String {
+pub(super) fn with_block(
+    current: &str,
+    start_mark: &str,
+    end_mark: &str,
+    lines: &[String],
+) -> String {
     let eol = if current.contains("\r\n") {
         "\r\n"
     } else {

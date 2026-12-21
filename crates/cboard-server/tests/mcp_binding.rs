@@ -26,6 +26,21 @@ async fn bound(app: &mut TestApp, projects: &[&str], origin: Option<&str>, body:
         .await
 }
 
+/// A JSON-RPC POST to `path` (for example `/mcp/p/<uuid>`).
+async fn at_path(app: &mut TestApp, path: &str, projects: &[&str], body: Value) -> Resp {
+    let mut b = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::HOST, HOST)
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json");
+    for p in projects {
+        b = b.header("x-cboard-project", *p);
+    }
+    app.send(b.body(Body::from(body.to_string())).unwrap())
+        .await
+}
+
 fn nodes_in(app: &TestApp, project: &str) -> i64 {
     app.db
         .writer()
@@ -295,4 +310,47 @@ async fn cross_origin_requests_are_refused_before_the_binding() {
     )
     .await;
     assert_eq!(r.status, 403);
+}
+
+#[tokio::test]
+async fn a_project_path_binds_like_the_header_and_validates_the_project() {
+    let (mut w, p1, p2) = two_projects().await;
+    // /mcp/p/<uuid> (any case) runs against that project, not the open one.
+    let path = format!("/mcp/p/{}", p1.to_ascii_uppercase());
+    let me = data(&at_path(&mut w.app, &path, &[], call("whoami", json!({}))).await);
+    assert_eq!(me["project"]["id"], p1.as_str());
+    // The header may repeat the path's project, not name another one.
+    let same = at_path(&mut w.app, &path, &[&p1], call("whoami", json!({}))).await;
+    assert_eq!(data(&same)["project"]["id"], p1.as_str());
+    let clash = at_path(&mut w.app, &path, &[&p2], call("whoami", json!({}))).await;
+    assert_eq!(clash.json()["result"]["isError"], true);
+    // A well-formed id of an unknown project is a tool error, a malformed one is not a route.
+    let unknown = "/mcp/p/019a4000-0000-7000-8000-0000000000ff";
+    let r = at_path(&mut w.app, unknown, &[], call("whoami", json!({}))).await;
+    assert_eq!(r.json()["result"]["isError"], true);
+    assert!(
+        r.json().to_string().contains("PROJECT_NOT_FOUND"),
+        "{}",
+        r.json()
+    );
+    let r = at_path(&mut w.app, "/mcp/p/nope", &[], call("whoami", json!({}))).await;
+    assert_eq!(r.status, 404);
+    // The host guard still applies to the project path.
+    let evil = bound_path_origin(&mut w.app, &path, "http://evil.example").await;
+    assert!(evil.status == 403 || evil.status == 400, "{}", evil.status);
+}
+
+async fn bound_path_origin(app: &mut TestApp, path: &str, origin: &str) -> Resp {
+    let b = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, origin)
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json");
+    app.send(
+        b.body(Body::from(call("whoami", json!({})).to_string()))
+            .unwrap(),
+    )
+    .await
 }

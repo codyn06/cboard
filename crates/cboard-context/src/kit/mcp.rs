@@ -93,6 +93,114 @@ pub async fn mcp_call(
     call(api, Some(auth), None, name, args, timeout_ms).await
 }
 
+/// True when a local server answers `/healthz` within `timeout`.
+pub async fn local_healthy(api: &str, timeout: Duration) -> bool {
+    http_client()
+        .get(format!("{api}/healthz"))
+        .timeout(timeout)
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success())
+}
+
+/// POSTs one JSON-RPC message (or a batch) to `{api}/mcp` and returns the JSON-RPC answer as the
+/// server sent it, None when it answered with nothing (a notification: 202). `token` makes it a
+/// hosted call (Bearer), `project` a local one bound by `X-Cboard-Project`. Nothing is logged: the
+/// message and the token may hold private text.
+pub async fn post_rpc(
+    api: &str,
+    token: Option<&Token>,
+    project: Option<&str>,
+    body: &Value,
+    timeout: Duration,
+) -> Result<Option<Value>, McpError> {
+    let mut request = http_client()
+        .post(format!("{api}/mcp"))
+        .timeout(timeout)
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/event-stream",
+        )
+        .json(body);
+    if let Some(token) = token {
+        let mut auth =
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {}", token.expose())).map_err(
+                |_| {
+                    McpError::new(
+                        McpErrorKind::Error,
+                        "the token is not a valid header value",
+                        false,
+                    )
+                },
+            )?;
+        auth.set_sensitive(true);
+        request = request.header(reqwest::header::AUTHORIZATION, auth);
+    }
+    if let Some(project) = project {
+        request = request.header(PROJECT_HEADER, project.to_ascii_lowercase());
+    }
+    let res = request.send().await.map_err(|e| {
+        let what = if e.is_timeout() {
+            "timed out"
+        } else {
+            "request failed"
+        };
+        McpError::new(
+            McpErrorKind::Unreachable,
+            format!("{api}/mcp: {what}"),
+            true,
+        )
+    })?;
+    let status = res.status().as_u16();
+    if status == 401 || status == 403 {
+        return Err(McpError::new(
+            McpErrorKind::Unauthorized,
+            format!("{api}/mcp: {status}"),
+            false,
+        ));
+    }
+    let bytes = res.bytes().await.map_err(|_| {
+        McpError::new(
+            McpErrorKind::Unreachable,
+            format!("{api}/mcp: connection lost"),
+            true,
+        )
+    })?;
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return if status < 300 {
+            Ok(None)
+        } else {
+            Err(McpError::new(
+                McpErrorKind::Error,
+                format!("{api}/mcp: {status}"),
+                status >= 500,
+            ))
+        };
+    }
+    let not_json = || {
+        McpError::new(
+            McpErrorKind::Error,
+            format!("{api}/mcp: response is not JSON ({status})"),
+            status >= 500,
+        )
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    // A server may answer as one SSE event; its data lines are the JSON.
+    let json_text =
+        if text.trim_start().starts_with("event:") || text.trim_start().starts_with("data:") {
+            text.lines()
+                .filter_map(|l| l.strip_prefix("data:"))
+                .map(str::trim_start)
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            text.into_owned()
+        };
+    serde_json::from_str(&json_text)
+        .map(Some)
+        .map_err(|_| not_json())
+}
+
 /// Header that binds a local MCP request to one project, whatever the cboard window has open.
 pub const PROJECT_HEADER: &str = "X-Cboard-Project";
 

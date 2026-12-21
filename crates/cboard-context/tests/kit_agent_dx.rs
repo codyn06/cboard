@@ -1,0 +1,512 @@
+//! Agent DX: `cboard headers` and `brief` outside and inside bound repositories, `cboard init`'s
+//! repository side and `cboard setup` over a fake home directory.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use cboard_context::kit::brief::{brief_in, parse_brief_args, BriefArgs, BriefFormat};
+use cboard_context::kit::headers::headers_result;
+use cboard_context::kit::init::{
+    bind_repository, existing_binding, repo_name_from_remote, repo_root,
+};
+use cboard_context::kit::setup::{plan, run_setup_in, Action, SetupOptions};
+use serde_json::{json, Value};
+
+const PROJECT: &str = "019A4000-0000-7000-8000-000000000011";
+
+fn no_env(_: &str) -> Option<String> {
+    None
+}
+
+fn env_with(
+    pairs: &'static [(&'static str, &'static str)],
+) -> impl Fn(&str) -> Option<String> + Sync {
+    move |k| {
+        pairs
+            .iter()
+            .find(|(n, _)| *n == k)
+            .map(|(_, v)| (*v).to_string())
+    }
+}
+
+fn repo(config: Option<Value>) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    if let Some(c) = config {
+        std::fs::write(dir.path().join(".cboard.json"), c.to_string()).unwrap();
+    }
+    dir
+}
+
+/// A port nothing listens on.
+fn closed_port() -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port()
+}
+
+// --- headers ---
+
+#[test]
+fn headers_are_empty_json_outside_a_bound_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = headers_result(&no_env, dir.path(), None);
+    assert_eq!(
+        (r.code, r.stdout.as_deref(), r.stderr),
+        (0, Some("{}"), None)
+    );
+    // Also with a reference asked for: a folder that is not bound has none.
+    assert_eq!(headers_result(&no_env, dir.path(), Some("docs")).code, 0);
+}
+
+#[test]
+fn a_local_server_gets_the_project_header_and_no_token() {
+    let dir = repo(Some(
+        json!({"server": "http://127.0.0.1:3847", "projectId": PROJECT}),
+    ));
+    let r = headers_result(&no_env, dir.path(), None);
+    assert_eq!(r.code, 0);
+    let out: Value = serde_json::from_str(r.stdout.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        out,
+        json!({"X-Cboard-Project": PROJECT.to_ascii_lowercase()})
+    );
+    // A leftover token does not turn it into a Bearer header.
+    let pat = env_with(&[("CBOARD_PAT", "secret")]);
+    let r = headers_result(&pat, dir.path(), None);
+    assert!(!r.stdout.unwrap().contains("secret"));
+    // A subdirectory finds the repository's config.
+    let sub = dir.path().join("a").join("b");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert_eq!(headers_result(&no_env, &sub, None).code, 0);
+    assert!(headers_result(&no_env, &sub, None)
+        .stdout
+        .unwrap()
+        .contains("X-Cboard-Project"));
+}
+
+#[test]
+fn a_local_repository_without_a_project_gets_empty_json() {
+    let dir = repo(Some(json!({"server": "http://127.0.0.1:3847"})));
+    let r = headers_result(&no_env, dir.path(), None);
+    assert_eq!((r.code, r.stdout.as_deref()), (0, Some("{}")));
+}
+
+#[test]
+fn a_hosted_server_still_gets_its_bearer_token_or_an_error() {
+    let dir = repo(Some(
+        json!({"server": "https://cboard.example", "projectId": PROJECT}),
+    ));
+    let trusted = env_with(&[
+        ("CBOARD_TRUSTED_SERVERS", "https://cboard.example"),
+        ("CBOARD_PAT", "tok"),
+    ]);
+    let r = headers_result(&trusted, dir.path(), None);
+    assert_eq!(
+        r.stdout.as_deref(),
+        Some("{\"Authorization\":\"Bearer tok\"}")
+    );
+    let no_token = env_with(&[("CBOARD_TRUSTED_SERVERS", "https://cboard.example")]);
+    let r = headers_result(&no_token, dir.path(), None);
+    assert_eq!(r.code, 1);
+    assert!(r.stdout.is_none());
+}
+
+// --- brief ---
+
+#[test]
+fn brief_options_parse() {
+    let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(parse_brief_args(&a(&[])).unwrap(), BriefArgs::default());
+    assert_eq!(BriefArgs::default().format, BriefFormat::Claude);
+    let plain = parse_brief_args(&a(&["--format", "plain", "--wait"])).unwrap();
+    assert_eq!((plain.format, plain.wait), (BriefFormat::Plain, true));
+    assert_eq!(
+        parse_brief_args(&a(&["--format=claude"])).unwrap().format,
+        BriefFormat::Claude
+    );
+    assert!(parse_brief_args(&a(&["--format", "xml"])).is_err());
+    assert!(parse_brief_args(&a(&["--format"])).is_err());
+    assert!(parse_brief_args(&a(&["--nope"])).is_err());
+}
+
+#[tokio::test]
+async fn brief_is_silent_outside_a_bound_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    for format in [BriefFormat::Claude, BriefFormat::Plain] {
+        let args = BriefArgs {
+            format,
+            wait: false,
+        };
+        assert_eq!(brief_in(dir.path(), &args).await, None);
+    }
+}
+
+#[tokio::test]
+async fn brief_fails_fast_when_the_local_server_is_down_and_formats_the_fallback() {
+    let port = closed_port();
+    let dir = repo(Some(json!({
+        "server": format!("http://127.0.0.1:{port}"),
+        "projectId": PROJECT,
+    })));
+    let started = Instant::now();
+    let claude = brief_in(dir.path(), &BriefArgs::default()).await.unwrap();
+    let plain = brief_in(
+        dir.path(),
+        &BriefArgs {
+            format: BriefFormat::Plain,
+            wait: false,
+        },
+    )
+    .await
+    .unwrap();
+    // Two briefs, each well under the 15 s wait a hook used to spend on a server that is not there.
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
+
+    let hook: Value = serde_json::from_str(&claude).expect("claude format is hook JSON");
+    assert_eq!(hook["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    let context = hook["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        context.starts_with("cboard graph brief unavailable"),
+        "{context}"
+    );
+    assert!(hook["systemMessage"]
+        .as_str()
+        .unwrap()
+        .starts_with("Warning:"));
+
+    // Plain: the same text, no JSON envelope, the warning is its first line.
+    assert_eq!(plain, context);
+    assert!(serde_json::from_str::<Value>(&plain).is_err());
+}
+
+// --- init (repository side) ---
+
+#[test]
+fn repo_names_come_from_the_remote_url() {
+    for (url, name) in [
+        ("https://github.com/codyn06/cboard.git", "cboard"),
+        ("git@github.com:o/my-repo.git", "my-repo"),
+        ("/srv/git/thing/", "thing"),
+        ("C:\\src\\proj", "proj"),
+    ] {
+        assert_eq!(repo_name_from_remote(url).as_deref(), Some(name), "{url}");
+    }
+    assert_eq!(repo_name_from_remote("  "), None);
+}
+
+#[test]
+fn bind_writes_only_the_config_and_the_cache_ignores() {
+    let dir = repo(None);
+    std::fs::write(dir.path().join(".gitignore"), "target\n").unwrap();
+    let before: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(existing_binding(dir.path()).is_none());
+
+    let bound = bind_repository(dir.path(), "http://127.0.0.1:3847", PROJECT).unwrap();
+    assert_eq!(bound.ignored.len(), 2);
+    let config: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join(".cboard.json")).unwrap())
+            .unwrap();
+    assert_eq!(config["server"], "http://127.0.0.1:3847");
+    assert_eq!(config["projectId"], PROJECT.to_ascii_lowercase());
+    let ignore = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    assert!(
+        ignore.starts_with("target\n") && ignore.contains(".cboard/brief-cache.json"),
+        "{ignore}"
+    );
+    // Nothing else appears: no .mcp.json, .claude/, AGENTS.md.
+    let mut after: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    after.sort();
+    let mut expected = before;
+    expected.push(".cboard.json".into());
+    expected.sort();
+    assert_eq!(after, expected);
+
+    // Binding again changes nothing; the binding is found from a subdirectory.
+    let again = bind_repository(dir.path(), "http://127.0.0.1:3847", PROJECT).unwrap();
+    assert!(again.ignored.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
+        ignore
+    );
+    let sub = dir.path().join("src");
+    std::fs::create_dir(&sub).unwrap();
+    assert_eq!(
+        existing_binding(&repo_root(&sub)).unwrap().0,
+        PROJECT.to_ascii_lowercase()
+    );
+    assert_eq!(repo_root(&sub), dir.path());
+}
+
+// --- setup ---
+
+fn write(path: impl AsRef<Path>, text: &str) {
+    let path = path.as_ref();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn read(path: impl AsRef<Path>) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn json_of(path: impl AsRef<Path>) -> Value {
+    serde_json::from_str(&read(path)).unwrap()
+}
+
+fn fake_home() -> tempfile::TempDir {
+    let h = tempfile::tempdir().unwrap();
+    let p = h.path();
+    write(
+        p.join(".claude.json"),
+        &json!({"numStartups": 7, "mcpServers": {"other": {"command": "x"}}}).to_string(),
+    );
+    write(
+        p.join(".claude/settings.json"),
+        &json!({
+            "model": "sonnet",
+            "permissions": {"deny": ["Agent(Plan)"]},
+            "env": {"A": "1"},
+            "hooks": {
+                "SessionStart": [
+                    {"matcher": "startup", "hooks": [{"type": "command", "command": "other-tool"}]},
+                    {"hooks": [
+                        {"type": "command", "command": "cboard brief || true", "timeout": 60},
+                        {"type": "command", "command": "cboard brief"}
+                    ]}
+                ],
+                "Stop": [{"hooks": [{"type": "command", "command": "stop-it"}]}]
+            }
+        })
+        .to_string(),
+    );
+    write(
+        p.join(".gemini/config/mcp_config.json"),
+        &json!({"mcpServers": {"cboard": {"serverUrl": "http://127.0.0.1:3847/mcp"}, "blender": {"command": "uvx"}}}).to_string(),
+    );
+    write(
+        p.join(".gemini/config/hooks.json"),
+        &json!({"agentkit": {"SessionStart": [{"type": "command", "command": "python mode.py", "timeout": 10}]}}).to_string(),
+    );
+    write(
+        p.join(".codex/config.toml"),
+        "model = \"x\"\n\n[mcp_servers.node_repl]\ncommand = 'node'\n\n[mcp_servers.cboard]\nurl = \"http://127.0.0.1:3847/mcp\"\n\n[mcp_servers.cboard.env]\nA = \"1\"\n\n[mcp_servers.cboard-roblox]\nurl = \"https://x/mcp\"\n\n# cboard:begin\n[mcp_servers.cboard]\nurl = \"http://127.0.0.1:3847/mcp\"\nhttp_headers_helper = \"cboard headers\"\n# cboard:end\n",
+    );
+    write(p.join(".codex/hooks.json"), "{\"hooks\": {}}");
+    h
+}
+
+#[test]
+fn setup_dry_run_reports_the_plan_and_writes_nothing() {
+    let home = fake_home();
+    let snapshot = |h: &Path| {
+        [
+            "\\.claude.json",
+            "\\.claude/settings.json",
+            "\\.gemini/config/hooks.json",
+            "\\.codex/config.toml",
+        ]
+        .map(|f| read(format!("{}{}", h.display(), f.replace('\\', "/"))))
+    };
+    let before = snapshot(home.path());
+    let (found, changes) = run_setup_in(&SetupOptions {
+        home: home.path().into(),
+        dry_run: true,
+    })
+    .unwrap();
+    assert_eq!(found, ["Claude Code", "Antigravity", "Codex"]);
+    assert!(changes.iter().any(|c| c.action == Action::Update));
+    assert!(
+        changes.iter().any(|c| c.action == Action::Create),
+        "the skills are new"
+    );
+    assert_eq!(snapshot(home.path()), before);
+    assert!(!home.path().join(".agents").exists());
+    assert!(!home.path().join(".claude/skills").exists());
+}
+
+#[test]
+fn setup_merges_every_target_and_keeps_the_rest() {
+    let home = fake_home();
+    let p = home.path();
+    run_setup_in(&SetupOptions {
+        home: p.into(),
+        dry_run: false,
+    })
+    .unwrap();
+
+    // Claude Code: stdio server, other servers and keys kept.
+    let claude = json_of(p.join(".claude.json"));
+    assert_eq!(
+        claude["mcpServers"]["cboard"],
+        json!({"command": "cboard", "args": ["mcp"]})
+    );
+    assert_eq!(claude["mcpServers"]["other"], json!({"command": "x"}));
+    assert_eq!(claude["numStartups"], 7);
+    let settings = json_of(p.join(".claude/settings.json"));
+    assert_eq!(
+        (&settings["model"], &settings["env"]["A"]),
+        (&json!("sonnet"), &json!("1"))
+    );
+    assert_eq!(settings["permissions"]["deny"], json!(["Agent(Plan)"]));
+    assert_eq!(
+        settings["hooks"]["Stop"][0]["hooks"][0]["command"],
+        "stop-it"
+    );
+    let start = settings["hooks"]["SessionStart"].to_string();
+    assert_eq!(start.matches("cboard brief").count(), 1, "{start}");
+    assert!(start.contains("cboard brief --format claude") && start.contains("other-tool"));
+
+    // Antigravity.
+    let mcp = json_of(p.join(".gemini/config/mcp_config.json"));
+    assert_eq!(
+        mcp["mcpServers"]["cboard"],
+        json!({"command": "cboard", "args": ["mcp"]})
+    );
+    assert_eq!(mcp["mcpServers"]["blender"], json!({"command": "uvx"}));
+    let hooks = json_of(p.join(".gemini/config/hooks.json"));
+    assert_eq!(
+        hooks["agentkit"]["SessionStart"][0]["command"],
+        "python mode.py"
+    );
+    assert_eq!(
+        hooks["cboard"]["SessionStart"],
+        json!([{"type": "command", "command": "cboard brief --format plain", "timeout": 60}])
+    );
+
+    // Codex: one cboard table, our block, nothing stale; hooks.json untouched.
+    let toml = read(p.join(".codex/config.toml"));
+    assert_eq!(toml.matches("[mcp_servers.cboard]").count(), 1, "{toml}");
+    assert!(toml.contains("# cboard:begin\n[mcp_servers.cboard]\ncommand = \"cboard\"\nargs = [\"mcp\"]\n# cboard:end"), "{toml}");
+    assert!(!toml.contains("http_headers_helper") && !toml.contains("X-Cboard-Project"));
+    assert!(
+        toml.contains("[mcp_servers.node_repl]") && toml.contains("[mcp_servers.cboard-roblox]")
+    );
+    assert!(!toml.contains("[mcp_servers.cboard.env]"));
+    assert_eq!(read(p.join(".codex/hooks.json")), "{\"hooks\": {}}");
+
+    // The skill, for the shared and the Claude directory, with the cleaned template.
+    for dir in [".agents/skills", ".claude/skills"] {
+        let skill = read(p.join(dir).join("cboard-graph/SKILL.md"));
+        assert!(skill.contains("owner/repo") && !skill.contains("codyn06"));
+        assert!(skill.contains("omits `project_id`"));
+    }
+}
+
+#[test]
+fn setup_is_idempotent_and_writes_no_bom() {
+    let home = fake_home();
+    let opts = SetupOptions {
+        home: home.path().into(),
+        dry_run: false,
+    };
+    run_setup_in(&opts).unwrap();
+    let files: Vec<_> = [
+        ".claude.json",
+        ".claude/settings.json",
+        ".gemini/config/mcp_config.json",
+        ".gemini/config/hooks.json",
+        ".codex/config.toml",
+        ".agents/skills/cboard-graph/SKILL.md",
+        ".claude/skills/cboard-graph/SKILL.md",
+    ]
+    .iter()
+    .map(|f| (f, std::fs::read(home.path().join(f)).unwrap()))
+    .collect();
+    for (f, bytes) in &files {
+        assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "{f} has a BOM");
+    }
+    let (_, second) = run_setup_in(&opts).unwrap();
+    assert!(
+        second.iter().all(|c| c.action == Action::Unchanged),
+        "{second:?}"
+    );
+    for (f, bytes) in &files {
+        assert_eq!(&std::fs::read(home.path().join(f)).unwrap(), bytes, "{f}");
+    }
+}
+
+#[test]
+fn setup_reads_files_with_a_bom_and_stops_on_invalid_json_before_writing() {
+    let home = fake_home();
+    let p = home.path();
+    write(p.join(".claude.json"), "\u{feff}{\"a\": 1}");
+    run_setup_in(&SetupOptions {
+        home: p.into(),
+        dry_run: false,
+    })
+    .unwrap();
+    assert_eq!(json_of(p.join(".claude.json"))["a"], 1);
+
+    // One broken file: nothing is written anywhere.
+    let broken = fake_home();
+    write(
+        broken.path().join(".gemini/config/hooks.json"),
+        "{ not json",
+    );
+    let codex_before = read(broken.path().join(".codex/config.toml"));
+    let err = run_setup_in(&SetupOptions {
+        home: broken.path().into(),
+        dry_run: false,
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("hooks.json") && err.contains("nothing written"),
+        "{err}"
+    );
+    assert_eq!(read(broken.path().join(".codex/config.toml")), codex_before);
+    assert!(!broken.path().join(".claude/skills").exists());
+}
+
+#[test]
+fn setup_only_touches_the_agents_it_finds() {
+    let home = tempfile::tempdir().unwrap();
+    assert!(plan(home.path()).unwrap().1.is_empty());
+    std::fs::create_dir(home.path().join(".codex")).unwrap();
+    let (found, changes) = plan(home.path()).unwrap();
+    assert_eq!(found, ["Codex"]);
+    assert_eq!(changes.len(), 2, "the Codex block and the shared skill");
+}
+
+#[test]
+fn setup_keeps_key_order_and_every_untouched_byte() {
+    let home = tempfile::tempdir().unwrap();
+    let p = home.path();
+    let claude_json = "{\n  \"zeta\": 1.50,\n  \"alpha\": {\"k\":  [1,2]},\n  \"mcpServers\": {\n    \"other\": {\"command\": \"x\"}\n  }\n}";
+    let settings = "{\n  \"model\": \"sonnet\",\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"s\"}]}],\n    \"SessionStart\": [\n      {\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"t\"}]}\n    ]\n  },\n  \"env\": {\"A\": \"1\"}\n}";
+    write(p.join(".claude.json"), claude_json);
+    write(p.join(".claude/settings.json"), settings);
+    run_setup_in(&SetupOptions {
+        home: p.into(),
+        dry_run: false,
+    })
+    .unwrap();
+
+    let after = read(p.join(".claude.json"));
+    assert!(
+        after.starts_with("{\n  \"zeta\": 1.50,\n  \"alpha\": {\"k\":  [1,2]},\n  \"mcpServers\": {\n    \"other\": {\"command\": \"x\"},\n    \"cboard\": {"),
+        "{after}"
+    );
+    let after = read(p.join(".claude/settings.json"));
+    let (head, _) = settings
+        .split_once("      {\"matcher\": \"startup\"")
+        .unwrap();
+    assert!(after.starts_with(head), "{after}");
+    assert!(after.contains("{\"matcher\": \"startup\", \"hooks\": [{\"type\": \"command\", \"command\": \"t\"}]},\n      {"), "{after}");
+    assert!(after.ends_with("  \"env\": {\"A\": \"1\"}\n}"), "{after}");
+    assert_eq!(
+        json_of(p.join(".claude/settings.json"))["hooks"]["SessionStart"][1]["hooks"][0]["command"],
+        "cboard brief --format claude"
+    );
+}

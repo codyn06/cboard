@@ -11,9 +11,11 @@ Thank you for helping improve **cboard**!
 
 Active agent, MCP, and local toolchain files are gitignored. Copy any template you want to use locally:
 
-- `.mcp.json.example` → `.mcp.json` (localhost MCP endpoint; default `3847` for both the Desktop App and `cboard serve`)
-- `.cboard.json.example` → `.cboard.json` (optional `cboard connect` / code-layer sync configuration)
-- `.claude/settings.json.example` → `.claude/settings.json` (opt-in Claude Code MCP server & `SessionStart` hooks)
+Normally you need none of these: run `cboard setup` once per machine (global `cboard mcp` server, `cboard-graph` skill and `SessionStart` brief hook for Claude Code, Antigravity and Codex; `--dry-run` shows the plan) and `cboard init` once per repository (writes `.cboard.json`). The templates are per-repository alternatives:
+
+- `.mcp.json.example` → `.mcp.json` (the stdio `cboard mcp` server; it proxies to the Desktop App or `cboard serve` on `3847` and falls back to the local database when none runs)
+- `.cboard.json.example` → `.cboard.json` (what `cboard init` writes; hosted projects use `cboard connect`)
+- `.claude/settings.json.example` → `.claude/settings.json` (the `SessionStart` brief hook)
 
 ## Optional Environment Variables
 

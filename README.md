@@ -17,7 +17,7 @@ Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite f
 
 1. Download the native installer for Windows (`.msi`), macOS (`.dmg`), or Linux (`.AppImage`) from [codyn06.github.io/cboard](https://codyn06.github.io/cboard/) or [GitHub Releases](https://github.com/codyn06/cboard/releases/latest).
 2. Install and launch **cboard**, then open a project. Closing the window minimizes it to the system tray so the built-in MCP server stays available at `http://127.0.0.1:3847/mcp`.
-3. Copy `.mcp.json.example` to `.mcp.json` (gitignored) to point your MCP client at `http://127.0.0.1:3847/mcp` (zero-token localhost access, automatically scoped to the project open in the window).
+3. Run `cboard setup` once (Claude Code, Antigravity and Codex get a global `cboard mcp` server, the `cboard-graph` skill and a session-start brief), then `cboard init` in each repository to bind it to a project. Zero-token localhost access, scoped to the repository's project. Or copy `.mcp.json.example` to `.mcp.json` (gitignored) to use `cboard mcp` in one repository only.
 
 ### Headless CLI + MCP
 
@@ -29,18 +29,20 @@ cboard serve --open
 cboard serve --project "My Project"
 ```
 
-Connect Claude, Cursor, or Codex by copying `.mcp.json.example` to `.mcp.json` (no auth headers needed; `cboard connect` also adds an `X-Cboard-Project` header that binds calls to your project whatever the window has open):
+Connect Claude, Antigravity, or Codex once with `cboard setup` (`--dry-run` first to see the plan), and bind each repository with `cboard init`. The agents then run `cboard mcp`, a stdio server for the repository's project: it forwards to the running server (so the app's live views update) and, for a local project only, answers from the database when no server is running. A hosted project never falls back to a local database. Other MCP clients can use the same entry:
 
 ```json
 {
   "mcpServers": {
     "cboard": {
-      "type": "http",
-      "url": "http://127.0.0.1:3847/mcp"
+      "command": "cboard",
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+An HTTP client can still use `http://127.0.0.1:3847/mcp` directly: with no header the server uses the project open in the window, `X-Cboard-Project: <uuid>` or the path `/mcp/p/<uuid>` binds a call to one project.
 
 Omit `--data-dir` to share the OS default SQLite database with the Desktop App. Port in use (for example the Desktop App is running)? `cboard serve --port <N>` and set `server` in `.cboard.json` to match.
 
@@ -63,7 +65,7 @@ cboard sync status
 
 ## Configuration & Building from Source
 
-- **Optional local setup templates:** Copy `.mcp.json.example` → `.mcp.json`, `.cboard.json.example` → `.cboard.json`, or `.claude/settings.json.example` → `.claude/settings.json` as needed. The active copies are gitignored so personal agent or editor settings are never committed.
+- **Agent setup:** `cboard setup` once per machine, `cboard init` once per repository. Per-repository templates (`.mcp.json.example`, `.cboard.json.example`, `.claude/settings.json.example`) can be copied instead; the active copies are gitignored so personal agent or editor settings are never committed.
 - **Environment variables (no `.env` required):** The Rust binaries do not load `.env` files. Optional process environment variables:
   - `CBOARD_DATA_DIR` — SQLite database and session key directory (defaults to the OS app-data directory).
   - `CBOARD_WEB_DIST` — serve the web UI from a local directory instead of the embedded bundle.

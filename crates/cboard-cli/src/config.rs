@@ -17,7 +17,16 @@ pub const USAGE: &str = "usage:
   cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
   cboard issues sync [--state all|open] [--limit N] [--link-code on|off] [--repo PATH] ...
   cboard connect [--project UUID] [--server URL] [--goal TEXT] ...   (cboard connect --help)
-  cboard check | brief | headers [--reference NAME]
+  cboard init [--name TITLE] [--project UUID] [--data-dir PATH]
+                        bind this repository to a local project (writes .cboard.json only)
+  cboard setup [--dry-run]
+                        once per machine: global `cboard mcp` server, cboard-graph skill and
+                        SessionStart brief hook for Claude Code, Antigravity and Codex
+  cboard mcp [--data-dir PATH]
+                        stdio MCP server for the repository's project (proxies to the running
+                        server; a local project falls back to the database when none runs)
+  cboard check | headers [--reference NAME]
+  cboard brief [--format claude|plain] [--wait]
   cboard graph up|status|down
   cboard sync share <PROJECT_ID> --relay <URL> [--admin-key KEY] [--data-dir PATH]
   cboard sync join <INVITE_URI> [--data-dir PATH]
@@ -43,6 +52,8 @@ pub enum Command {
     SyncShare(SyncShareConfig),
     SyncJoin(SyncJoinConfig),
     SyncStatus(SyncStatusConfig),
+    Mcp(McpConfig),
+    Init(InitConfig),
     /// A repository-context command (`cboard-context` crate); argv excludes the command words.
     Context(ContextCommand, Vec<String>),
     Version,
@@ -67,6 +78,21 @@ pub enum ContextCommand {
     Headers,
     /// `cboard graph up|status|down`.
     Graph,
+    /// `cboard setup`: the once-per-machine agent configuration.
+    Setup,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpConfig {
+    /// Where `cboard.db` lives, for the offline fallback of a local project.
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitConfig {
+    pub name: Option<String>,
+    pub project: Option<String>,
+    pub data_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +159,10 @@ pub fn parse_args_with_env(
         }
         "-h" | "--help" => Ok(Command::Help),
         "serve" => parse_serve(&args[1..], &env),
+        "mcp" => parse_data_dir_only(&args[1..], &env)
+            .map(|data_dir| Command::Mcp(McpConfig { data_dir })),
+        "init" => parse_init(&args[1..], &env),
+        "setup" => Ok(Command::Context(ContextCommand::Setup, args[1..].to_vec())),
         "db" => parse_db(&args[1..], &env),
         "sync" => parse_sync(&args[1..], &env),
         "connect" => Ok(Command::Context(
@@ -239,6 +269,68 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
         project,
         workspace,
         open_browser,
+    }))
+}
+
+/// `cboard mcp` takes only `--data-dir`.
+fn parse_data_dir_only(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<PathBuf, String> {
+    let mut data_dir_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let (flag, inline_val) = split_flag(&args[i]);
+        match flag {
+            "--data-dir" => {
+                data_dir_flag = Some(PathBuf::from(flag_value(args, &mut i, flag, inline_val)?));
+            }
+            _ => return Err(format!("unknown option {}", args[i])),
+        }
+        i += 1;
+    }
+    Ok(resolve_data_dir(data_dir_flag, env))
+}
+
+fn flag_value(
+    args: &[String],
+    i: &mut usize,
+    flag: &str,
+    inline_val: Option<&str>,
+) -> Result<String, String> {
+    match inline_val {
+        Some("") => Err(format!("{flag} needs a value")),
+        Some(v) => Ok(v.to_owned()),
+        None => {
+            *i += 1;
+            args.get(*i)
+                .filter(|v| !v.trim().is_empty())
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value"))
+        }
+    }
+}
+
+fn parse_init(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Command, String> {
+    let (mut name, mut project, mut data_dir_flag) = (None, None, None);
+    let mut i = 0;
+    while i < args.len() {
+        let (flag, inline_val) = split_flag(&args[i]);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--name" => name = Some(flag_value(args, &mut i, flag, inline_val)?),
+            "--project" => project = Some(flag_value(args, &mut i, flag, inline_val)?),
+            "--data-dir" => {
+                data_dir_flag = Some(PathBuf::from(flag_value(args, &mut i, flag, inline_val)?));
+            }
+            _ => return Err(format!("unknown option {}", args[i])),
+        }
+        i += 1;
+    }
+    Ok(Command::Init(InitConfig {
+        name,
+        project,
+        data_dir: resolve_data_dir(data_dir_flag, env),
     }))
 }
 

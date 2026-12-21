@@ -1,12 +1,12 @@
-//! Claude Code `headersHelper` for the cboard MCP server (.mcp.json): prints the auth header JSON.
-//! Port of `scripts/cboard-kit/headers.js`. Makes no network call. Exits 1 with a fix hint on
-//! stderr when there is no token.
+//! `headersHelper` for the cboard MCP server (.mcp.json): prints the header JSON. Port of
+//! `scripts/cboard-kit/headers.js`. Makes no network call. A local server gets `X-Cboard-Project`
+//! (no token), a hosted one its Bearer token (exit 1 with a fix hint on stderr when there is none),
+//! and a folder with no `.cboard.json` gets `{}`, so a global helper never breaks it.
 
 use std::path::Path;
 
-use super::config::{
-    locate_root, read_reference_token, read_token, resolve_config, token_fix, Env,
-};
+use super::config::{find_root, read_reference_token, read_token, resolve_config, token_fix, Env};
+use super::mcp::PROJECT_HEADER;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadersResult {
@@ -31,11 +31,30 @@ fn error(message: String) -> HeadersResult {
     }
 }
 
+fn ok(stdout: String) -> HeadersResult {
+    HeadersResult {
+        code: 0,
+        stdout: Some(stdout),
+        stderr: None,
+    }
+}
+
 pub fn headers_result(env: Env<'_>, cwd: &Path, reference_name: Option<&str>) -> HeadersResult {
-    let config = match resolve_config(env, &locate_root(cwd), true) {
+    let Some(root) = find_root(cwd) else {
+        return ok("{}".into());
+    };
+    let config = match resolve_config(env, &root, true) {
         Ok(config) => config,
         Err(e) => return error(format!("cboard: {e}")),
     };
+    // A local server needs no token: it binds the call to the repository's project.
+    if !config.hosted && reference_name.is_none_or(str::is_empty) {
+        let project = config.project_id.as_deref().map(str::to_ascii_lowercase);
+        return ok(match project {
+            Some(id) => serde_json::json!({ PROJECT_HEADER: id }).to_string(),
+            None => "{}".into(),
+        });
+    }
     if let Some(name) = reference_name.filter(|n| !n.is_empty()) {
         // A reference sends its own token only; it never falls back to the main token or $CBOARD_PAT.
         let Some(reference) = config.references.iter().find(|r| r.name == name) else {

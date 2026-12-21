@@ -123,37 +123,60 @@ async fn shutdown_signal() {
     }
 }
 
+fn readable_projects(db: &Db, user: &str) -> Result<Vec<access::ProjectAccess>, String> {
+    let principal = Principal::Human {
+        id: user.to_owned(),
+    };
+    let conn = db.reader().map_err(|e| e.to_string())?;
+    access::list_projects(&conn, SystemClock.now(), &principal).map_err(|e| e.to_string())
+}
+
+/// The one project titled `title` (case-insensitive); None when there is none, an error naming
+/// the ids when several share it.
+fn unique_by_title(
+    projects: &[access::ProjectAccess],
+    title: &str,
+) -> Result<Option<String>, String> {
+    let matches: Vec<_> = projects
+        .iter()
+        .filter(|p| p.title.eq_ignore_ascii_case(title))
+        .collect();
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(Some(matches[0].id.clone())),
+        _ => {
+            let ids: Vec<&str> = matches.iter().map(|p| p.id.as_str()).collect();
+            Err(format!(
+                "ambiguous project title \"{title}\"; matching IDs: {}. Pass one by UUID.",
+                ids.join(", ")
+            ))
+        }
+    }
+}
+
+/// `cboard init`: the project titled `title`, if any (ambiguity is an error).
+pub fn find_by_title(db: &Db, user: &str, title: &str) -> Result<Option<String>, String> {
+    unique_by_title(&readable_projects(db, user)?, title.trim())
+}
+
+/// True when `id` is a project the local user can read.
+pub fn project_exists(db: &Db, user: &str, id: &str) -> Result<bool, String> {
+    let id = id.to_ascii_lowercase();
+    Ok(readable_projects(db, user)?.iter().any(|p| p.id == id))
+}
+
 /// Resolves `--project <id-or-name>` against owned/readable projects (including archived).
 pub fn resolve_project(db: &Db, user: &str, query: &str) -> Result<String, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Err("--project requires a non-empty project ID or title".into());
     }
-    let now = SystemClock.now();
-    let principal = Principal::Human {
-        id: user.to_owned(),
-    };
-    let conn = db.reader().map_err(|e| e.to_string())?;
-    let projects = access::list_projects(&conn, now, &principal).map_err(|e| e.to_string())?;
+    let projects = readable_projects(db, user)?;
     let q_lower = trimmed.to_ascii_lowercase();
     if let Some(p) = projects.iter().find(|p| p.id == q_lower) {
         return Ok(p.id.clone());
     }
-    let matches: Vec<_> = projects
-        .iter()
-        .filter(|p| p.title.eq_ignore_ascii_case(trimmed))
-        .collect();
-    match matches.len() {
-        0 => Err(format!("project not found: {trimmed}")),
-        1 => Ok(matches[0].id.clone()),
-        _ => {
-            let ids: Vec<&str> = matches.iter().map(|p| p.id.as_str()).collect();
-            Err(format!(
-                "ambiguous project title \"{trimmed}\"; matching IDs: {}. Pass one by UUID.",
-                ids.join(", ")
-            ))
-        }
-    }
+    unique_by_title(&projects, trimmed)?.ok_or_else(|| format!("project not found: {trimmed}"))
 }
 
 /// CLI entrypoint for `cboard serve`.

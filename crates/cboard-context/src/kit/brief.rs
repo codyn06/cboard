@@ -2,7 +2,8 @@
 //! the agent's context so every session orients from the graph. Port of
 //! `scripts/cboard-kit/brief.js` (and `scripts/graph-brief.js`).
 //!
-//! Always exits 0 and prints Claude Code hook JSON; on failure the brief is one line. Project,
+//! Always exits 0 and prints Claude Code hook JSON (or plain Markdown with `--format plain`); on
+//! failure the brief is one line. Outside a repository with a `.cboard.json` it prints nothing. Project,
 //! server and token come from `.cboard.json` (see `config`). The status node is the newest
 //! `status_update` node unless `.cboard.json` names a `statusNodeFile` holding a node id; the
 //! release lag line appears only when `.cboard.json` sets `releaseBranch`.
@@ -18,7 +19,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 
 use super::config::{
-    is_git_repo, locate_root, pin_sync_command, read_token, resolve_config, Env, Reference,
+    find_root, is_git_repo, pin_sync_command, read_token, resolve_config, Env, Reference,
     DEFAULT_SYNC_COMMAND,
 };
 use super::drift::{drift_line, latest_version};
@@ -52,6 +53,9 @@ pub const CACHE_FILE: &str = ".cboard/brief-cache.json";
 const HEALTH_TIMEOUT_MS: u64 = 5000;
 /// Longest total wait for a local server to answer /healthz before the brief gives up.
 const LOCAL_WAIT: Duration = Duration::from_secs(15);
+/// What `cboard brief` waits for a local server by default: a session start with no server running
+/// falls back to the cached brief at once. `--wait` restores `LOCAL_WAIT`.
+const LOCAL_FAST_WAIT: Duration = Duration::from_millis(1500);
 
 /// Where `cboard sync` is pointed: the local graph needs its address, a hosted one does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1035,6 +1039,7 @@ impl<'a> BriefForRoot<'a> {
         let mut options = Self::new(root, env);
         options.version = Some(env!("CARGO_PKG_VERSION").to_string());
         options.fix_hint = Some("run `cboard graph up`".into());
+        options.local_wait = LOCAL_FAST_WAIT;
         options
     }
 }
@@ -1121,11 +1126,86 @@ pub async fn brief_for_root(options: BriefForRoot<'_>) -> String {
     run_brief_with(&run).await
 }
 
-/// `cboard brief`: prints the SessionStart hook JSON; always exits 0.
-pub async fn run_brief(_argv: &[String]) -> i32 {
-    let root = locate_root(&std::env::current_dir().unwrap_or_default());
+/// How `cboard brief` prints: Claude Code's hook JSON, or the bare Markdown for other harnesses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BriefFormat {
+    #[default]
+    Claude,
+    Plain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BriefArgs {
+    pub format: BriefFormat,
+    /// `--wait`: give a local server the long wait (15 s) to come up.
+    pub wait: bool,
+}
+
+pub fn parse_brief_args(argv: &[String]) -> Result<BriefArgs, String> {
+    let mut args = BriefArgs::default();
+    let mut i = 0;
+    while i < argv.len() {
+        let (flag, inline) = match argv[i].split_once('=') {
+            Some((f, v)) => (f, Some(v.to_string())),
+            None => (argv[i].as_str(), None),
+        };
+        match flag {
+            "--wait" if inline.is_none() => args.wait = true,
+            "--format" => {
+                let value = match inline {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        argv.get(i).cloned().unwrap_or_default()
+                    }
+                };
+                args.format = match value.as_str() {
+                    "claude" => BriefFormat::Claude,
+                    "plain" => BriefFormat::Plain,
+                    other => {
+                        return Err(format!(
+                            "--format must be claude or plain (got \"{other}\")"
+                        ))
+                    }
+                };
+            }
+            other => return Err(format!("unknown option {other}")),
+        }
+        i += 1;
+    }
+    Ok(args)
+}
+
+/// The brief of the repository at or above `cwd`, formatted. None when no `.cboard.json` is found:
+/// a global hook must be a silent no-op outside bound repositories. `plain` is the brief itself; a
+/// stale or unavailable one already opens with its one-line warning.
+pub async fn brief_in(cwd: &Path, args: &BriefArgs) -> Option<String> {
+    let root = find_root(cwd)?;
     let env = super::util::dotenv_env(&root);
-    let options = BriefForRoot::cli(root, &*env);
-    println!("{}", hook_output(&brief_for_root(options).await));
+    let mut options = BriefForRoot::cli(root, &*env);
+    if args.wait {
+        options.local_wait = LOCAL_WAIT;
+    }
+    let brief = brief_for_root(options).await;
+    Some(match args.format {
+        BriefFormat::Claude => hook_output(&brief),
+        BriefFormat::Plain => brief,
+    })
+}
+
+/// `cboard brief [--format claude|plain] [--wait]`: prints the brief; exits 0 even when the graph is
+/// down (one fallback line), 2 on a bad option.
+pub async fn run_brief(argv: &[String]) -> i32 {
+    let args = match parse_brief_args(argv) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("cboard brief: {e}\nusage: cboard brief [--format claude|plain] [--wait]");
+            return 2;
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    if let Some(out) = brief_in(&cwd, &args).await {
+        println!("{out}");
+    }
     0
 }
