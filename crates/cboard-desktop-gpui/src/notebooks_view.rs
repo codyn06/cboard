@@ -749,7 +749,7 @@ impl NotebooksView {
         self.state.apply_list(local);
         if let Some(nb) = self.state.selection.notebook.clone() {
             // Edits not saved yet are the truth of an open document; the scene catches up.
-            if !(self.documents && self.ed.dirty) {
+            if !(self.documents && self.ed.dirty && self.ed.notebook == nb) {
                 self.state.apply_pages(&nb, local);
             }
         }
@@ -1159,6 +1159,14 @@ impl NotebooksView {
     // ---- Actions ----------------------------------------------------------------------------
 
     pub fn create_notebook(&mut self, cx: &mut Context<Self>) {
+        if self.documents {
+            // The open document's edits go first: opening the new one drops what is unsaved.
+            self.commit_edit(cx);
+            if self.ed.in_flight {
+                self.ed.create_after = true;
+                return;
+            }
+        }
         let title = self.state.next_notebook_title();
         let ops = if self.documents {
             crate::notebooks_model::create_document_ops(&title)

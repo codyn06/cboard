@@ -5625,6 +5625,33 @@ fn step_texts(
 }
 
 #[gpui_kit::test]
+fn a_new_document_keeps_the_text_typed_a_moment_before(cx: &mut TestAppContext) {
+    let (window, app, view) = open_spec_document(cx);
+    let old = view.read_with(cx, |v, _| v.state().selection.notebook.clone().unwrap());
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.input("zz", cx);
+        // Before the save delay has passed.
+        window.click("nb-new", cx);
+    });
+    settle(cx, window);
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |v, cx| v.select_notebook(&old, cx))
+    })
+    .unwrap();
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        assert!(
+            doc_texts(&app, cx)[1].ends_with("zz"),
+            "{:?}",
+            doc_texts(&app, cx)
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn a_drag_selects_characters_across_blocks_and_shift_arrows_extend_it(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::doc_editor::Pos;
     let (window, app, view) = open_spec_document(cx);

@@ -69,6 +69,8 @@ pub(super) struct DocEd {
     pub skipped_read: bool,
     /// A document the writer asked for while a write was in flight: opened once it settles.
     pub switch_to: Option<String>,
+    /// New document asked for while a write was in flight: made once it settles.
+    pub create_after: bool,
 }
 
 impl DocEd {
@@ -100,6 +102,7 @@ impl DocEd {
             failures: 0,
             skipped_read: false,
             switch_to: None,
+            create_after: false,
         }
     }
 
@@ -1664,6 +1667,7 @@ impl NotebooksView {
         self.ed.upstream = false;
         self.ed.goal_x = None;
         self.ed.pending = None;
+        self.ed.marked = None;
         self.ed.reveal.set(true);
         self.ed_changed(cx);
         cx.notify();
@@ -1868,6 +1872,7 @@ impl NotebooksView {
                         view.ed.failures += 1;
                         view.ed.again = false;
                         view.ed.switch_to = None;
+                        view.ed.create_after = false;
                         if view.ed.failures <= MAX_RETRIES {
                             view.error = Some(format!("Could not save, trying again: {e}"));
                             let wait = Duration::from_secs(2 << (view.ed.failures - 1));
@@ -1958,6 +1963,8 @@ impl NotebooksView {
         }
         if let Some(id) = self.ed.switch_to.take() {
             self.select_notebook(&id, cx);
+        } else if std::mem::take(&mut self.ed.create_after) {
+            self.create_notebook(cx);
         }
     }
 
@@ -2070,6 +2077,9 @@ impl EntityInputHandler for NotebooksView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.docs_live() {
+            return;
+        }
         self.ed_replace_in(range, new_text, true, cx);
         let head = self.ed.sel.head;
         if !new_text.is_empty() && !new_text.contains('\n') && head.byte >= new_text.len() {
@@ -2258,22 +2268,34 @@ impl NotebooksView {
                 }
             }))
             .on_action(cx.listener(|view, _: &ToggleBold, window, cx| {
-                view.toggle_mark(Mark::Bold, window, cx)
+                if view.ed.focus.is_focused(window) {
+                    view.toggle_mark(Mark::Bold, window, cx)
+                }
             }))
             .on_action(cx.listener(|view, _: &ToggleItalic, window, cx| {
-                view.toggle_mark(Mark::Italic, window, cx)
+                if view.ed.focus.is_focused(window) {
+                    view.toggle_mark(Mark::Italic, window, cx)
+                }
             }))
             .on_action(cx.listener(|view, _: &ToggleUnderline, window, cx| {
-                view.toggle_mark(Mark::Underline, window, cx)
+                if view.ed.focus.is_focused(window) {
+                    view.toggle_mark(Mark::Underline, window, cx)
+                }
             }))
             .on_action(cx.listener(|view, _: &ToggleStrike, window, cx| {
-                view.toggle_mark(Mark::Strike, window, cx)
+                if view.ed.focus.is_focused(window) {
+                    view.toggle_mark(Mark::Strike, window, cx)
+                }
             }))
             .on_action(cx.listener(|view, _: &ToggleCode, window, cx| {
-                view.toggle_mark(Mark::Code, window, cx)
+                if view.ed.focus.is_focused(window) {
+                    view.toggle_mark(Mark::Code, window, cx)
+                }
             }))
             .on_action(cx.listener(|view, _: &ToggleLink, window, cx| {
-                view.toggle_mark(Mark::Link, window, cx)
+                if view.ed.focus.is_focused(window) {
+                    view.toggle_mark(Mark::Link, window, cx)
+                }
             }))
     }
 
