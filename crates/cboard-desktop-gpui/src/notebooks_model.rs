@@ -770,15 +770,21 @@ pub fn doc_block_spacing(block: DocBlock) -> (f32, f32) {
     }
 }
 
-/// Text size, bold and monospace for a block of a document, in logical pixels.
+/// Text size (in points, as in Google Docs: body text is 11), bold and monospace for a block of
+/// a document. [pt_to_px] gives what it is drawn at.
 pub fn doc_block_style(block: DocBlock) -> (f32, bool, bool) {
     match block {
-        DocBlock::Heading(1) => (28.0, true, false),
-        DocBlock::Heading(2) => (22.0, true, false),
-        DocBlock::Heading(_) => (18.0, true, false),
-        DocBlock::Code => (13.5, false, true),
-        _ => (15.0, false, false),
+        DocBlock::Heading(1) => (20.0, true, false),
+        DocBlock::Heading(2) => (16.0, true, false),
+        DocBlock::Heading(_) => (14.0, true, false),
+        DocBlock::Code => (10.0, false, true),
+        _ => (11.0, false, false),
     }
+}
+
+/// A size in points as logical pixels: 11 pt is 14.67 px and 12 pt is 16 px.
+pub fn pt_to_px(pt: f32) -> f32 {
+    pt * (4.0 / 3.0)
 }
 
 pub fn add_page_ops(notebook: &str) -> Value {
@@ -2062,6 +2068,18 @@ mod tests {
         assert!(near_view(layout[0], 0.0, view, 0.0));
         assert!(!near_view(layout[2], 0.0, view, 100.0));
         assert!(near_view(layout[2], layout[1].0 + 300.0, view, 100.0));
+    }
+
+    #[test]
+    fn sizes_are_points_drawn_at_four_thirds_of_a_pixel_each() {
+        assert!((pt_to_px(11.0) - 14.666_666).abs() < 1e-4);
+        assert_eq!(pt_to_px(12.0), 16.0);
+        assert_eq!(
+            doc_block_style(DocBlock::Paragraph).0,
+            11.0,
+            "body text is 11 pt"
+        );
+        assert_eq!(doc_block_style(DocBlock::Quote).0, 11.0);
     }
 
     #[test]

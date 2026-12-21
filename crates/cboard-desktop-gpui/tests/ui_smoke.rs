@@ -5160,7 +5160,7 @@ fn the_font_menu_and_the_size_stepper_change_the_block(cx: &mut TestAppContext) 
     settle(cx, window);
     step(cx, window, |window, cx| {
         let b = view.read(cx).state().block("7@1").unwrap().clone();
-        assert_eq!(b.look.size, Some(17), "15 px paragraph, two steps up");
+        assert_eq!(b.look.size, Some(13), "11 pt paragraph, two steps up");
         window.click("doc-size-down", cx);
         window.click("doc-size-down", cx);
     });
@@ -5169,6 +5169,34 @@ fn the_font_menu_and_the_size_stepper_change_the_block(cx: &mut TestAppContext) 
         let b = view.read(cx).state().block("7@1").unwrap().clone();
         assert_eq!(b.look.size, None, "back at the block's own size");
     });
+}
+
+#[gpui_kit::test]
+fn sizes_are_points_eleven_is_body_text_and_twelve_draws_at_sixteen_pixels(
+    cx: &mut TestAppContext,
+) {
+    let (window, _app, view) = open_spec_document(cx);
+    // 11 pt is 14.67 px: a one-line block is 22 px high (the line height rounds to whole pixels).
+    let line = |cx: &mut TestAppContext| {
+        step(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.find("doc-text-7@1").bounds().size.height
+        })
+    };
+    assert_eq!(line(cx), px(22.0), "body text is 11 pt");
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.click("doc-size-up", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        let b = view.read(cx).state().block("7@1").unwrap().clone();
+        assert_eq!(b.look.size, Some(12));
+        window.press("escape", cx);
+    });
+    settle(cx, window);
+    assert_eq!(line(cx), px(24.0), "12 pt is 16 px, a 24 px line");
 }
 
 #[gpui_kit::test]

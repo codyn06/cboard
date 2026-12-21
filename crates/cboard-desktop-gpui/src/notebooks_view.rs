@@ -3835,7 +3835,7 @@ impl NotebooksView {
         }
         let size_now = target
             .as_ref()
-            .map_or(15, |b| Self::block_size(b).round() as i32);
+            .map_or(11, |b| Self::block_size(b).round() as i32);
         let step = |id: &'static str, icon: AssetIcon, tip: &'static str, delta: i32| {
             let mut b = self.bar_icon(p, id, icon, tip, false, editable);
             if editable {
@@ -4435,7 +4435,9 @@ impl NotebooksView {
                 }
                 let kind = DocBlock::of(b);
                 let (own_size, bold, code) = doc_block_style(kind);
-                let size = b.look.size.map_or(own_size, f32::from);
+                // The size is in points, as in Google Docs; the screen takes pixels.
+                let size =
+                    crate::notebooks_model::pt_to_px(b.look.size.map_or(own_size, f32::from));
                 // Code is always mono; any other block takes the font the writer chose.
                 let family = match (code, b.look.font) {
                     (true, _) | (_, DocFont::Mono) => Some(mono_family.clone()),
@@ -5665,7 +5667,10 @@ impl NotebooksView {
         // by that inset (the column it stands in stretches it back), so the text does not move.
         let field =
             div()
-                .mx(px(-DOC_FIELD_INSET.0))
+                .ml(px(-DOC_FIELD_INSET.0))
+                // The field wraps its text 10 px short of its right edge; the extra width gives the
+                // wrap back, so a line breaks where it does when the block is shut.
+                .mr(px(-DOC_FIELD_INSET.0 - DOC_FIELD_WRAP_MARGIN))
                 .my(px(-DOC_FIELD_INSET.1))
                 .key_context(DOC_FIELD_CONTEXT)
                 .on_action(cx.listener(|view, _: &ToggleBold, window, cx| {
@@ -5776,6 +5781,9 @@ impl NotebooksView {
             .into_any_element()
     }
 }
+
+/// The text component's right margin, taken off the width its text wraps at (gpui-base).
+const DOC_FIELD_WRAP_MARGIN: f32 = 10.0;
 
 // The widths of the bar (logical px): all of it, and the groups that move to "more" when the row
 // is narrower, in the order they leave.
@@ -7075,7 +7083,7 @@ impl NotebooksView {
         cx.notify();
     }
 
-    /// The size a block is drawn at: its own, else its type's.
+    /// The size of a block in points: its own, else its type's.
     fn block_size(block: &Block) -> f32 {
         block.look.size.map_or_else(
             || crate::notebooks_model::doc_block_style(DocBlock::of(block)).0,
@@ -7083,7 +7091,7 @@ impl NotebooksView {
         )
     }
 
-    /// The A- and A+ buttons: one point smaller or larger, within 8 to 72.
+    /// The A- and A+ buttons: one point smaller or larger, within 8 to 72 pt.
     pub fn step_size(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
         self.change_look(window, cx, |b| {
             let own = crate::notebooks_model::doc_block_style(DocBlock::of(b))
