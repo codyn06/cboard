@@ -810,6 +810,13 @@ impl CboardApp {
         cx.notify();
     }
 
+    /// Writes what My documents has not saved yet, before its view goes away.
+    fn flush_user_docs(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.user_docs.as_ref() {
+            view.update(cx, |v, cx| v.ed_flush(cx));
+        }
+    }
+
     /// Starts the next Notebooks view from `scene` instead of a server read (tests).
     pub fn seed_notebooks_for_test(
         &mut self,
@@ -1452,7 +1459,8 @@ impl CboardApp {
         cx.notify();
     }
 
-    fn reset_project_workspace_state(&mut self) {
+    fn reset_project_workspace_state(&mut self, cx: &mut Context<Self>) {
+        self.flush_user_docs(cx);
         self.edit_refused = false;
         self.pending_create = None;
         self.graph = None;
@@ -1490,7 +1498,7 @@ impl CboardApp {
                 let _ = api_call.set_active_project(None).await;
             });
         }
-        self.reset_project_workspace_state();
+        self.reset_project_workspace_state(cx);
         self.ws_generation = self.ws_generation.wrapping_add(1);
         self.scene_generation = self.scene_generation.wrapping_add(1);
         self.active_project_id = None;
@@ -1810,7 +1818,7 @@ impl CboardApp {
         } else if self.modal.is_none() && !self.palette_open {
             self.pending_root_focus = true;
         }
-        self.reset_project_workspace_state();
+        self.reset_project_workspace_state(cx);
         self.pending_restore_project = None;
         self.active_project_id = Some(project_id.clone());
         self.prefs.last_active_project = Some(project_id.clone());
@@ -3862,6 +3870,7 @@ impl Render for CboardApp {
         }
         if self.surface != Surface::Documents {
             self.docs = None;
+            self.flush_user_docs(cx);
             self.user_docs = None;
         } else if self.docs_mine {
             self.docs = None;
@@ -3908,6 +3917,7 @@ impl Render for CboardApp {
                 }
             }
         } else {
+            self.flush_user_docs(cx);
             self.user_docs = None;
         }
         if self.surface != Surface::Notebooks {

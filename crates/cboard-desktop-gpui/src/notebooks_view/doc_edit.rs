@@ -18,8 +18,10 @@ use std::{cell::Cell, ops::Range, time::Duration};
 
 /// How long the pointer rests after the last edit before it is written (typing is batched).
 const SAVE_DELAY: Duration = Duration::from_millis(150);
+/// Retries of a failed write (2 s, then 4 s, then 8 s) before it waits for the next edit.
+const MAX_RETRIES: u32 = 3;
 /// How many ops one write carries (the server takes 500).
-const WRITE_CHUNK: usize = 400;
+const WRITE_CHUNK: usize = cboard_core::scene::MAX_OPS_PER_CALL * 4 / 5;
 
 // ---- State ------------------------------------------------------------------------------------
 
@@ -61,6 +63,12 @@ pub(super) struct DocEd {
     pub drag_task: Option<Task<()>>,
     /// Text an input method has marked (composition): the range it covers, in source bytes.
     pub marked: Option<(usize, Range<usize>)>,
+    /// Failed writes in a row (the retry waits longer each time and gives up after a few).
+    pub failures: u32,
+    /// A read that arrived during a write was dropped: ask again once the write is settled.
+    pub skipped_read: bool,
+    /// A document the writer asked for while a write was in flight: opened once it settles.
+    pub switch_to: Option<String>,
 }
 
 impl DocEd {
@@ -89,6 +97,9 @@ impl DocEd {
             drag: None,
             drag_task: None,
             marked: None,
+            failures: 0,
+            skipped_read: false,
+            switch_to: None,
         }
     }
 
@@ -203,7 +214,11 @@ impl BlockLayout {
         let after = bounds.partition_point(|&b| at(b) < x);
         match (after.checked_sub(1).map(|i| bounds[i]), bounds.get(after)) {
             (Some(lo), Some(&hi)) => {
-                if x - at(lo) < at(hi) - x { lo } else { hi }
+                if x - at(lo) < at(hi) - x {
+                    lo
+                } else {
+                    hi
+                }
             }
             (Some(lo), None) => lo,
             (None, Some(&hi)) => hi,
@@ -307,7 +322,7 @@ impl Element for DocText {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
-        cx: &mut gpui_kit::App,
+        _cx: &mut gpui_kit::App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
@@ -334,7 +349,6 @@ impl Element for DocText {
                 }
             },
         );
-        let _ = cx;
         (id, shape)
     }
 
@@ -741,10 +755,12 @@ impl NotebooksView {
         let Some(page) = self.state.pages.first_mut() else {
             return false;
         };
-        let before = Snapshot {
+        // A key that goes into the step already open needs no copy of the document.
+        let now = Instant::now();
+        let before = (!self.ed.history.continues(kind, new_word, now)).then(|| Snapshot {
             blocks: page.blocks.clone(),
             sel: self.ed.sel,
-        };
+        });
         let mut ids = std::mem::take(&mut self.ed.ids);
         let out = edit(&mut page.blocks, self.ed.sel, &mut ids);
         self.ed.ids = ids;
@@ -755,11 +771,14 @@ impl NotebooksView {
             anchor: de::clamp(&page.blocks, sel.anchor),
             head: de::clamp(&page.blocks, sel.head),
         };
-        let changed = !de::same_content(&before.blocks, &page.blocks);
+        let changed = before
+            .as_ref()
+            .is_none_or(|b| !de::same_content(&b.blocks, &page.blocks));
         if changed {
-            self.ed
-                .history
-                .record(before, kind, new_word, Instant::now());
+            match before {
+                Some(b) => self.ed.history.record(b, kind, new_word, now),
+                None => self.ed.history.touch(kind, now),
+            }
         }
         self.ed.sel = sel;
         self.ed.active = true;
@@ -777,6 +796,7 @@ impl NotebooksView {
     /// The blocks changed: write them soon.
     pub(super) fn ed_changed(&mut self, cx: &mut Context<Self>) {
         self.ed.dirty = true;
+        self.ed.failures = 0;
         self.ed.epoch += 1;
         self.ed_schedule(cx);
     }
@@ -793,7 +813,7 @@ impl NotebooksView {
     }
 
     /// Types text over the selection (a line break starts a block).
-    pub(super) fn ed_type(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub(super) fn ed_type(&mut self, text: &str, composing: bool, cx: &mut Context<Self>) {
         if text.is_empty() || !self.docs_live() {
             return;
         }
@@ -811,7 +831,7 @@ impl NotebooksView {
         });
         // Typing over a selection starts a step the next keys continue.
         let new_word = text.contains('\n')
-            || !sel.is_empty()
+            || (!sel.is_empty() && !composing)
             || (after_space
                 && !text.starts_with(char::is_whitespace)
                 && self.ed.history.word_seen());
@@ -821,6 +841,13 @@ impl NotebooksView {
                 sel.start()
             } else {
                 de::delete_range(blocks, sel.start(), sel.end())
+            };
+            // A rule is not text: writing on it opens a paragraph after it.
+            let at = if blocks.get(at.block).is_some_and(de::is_divider) {
+                blocks.insert(at.block + 1, de::blank(ids.next()));
+                Pos::new(at.block + 1, 0)
+            } else {
+                at
             };
             Some(Sel::caret(de::insert_text(
                 blocks,
@@ -833,7 +860,7 @@ impl NotebooksView {
         if done && text.contains(|c: char| !c.is_whitespace()) {
             self.ed.history.mark_word();
         }
-        if done && !text.contains('\n') {
+        if done && !composing && !text.contains('\n') {
             self.ed_after_typing(before, cx);
         }
     }
@@ -990,11 +1017,8 @@ impl NotebooksView {
     pub(super) fn ed_paste(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
             self.ed.pending = None;
-            let sel = self.ed.sel;
-            let blocks = self.ed_blocks();
-            let lines = text.replace("\r\n", "\n").replace('\r', "\n");
             // A pasted line break is a new block: its own step, never merged into typing.
-            let _ = (sel, blocks);
+            let lines = text.replace("\r\n", "\n").replace('\r', "\n");
             self.ed_type_paste(&lines, cx);
         }
     }
@@ -1035,13 +1059,7 @@ impl NotebooksView {
         Pos::new(ix, len)
     }
 
-    pub(super) fn ed_move(
-        &mut self,
-        mv: Move,
-        extend: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn ed_move(&mut self, mv: Move, extend: bool, cx: &mut Context<Self>) {
         if !self.documents || self.annotate {
             return;
         }
@@ -1130,15 +1148,39 @@ impl NotebooksView {
             }
             _ => head,
         };
-        let to = de::clamp(self.ed_blocks(), to);
+        let mut to = de::clamp(self.ed_blocks(), to);
+        // A rule has no caret to draw: a plain move goes past it (a selection may cover it).
+        if !extend && self.ed_blocks().get(to.block).is_some_and(de::is_divider) {
+            let blocks = self.ed_blocks();
+            let back = matches!(mv, Move::Left | Move::WordLeft | Move::Up | Move::PageUp);
+            let step = if back {
+                (0..to.block)
+                    .rev()
+                    .find(|&i| !de::is_divider(&blocks[i]))
+                    .map(|i| self.block_end(i))
+            } else {
+                (to.block + 1..blocks.len())
+                    .find(|&i| !de::is_divider(&blocks[i]))
+                    .map(|i| Pos::new(i, 0))
+            };
+            to = step.unwrap_or(head);
+        }
         self.ed_set(sel.moved(to, extend), upstream, keep_goal, cx);
-        let _ = window;
     }
 
     /// One visual row up or down from head, keeping the x the caret had when the run began.
     fn ed_vertical(&mut self, down: bool, head: Pos) -> Option<Pos> {
-        let n = self.ed_blocks().len();
-        let (layout, rendered) = self.ed_geometry(head.block)?;
+        let blocks = self.ed_blocks();
+        let (next, prev) = (
+            (head.block + 1..blocks.len()).find(|&i| !de::is_divider(&blocks[i])),
+            (0..head.block).rev().find(|&i| !de::is_divider(&blocks[i])),
+        );
+        let Some((layout, rendered)) = self.ed_geometry(head.block) else {
+            // Nothing drawn to measure (a rule, or a block not laid out yet): go to the next text.
+            return if down { next } else { prev }
+                .map(|b| Pos::new(b, 0))
+                .or(Some(head));
+        };
         let shown = self.ed_shown_byte(head.block, &rendered, head.byte);
         let here = layout.caret_point(shown, self.ed.upstream);
         let goal = self.ed.goal_x.unwrap_or(here.x);
@@ -1148,10 +1190,10 @@ impl NotebooksView {
             (head.block, row + 1)
         } else if !down && row > 0 {
             (head.block, row - 1)
-        } else if down && head.block + 1 < n {
-            (head.block + 1, 0)
-        } else if !down && head.block > 0 {
-            (head.block - 1, usize::MAX)
+        } else if down && next.is_some() {
+            (next.unwrap_or(head.block), 0)
+        } else if !down && prev.is_some() {
+            (prev.unwrap_or(head.block), usize::MAX)
         } else {
             return None;
         };
@@ -1177,6 +1219,14 @@ impl NotebooksView {
         }
         self.ed.focus.focus(window, cx);
         self.doc_menu = None;
+        if self.ed_blocks().is_empty() && !self.state.pages.is_empty() {
+            // A new document has no block yet: the first click makes the paragraph to write in.
+            self.ed_edit(EditKind::Other, true, cx, |blocks, _, ids| {
+                blocks.push(de::blank(ids.next()));
+                Some(Sel::caret(Pos::new(0, 0)))
+            });
+            return;
+        }
         let Some(hit) = self.ed_hit(ev.position) else {
             return;
         };
@@ -1223,7 +1273,7 @@ impl NotebooksView {
                 head: Pos::new(hit.block, text.len()),
             },
         };
-        // A click below a closing rule opens a paragraph to write in.
+        // A click below the last block opens a paragraph to write in, unless that one is empty.
         let below = self
             .block_rects
             .borrow()
@@ -1802,13 +1852,23 @@ impl NotebooksView {
                     Ok(made) => view.ed_ack(plan, &page_id, made.into_iter().collect(), cx),
                     Err(e) => {
                         // shortcut: a write cut short in the middle of a long batch leaves the server
-                        // part-way; the retry diffs against the same base. Fine for pastes under 400 ops.
-                        view.error = Some(format!("Could not save: {e}"));
+                        // part-way, and the retry diffs against the same base; upgrade to a per-chunk
+                        // base when pastes past one write matter.
+                        view.ed.failures += 1;
                         view.ed.again = false;
-                        view.ed.timer = Some(cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(Duration::from_secs(2)).await;
-                            let _ = this.update(cx, |view, cx| view.ed_flush(cx));
-                        }));
+                        view.ed.switch_to = None;
+                        if view.ed.failures <= MAX_RETRIES {
+                            view.error = Some(format!("Could not save, trying again: {e}"));
+                            let wait = Duration::from_secs(2 << (view.ed.failures - 1));
+                            view.ed.timer = Some(cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(wait).await;
+                                let _ = this.update(cx, |view, cx| view.ed_flush(cx));
+                            }));
+                        } else {
+                            // The edits stay on screen; the next edit tries again.
+                            view.error =
+                                Some(format!("Could not save: {e}. Your edits are kept here."));
+                        }
                     }
                 }
                 cx.notify();
@@ -1838,6 +1898,7 @@ impl NotebooksView {
             if std::mem::take(&mut self.ed.again) {
                 self.ed_flush(cx);
             }
+            self.ed_settled(cx);
             return;
         }
         let mut after = plan.after;
@@ -1856,9 +1917,62 @@ impl NotebooksView {
             self.ed.dirty = !de::same_content(&self.ed.base, &page.blocks);
         }
         self.ed.history.remap(&real);
+        if let Some(p) = self.picker.as_mut() {
+            if let Some(n) = real.get(&p.block) {
+                p.block = n.clone();
+            }
+        }
+        self.ed.failures = 0;
         if self.ed.dirty || std::mem::take(&mut self.ed.again) {
             self.ed_flush(cx);
+            return;
         }
+        self.ed_settled(cx);
+    }
+
+    /// Nothing is unsaved or in flight: take up what waited for that, a read the writes made stale
+    /// (strokes, a queued undo) and a document the writer moved to.
+    fn ed_settled(&mut self, cx: &mut Context<Self>) {
+        if self.ed.busy() {
+            return;
+        }
+        if std::mem::take(&mut self.ed.skipped_read) || self.queued_replay.is_some() {
+            self.fetch_pages(cx);
+        }
+        if let Some(id) = self.ed.switch_to.take() {
+            self.select_notebook(&id, cx);
+        }
+    }
+
+    /// A replacement the input method sends: over its marked text, else over `range`, else over the
+    /// selection. While it composes, the keys are one undo step and the shortcuts wait.
+    fn ed_replace_in(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        marking: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.docs_live() {
+            return;
+        }
+        let composing = marking || self.ed.marked.is_some();
+        if let Some((block, r)) = self.ed.marked.take() {
+            self.ed.sel = Sel {
+                anchor: Pos::new(block, r.start),
+                head: Pos::new(block, r.end),
+            };
+        } else if let Some(r) = range {
+            let blocks = self.ed_blocks();
+            let sel = Sel {
+                anchor: pos_at_utf16(blocks, r.start),
+                head: pos_at_utf16(blocks, r.end),
+            };
+            if sel != self.ed.sel {
+                self.ed.sel = sel;
+            }
+        }
+        self.ed_type(text, composing, cx);
     }
 
     // ---- Positions the input method speaks in ----------------------------------------------------
@@ -1921,25 +2035,7 @@ impl EntityInputHandler for NotebooksView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.docs_live() {
-            return;
-        }
-        if let Some((block, r)) = self.ed.marked.take() {
-            self.ed.sel = Sel {
-                anchor: Pos::new(block, r.start),
-                head: Pos::new(block, r.end),
-            };
-        } else if let Some(r) = range {
-            let blocks = self.ed_blocks();
-            let sel = Sel {
-                anchor: pos_at_utf16(blocks, r.start),
-                head: pos_at_utf16(blocks, r.end),
-            };
-            if sel != self.ed.sel {
-                self.ed.sel = sel;
-            }
-        }
-        self.ed_type(text, cx);
+        self.ed_replace_in(range, text, false, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -1947,10 +2043,10 @@ impl EntityInputHandler for NotebooksView {
         range: Option<Range<usize>>,
         new_text: &str,
         _: Option<Range<usize>>,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace_text_in_range(range, new_text, window, cx);
+        self.ed_replace_in(range, new_text, true, cx);
         let head = self.ed.sel.head;
         if !new_text.is_empty() && !new_text.contains('\n') && head.byte >= new_text.len() {
             self.ed.marked = Some((head.block, head.byte - new_text.len()..head.byte));
@@ -2035,7 +2131,7 @@ macro_rules! moves {
         $(
             el = el.on_action($cx.listener(|view, _: &$act, window, cx| {
                 if view.ed.focus.is_focused(window) {
-                    view.ed_move($mv, $extend, window, cx)
+                    view.ed_move($mv, $extend, cx)
                 }
             }));
         )*

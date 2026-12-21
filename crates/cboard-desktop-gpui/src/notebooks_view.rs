@@ -830,6 +830,7 @@ impl NotebooksView {
                                 && (view.ed.busy() || view.ed.epoch != epoch)
                                 && view.ed.notebook == notebook
                                 && !view.ed.page.is_empty();
+                            view.ed.skipped_read |= stale;
                             if !stale && view.state.apply_pages(&notebook, &resp) {
                                 view.after_pages_applied();
                                 view.emit_selection(cx);
@@ -1166,6 +1167,11 @@ impl NotebooksView {
 
     pub fn select_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
         self.commit_edit(cx);
+        if self.documents && self.ed.in_flight {
+            // Edits are still on their way to the server: this document stays up until they land.
+            self.ed.switch_to = Some(id.to_owned());
+            return;
+        }
         self.delete_armed = None;
         if self.state.select_notebook(id) {
             if self.local.is_some() {
@@ -4082,6 +4088,8 @@ impl NotebooksView {
         let serif = gpui_kit::SharedString::from(SERIF_FAMILY);
         for page in &self.state.pages {
             last_page = Some(page.id.clone());
+            // Only the first page is edited (the blocks the selection indexes): the others are read.
+            let page_active = active && page.id == self.ed.page;
             let markers: HashMap<String, ListMarker> = page
                 .blocks
                 .iter()
@@ -4126,13 +4134,15 @@ impl NotebooksView {
                     rendered
                         .shown_at_source_char(doc_text::byte_to_char(&text, byte.min(text.len())))
                 };
-                let selected = (active && !sel.is_empty() && (lo.block..=hi.block).contains(&ix))
-                    .then(|| {
-                        let from = if ix == lo.block { lo.byte } else { 0 };
-                        let to = if ix == hi.block { hi.byte } else { text.len() };
-                        (shown(from)..shown(to), ix < hi.block)
-                    });
-                let caret = (active && sel.is_empty() && sel.head.block == ix).then(|| {
+                let selected = (page_active
+                    && !sel.is_empty()
+                    && (lo.block..=hi.block).contains(&ix))
+                .then(|| {
+                    let from = if ix == lo.block { lo.byte } else { 0 };
+                    let to = if ix == hi.block { hi.byte } else { text.len() };
+                    (shown(from)..shown(to), ix < hi.block)
+                });
+                let caret = (page_active && sel.is_empty() && sel.head.block == ix).then(|| {
                     let at = (shown(sel.head.byte), self.ed.upstream);
                     caret_at = Some((b.id.clone(), at.0, at.1));
                     at

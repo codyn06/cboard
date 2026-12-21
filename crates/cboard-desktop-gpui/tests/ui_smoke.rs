@@ -478,8 +478,7 @@ fn home_project_create_rename_archive_restore_and_safe_delete(cx: &mut TestAppCo
             Some(AppModal::ProjectSettings { .. })
         ));
         window.click("modal-input", cx);
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("Alpha Renamed", cx);
         window.click("project-settings-rename-btn", cx);
         assert!(app.read(cx).active_modal().is_none());
@@ -544,8 +543,7 @@ fn home_project_create_rename_archive_restore_and_safe_delete(cx: &mut TestAppCo
         assert!(app.read(cx).active_modal().is_some());
 
         // Type exact name -> deletes project
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("Alpha Renamed", cx);
         window.click("modal-confirm-btn", cx);
         assert!(app.read(cx).active_modal().is_none());
@@ -600,8 +598,7 @@ fn canvas_page_create_rename_delete_and_last_page_fallback(cx: &mut TestAppConte
     step(cx, window, |window, cx| {
         window.render_frame(cx);
         window.click("modal-input", cx);
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("System Map", cx);
         window.click("modal-confirm-btn", cx);
         assert_eq!(app.read(cx).pages()[0].title, "System Map");
@@ -816,8 +813,7 @@ fn canvas_tool_create_move_resize_nudge_delete_and_inline_text(cx: &mut TestAppC
             (app.read(cx).camera().zoom() - zoom_while_editing).abs() < 1e-6,
             "Shift+1 (!) must not trigger ZoomFit while inline text editor is focused"
         );
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("Hello M2!", cx);
         assert_eq!(window.find("inline-text-editor").value(), Some("Hello M2!"));
         id
@@ -864,8 +860,7 @@ fn canvas_tool_create_move_resize_nudge_delete_and_inline_text(cx: &mut TestAppC
     step(cx, window, |window, cx| {
         window.render_frame(cx);
         assert!(vp.read(cx).is_editing_text());
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("Committed on Esc", cx);
     });
 
@@ -1196,8 +1191,7 @@ fn editable_inspector_and_reusable_color_picker(cx: &mut TestAppContext) {
     });
     // Select all & type new width (flushes InputEvent::Focus + InputEvent::Change between turns)
     step(cx, window, |window, cx| {
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("260", cx);
     });
     // Press Enter to commit
@@ -1248,8 +1242,7 @@ fn editable_inspector_and_reusable_color_picker(cx: &mut TestAppContext) {
         window.click("inspector-w", cx);
     });
     step(cx, window, |window, cx| {
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("abc", cx);
     });
     step(cx, window, |window, cx| {
@@ -1303,8 +1296,7 @@ fn editable_inspector_and_reusable_color_picker(cx: &mut TestAppContext) {
     });
 
     step(cx, window, |window, cx| {
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("#10b981", cx);
     });
 
@@ -1371,8 +1363,7 @@ fn editable_inspector_and_reusable_color_picker(cx: &mut TestAppContext) {
         window.click("inspector-radius", cx);
     });
     step(cx, window, |window, cx| {
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("16", cx);
     });
     step(cx, window, |window, cx| {
@@ -1393,8 +1384,7 @@ fn editable_inspector_and_reusable_color_picker(cx: &mut TestAppContext) {
         window.click("inspector-opacity", cx);
     });
     step(cx, window, |window, cx| {
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("50", cx);
     });
     step(cx, window, |window, cx| {
@@ -1637,8 +1627,7 @@ fn canvas_layer_right_click_rename_and_delete(cx: &mut TestAppContext) {
             Some(AppModal::RenameLayer { .. })
         ));
         window.click("modal-input", cx);
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("Hero Renamed", cx);
         window.click("modal-confirm-btn", cx);
         window.render_frame(cx);
@@ -1790,8 +1779,7 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
             .read(cx)
             .is_editing_block());
         assert_eq!(window.find("nb-block-input").value(), Some("héllo"));
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("héllo wörld", cx);
         window.press("enter", cx);
     });
@@ -1869,8 +1857,7 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         window.click("nb-ctx-rename", cx);
         window.render_frame(cx);
         assert_eq!(window.find("nb-rename-input").value(), Some("Beta"));
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("Gamma", cx);
         window.press("enter", cx);
     });
@@ -2898,8 +2885,7 @@ fn tool_keys_type_into_a_text_box_instead_of_switching_tools(cx: &mut TestAppCon
         window.click("nb-block-7@1", cx);
         window.render_frame(cx);
         assert!(nb(&app, cx).is_editing_block());
-        window.press("home", cx);
-        window.press("shift-end", cx);
+        window.press("ctrl-a", cx);
         window.input("p", cx);
         window.press("p", cx);
         window.press("h", cx);
@@ -5324,11 +5310,17 @@ fn mid_line_enter_and_backspace_change_the_blocks_in_the_same_frame_and_the_save
         assert_eq!(doc_texts(&app, cx), ["Goals", "Ship", " it"]);
         assert_eq!(view.read(cx).doc_sel().head, Pos::new(2, 0));
         window.render_frame(cx);
-        assert!(window.try_find("doc-text-7@1").is_some(), "the first half stays drawn");
+        assert!(
+            window.try_find("doc-text-7@1").is_some(),
+            "the first half stays drawn"
+        );
         assert_eq!(doc_texts(&app, cx), ["Goals", "Ship", " it"]);
     });
     let before = ids(cx);
-    assert!(before[2].starts_with('~'), "the new block is named locally first: {before:?}");
+    assert!(
+        before[2].starts_with('~'),
+        "the new block is named locally first: {before:?}"
+    );
     // The save names it for real; nothing is blank or missing on the way, and the caret stays.
     cx.update_window(window.into(), |_, _, cx| {
         view.update(cx, |v, cx| v.ed_flush(cx))
@@ -5371,7 +5363,10 @@ fn a_multi_line_paste_splits_into_blocks_and_one_undo_takes_it_back(cx: &mut Tes
     paste_text(cx, window, " one\ntwo\nthree");
     settle(cx, window);
     step(cx, window, |_, cx| {
-        assert_eq!(doc_texts(&app, cx), ["Goals", "Ship it one", "two", "three"]);
+        assert_eq!(
+            doc_texts(&app, cx),
+            ["Goals", "Ship it one", "two", "three"]
+        );
     });
     step(cx, window, |window, cx| window.press("ctrl-z", cx));
     settle(cx, window);
@@ -5423,13 +5418,14 @@ fn the_caret_and_clicks_agree_on_every_character_of_a_line_with_mixed_marks(
             if let Some((prev_byte, prev)) = last {
                 let prev: gpui_kit::Point<gpui_kit::Pixels> = prev;
                 if prev.y == at.y {
-                    assert!(at.x > prev.x, "caret {byte} not right of {prev_byte}: {at:?} {prev:?}");
+                    assert!(
+                        at.x > prev.x,
+                        "caret {byte} not right of {prev_byte}: {at:?} {prev:?}"
+                    );
                 }
             }
             let lh = v.doc_line_height_at(1).expect("line height");
-            let hit = v
-                .doc_pos_at(at + point(px(0.5), lh / 2.0))
-                .expect("a hit");
+            let hit = v.doc_pos_at(at + point(px(0.5), lh / 2.0)).expect("a hit");
             assert_eq!(hit, Pos::new(1, byte), "click at the caret of byte {byte}");
             last = Some((byte, at));
         }
@@ -5451,7 +5447,11 @@ fn shift_click_extends_from_the_caret_across_blocks_and_ctrl_a_takes_all_on_the_
         )
     });
     step(cx, window, |window, cx| {
-        window.click_at("doc-sheet", a + point(px(0.0), px(8.0)) - window.find("doc-sheet").bounds().origin, cx);
+        window.click_at(
+            "doc-sheet",
+            a + point(px(0.0), px(8.0)) - window.find("doc-sheet").bounds().origin,
+            cx,
+        );
     });
     step(cx, window, |window, cx| {
         window.press("shift-end", cx);
@@ -5468,8 +5468,119 @@ fn shift_click_extends_from_the_caret_across_blocks_and_ctrl_a_takes_all_on_the_
         window.press("ctrl-a", cx);
     });
     step(cx, window, |_, cx| {
-        assert!(view.read(cx).doc_all(), "one press selects the whole document");
+        assert!(
+            view.read(cx).doc_all(),
+            "one press selects the whole document"
+        );
         assert_eq!(view.read(cx).doc_selected_text(), "Goals\nShip it");
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_empty_document_takes_a_click_and_typing(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    })
+    .unwrap();
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.click("docs-tab-mine", cx);
+        window.render_frame(cx);
+        window.click("nb-new", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(
+            doc_texts(&app, cx).is_empty(),
+            "a new document has no block yet"
+        );
+        window.click("doc-sheet", cx);
+        window.render_frame(cx);
+        window.input("First", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx), ["First"]);
+    });
+}
+
+#[gpui_kit::test]
+fn the_picker_still_finds_its_block_after_a_save_names_it(cx: &mut TestAppContext) {
+    let (window, app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.press("enter", cx);
+        window.input("[[", cx);
+    });
+    settle(cx, window);
+    // The save runs between "[[" and the pick: the new block gets its real id.
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |v, cx| v.ed_flush(cx))
+    })
+    .unwrap();
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        assert!(view.read(cx).picker_open(), "the picker is open");
+        window.press("enter", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        let texts = doc_texts(&app, cx);
+        assert!(texts[2].contains("[[cite:"), "the pick landed: {texts:?}");
+        assert!(view.read(cx).state().pages[0].blocks[2].id.as_str() != "~1");
+    });
+}
+
+#[gpui_kit::test]
+fn arrow_keys_pass_a_rule_and_typing_on_one_opens_a_paragraph_after_it(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::doc_editor::Pos;
+    let (window, app, view) = open_spec_document(cx);
+    // Goals, Ship it + a rule + "tail": type "---" Enter to make the rule, then a line below it.
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.press("enter", cx);
+        window.input("---", cx);
+        window.press("enter", cx);
+        window.input("tail", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        let v = view.read(cx);
+        let blocks = &v.state().pages[0].blocks;
+        assert_eq!(blocks.len(), 4, "{:?}", doc_texts(&app, cx));
+        assert!(blocks[2].look.divider);
+        assert_eq!(v.doc_sel().head, Pos::new(3, 4));
+    });
+    // Up from the line below the rule lands on the text above it, never on the rule.
+    step(cx, window, |window, cx| {
+        window.press("home", cx);
+        window.press("left", cx);
+    });
+    step(cx, window, |_, cx| {
+        let head = view.read(cx).doc_sel().head;
+        assert_eq!(
+            head.block, 1,
+            "Left from below a rule goes to the text above it"
+        );
+    });
+    step(cx, window, |window, cx| {
+        window.press("right", cx);
+    });
+    step(cx, window, |_, cx| {
+        assert_eq!(
+            view.read(cx).doc_sel().head,
+            Pos::new(3, 0),
+            "and Right goes back past it"
+        );
     });
 }
 

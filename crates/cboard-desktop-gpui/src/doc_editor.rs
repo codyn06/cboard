@@ -2,7 +2,7 @@
 //! document (M3c.4). This module holds the parts with no GPUI in them, so they can be tested without a
 //! window: the position space, the edits (type, Enter, Backspace, delete, paste, marks, block looks),
 //! the undo history, and the plan that turns the local document into scene ops. The element that
-//! draws it and the input handler are in [crate::doc_element].
+//! draws it and the input handler are in `notebooks_view/doc_edit.rs`.
 //!
 //! The document is the blocks of its page, held locally and changed synchronously: what is on screen
 //! never waits for the server. [plan_sync] diffs those blocks against what the server is known to
@@ -803,11 +803,10 @@ impl History {
     /// Notes the state before an edit. Typing and deleting of the same kind continue one step until a
     /// word ends (`new_word`), the writer pauses or moves the caret.
     pub fn record(&mut self, before: Snapshot, kind: EditKind, new_word: bool, now: Instant) {
-        let continues = matches!(self.last, Some((k, at))
-            if k == kind && kind != EditKind::Other && !new_word && now.duration_since(at) < UNDO_PAUSE);
+        let continues = self.continues(kind, new_word, now);
         self.last = Some((kind, now));
         self.redo.clear();
-        if continues && !self.undo.is_empty() {
+        if continues {
             return;
         }
         self.word_seen = false;
@@ -824,6 +823,19 @@ impl History {
     /// The step being typed now holds a word.
     pub fn mark_word(&mut self) {
         self.word_seen = true;
+    }
+
+    /// Whether an edit of `kind` now goes into the step already open, so it needs no snapshot.
+    pub fn continues(&self, kind: EditKind, new_word: bool, now: Instant) -> bool {
+        !self.undo.is_empty()
+            && matches!(self.last, Some((k, at))
+                if k == kind && kind != EditKind::Other && !new_word && now.duration_since(at) < UNDO_PAUSE)
+    }
+
+    /// An edit went into the open step: keep it open and drop the redo.
+    pub fn touch(&mut self, kind: EditKind, now: Instant) {
+        self.last = Some((kind, now));
+        self.redo.clear();
     }
 
     /// The caret moved or the document was replaced: the next typing is a step of its own.
