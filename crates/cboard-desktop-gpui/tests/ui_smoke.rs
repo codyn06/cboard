@@ -5297,6 +5297,183 @@ fn a_mark_or_list_button_after_typing_is_its_own_undo_step_and_typing_stays_by_t
 }
 
 #[gpui_kit::test]
+fn mid_line_enter_and_backspace_change_the_blocks_in_the_same_frame_and_the_save_keeps_them(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::doc_editor::Pos;
+    let (window, app, view) = open_spec_document(cx);
+    let ids = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| {
+            view.read(cx).state().pages[0]
+                .blocks
+                .iter()
+                .map(|b| b.id.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("home", cx);
+        for _ in 0..4 {
+            window.press("right", cx);
+        }
+        // Enter: the very next read of the blocks already shows both halves, with no frame between.
+        window.press("enter", cx);
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Ship", " it"]);
+        assert_eq!(view.read(cx).doc_sel().head, Pos::new(2, 0));
+        window.render_frame(cx);
+        assert!(window.try_find("doc-text-7@1").is_some(), "the first half stays drawn");
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Ship", " it"]);
+    });
+    let before = ids(cx);
+    assert!(before[2].starts_with('~'), "the new block is named locally first: {before:?}");
+    // The save names it for real; nothing is blank or missing on the way, and the caret stays.
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |v, cx| v.ed_flush(cx))
+    })
+    .unwrap();
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Ship", " it"]);
+        assert_eq!(view.read(cx).doc_sel().head, Pos::new(2, 0));
+    });
+    let after = ids(cx);
+    assert!(!after[2].starts_with('~'), "{after:?}");
+    assert_eq!(after[..2], before[..2]);
+    // Backspace at the start of the tail joins it back, in the same frame, and the save keeps it.
+    step(cx, window, |window, cx| {
+        window.press("backspace", cx);
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Ship it"]);
+        assert_eq!(view.read(cx).doc_sel().head, Pos::new(1, 4));
+        window.render_frame(cx);
+    });
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |v, cx| v.ed_flush(cx))
+    })
+    .unwrap();
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Ship it"]);
+    });
+    assert_eq!(ids(cx), ["6@1", "7@1"]);
+}
+
+#[gpui_kit::test]
+fn a_multi_line_paste_splits_into_blocks_and_one_undo_takes_it_back(cx: &mut TestAppContext) {
+    let (window, app, _view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+    });
+    paste_text(cx, window, " one\ntwo\nthree");
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Ship it one", "two", "three"]);
+    });
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx), ["Goals", "Ship it"]);
+    });
+}
+
+#[gpui_kit::test]
+fn the_caret_and_clicks_agree_on_every_character_of_a_line_with_mixed_marks(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::doc_editor::Pos;
+    let (window, _app, view) = open_spec_document(cx);
+    let text = "plain bold italic code and a chip [[cite:ws:docs/guide.md]] after";
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("home", cx);
+        window.press("shift-end", cx);
+    });
+    paste_text(cx, window, text);
+    // Bold "bold", italic "italic", code "code", by word selection and the shortcuts.
+    step(cx, window, |window, cx| {
+        window.press("home", cx);
+        window.press("ctrl-right", cx);
+        window.press("ctrl-shift-right", cx);
+        window.press("ctrl-b", cx);
+        window.press("ctrl-right", cx);
+        window.press("ctrl-shift-right", cx);
+        window.press("ctrl-i", cx);
+        window.press("ctrl-right", cx);
+        window.press("ctrl-shift-right", cx);
+        window.press("ctrl-e", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let v = view.read(cx);
+        let mut last = None;
+        // Every character boundary outside the chip: the caret is further right than the one before
+        // on the same row, and a click at it lands on the same boundary.
+        let chip = text.find("[[cite").unwrap()..text.find("]] after").unwrap() + 2;
+        for byte in (0..=text.len()).filter(|b| text.is_char_boundary(*b)) {
+            if byte > chip.start && byte < chip.end {
+                continue;
+            }
+            let at = v.doc_point_of(Pos::new(1, byte)).expect("laid out");
+            if let Some((prev_byte, prev)) = last {
+                let prev: gpui_kit::Point<gpui_kit::Pixels> = prev;
+                if prev.y == at.y {
+                    assert!(at.x > prev.x, "caret {byte} not right of {prev_byte}: {at:?} {prev:?}");
+                }
+            }
+            let lh = v.doc_line_height_at(1).expect("line height");
+            let hit = v
+                .doc_pos_at(at + point(px(0.5), lh / 2.0))
+                .expect("a hit");
+            assert_eq!(hit, Pos::new(1, byte), "click at the caret of byte {byte}");
+            last = Some((byte, at));
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn shift_click_extends_from_the_caret_across_blocks_and_ctrl_a_takes_all_on_the_first_press(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::doc_editor::Pos;
+    let (window, _app, view) = open_spec_document(cx);
+    let (a, b) = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let v = view.read(cx);
+        (
+            v.doc_point_of(Pos::new(0, 1)).unwrap(),
+            v.doc_point_of(Pos::new(1, 4)).unwrap(),
+        )
+    });
+    step(cx, window, |window, cx| {
+        window.click_at("doc-sheet", a + point(px(0.0), px(8.0)) - window.find("doc-sheet").bounds().origin, cx);
+    });
+    step(cx, window, |window, cx| {
+        window.press("shift-end", cx);
+        window.press("shift-down", cx);
+        window.press("shift-left", cx);
+    });
+    step(cx, window, |_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.doc_sel().anchor, Pos::new(0, 1));
+        assert_eq!(v.selected_blocks(), ["6@1", "7@1"]);
+    });
+    let _ = b;
+    step(cx, window, |window, cx| {
+        window.press("ctrl-a", cx);
+    });
+    step(cx, window, |_, cx| {
+        assert!(view.read(cx).doc_all(), "one press selects the whole document");
+        assert_eq!(view.read(cx).doc_selected_text(), "Goals\nShip it");
+    });
+}
+
+#[gpui_kit::test]
 fn a_drag_selects_characters_across_blocks_and_shift_arrows_extend_it(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::doc_editor::Pos;
     let (window, app, view) = open_spec_document(cx);

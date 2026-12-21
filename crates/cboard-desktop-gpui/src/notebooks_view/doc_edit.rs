@@ -182,11 +182,32 @@ impl BlockLayout {
         let x = rel.x - self.offset(&rows[r]) + rows[r].x0;
         let len = self.line.len();
         let end = rows.get(r + 1).map_or(len, |n| n.start);
-        let i = self.line.unwrapped_layout.closest_index_for_x(x);
+        let i = self.nearest_boundary(x, rows[r].start, end);
         if i >= end && r + 1 < rows.len() {
             (end, true)
         } else {
             (i.clamp(rows[r].start, end), false)
+        }
+    }
+
+    /// The character boundary of drawn bytes `from..to` whose x is closest to `x`. GPUI's own
+    /// search never answers a glyph on the last row's end, so a click on the left half of the
+    /// last character would land after it.
+    fn nearest_boundary(&self, x: Pixels, from: usize, to: usize) -> usize {
+        let text = &self.rendered.text;
+        let bounds: Vec<usize> = (from..=to.min(text.len()))
+            .filter(|b| text.is_char_boundary(*b))
+            .collect();
+        let layout = &self.line.unwrapped_layout;
+        let at = |b: usize| layout.x_for_index(b);
+        let after = bounds.partition_point(|&b| at(b) < x);
+        match (after.checked_sub(1).map(|i| bounds[i]), bounds.get(after)) {
+            (Some(lo), Some(&hi)) => {
+                if x - at(lo) < at(hi) - x { lo } else { hi }
+            }
+            (Some(lo), None) => lo,
+            (None, Some(&hi)) => hi,
+            (None, None) => from,
         }
     }
 
