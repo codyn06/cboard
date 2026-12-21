@@ -5477,6 +5477,46 @@ fn shift_click_extends_from_the_caret_across_blocks_and_ctrl_a_takes_all_on_the_
 }
 
 #[gpui_kit::test]
+fn shift_click_below_the_last_block_extends_the_selection_and_adds_no_paragraph(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::doc_editor::Pos;
+    let (window, _app, view) = open_spec_document(cx);
+    let a = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        view.read(cx).doc_point_of(Pos::new(0, 1)).unwrap()
+    });
+    let origin = step(cx, window, |window, _| {
+        window.find("doc-sheet").bounds().origin
+    });
+    step(cx, window, |window, cx| {
+        window.click_at("doc-sheet", a + point(px(0.0), px(8.0)) - origin, cx);
+    });
+    step(cx, window, |window, cx| {
+        let sheet = window.find("doc-sheet").bounds();
+        let below = point(a.x, (sheet.bottom() - px(8.0)).min(px(600.0)));
+        gpui_kit::test::TestWindowExt::click_with_options(
+            window,
+            "doc-sheet",
+            gpui_kit::test::ClickOptions::new()
+                .with_offset(below - sheet.origin)
+                .with_modifiers(Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                }),
+            cx,
+        );
+    });
+    settle(cx, window);
+    step(cx, window, |_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.doc_block_texts().len(), 2, "no paragraph was appended");
+        assert_eq!(v.doc_sel().anchor, Pos::new(0, 1));
+        assert_eq!(v.doc_sel().head.block, 1);
+    });
+}
+
+#[gpui_kit::test]
 fn a_new_empty_document_takes_a_click_and_typing(cx: &mut TestAppContext) {
     let (window, app, project_id) = mount_test_app(cx);
     seed_canvas(cx, window, &app, &project_id);

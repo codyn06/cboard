@@ -288,6 +288,19 @@ fn linked_node<'a>(text: &'a str, project: &str) -> Option<&'a str> {
     })
 }
 
+/// The "Live" badge colour, darkened on a light background so it reads at 4.5:1 (the palette's
+/// green is 2.6:1 on the light surface).
+fn live_on(live: gpui_kit::Hsla, background: gpui_kit::Hsla) -> gpui_kit::Hsla {
+    if background.l > 0.5 {
+        gpui_kit::Hsla {
+            l: live.l * 0.7,
+            ..live
+        }
+    } else {
+        live
+    }
+}
+
 /// What a file's text parses to for the reader. The text changes only when the file is read again,
 /// so it is parsed once and drawn from the copy on every frame in between.
 struct Parsed {
@@ -1155,7 +1168,7 @@ impl Render for DocsView {
                                                 .text_xs()
                                                 .bg(p.surface_3)
                                                 .text_color(if badge == "Live" {
-                                                    p.live
+                                                    live_on(p.live, p.surface_3)
                                                 } else {
                                                     p.text_2
                                                 })
@@ -1439,6 +1452,13 @@ impl Render for DocsView {
 mod tests {
     use super::*;
     use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
+
+    #[test]
+    fn the_live_badge_darkens_on_a_light_surface_only() {
+        let live = gpui_kit::hsla(0.39, 0.76, 0.36, 1.0);
+        assert!(live_on(live, gpui_kit::hsla(0.0, 0.0, 0.95, 1.0)).l < live.l);
+        assert_eq!(live_on(live, gpui_kit::hsla(0.0, 0.0, 0.15, 1.0)), live);
+    }
 
     #[test]
     fn isolated_workspace_and_graph_transport() {
