@@ -831,6 +831,9 @@ impl NotebooksView {
                                 && view.ed.notebook == notebook
                                 && !view.ed.page.is_empty();
                             view.ed.skipped_read |= stale;
+                            if stale && !view.ed.busy() {
+                                view.ed_settled(cx);
+                            }
                             if !stale && view.state.apply_pages(&notebook, &resp) {
                                 view.after_pages_applied();
                                 view.emit_selection(cx);
@@ -1163,6 +1166,11 @@ impl NotebooksView {
             create_notebook_ops(&title)
         };
         self.write(ops, After::OpenNotebook, cx);
+    }
+
+    /// Edits the server has not got yet (documents).
+    pub fn unsaved(&self) -> bool {
+        self.documents && self.ed.busy()
     }
 
     pub fn select_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -6114,7 +6122,7 @@ impl NotebooksView {
         });
     }
 
-    // ---- The whole document selected (Ctrl+A twice) ----------------------------------------
+    // ---- Menus over the selection ---------------------------------------------------------
 
     fn toggle_menu(&mut self, menu: DocMenu, cx: &mut Context<Self>) {
         self.doc_menu = if self.doc_menu == Some(menu) {
@@ -6124,8 +6132,6 @@ impl NotebooksView {
         };
         cx.notify();
     }
-
-    // ---- Markdown shortcuts and the divider ---------------------------------------------------
 
     // ---- Find and Replace ---------------------------------------------------------------------
 
@@ -6259,7 +6265,7 @@ impl NotebooksView {
         cx.notify();
     }
 
-    /// Replaces every hit in one write (one undo step; a very long list goes in several).
+    /// Replaces every hit: one undo step, written by the next flush.
     pub fn replace_all(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.docs_live() {
             return;

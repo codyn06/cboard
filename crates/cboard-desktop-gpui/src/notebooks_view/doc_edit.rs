@@ -837,6 +837,7 @@ impl NotebooksView {
                 && self.ed.history.word_seen());
         let typed = text.to_owned();
         let done = self.ed_edit(kind, new_word, cx, |blocks, sel, ids| {
+            de::ensure_block(blocks, ids);
             let at = if sel.is_empty() {
                 sel.start()
             } else {
@@ -908,6 +909,11 @@ impl NotebooksView {
         let sel = self.ed.sel;
         let blocks = self.ed_blocks();
         let Some(b) = blocks.get(de::clamp(blocks, sel.head).block) else {
+            // Nothing to split (an emptied page): Enter starts the first paragraph.
+            self.ed_edit(EditKind::Other, true, cx, |blocks, _, ids| {
+                de::ensure_block(blocks, ids);
+                Some(Sel::caret(Pos::new(0, 0)))
+            });
             return;
         };
         let ix = de::clamp(blocks, sel.head).block;
@@ -1755,6 +1761,10 @@ impl NotebooksView {
             self.ed.active = false;
             self.ed.history.clear();
             self.ed.pending = None;
+            self.ed.marked = None;
+            self.ed.drag = None;
+            self.ed.failures = 0;
+            self.ed.skipped_read = false;
             self.ed.dirty = false;
             self.ed.again = false;
             self.ed.timer = None;
@@ -1787,6 +1797,7 @@ impl NotebooksView {
         let plan = de::plan_sync(&page_id, &self.ed.base, &page.blocks, &mut self.ed.seq);
         if plan.is_empty() {
             self.ed.dirty = false;
+            self.ed_settled(cx);
             return;
         }
         let chunks: Vec<Value> = de::chunk_groups(&plan.groups, WRITE_CHUNK)
@@ -1887,7 +1898,13 @@ impl NotebooksView {
         cx: &mut Context<Self>,
     ) {
         self.ed.epoch += 1;
-        self.error = None;
+        if self
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Could not save"))
+        {
+            self.error = None;
+        }
         let real: HashMap<String, String> = plan
             .created
             .iter()
@@ -1932,7 +1949,7 @@ impl NotebooksView {
 
     /// Nothing is unsaved or in flight: take up what waited for that, a read the writes made stale
     /// (strokes, a queued undo) and a document the writer moved to.
-    fn ed_settled(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ed_settled(&mut self, cx: &mut Context<Self>) {
         if self.ed.busy() {
             return;
         }
@@ -1971,6 +1988,13 @@ impl NotebooksView {
             if sel != self.ed.sel {
                 self.ed.sel = sel;
             }
+        }
+        if text.is_empty() {
+            // The input method cancelled or emptied its text: what it had marked goes.
+            if !self.ed.sel.is_empty() {
+                self.ed_backspace(false, cx);
+            }
+            return;
         }
         self.ed_type(text, composing, cx);
     }

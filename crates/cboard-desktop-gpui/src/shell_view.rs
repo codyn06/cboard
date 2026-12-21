@@ -811,9 +811,26 @@ impl CboardApp {
     }
 
     /// Writes what My documents has not saved yet, before its view goes away.
+    /// A write still in flight keeps the view alive until it lands, so edits made meanwhile are
+    /// sent by its follow-up write.
     fn flush_user_docs(&self, cx: &mut Context<Self>) {
-        if let Some(view) = self.user_docs.as_ref() {
-            view.update(cx, |v, cx| v.ed_flush(cx));
+        let Some(view) = self.user_docs.clone() else {
+            return;
+        };
+        view.update(cx, |v, cx| v.ed_flush(cx));
+        if view.read(cx).unsaved() {
+            cx.spawn(async move |_, cx| {
+                // shortcut: gives up after a minute; a server that never answers loses the edits.
+                for _ in 0..300 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(200))
+                        .await;
+                    if !view.read_with(cx, |v, _| v.unsaved()) {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
     }
 

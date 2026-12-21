@@ -5585,6 +5585,46 @@ fn arrow_keys_pass_a_rule_and_typing_on_one_opens_a_paragraph_after_it(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn an_input_method_that_cancels_its_text_takes_it_out_of_the_document(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler as _;
+    let (window, app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+    });
+    let before = step_texts(cx, window, &app);
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "n", None, window, cx)
+        });
+    })
+    .unwrap();
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx)[1], format!("{}n", before[1]));
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "", None, window, cx)
+        });
+    })
+    .unwrap();
+    step(cx, window, |_, cx| {
+        assert_eq!(doc_texts(&app, cx), before, "the cancelled text is gone");
+    });
+}
+
+fn step_texts(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    app: &Entity<CboardApp>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    step(cx, window, |_, cx| out = doc_texts(app, cx));
+    out
+}
+
+#[gpui_kit::test]
 fn a_drag_selects_characters_across_blocks_and_shift_arrows_extend_it(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::doc_editor::Pos;
     let (window, app, view) = open_spec_document(cx);

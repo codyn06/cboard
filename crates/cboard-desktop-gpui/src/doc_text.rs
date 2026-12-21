@@ -492,7 +492,9 @@ pub fn render_spans(spans: &[Span], label: &dyn Fn(&str) -> String) -> Rendered 
             let piece = &full[from..to];
             let n = piece.chars().count();
             let shown = out.text.len()..out.text.len() + piece.len();
-            out.text.push_str(piece);
+            // shortcut: a soft line break (saved by the web editor) is drawn as a space, so the one
+            // shaped line keeps the bytes the caret maps through; upgrade to rows per break.
+            out.text.push_str(&piece.replace('\n', " "));
             out.runs.push((shown.clone(), style.clone()));
             out.pieces.push(Piece {
                 shown,
@@ -515,6 +517,7 @@ pub fn render_spans(spans: &[Span], label: &dyn Fn(&str) -> String) -> Rendered 
                     } else {
                         name
                     };
+                    let name = name.replace('\n', " ");
                     let shown = out.text.len()..out.text.len() + name.len();
                     out.text.push_str(&name);
                     out.runs.push((shown.clone(), style.clone()));
@@ -706,6 +709,13 @@ pub fn picker_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_soft_line_break_is_drawn_as_a_space_of_the_same_width() {
+        let r = render_spans(&[span("one\ntwo", &[])], &|_| String::new());
+        assert_eq!(r.text, "one two");
+        assert_eq!(r.text.len(), "one\ntwo".len());
+    }
 
     fn span(text: &str, marks: &[&str]) -> Span {
         Span {
