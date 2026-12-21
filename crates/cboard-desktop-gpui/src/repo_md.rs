@@ -412,12 +412,13 @@ pub fn add_pointers(reply: &Value, acc: &mut HashMap<String, HashSet<String>>) {
     }
 }
 
-/// "1 node cites this file" / "N nodes cite this file".
-pub fn pointer_label(n: usize) -> String {
-    if n == 1 {
+/// "1 node cites this file" / "N nodes cite this file"; "N+" when the read stopped at its limit.
+pub fn pointer_label(n: usize, partial: bool) -> String {
+    let more = if partial { "+" } else { "" };
+    if n == 1 && !partial {
         "1 node cites this file".to_owned()
     } else {
-        format!("{n} nodes cite this file")
+        format!("{n}{more} nodes cite this file")
     }
 }
 
@@ -603,7 +604,8 @@ mod tests {
             "n1 once even though two things name the file"
         );
         assert_eq!(acc["docs/b.md"].len(), 1);
-        assert_eq!(pointer_label(1), "1 node cites this file");
-        assert_eq!(pointer_label(3), "3 nodes cite this file");
+        assert_eq!(pointer_label(1, false), "1 node cites this file");
+        assert_eq!(pointer_label(3, false), "3 nodes cite this file");
+        assert_eq!(pointer_label(3, true), "3+ nodes cite this file");
     }
 }

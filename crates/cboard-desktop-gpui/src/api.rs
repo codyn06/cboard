@@ -438,12 +438,14 @@ impl ApiClient {
     pub(crate) async fn fetch_pointer_counts(
         &self,
         project: &str,
-    ) -> Result<std::collections::HashMap<String, usize>, String> {
+    ) -> Result<(std::collections::HashMap<String, usize>, bool), String> {
         const PAGE: usize = 300;
         const MAX_PAGES: usize = 12;
         let mut acc = std::collections::HashMap::new();
         let mut cursor = String::new();
-        for _ in 0..MAX_PAGES {
+        // Whether the read stopped at the page limit with nodes left unread.
+        let mut partial = false;
+        for page in 0..MAX_PAGES {
             let reply: serde_json::Value = self
                 .send_get(&format!(
                     "/v1/graph/projects/{}/query?limit={PAGE}&layers=planning,research,handoff,whiteboard{cursor}",
@@ -452,11 +454,17 @@ impl ApiClient {
                 .await?;
             crate::repo_md::add_pointers(&reply, &mut acc);
             match reply["nextCursor"].as_str().filter(|c| !c.is_empty()) {
-                Some(next) => cursor = format!("&cursor={}", percent_encode_component(next)),
+                Some(next) => {
+                    partial = page + 1 == MAX_PAGES;
+                    cursor = format!("&cursor={}", percent_encode_component(next));
+                }
                 None => break,
             }
         }
-        Ok(acc.into_iter().map(|(k, v)| (k, v.len())).collect())
+        Ok((
+            acc.into_iter().map(|(k, v)| (k, v.len())).collect(),
+            partial,
+        ))
     }
 
     pub(crate) async fn fetch_workspace_docs(

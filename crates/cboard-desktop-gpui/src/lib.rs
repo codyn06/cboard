@@ -3,6 +3,7 @@ pub mod assets;
 pub mod canvas_view;
 pub mod color_picker;
 pub mod context_menu;
+pub mod doc_editor;
 pub mod doc_text;
 pub mod doc_tools;
 mod docs_view;

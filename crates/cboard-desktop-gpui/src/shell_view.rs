@@ -17,7 +17,12 @@ use crate::{
     },
     notebooks_model::NotebookSelection,
     notebooks_view::{
-        AlignCenter, AlignJustify, AlignLeft, AlignRight, DocRedo, DocSelectAll, DocUndo,
+        AlignCenter, AlignJustify, AlignLeft, AlignRight, DocBackspace, DocBottom, DocCopy, DocCut,
+        DocDelete, DocDown, DocEnd, DocEnter, DocHome, DocLeft, DocPageDown, DocPageUp, DocPaste,
+        DocRedo, DocRight, DocSelectAll, DocSelectBottom, DocSelectDown, DocSelectEnd,
+        DocSelectHome, DocSelectLeft, DocSelectPageDown, DocSelectPageUp, DocSelectRight,
+        DocSelectTop, DocSelectUp, DocSelectWordLeft, DocSelectWordRight, DocShiftTab, DocTab,
+        DocTop, DocUndo, DocUp, DocWordBackspace, DocWordDelete, DocWordLeft, DocWordRight,
         FindInDoc, NotebookSelectionChanged, NotebooksView, OpenCiteTarget, ReplaceInDoc,
         StartNotebooksSidebarResize, ToggleBold, ToggleCode, ToggleItalic, ToggleStats,
         ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT, DOC_FIELD_CONTEXT,
@@ -132,6 +137,66 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-x", ToggleStrike, Some(DOC_FIELD_CONTEXT)),
         KeyBinding::new("ctrl-e", ToggleCode, Some(DOC_FIELD_CONTEXT)),
         KeyBinding::new("cmd-e", ToggleCode, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("left", DocLeft, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("right", DocRight, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("up", DocUp, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("down", DocDown, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-left", DocWordLeft, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-right", DocWordRight, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("home", DocHome, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("end", DocEnd, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-home", DocTop, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-end", DocBottom, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("pageup", DocPageUp, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("pagedown", DocPageDown, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("shift-left", DocSelectLeft, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("shift-right", DocSelectRight, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("shift-up", DocSelectUp, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("shift-down", DocSelectDown, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new(
+            "ctrl-shift-left",
+            DocSelectWordLeft,
+            Some(DOC_FIELD_CONTEXT),
+        ),
+        KeyBinding::new(
+            "ctrl-shift-right",
+            DocSelectWordRight,
+            Some(DOC_FIELD_CONTEXT),
+        ),
+        KeyBinding::new("shift-home", DocSelectHome, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("shift-end", DocSelectEnd, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-shift-home", DocSelectTop, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-shift-end", DocSelectBottom, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("shift-pageup", DocSelectPageUp, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("shift-pagedown", DocSelectPageDown, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("backspace", DocBackspace, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("delete", DocDelete, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-backspace", DocWordBackspace, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-delete", DocWordDelete, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("enter", DocEnter, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("tab", DocTab, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("shift-tab", DocShiftTab, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-c", DocCopy, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-x", DocCut, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("ctrl-v", DocPaste, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-left", DocHome, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-right", DocEnd, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("alt-left", DocWordLeft, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("alt-right", DocWordRight, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-up", DocTop, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-down", DocBottom, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-shift-left", DocSelectHome, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-shift-right", DocSelectEnd, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("alt-shift-left", DocSelectWordLeft, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new(
+            "alt-shift-right",
+            DocSelectWordRight,
+            Some(DOC_FIELD_CONTEXT),
+        ),
+        KeyBinding::new("alt-backspace", DocWordBackspace, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-c", DocCopy, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-x", DocCut, Some(DOC_FIELD_CONTEXT)),
+        KeyBinding::new("cmd-v", DocPaste, Some(DOC_FIELD_CONTEXT)),
         // The Documents view: shortcuts that need no block open, and the ones the field's own
         // bindings would otherwise take (the field hands those back to the view).
         KeyBinding::new("ctrl-a", DocSelectAll, Some(DOCS_VIEW_CONTEXT)),
@@ -743,6 +808,30 @@ impl CboardApp {
             self.apply_scene_response(&pid, None, resp, true, cx);
         }
         cx.notify();
+    }
+
+    /// Writes what My documents has not saved yet, before its view goes away.
+    /// A write still in flight keeps the view alive until it lands, so edits made meanwhile are
+    /// sent by its follow-up write.
+    fn flush_user_docs(&self, cx: &mut Context<Self>) {
+        let Some(view) = self.user_docs.clone() else {
+            return;
+        };
+        view.update(cx, |v, cx| v.ed_flush(cx));
+        if view.read(cx).unsaved() {
+            cx.spawn(async move |_, cx| {
+                // shortcut: gives up after a minute; a server that never answers loses the edits.
+                for _ in 0..300 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(200))
+                        .await;
+                    if !view.read_with(cx, |v, _| v.unsaved()) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
     }
 
     /// Starts the next Notebooks view from `scene` instead of a server read (tests).
@@ -1387,7 +1476,8 @@ impl CboardApp {
         cx.notify();
     }
 
-    fn reset_project_workspace_state(&mut self) {
+    fn reset_project_workspace_state(&mut self, cx: &mut Context<Self>) {
+        self.flush_user_docs(cx);
         self.edit_refused = false;
         self.pending_create = None;
         self.graph = None;
@@ -1425,7 +1515,7 @@ impl CboardApp {
                 let _ = api_call.set_active_project(None).await;
             });
         }
-        self.reset_project_workspace_state();
+        self.reset_project_workspace_state(cx);
         self.ws_generation = self.ws_generation.wrapping_add(1);
         self.scene_generation = self.scene_generation.wrapping_add(1);
         self.active_project_id = None;
@@ -1745,7 +1835,7 @@ impl CboardApp {
         } else if self.modal.is_none() && !self.palette_open {
             self.pending_root_focus = true;
         }
-        self.reset_project_workspace_state();
+        self.reset_project_workspace_state(cx);
         self.pending_restore_project = None;
         self.active_project_id = Some(project_id.clone());
         self.prefs.last_active_project = Some(project_id.clone());
@@ -3797,6 +3887,7 @@ impl Render for CboardApp {
         }
         if self.surface != Surface::Documents {
             self.docs = None;
+            self.flush_user_docs(cx);
             self.user_docs = None;
         } else if self.docs_mine {
             self.docs = None;
@@ -3843,6 +3934,7 @@ impl Render for CboardApp {
                 }
             }
         } else {
+            self.flush_user_docs(cx);
             self.user_docs = None;
         }
         if self.surface != Surface::Notebooks {

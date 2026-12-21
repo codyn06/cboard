@@ -427,6 +427,39 @@ impl Rendered {
         self.pieces.last().map_or(0, |p| p.source.end)
     }
 
+    /// The byte of the drawn text that stands for scalar `chars` of the block's text: the inverse of
+    /// [source_char_at]. A chip is one stop, so a scalar inside its token lands on its near edge.
+    pub fn shown_at_source_char(&self, chars: usize) -> usize {
+        for p in &self.pieces {
+            if chars < p.source.end || (chars == p.source.end && p.source.end >= self.source_len())
+            {
+                if p.atomic {
+                    let mid = (p.source.start + p.source.end) / 2;
+                    return if chars <= mid {
+                        p.shown.start
+                    } else {
+                        p.shown.end
+                    };
+                }
+                let head: usize = self
+                    .text
+                    .get(p.shown.start..)
+                    .unwrap_or("")
+                    .chars()
+                    .take(chars.saturating_sub(p.source.start))
+                    .map(char::len_utf8)
+                    .sum();
+                return (p.shown.start + head).min(p.shown.end);
+            }
+        }
+        self.text.len()
+    }
+
+    /// How many scalars the block's text has.
+    pub fn source_len(&self) -> usize {
+        self.pieces.last().map_or(0, |p| p.source.end)
+    }
+
     pub fn chip_at(&self, at: usize) -> Option<&Chip> {
         self.chips.iter().find(|c| c.range.contains(&at))
     }
@@ -459,7 +492,9 @@ pub fn render_spans(spans: &[Span], label: &dyn Fn(&str) -> String) -> Rendered 
             let piece = &full[from..to];
             let n = piece.chars().count();
             let shown = out.text.len()..out.text.len() + piece.len();
-            out.text.push_str(piece);
+            // shortcut: a soft line break (saved by the web editor) is drawn as a space, so the one
+            // shaped line keeps the bytes the caret maps through; upgrade to rows per break.
+            out.text.push_str(&piece.replace('\n', " "));
             out.runs.push((shown.clone(), style.clone()));
             out.pieces.push(Piece {
                 shown,
@@ -482,6 +517,7 @@ pub fn render_spans(spans: &[Span], label: &dyn Fn(&str) -> String) -> Rendered 
                     } else {
                         name
                     };
+                    let name = name.replace('\n', " ");
                     let shown = out.text.len()..out.text.len() + name.len();
                     out.text.push_str(&name);
                     out.runs.push((shown.clone(), style.clone()));
@@ -673,6 +709,13 @@ pub fn picker_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_soft_line_break_is_drawn_as_a_space_of_the_same_width() {
+        let r = render_spans(&[span("one\ntwo", &[])], &|_| String::new());
+        assert_eq!(r.text, "one two");
+        assert_eq!(r.text.len(), "one\ntwo".len());
+    }
 
     fn span(text: &str, marks: &[&str]) -> Span {
         Span {
@@ -927,6 +970,27 @@ mod tests {
         // An unnamed target shows its id; a wikilink is not a cite.
         let r = render_spans(&[Span::plain("[[wikilink:n-1]]")], &|_| String::new());
         assert_eq!((r.text.as_str(), r.chips[0].cite), ("n-1", false));
+    }
+
+    #[test]
+    fn drawn_bytes_and_block_scalars_map_both_ways_around_a_chip() {
+        let spans = vec![span("héllo [[cite:abc]] end", &[])];
+        let r = render_spans(&spans, &|_| "Title".to_owned());
+        assert_eq!(r.text, "héllo Title end");
+        // Every scalar of the block's text maps to a drawn byte and back (inside a chip: its edge).
+        for chars in [0, 1, 2, 6, 17, 18, 19, 22] {
+            let shown = r.shown_at_source_char(chars);
+            assert!(r.text.is_char_boundary(shown), "{chars} -> {shown}");
+            if chars <= 6 || chars >= 18 {
+                assert_eq!(r.source_char_at(shown), chars, "{chars} -> {shown}");
+            }
+        }
+        assert_eq!(r.shown_at_source_char(9), 7, "inside a chip: its near edge");
+        assert_eq!(r.source_len(), 22);
+        assert_eq!(
+            render_spans(&[], &|_| String::new()).shown_at_source_char(0),
+            0
+        );
     }
 
     #[test]

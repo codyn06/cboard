@@ -176,7 +176,7 @@ fn filter_and_sort_entries<'a>(
     sort_dir: SortDir,
     now: u64,
 ) -> Vec<&'a Entry> {
-    let mut out: Vec<&'a Entry> = entries
+    let out: Vec<&'a Entry> = entries
         .iter()
         .filter(|e| {
             if e.section != section || !e.matches(query) {
@@ -198,13 +198,22 @@ fn filter_and_sort_entries<'a>(
         })
         .collect();
 
-    out.sort_by(|a, b| {
+    // The lowercase names are made once per entry, not once per comparison.
+    let mut keyed: Vec<(String, &'a Entry)> = out
+        .into_iter()
+        .map(|e| {
+            let key = if sort_by == DocSortBy::Name {
+                e.display_name().to_lowercase()
+            } else {
+                String::new()
+            };
+            (key, e)
+        })
+        .collect();
+    keyed.sort_by(|(ka, a), (kb, b)| {
         let primary = match sort_by {
             DocSortBy::Date => a.mtime_ms.cmp(&b.mtime_ms),
-            DocSortBy::Name => a
-                .display_name()
-                .to_lowercase()
-                .cmp(&b.display_name().to_lowercase()),
+            DocSortBy::Name => ka.cmp(kb),
             DocSortBy::FileType => a.extension().cmp(&b.extension()),
             DocSortBy::Size => a.size.cmp(&b.size),
         };
@@ -219,7 +228,7 @@ fn filter_and_sort_entries<'a>(
         }
     });
 
-    out
+    keyed.into_iter().map(|(_, e)| e).collect()
 }
 
 #[derive(Deserialize)]
@@ -288,7 +297,29 @@ fn linked_node<'a>(text: &'a str, project: &str) -> Option<&'a str> {
     })
 }
 
+/// The "Live" badge colour, darkened on a light background so it reads at 4.5:1 (the palette's
+/// green is 2.6:1 on the light surface).
+fn live_on(live: gpui_kit::Hsla, background: gpui_kit::Hsla) -> gpui_kit::Hsla {
+    if background.l > 0.5 {
+        gpui_kit::Hsla {
+            l: live.l * 0.7,
+            ..live
+        }
+    } else {
+        live
+    }
+}
+
+/// What a file's text parses to for the reader. The text changes only when the file is read again,
+/// so it is parsed once and drawn from the copy on every frame in between.
+struct Parsed {
+    run_status: Option<String>,
+    node: Option<String>,
+    sections: Vec<repo_md::Section>,
+}
+
 pub struct DocsView {
+    parsed: std::cell::RefCell<Option<(u64, std::rc::Rc<Parsed>)>>,
     refresh_error: Option<String>,
     file_warning: Option<String>,
     api: Arc<ApiClient>,
@@ -323,6 +354,8 @@ pub struct DocsView {
     /// How many graph nodes point at each file, and when that was read.
     pointers: Option<HashMap<String, usize>>,
     pointers_at: Option<Instant>,
+    /// The counts stopped at the read limit: a file's true count may be higher.
+    pointers_partial: bool,
     pointers_task: Option<Task<()>>,
 }
 
@@ -337,6 +370,7 @@ impl DocsView {
             input: None,
             sort_select: None,
             query: String::new(),
+            parsed: std::cell::RefCell::new(None),
             sort_by: DocSortBy::Date,
             sort_dir: SortDir::Desc,
             section_filter: DocSectionFilter::All,
@@ -360,6 +394,7 @@ impl DocsView {
             link_notice: None,
             pointers: None,
             pointers_at: None,
+            pointers_partial: false,
             pointers_task: None,
         }
     }
@@ -412,6 +447,8 @@ impl DocsView {
 
     fn refresh_manual(&mut self, cx: &mut Context<Self>) {
         self.start_refresh_spin(cx);
+        // The button asks for what is true now, so the graph counts are read again too.
+        self.pointers_at = None;
         self.refresh(cx);
         if self.listing.is_none() {
             self.finish_refresh_spin(cx);
@@ -601,8 +638,9 @@ impl DocsView {
                 view.pointers_task = None;
                 view.pointers_at = Some(Instant::now());
                 // A failed read keeps the last counts; none yet means none are shown.
-                if let Some(counts) = counts {
+                if let Some((counts, partial)) = counts {
                     view.pointers = Some(counts);
+                    view.pointers_partial = partial;
                 }
                 cx.notify();
             });
@@ -650,6 +688,27 @@ impl DocsView {
     /// The file open in the reader (tests).
     pub(crate) fn selected_for_test(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+
+    /// The open file's text, parsed (once per text and project; see [Parsed]).
+    fn parsed_body(&self, text: &str) -> std::rc::Rc<Parsed> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        self.project.hash(&mut h);
+        let key = h.finish();
+        if let Some((k, p)) = self.parsed.borrow().as_ref() {
+            if *k == key {
+                return std::rc::Rc::clone(p);
+            }
+        }
+        let p = std::rc::Rc::new(Parsed {
+            run_status: run_status(text).map(str::to_owned),
+            node: linked_node(text, &self.project).map(str::to_owned),
+            sections: repo_md::sections(text),
+        });
+        *self.parsed.borrow_mut() = Some((key, std::rc::Rc::clone(&p)));
+        p
     }
 
     /// How many graph nodes point at the open file, once the counts are in.
@@ -706,8 +765,12 @@ impl DocsView {
                 self.open(path, cx);
             }
             LinkTarget::Unresolved => {
-                self.link_notice =
-                    Some(format!("Cannot open {url}: not a file in this workspace."));
+                let partial = matches!(&self.list, Some(Ok(l)) if l.truncated);
+                self.link_notice = Some(if partial {
+                    format!("Cannot open {url}: it is not in the partial file list shown.")
+                } else {
+                    format!("Cannot open {url}: not a file in this workspace.")
+                });
             }
         }
         cx.notify();
@@ -1122,7 +1185,7 @@ impl Render for DocsView {
                                                 .text_xs()
                                                 .bg(p.surface_3)
                                                 .text_color(if badge == "Live" {
-                                                    p.live
+                                                    live_on(p.live, p.surface_3)
                                                 } else {
                                                     p.text_2
                                                 })
@@ -1242,8 +1305,9 @@ impl Render for DocsView {
                     output = output.child(div().text_color(p.danger).child(err.clone()))
                 }
                 Some(Ok(text)) => {
+                    let parsed = self.parsed_body(text);
                     if entry.section == Section::Runs {
-                        if let Some(status) = run_status(text) {
+                        if let Some(status) = parsed.run_status.as_deref() {
                             header = header.child(
                                 div()
                                     .text_sm()
@@ -1252,7 +1316,7 @@ impl Render for DocsView {
                             );
                         }
                     }
-                    let node = linked_node(text, &self.project).map(str::to_owned);
+                    let node = parsed.node.clone();
                     let inbound = (entry.section == Section::Docs)
                         .then(|| self.pointer_count())
                         .flatten();
@@ -1292,12 +1356,12 @@ impl Render for DocsView {
                                     .id("docs-inbound")
                                     .test_support()
                                     .text_color(p.text_2)
-                                    .child(repo_md::pointer_label(n)),
+                                    .child(repo_md::pointer_label(n, self.pointers_partial)),
                             );
                         }
                         header = header.child(pointers);
                     }
-                    let sections = repo_md::sections(text);
+                    let sections = &parsed.sections;
                     let headings: Vec<_> = sections
                         .iter()
                         .filter_map(|s| s.id.clone().map(|id| (id, s.title.clone(), s.level)))
@@ -1407,6 +1471,13 @@ mod tests {
     use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
 
     #[test]
+    fn the_live_badge_darkens_on_a_light_surface_only() {
+        let live = gpui_kit::hsla(0.39, 0.76, 0.36, 1.0);
+        assert!(live_on(live, gpui_kit::hsla(0.0, 0.0, 0.95, 1.0)).l < live.l);
+        assert_eq!(live_on(live, gpui_kit::hsla(0.0, 0.0, 0.15, 1.0)), live);
+    }
+
+    #[test]
     fn isolated_workspace_and_graph_transport() {
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
@@ -1438,7 +1509,12 @@ mod tests {
                 assert_eq!(sha.len(), 64, "the server reports the file's SHA-256");
             }
             // The inbound pointer read goes through the same query route: a fresh project has none.
-            assert!(api.fetch_pointer_counts(&project).await.unwrap().is_empty());
+            assert!(api
+                .fetch_pointer_counts(&project)
+                .await
+                .unwrap()
+                .0
+                .is_empty());
             for code in [false, true] {
                 for inactive in [false, true] {
                     let graph = api
