@@ -5200,6 +5200,250 @@ fn sizes_are_points_eleven_is_body_text_and_twelve_draws_at_sixteen_pixels(
 }
 
 #[gpui_kit::test]
+fn list_buttons_keep_the_open_block_its_selection_and_a_selected_document(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+    });
+    settle(cx, window);
+    let state = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| {
+            let v = view.read(cx);
+            (
+                v.editing_block().map(str::to_owned),
+                v.field_selection(cx),
+                v.state().block("7@1").map(DocBlock::of),
+                v.doc_all(),
+            )
+        })
+        .unwrap()
+    };
+    assert_eq!(state(cx).1, 0..7, "the text of the block is selected");
+    for (button, kind) in [
+        ("doc-fmt-list", DocBlock::List),
+        ("doc-fmt-numbered", DocBlock::Numbered),
+        ("doc-fmt-task", DocBlock::Task),
+        ("doc-fmt-list", DocBlock::List),
+    ] {
+        click_and_settle(cx, window, button);
+        let (editing, sel, now, _) = state(cx);
+        assert_eq!(
+            editing.as_deref(),
+            Some("7@1"),
+            "{button} keeps the block open"
+        );
+        assert_eq!(sel, 0..7, "{button} keeps the text selected");
+        assert_eq!(now, Some(kind), "{button}");
+    }
+    // The keys still go to the field: typing replaces the selected text, in the list item.
+    step(cx, window, |window, cx| window.input("Ok", cx));
+    assert_eq!(field_text(&view, cx, window), "Ok");
+    // A selected document stays selected, and every block becomes the list.
+    step(cx, window, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.press("ctrl-a", cx);
+    });
+    settle(cx, window);
+    assert!(state(cx).3);
+    for (button, kind) in [
+        ("doc-fmt-numbered", DocBlock::Numbered),
+        ("doc-fmt-list", DocBlock::List),
+    ] {
+        click_and_settle(cx, window, button);
+        let all = cx
+            .update_window(window.into(), |_, _, cx| {
+                view.read(cx).state().pages[0]
+                    .blocks
+                    .iter()
+                    .map(DocBlock::of)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(all, [kind, kind], "{button} on every block");
+        assert!(state(cx).3, "{button} keeps the document selected");
+    }
+}
+
+#[gpui_kit::test]
+fn a_list_marker_sits_close_to_its_text(cx: &mut TestAppContext) {
+    let (window, _app, _view) = open_spec_document(cx);
+    click_and_settle(cx, window, "doc-block-7@1");
+    click_and_settle(cx, window, "doc-fmt-list");
+    step(cx, window, |window, cx| window.press("escape", cx));
+    settle(cx, window);
+    step(cx, window, |window, _| {
+        let block = window.find("doc-block-7@1").bounds();
+        let marker = window.find("doc-marker-7@1").bounds();
+        let text = window.find("doc-text-7@1").bounds();
+        let gap = text.left() - marker.right();
+        assert!(
+            gap >= px(4.0) && gap <= px(8.0),
+            "the text is {gap:?} from the marker box"
+        );
+        assert!(
+            text.left() - block.left() <= px(22.0),
+            "bullet and gap take {:?}",
+            text.left() - block.left()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn dragging_from_one_block_into_another_selects_the_blocks_between_them(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    use cboard_web::notes::Align;
+    // Three blocks: Goals, Ship it, tail.
+    let (window, app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.press("enter", cx);
+    });
+    settle(cx, window);
+    step(cx, window, |window, cx| window.input("tail", cx));
+    // Another block opens (the typed text is saved).
+    click_and_settle(cx, window, "doc-block-6@1");
+    let texts = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+            .unwrap()
+    };
+    assert_eq!(texts(cx), ["Goals", "Ship it", "tail"]);
+    let selected = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| view.read(cx).selected_blocks())
+            .unwrap()
+    };
+    let centre = |window: &mut gpui_kit::Window, id: &'static str| {
+        let b = window.find(id).bounds();
+        point(b.left() + px(30.0), b.top() + b.size.height / 2.0)
+    };
+    // A press in the first block, dragged into the second: both are selected, the third is not.
+    step(cx, window, |window, cx| {
+        let (a, b) = (
+            centre(window, "doc-block-6@1"),
+            centre(window, "doc-block-7@1"),
+        );
+        window.drag(a, b, cx);
+    });
+    settle(cx, window);
+    assert_eq!(selected(cx), ["6@1", "7@1"]);
+    let editing = cx
+        .update_window(window.into(), |_, _, cx| view.read(cx).is_editing_block())
+        .unwrap();
+    assert!(!editing, "the blocks are selected, none is open");
+    // Copy, inline formatting, the list button, alignment and indent apply to both, not the third.
+    step(cx, window, |window, cx| window.press("ctrl-c", cx));
+    let copied = cx
+        .update_window(window.into(), |_, _, cx| {
+            cx.read_from_clipboard().and_then(|c| c.text())
+        })
+        .unwrap();
+    assert_eq!(copied.as_deref(), Some("Goals\nShip it"));
+    step(cx, window, |window, cx| window.press("ctrl-b", cx));
+    settle(cx, window);
+    click_and_settle(cx, window, "doc-fmt-list");
+    click_and_settle(cx, window, "doc-indent");
+    click_and_settle(cx, window, "doc-align");
+    click_and_settle(cx, window, "doc-align-center");
+    let looks = cx
+        .update_window(window.into(), |_, _, cx| {
+            view.read(cx).state().pages[0]
+                .blocks
+                .iter()
+                .map(|b| {
+                    (
+                        DocBlock::of(b),
+                        b.look.indent,
+                        b.look.align,
+                        cboard_web::notes::has_mark(&b.spans, 0, 1, "bold"),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(
+        looks,
+        [
+            (DocBlock::List, 1, Align::Center, true),
+            (DocBlock::List, 1, Align::Center, true),
+            (DocBlock::Paragraph, 0, Align::Left, false),
+        ],
+        "only the dragged blocks changed"
+    );
+    assert_eq!(selected(cx), ["6@1", "7@1"], "the bar keeps the selection");
+    // Delete takes the two blocks and nothing else; one Ctrl+Z gives them back.
+    step(cx, window, |window, cx| window.press("backspace", cx));
+    settle(cx, window);
+    assert_eq!(texts(cx), ["", "tail"]);
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, window);
+    assert_eq!(texts(cx), ["Goals", "Ship it", "tail"]);
+}
+
+#[gpui_kit::test]
+fn a_drag_that_starts_in_the_open_block_and_leaves_it_selects_blocks_up_and_down(
+    cx: &mut TestAppContext,
+) {
+    let (window, app, view) = open_spec_document(cx);
+    let selected = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| view.read(cx).selected_blocks())
+            .unwrap()
+    };
+    let centre = |window: &mut gpui_kit::Window, id: &'static str| {
+        let b = window.find(id).bounds();
+        point(b.left() + px(30.0), b.top() + b.size.height / 2.0)
+    };
+    // Inside one block nothing changes: it is the field's own text selection.
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        let b = window.find("doc-block-7@1").bounds();
+        let y = b.top() + b.size.height / 2.0;
+        window.drag(
+            point(b.left() + px(5.0), y),
+            point(b.left() + px(40.0), y),
+            cx,
+        );
+    });
+    settle(cx, window);
+    assert!(
+        selected(cx).is_empty(),
+        "a drag inside a block selects text, not blocks"
+    );
+    // Out of the open block and upward: the heading above and this one.
+    step(cx, window, |window, cx| {
+        let (a, b) = (
+            centre(window, "doc-block-7@1"),
+            centre(window, "doc-block-6@1"),
+        );
+        window.drag(a, b, cx);
+    });
+    settle(cx, window);
+    assert_eq!(
+        selected(cx),
+        ["6@1", "7@1"],
+        "dragged upward, in document order"
+    );
+    // Below the last block still reaches it; one Delete takes the pair.
+    step(cx, window, |window, cx| {
+        let a = centre(window, "doc-block-6@1");
+        let last = window.find("doc-block-7@1").bounds();
+        window.drag(a, point(a.x, last.bottom() + px(40.0)), cx);
+    });
+    settle(cx, window);
+    assert_eq!(selected(cx), ["6@1", "7@1"]);
+    step(cx, window, |window, cx| window.press("delete", cx));
+    settle(cx, window);
+    let texts = cx
+        .update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+        .unwrap();
+    assert_eq!(texts, [""]);
+}
+
+#[gpui_kit::test]
 fn undo_takes_back_a_colour_and_clear_formatting_and_ctrl_backslash_clears_an_open_block(
     cx: &mut TestAppContext,
 ) {

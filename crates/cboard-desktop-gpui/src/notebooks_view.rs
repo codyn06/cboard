@@ -393,6 +393,11 @@ pub struct NotebooksView {
     /// Ctrl+A twice: the whole document is selected, not one block. It takes the keys until a
     /// click, Escape or an arrow ends it.
     doc_all: bool,
+    /// With `doc_all`: the blocks a drag selected (where it began, where the pointer is), or
+    /// every block when None.
+    doc_range: Option<(String, String)>,
+    /// The block a left press began in, while the button is down: a drag out of it selects blocks.
+    doc_drag: Option<String>,
     field_undos: usize,
     /// When the field's own Undo or Redo last ran: the Change events right after it are the
     /// action's, not new typing.
@@ -670,6 +675,8 @@ impl NotebooksView {
             pending_title_text: None,
             field_prev_len: 0,
             doc_all: false,
+            doc_range: None,
+            doc_drag: None,
             field_undos: 0,
             field_undo_at: None,
             pending_edit_text: None,
@@ -1636,23 +1643,13 @@ impl NotebooksView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.doc_all && self.docs_live() {
-            self.look_all(|b| crate::notebooks_model::set_block_type_ops(b, to), cx);
-            self.view_focus.focus(window, cx);
-            return;
-        }
-        let Some(id) = self.editing.clone().or_else(|| self.doc_focus.clone()) else {
-            return;
-        };
-        let ops = self
-            .state
-            .block(&id)
-            .filter(|b| !b.look.divider)
-            .and_then(|b| crate::notebooks_model::set_block_type_ops(b, to));
-        if let Some(ops) = ops {
-            self.commit_edit(cx);
-            self.write_recorded(ops, After::Nothing, cx);
-            // The field that held the focus is gone: keys (Ctrl+Z, Ctrl+Y) go to the view.
+        // The open block stays open over the same selection, and a selected range stays selected:
+        // the type is one more change of look, written with the text typed so far.
+        self.change_look(window, cx, move |b| {
+            crate::notebooks_model::set_block_type_ops(b, to)
+        });
+        if self.editing_block().is_none() {
+            // No field holds the focus: keys (Ctrl+Z, Ctrl+Y) go to the view.
             self.view_focus.focus(window, cx);
         }
     }
@@ -2754,10 +2751,25 @@ impl Render for NotebooksView {
             .track_focus(&self.view_focus)
             .when(self.documents, |this| {
                 this.key_context(DOCS_VIEW_CONTEXT)
-                    // A click anywhere ends a selected document (the bar and its menus keep it).
+                    // A click anywhere ends a selected document (the bar and its menus keep it), and
+                    // a press on a block may become a drag across blocks.
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|view, _, _, cx| view.clear_doc_all(cx)),
+                        cx.listener(|view, ev: &MouseDownEvent, _, cx| {
+                            view.clear_doc_all(cx);
+                            view.doc_drag = view.block_under(ev.position);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|view, ev: &MouseMoveEvent, window, cx| {
+                        view.drag_across_blocks(ev, window, cx)
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, _| view.doc_drag = None),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, _| view.doc_drag = None),
                     )
                     // Escape closes Find (or a popover) wherever the focus is in the view.
                     .on_key_down(cx.listener(|view, ev: &KeyDownEvent, window, cx| {
@@ -3736,7 +3748,10 @@ impl NotebooksView {
             .flex_col()
             .bg(p.surface)
             .border_b_1()
-            .border_color(p.border);
+            .border_color(p.border)
+            // Nothing on the bar takes the focus or ends a selection: the open block keeps its
+            // text selected and a selected document stays selected.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if self.annotate {
             let mut bar = row("doc-bar-row-1");
             for (tool, label) in [(Tool::Pen, "Pen"), (Tool::Eraser, "Eraser")] {
@@ -4414,6 +4429,12 @@ impl NotebooksView {
                 .retain(|id, _| live.contains(id.as_str()));
         }
         *self.doc_overlay.borrow_mut() = None;
+        // The blocks of a selected document, or of the range a drag selected.
+        let selected: HashSet<String> = if self.doc_all {
+            self.doc_all_blocks().into_iter().map(|b| b.id).collect()
+        } else {
+            HashSet::new()
+        };
         // Find: the hits of every block, and the one in view.
         let hits = self.hits(cx);
         let cur_hit = self.find_cur.min(hits.len().saturating_sub(1));
@@ -4616,7 +4637,8 @@ impl NotebooksView {
                         .mb(px(bottom))
                         .flex()
                         .items_start()
-                        .gap(px(8.0))
+                        // A list marker sits close to its text, as in Google Docs.
+                        .gap(px(6.0))
                         .pl(px(INDENT_PX * f32::from(b.look.indent)))
                         .text_size(px(size))
                         .line_height(px(doc_line_height(size)))
@@ -4641,13 +4663,19 @@ impl NotebooksView {
                             .size_full(),
                         )
                         .when_some(marker, |this, m| {
+                            let dot = matches!(markers.get(&b.id), Some(ListMarker::Bullet));
                             this.child(
                                 div()
                                     .id(format!("doc-marker-{}", b.id))
                                     .test_support()
-                                    .min_w(px(18.0))
+                                    .min_w(px(14.0))
                                     .flex_none()
                                     .pl(px(4.0))
+                                    // The dot is a bigger glyph so it has the weight of a Docs bullet.
+                                    .when(dot, |this| {
+                                        this.text_size(px(size * 1.35))
+                                            .font_weight(FontWeight::BOLD)
+                                    })
                                     .child(m),
                             )
                         })
@@ -4699,7 +4727,7 @@ impl NotebooksView {
                                     this.text_color(p.text_3).line_through()
                                 })
                                 // Ctrl+A twice: the whole document is selected.
-                                .when(self.doc_all && !b.look.divider, |this| {
+                                .when(selected.contains(&b.id), |this| {
                                     this.bg(p.accent_soft).rounded(px(3.0))
                                 })
                                 .child(body),
@@ -7129,20 +7157,100 @@ impl NotebooksView {
             return; // the block is still opening
         }
         self.doc_menu = None;
+        self.doc_range = None;
         self.doc_all = self.state.pages.iter().any(|p| !p.blocks.is_empty());
         self.view_focus.focus(window, cx);
         cx.notify();
     }
 
-    /// The text blocks of the document, in order (a divider has no text).
-    fn doc_all_blocks(&self) -> Vec<Block> {
-        self.state
+    /// The blocks that are selected, dividers too: the whole document, or the dragged range.
+    fn doc_range_blocks(&self) -> Vec<Block> {
+        let all: Vec<&Block> = self
+            .state
             .pages
             .iter()
             .flat_map(|p| p.blocks.iter())
-            .filter(|b| !b.look.divider)
-            .cloned()
-            .collect()
+            .collect();
+        let Some((from, to)) = &self.doc_range else {
+            return all.into_iter().cloned().collect();
+        };
+        let at = |id: &String| all.iter().position(|b| &b.id == id);
+        match (at(from), at(to)) {
+            (Some(a), Some(b)) => all[a.min(b)..=a.max(b)]
+                .iter()
+                .map(|b| (*b).clone())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The text blocks that are selected, in order (a divider has no text).
+    fn doc_all_blocks(&self) -> Vec<Block> {
+        let mut blocks = self.doc_range_blocks();
+        blocks.retain(|b| !b.look.divider);
+        blocks
+    }
+
+    /// The block the pointer is on.
+    fn block_under(&self, at: Point<Pixels>) -> Option<String> {
+        self.block_rects
+            .borrow()
+            .iter()
+            .find(|(_, r)| r.contains(&at))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// The block at the pointer's height: the one above it when the pointer is between blocks,
+    /// the first or last when it is beyond them.
+    fn block_at_height(&self, y: Pixels) -> Option<String> {
+        let rects = self.block_rects.borrow();
+        let mut shown: Vec<(&String, &Bounds<Pixels>)> = rects.iter().collect();
+        shown.sort_by(|a, b| a.1.origin.y.partial_cmp(&b.1.origin.y).unwrap());
+        shown
+            .iter()
+            .rev()
+            .find(|(_, r)| r.origin.y <= y)
+            .or_else(|| shown.first())
+            .map(|(id, _)| (*id).clone())
+    }
+
+    /// A press that began in a block and moves into another: every block between them is
+    /// selected, so Copy, Delete, the format bar and the list buttons act on all of them.
+    fn drag_across_blocks(
+        &mut self,
+        ev: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.doc_drag = None;
+            return;
+        }
+        let Some(anchor) = self.doc_drag.clone() else {
+            return;
+        };
+        let Some(head) = self.block_at_height(ev.position.y) else {
+            return;
+        };
+        if !self.doc_all {
+            if head == anchor {
+                return; // still inside the block: its own text selection
+            }
+            self.commit_edit(cx);
+            if self.editing.is_some() {
+                return; // the block is still opening
+            }
+            self.selection = None;
+            self.doc_menu = None;
+        }
+        let range = Some((anchor, head));
+        if self.doc_all && self.doc_range == range {
+            return;
+        }
+        self.doc_range = range;
+        self.doc_all = true;
+        self.view_focus.focus(window, cx);
+        cx.notify();
     }
 
     /// The keys of a selected document: delete, copy, cut, typing over it, bold and the like.
@@ -7211,13 +7319,7 @@ impl NotebooksView {
             return;
         };
         let mut ops: Vec<Value> = Vec::new();
-        for b in self
-            .state
-            .pages
-            .iter()
-            .flat_map(|p| p.blocks.iter())
-            .filter(|b| b.id != first.id)
-        {
+        for b in self.doc_range_blocks().iter().filter(|b| b.id != first.id) {
             match delete_ops(&b.id) {
                 Value::Array(more) => ops.extend(more),
                 one => ops.push(one),
@@ -7610,6 +7712,19 @@ impl NotebooksView {
     }
 
     /// The text in the open field (what is typed, before it is saved).
+    /// The selected range of the open field, in bytes of its text.
+    pub fn field_selection(&self, cx: &gpui_kit::App) -> std::ops::Range<usize> {
+        self.doc_selection(cx).1
+    }
+
+    /// The blocks a selected document or a drag across blocks has selected, in order.
+    pub fn selected_blocks(&self) -> Vec<String> {
+        if !self.doc_all {
+            return Vec::new();
+        }
+        self.doc_all_blocks().into_iter().map(|b| b.id).collect()
+    }
+
     pub fn field_text(&self, cx: &gpui_kit::App) -> String {
         self.doc_input.read(cx).value().to_string()
     }
