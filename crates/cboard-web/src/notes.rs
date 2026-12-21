@@ -149,7 +149,8 @@ pub struct BlockLook {
     /// Nesting depth, 0 to [`MAX_INDENT`].
     pub indent: u8,
     pub font: DocFont,
-    /// Text size override in px, 8 to 72; None keeps the block type's own size.
+    /// Text size override in points (as in Google Docs: 11 pt is 14.67 px), 8 to 72; None keeps the
+    /// block type's own size.
     pub size: Option<u8>,
     /// A horizontal rule: stored as an empty `paragraph` with `meta.divider`, so a client that
     /// does not know it shows a blank line (the server rejects unknown `block` kinds).

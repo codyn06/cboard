@@ -5270,25 +5270,66 @@ fn list_buttons_keep_the_open_block_its_selection_and_a_selected_document(cx: &m
 #[gpui_kit::test]
 fn a_list_marker_sits_close_to_its_text(cx: &mut TestAppContext) {
     let (window, _app, _view) = open_spec_document(cx);
-    click_and_settle(cx, window, "doc-block-7@1");
-    click_and_settle(cx, window, "doc-fmt-list");
-    step(cx, window, |window, cx| window.press("escape", cx));
-    settle(cx, window);
-    step(cx, window, |window, _| {
-        let block = window.find("doc-block-7@1").bounds();
-        let marker = window.find("doc-marker-7@1").bounds();
-        let text = window.find("doc-text-7@1").bounds();
-        let gap = text.left() - marker.right();
-        assert!(
-            gap >= px(4.0) && gap <= px(8.0),
-            "the text is {gap:?} from the marker box"
-        );
-        assert!(
-            text.left() - block.left() <= px(22.0),
-            "bullet and gap take {:?}",
-            text.left() - block.left()
-        );
+    for button in ["doc-fmt-list", "doc-fmt-numbered"] {
+        click_and_settle(cx, window, "doc-block-7@1");
+        click_and_settle(cx, window, button);
+        step(cx, window, |window, cx| window.press("escape", cx));
+        settle(cx, window);
+        step(cx, window, |window, _| {
+            let block = window.find("doc-block-7@1").bounds();
+            let marker = window.find("doc-marker-7@1").bounds();
+            let text = window.find("doc-text-7@1").bounds();
+            // The glyph ends at the box's edge, so the box edge is the glyph edge.
+            let gap = text.left() - marker.right();
+            assert!(
+                gap >= px(10.0) && gap <= px(12.0),
+                "{button}: the text is {gap:?} from the marker"
+            );
+            assert!(
+                text.left() - block.left() <= px(30.0),
+                "{button}: marker and gap take {:?}",
+                text.left() - block.left()
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_mark_or_list_button_after_typing_is_its_own_undo_step_and_typing_stays_by_the_word(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::notebooks_model::DocBlock;
+    let (window, app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
     });
+    type_by_character(cx, window, " is new here");
+    click_and_settle(cx, window, "doc-fmt-list");
+    let kind = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| {
+            view.read(cx).state().block("7@1").map(DocBlock::of)
+        })
+        .unwrap()
+    };
+    let texts = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, _, cx| doc_texts(&app, cx))
+            .unwrap()
+    };
+    assert_eq!(kind(cx), Some(DocBlock::List));
+    assert_eq!(texts(cx), ["Goals", "Ship it is new here"]);
+    // Ctrl+Z takes the list back and nothing else.
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, window);
+    assert_eq!(kind(cx), Some(DocBlock::Paragraph));
+    assert_eq!(texts(cx), ["Goals", "Ship it is new here"]);
+    // Then the words, one at a time, from the end.
+    for expect in ["Ship it is new ", "Ship it is ", "Ship it"] {
+        step(cx, window, |window, cx| window.press("ctrl-z", cx));
+        settle(cx, window);
+        assert_eq!(texts(cx)[1], expect);
+    }
 }
 
 #[gpui_kit::test]
@@ -5344,6 +5385,10 @@ fn dragging_from_one_block_into_another_selects_the_blocks_between_them(cx: &mut
     assert_eq!(copied.as_deref(), Some("Goals\nShip it"));
     step(cx, window, |window, cx| window.press("ctrl-b", cx));
     settle(cx, window);
+    step(cx, window, |window, cx| window.press("ctrl-shift-x", cx));
+    settle(cx, window);
+    click_and_settle(cx, window, "doc-text-color");
+    click_and_settle(cx, window, "doc-text-color-2");
     click_and_settle(cx, window, "doc-fmt-list");
     click_and_settle(cx, window, "doc-indent");
     click_and_settle(cx, window, "doc-align");
@@ -5358,7 +5403,9 @@ fn dragging_from_one_block_into_another_selects_the_blocks_between_them(cx: &mut
                         DocBlock::of(b),
                         b.look.indent,
                         b.look.align,
-                        cboard_web::notes::has_mark(&b.spans, 0, 1, "bold"),
+                        ["bold", "strike", "color"]
+                            .iter()
+                            .all(|m| cboard_web::notes::has_mark(&b.spans, 0, 1, m)),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -5374,9 +5421,15 @@ fn dragging_from_one_block_into_another_selects_the_blocks_between_them(cx: &mut
         "only the dragged blocks changed"
     );
     assert_eq!(selected(cx), ["6@1", "7@1"], "the bar keeps the selection");
-    // Delete takes the two blocks and nothing else; one Ctrl+Z gives them back.
-    step(cx, window, |window, cx| window.press("backspace", cx));
+    // Cut takes the two blocks and nothing else; one Ctrl+Z gives them back.
+    step(cx, window, |window, cx| window.press("ctrl-x", cx));
     settle(cx, window);
+    let cut = cx
+        .update_window(window.into(), |_, _, cx| {
+            cx.read_from_clipboard().and_then(|c| c.text())
+        })
+        .unwrap();
+    assert_eq!(cut.as_deref(), Some("Goals\nShip it"));
     assert_eq!(texts(cx), ["", "tail"]);
     step(cx, window, |window, cx| window.press("ctrl-z", cx));
     settle(cx, window);

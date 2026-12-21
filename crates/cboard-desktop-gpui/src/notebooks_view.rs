@@ -4638,7 +4638,7 @@ impl NotebooksView {
                         .flex()
                         .items_start()
                         // A list marker sits close to its text, as in Google Docs.
-                        .gap(px(6.0))
+                        .gap(px(MARKER_GAP))
                         .pl(px(INDENT_PX * f32::from(b.look.indent)))
                         .text_size(px(size))
                         .line_height(px(doc_line_height(size)))
@@ -4668,9 +4668,12 @@ impl NotebooksView {
                                 div()
                                     .id(format!("doc-marker-{}", b.id))
                                     .test_support()
-                                    .min_w(px(14.0))
+                                    .min_w(px(MARKER_BOX))
                                     .flex_none()
-                                    .pl(px(4.0))
+                                    // The glyph ends at the box's edge, so the gap to the text is
+                                    // the same for a dot, "1." and "10.".
+                                    .flex()
+                                    .justify_end()
                                     // The dot is a bigger glyph so it has the weight of a Docs bullet.
                                     .when(dot, |this| {
                                         this.text_size(px(size * 1.35))
@@ -5809,6 +5812,10 @@ impl NotebooksView {
             .into_any_element()
     }
 }
+
+/// A list marker's box and the gap from it to the text: about 10 px from glyph to text.
+const MARKER_BOX: f32 = 18.0;
+const MARKER_GAP: f32 = 10.0;
 
 /// The text component's right margin, taken off the width its text wraps at (gpui-base).
 const DOC_FIELD_WRAP_MARGIN: f32 = 10.0;
@@ -7057,7 +7064,21 @@ impl NotebooksView {
         self.state
             .set_block_look(id, look_after(block.look, id, &ops));
         self.doc_focus = Some(id.to_owned());
-        self.write_recorded(value, After::Nothing, cx);
+        // Text typed since the block was last saved goes in as the steps typing is (a word each),
+        // so one Ctrl+Z after a mark or a list button takes back the button, not the whole line.
+        let lead = ops.iter().take_while(|o| o["op"] == "edit_text").count();
+        let typed = if editing && lead > 0 {
+            crate::notebooks_model::typing_steps(&block, &self.doc_input.read(cx).value())
+        } else {
+            Vec::new()
+        };
+        if typed.is_empty() {
+            self.write_recorded(value, After::Nothing, cx);
+        } else {
+            let mut groups = typed;
+            groups.push(ops[lead..].to_vec());
+            self.write_steps(groups, After::Nothing, cx);
+        }
         if editing {
             self.editing = Some(id.to_owned());
             self.refocus_field(sel, window, cx);
