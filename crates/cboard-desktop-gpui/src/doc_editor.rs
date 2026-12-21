@@ -843,6 +843,20 @@ impl History {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+
+    /// Blocks the server has named since a step was filed: the step keeps them under their new ids.
+    pub fn remap(&mut self, real: &HashMap<String, String>) {
+        if real.is_empty() {
+            return;
+        }
+        for snap in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            for b in &mut snap.blocks {
+                if let Some(n) = real.get(&b.id) {
+                    b.id = n.clone();
+                }
+            }
+        }
+    }
 }
 
 // ---- Saving ---------------------------------------------------------------------------------
