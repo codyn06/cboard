@@ -7,7 +7,6 @@
 mod doc_edit;
 
 use crate::context_menu::{self, PendingPress};
-use doc_edit::DocText;
 use crate::{
     api::{AbortOnDrop, ApiClient},
     doc_text::{
@@ -17,12 +16,12 @@ use crate::{
     doc_tools::{self, Hit},
     notebooks_model::{
         active_page, add_page_ops, align_ops, apply_local_ordered, content_height,
-        create_notebook_ops, delete_ops, edit_block_ops, empty_scene, erase_at,
-        erase_ops, finish_anchored_stroke_ops, font_ops, indent_ops, local_stroke, look_after,
-        move_block_ops, near_view, new_text_box_ops, nib, number_label,
-        page_layout, parse_ops, recolor_ops, rename_ops, scroll_target, set_template_ops, size_ops,
-        sweep, DocBlock, LoadState, NotebookSelection, NotebookState, SceneView, Tool,
-        HIGHLIGHT_ALPHA, INK_COLORS, INK_WIDTHS, POINTER_PRESSURE, TEMPLATES,
+        create_notebook_ops, delete_ops, edit_block_ops, empty_scene, erase_at, erase_ops,
+        finish_anchored_stroke_ops, font_ops, indent_ops, local_stroke, look_after, move_block_ops,
+        near_view, new_text_box_ops, nib, number_label, page_layout, parse_ops, recolor_ops,
+        rename_ops, scroll_target, set_template_ops, size_ops, sweep, DocBlock, LoadState,
+        NotebookSelection, NotebookState, SceneView, Tool, HIGHLIGHT_ALPHA, INK_COLORS, INK_WIDTHS,
+        POINTER_PRESSURE, TEMPLATES,
         {
             crisp_fit, dot_diameter_dev, fit_zoom, lasso_select, move_strokes_ops, selection_box,
             shift_strokes, step_zoom_crisp, stroke_at, template_lines_dev, text_box_top,
@@ -43,25 +42,24 @@ use cboard_web::{
         SIZE_RANGE,
     },
 };
+use doc_edit::DocText;
 use gpui_kit::{
     actions, anchored,
     assets::IconName as AssetIcon,
     canvas,
     component::{
-        input::{
-            Input, InputEvent, InputState, MoveDown, MoveUp,
-        },
+        input::{Input, InputEvent, InputState, MoveDown, MoveUp},
         theme::Theme,
         Icon, Sizable as _,
     },
     deferred, div, fill, point,
     prelude::FluentBuilder as _,
-    px, size, AnyElement, AppContext as _, Bounds, Context, Entity,
-    EventEmitter, FocusHandle, FontStyle, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, PinchEvent, Pixels, Point,
-    Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, StrikethroughStyle,
-    Styled as _, Task, TestSupportExt as _, UnderlineStyle, Window,
+    px, size, AnyElement, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle,
+    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, Task, TestSupportExt as _,
+    UnderlineStyle, Window,
 };
 use serde_json::Value;
 use std::{
@@ -857,7 +855,12 @@ impl NotebooksView {
             }
         }
         if self.documents
-            && (!self.ed.busy() || self.state.pages.first().is_some_and(|p| p.id != self.ed.page))
+            && (!self.ed.busy()
+                || self
+                    .state
+                    .pages
+                    .first()
+                    .is_some_and(|p| p.id != self.ed.page))
         {
             self.ed_rebase();
         }
@@ -2392,9 +2395,9 @@ impl Render for NotebooksView {
             .track_focus(&self.view_focus)
             .when(self.documents, |this| {
                 this.key_context(DOCS_VIEW_CONTEXT)
-                    .on_mouse_move(cx.listener(|view, ev: &MouseMoveEvent, _, cx| {
-                        view.ed_mouse_move(ev, cx)
-                    }))
+                    .on_mouse_move(
+                        cx.listener(|view, ev: &MouseMoveEvent, _, cx| view.ed_mouse_move(ev, cx)),
+                    )
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|view, _, _, _| view.ed_mouse_up()),
@@ -2412,7 +2415,10 @@ impl Render for NotebooksView {
                             view.close_find(window, cx);
                         } else if view.doc_menu.take().is_some() {
                             cx.notify();
-                        } else if view.ed.active && view.link_entry.is_none() && view.picker.is_none() {
+                        } else if view.ed.active
+                            && view.link_entry.is_none()
+                            && view.picker.is_none()
+                        {
                             view.ed.active = false;
                             view.view_focus.focus(window, cx);
                             cx.notify();
@@ -4117,7 +4123,8 @@ impl NotebooksView {
                     .collect();
                 let text = text_of(&b.spans);
                 let shown = |byte: usize| {
-                    rendered.shown_at_source_char(doc_text::byte_to_char(&text, byte.min(text.len())))
+                    rendered
+                        .shown_at_source_char(doc_text::byte_to_char(&text, byte.min(text.len())))
                 };
                 let selected = (active && !sel.is_empty() && (lo.block..=hi.block).contains(&ix))
                     .then(|| {
@@ -4304,30 +4311,26 @@ impl NotebooksView {
             .bg(p.bg_app)
             .child(
                 div().w_full().flex().justify_center().py(px(24.0)).child(
-                    self.doc_keys(
-                        div()
-                            .id("doc-sheet")
-                            .test_support()
-                            .w(px(DOC_SHEET_W))
-                            .min_h(px(1056.0))
-                            .px(px((DOC_SHEET_W - DOC_COLUMN_W) / 2.0))
-                            .py(px(68.0))
-                            .rounded(px(4.0))
-                            .bg(p.surface)
-                            .border_1()
-                            .border_color(p.border)
-                            .shadow_sm()
-                            .flex()
-                            .flex_col()
-                            .relative(),
-                        cx,
-                    )
-                    .child(input_layer.absolute().size_full())
-                    .child(column)
-                    // Margin ink: over the text, and only catches the pointer in Annotate mode.
-                    .when_some(self.render_doc_ink(p, cx), |this, ink| this.child(ink))
-                    .when_some(self.render_picker(p, cx), |this, el| this.child(el))
-                    .when_some(self.render_link_entry(p, cx), |this, el| this.child(el)),
+                    self.doc_keys(div().id("doc-sheet"), cx)
+                        .test_support()
+                        .w(px(DOC_SHEET_W))
+                        .min_h(px(1056.0))
+                        .px(px((DOC_SHEET_W - DOC_COLUMN_W) / 2.0))
+                        .py(px(68.0))
+                        .rounded(px(4.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .shadow_sm()
+                        .flex()
+                        .flex_col()
+                        .relative()
+                        .child(input_layer.absolute().size_full())
+                        .child(column)
+                        // Margin ink: over the text, and only catches the pointer in Annotate mode.
+                        .when_some(self.render_doc_ink(p, cx), |this, ink| this.child(ink))
+                        .when_some(self.render_picker(p, cx), |this, el| this.child(el))
+                        .when_some(self.render_link_entry(p, cx), |this, el| this.child(el)),
                 ),
             );
         // Find floats top right and the count bottom right of the viewport, not of the sheet.
@@ -4426,6 +4429,7 @@ impl NotebooksView {
         div()
             .id("doc-find")
             .test_support()
+            .occlude()
             .absolute()
             .top(px(10.0))
             .right(px(26.0))
@@ -5624,15 +5628,26 @@ impl NotebooksView {
             return;
         };
         self.cite_titles.insert(target, item.title.clone());
-        self.ed_edit(crate::doc_editor::EditKind::Other, true, cx, |blocks, _, ids| {
-            let at = crate::doc_editor::delete_range(
-                blocks,
-                crate::doc_editor::Pos::new(ix, open),
-                crate::doc_editor::Pos::new(ix, caret),
-            );
-            let end = crate::doc_editor::insert_text(blocks, at, &token_text, Some(&Default::default()), ids);
-            Some(crate::doc_editor::Sel::caret(end))
-        });
+        self.ed_edit(
+            crate::doc_editor::EditKind::Other,
+            true,
+            cx,
+            |blocks, _, ids| {
+                let at = crate::doc_editor::delete_range(
+                    blocks,
+                    crate::doc_editor::Pos::new(ix, open),
+                    crate::doc_editor::Pos::new(ix, caret),
+                );
+                let end = crate::doc_editor::insert_text(
+                    blocks,
+                    at,
+                    &token_text,
+                    Some(&Default::default()),
+                    ids,
+                );
+                Some(crate::doc_editor::Sel::caret(end))
+            },
+        );
         self.ed.focus.focus(window, cx);
         cx.notify();
     }
@@ -5742,44 +5757,40 @@ impl NotebooksView {
                         cx.listener(|view, _, window, cx| view.close_picker(window, cx)),
                     )
                     .child(
-                        anchored()
-                            .position(self.picker_at())
-                            .child(
-                                div()
-                                    .id("doc-picker")
-                                    .test_support()
-                                    .w(px(340.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.surface)
-                                    .border_1()
-                                    .border_color(p.border_strong)
-                                    .shadow_lg()
-                                    .flex()
-                                    .flex_col()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
-                                        view.move_picker(-1, cx);
+                        anchored().position(self.picker_at()).child(
+                            div()
+                                .id("doc-picker")
+                                .test_support()
+                                .w(px(340.0))
+                                .rounded(px(8.0))
+                                .bg(p.surface)
+                                .border_1()
+                                .border_color(p.border_strong)
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
+                                    view.move_picker(-1, cx);
+                                    cx.stop_propagation();
+                                }))
+                                .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
+                                    view.move_picker(1, cx);
+                                    cx.stop_propagation();
+                                }))
+                                .on_key_down(cx.listener(|view, ev: &KeyDownEvent, window, cx| {
+                                    if ev.keystroke.key == "escape" {
+                                        view.close_picker(window, cx);
                                         cx.stop_propagation();
-                                    }))
-                                    .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
-                                        view.move_picker(1, cx);
-                                        cx.stop_propagation();
-                                    }))
-                                    .on_key_down(cx.listener(
-                                        |view, ev: &KeyDownEvent, window, cx| {
-                                            if ev.keystroke.key == "escape" {
-                                                view.close_picker(window, cx);
-                                                cx.stop_propagation();
-                                            }
-                                        },
-                                    ))
-                                    .child(div().p(px(6.0)).child(
+                                    }
+                                }))
+                                .child(
+                                    div().p(px(6.0)).child(
                                         Input::new(&self.picker_input).id("doc-picker-input"),
-                                    ))
-                                    .child(list),
-                            ),
+                                    ),
+                                )
+                                .child(list),
+                        ),
                     ),
             )
             .into_any_element(),
@@ -6316,63 +6327,6 @@ impl NotebooksView {
 mod tests {
     use super::*;
     use crate::{notebooks_model::LoadState, runtime::EmbeddedServer};
-
-    #[test]
-    fn the_strike_copy_draws_only_the_bold_runs_and_the_base_copy_has_no_weight() {
-        let ink = gpui_kit::hsla(0.5, 0.5, 0.5, 1.0);
-        let link = gpui_kit::hsla(0.6, 1.0, 0.5, 1.0);
-        let bold = HighlightStyle {
-            font_weight: Some(FontWeight::BOLD),
-            underline: Some(UnderlineStyle {
-                thickness: px(1.0),
-                color: None,
-                wavy: false,
-            }),
-            background_color: Some(ink),
-            ..Default::default()
-        };
-        let all = vec![
-            (0..3, HighlightStyle::default()),
-            (3..6, bold),
-            (
-                8..10,
-                HighlightStyle {
-                    font_weight: Some(FontWeight::BOLD),
-                    color: Some(link),
-                    ..Default::default()
-                },
-            ),
-            (
-                10..12,
-                HighlightStyle {
-                    font_style: Some(FontStyle::Italic),
-                    ..Default::default()
-                },
-            ),
-        ];
-        let (base, strike) = in_place_layers(&all, ink);
-        assert_eq!(base.len(), 4);
-        assert!(base.iter().all(|(_, s)| s.font_weight.is_none()));
-        assert_eq!(
-            base[3].1.font_style,
-            Some(FontStyle::Italic),
-            "other marks stay"
-        );
-        assert_eq!(strike.len(), 2, "only the bold runs are struck again");
-        assert_eq!(strike[0].0, 3..6);
-        assert_eq!(strike[0].1.color, Some(ink), "in the ink the copy draws in");
-        assert_eq!(strike[1].1.color, Some(link), "a link keeps its colour");
-        for (_, s) in &strike {
-            assert!(
-                s.underline.is_none() && s.background_color.is_none() && s.font_weight.is_none(),
-                "no second underline or background over the first"
-            );
-        }
-        assert!(
-            in_place_layers(&all[..1], ink).1.is_empty(),
-            "no bold, no second copy"
-        );
-    }
 
     use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
 

@@ -83,6 +83,7 @@ impl Sel {
 pub struct TempIds(u64);
 
 impl TempIds {
+    #[allow(clippy::should_implement_trait)] // shortcut: not an Iterator, it never ends
     pub fn next(&mut self) -> String {
         self.0 += 1;
         format!("~{}", self.0)
@@ -349,8 +350,8 @@ pub fn text_between(blocks: &[Block], a: Pos, b: Pos) -> String {
     }
     let (a, b) = (clamp(blocks, a.min(b)), clamp(blocks, a.max(b)));
     let mut out = String::new();
-    for ix in a.block..=b.block {
-        let text = text_of(&blocks[ix]);
+    for (ix, block) in blocks.iter().enumerate().take(b.block + 1).skip(a.block) {
+        let text = text_of(block);
         let from = if ix == a.block { a.byte } else { 0 };
         let to = if ix == b.block { b.byte } else { text.len() };
         if ix > a.block {
@@ -644,11 +645,11 @@ pub fn segments(blocks: &[Block], sel: Sel) -> Vec<(usize, usize, usize)> {
     }
     let (a, b) = (clamp(blocks, sel.start()), clamp(blocks, sel.end()));
     let mut out = Vec::new();
-    for ix in a.block..=b.block {
-        if is_divider(&blocks[ix]) {
+    for (ix, block) in blocks.iter().enumerate().take(b.block + 1).skip(a.block) {
+        if is_divider(block) {
             continue;
         }
-        let text = text_of(&blocks[ix]);
+        let text = text_of(block);
         let from = if ix == a.block { a.byte } else { 0 };
         let to = if ix == b.block { b.byte } else { text.len() };
         let (s, e) = (byte_to_char(&text, from), byte_to_char(&text, to));
@@ -790,6 +791,8 @@ pub struct History {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     last: Option<(EditKind, Instant)>,
+    /// The step being typed holds a word already, so the next word starts a new one.
+    word_seen: bool,
 }
 
 /// A pause in typing this long starts a new undo step.
@@ -807,10 +810,20 @@ impl History {
         if continues && !self.undo.is_empty() {
             return;
         }
+        self.word_seen = false;
         self.undo.push(before);
         if self.undo.len() > HISTORY_CAP {
             self.undo.remove(0);
         }
+    }
+
+    pub fn word_seen(&self) -> bool {
+        self.word_seen
+    }
+
+    /// The step being typed now holds a word.
+    pub fn mark_word(&mut self) {
+        self.word_seen = true;
     }
 
     /// The caret moved or the document was replaced: the next typing is a step of its own.
@@ -964,7 +977,11 @@ fn meta_ops(from: &Block, to: &Block) -> Vec<SceneOp> {
         ops.push(set_meta(
             id,
             "indent",
-            if b.indent == 0 { Value::Null } else { json!(b.indent) },
+            if b.indent == 0 {
+                Value::Null
+            } else {
+                json!(b.indent)
+            },
         ));
     }
     if a.font != b.font {
@@ -979,7 +996,11 @@ fn meta_ops(from: &Block, to: &Block) -> Vec<SceneOp> {
         ));
     }
     if a.size != b.size {
-        ops.push(set_meta(id, "size", b.size.map_or(Value::Null, |s| json!(s))));
+        ops.push(set_meta(
+            id,
+            "size",
+            b.size.map_or(Value::Null, |s| json!(s)),
+        ));
     }
     if a.divider != b.divider {
         ops.push(set_meta(
@@ -1031,10 +1052,7 @@ fn mark_ops(node: &str, have: &[Span], want: &[Span]) -> Vec<SceneOp> {
             let value = vb.cloned().unwrap_or(Value::Null);
             // A run that continues with the same key and value extends the op before it.
             if let Some(&i) = last.get(key) {
-                if let SceneOp::Mark {
-                    end, value: v, ..
-                } = &mut ops[i]
-                {
+                if let SceneOp::Mark { end, value: v, .. } = &mut ops[i] {
                     if *end == s && *v == value {
                         *end = e;
                         continue;
@@ -1107,9 +1125,7 @@ pub fn plan_sync(page: &str, base: &[Block], local: &[Block], seq: &mut u64) -> 
         for p in pos.values_mut().filter(|p| **p > gone) {
             *p -= 1;
         }
-        groups.push(vec![SceneOp::Delete {
-            node: b.id.clone(),
-        }]);
+        groups.push(vec![SceneOp::Delete { node: b.id.clone() }]);
     }
     let first_kept = local
         .iter()
@@ -1299,11 +1315,21 @@ mod tests {
         // A heading, an indented list item and an empty quote step back before they join.
         let mut h = doc(&["a", "Title"]);
         set_type(&mut h[1], DocBlock::Heading(1));
-        assert_eq!(backspace(&mut h, Sel::caret(Pos::new(1, 0))), Some(Pos::new(0, 1)));
-        assert_eq!(texts(&h), ["aTitle"], "a heading with text and a block above joins it");
+        assert_eq!(
+            backspace(&mut h, Sel::caret(Pos::new(1, 0))),
+            Some(Pos::new(0, 1))
+        );
+        assert_eq!(
+            texts(&h),
+            ["aTitle"],
+            "a heading with text and a block above joins it"
+        );
         let mut e = doc(&["a", ""]);
         set_type(&mut e[1], DocBlock::Heading(1));
-        assert_eq!(backspace(&mut e, Sel::caret(Pos::new(1, 0))), Some(Pos::new(1, 0)));
+        assert_eq!(
+            backspace(&mut e, Sel::caret(Pos::new(1, 0))),
+            Some(Pos::new(1, 0))
+        );
         assert_eq!(DocBlock::of(&e[1]), DocBlock::Paragraph);
         let mut l = doc(&["a", "item"]);
         set_type(&mut l[1], DocBlock::List);
@@ -1315,7 +1341,10 @@ mod tests {
         // A rule above goes.
         let mut r = doc(&["a", "", "b"]);
         r[1].look.divider = true;
-        assert_eq!(backspace(&mut r, Sel::caret(Pos::new(2, 0))), Some(Pos::new(1, 0)));
+        assert_eq!(
+            backspace(&mut r, Sel::caret(Pos::new(2, 0))),
+            Some(Pos::new(1, 0))
+        );
         assert_eq!(texts(&r), ["a", "b"]);
         // Backspace inside text deletes one character; a token goes whole.
         let mut c = doc(&["xy [[cite:q]]"]);
@@ -1335,7 +1364,10 @@ mod tests {
         let at = backspace(&mut blocks, sel).unwrap();
         assert_eq!(at, Pos::new(0, 6));
         assert_eq!(texts(&blocks), ["alpha epsilon"]);
-        assert_eq!(blocks[0].spans, vec![Span::plain("alpha "), bold("epsilon")]);
+        assert_eq!(
+            blocks[0].spans,
+            vec![Span::plain("alpha "), bold("epsilon")]
+        );
         assert_eq!(blocks[0].id, "0@1");
         // Whole-document delete leaves one empty block.
         let mut all = doc(&["a", "b", "c"]);
@@ -1344,7 +1376,10 @@ mod tests {
         assert_eq!((texts(&all), at), (vec![String::new()], Pos::new(0, 0)));
         // Delete at the end of a block takes the next one in.
         let mut d = doc(&["ab", "cd"]);
-        assert_eq!(delete_forward(&mut d, Sel::caret(Pos::new(0, 2))), Some(Pos::new(0, 2)));
+        assert_eq!(
+            delete_forward(&mut d, Sel::caret(Pos::new(0, 2))),
+            Some(Pos::new(0, 2))
+        );
         assert_eq!(texts(&d), ["abcd"]);
         assert!(delete_forward(&mut d, Sel::caret(Pos::new(0, 4))).is_none());
     }
@@ -1369,7 +1404,10 @@ mod tests {
         off.insert("italic".into(), json!(true));
         insert_text(&mut m, Pos::new(0, 3), "?", Some(&off), &mut ids);
         assert_eq!(text_of(&m[0]), "go!?");
-        assert!(!notes::has_mark(&m[0].spans, 3, 4, "bold"), "bold was toggled off");
+        assert!(
+            !notes::has_mark(&m[0].spans, 3, 4, "bold"),
+            "bold was toggled off"
+        );
         assert!(notes::has_mark(&m[0].spans, 3, 4, "italic"));
         // Typing over a rule makes it a paragraph again.
         let mut r = doc(&[""]);
@@ -1388,14 +1426,30 @@ mod tests {
         assert!(toggle_mark(&mut blocks, sel, Mark::Bold, None));
         assert!(all_have(&blocks, sel, "bold"));
         assert_eq!(marks_at(&blocks, sel), vec![Mark::Bold]);
-        assert!(toggle_mark(&mut blocks, sel, Mark::Bold, None), "all bold: off");
+        assert!(
+            toggle_mark(&mut blocks, sel, Mark::Bold, None),
+            "all bold: off"
+        );
         assert!(!all_have(&blocks, sel, "bold"));
         // A link needs an address; a bare caret changes nothing.
         assert!(!toggle_mark(&mut blocks, sel, Mark::Link, None));
-        assert!(toggle_mark(&mut blocks, sel, Mark::Link, Some("https://a.io")));
-        assert!(!toggle_mark(&mut blocks, Sel::caret(Pos::new(0, 1)), Mark::Bold, None));
+        assert!(toggle_mark(
+            &mut blocks,
+            sel,
+            Mark::Link,
+            Some("https://a.io")
+        ));
+        assert!(!toggle_mark(
+            &mut blocks,
+            Sel::caret(Pos::new(0, 1)),
+            Mark::Bold,
+            None
+        ));
         set_mark(&mut blocks, sel, "color", &json!("#dc2626"));
-        assert_eq!(uniform_value(&blocks, sel, "color").as_deref(), Some("#dc2626"));
+        assert_eq!(
+            uniform_value(&blocks, sel, "color").as_deref(),
+            Some("#dc2626")
+        );
         assert!(clear_marks(&mut blocks, sel));
         assert!(marks_at(&blocks, sel).is_empty());
     }
@@ -1413,9 +1467,21 @@ mod tests {
         h.record(snap(2), EditKind::Typing, true, t0);
         h.record(snap(3), EditKind::Other, false, t0);
         assert!(h.can_undo() && !h.can_redo());
-        assert_eq!(h.undo(snap(4)).unwrap(), snap(3), "structure is its own step");
-        assert_eq!(h.undo(snap(3)).unwrap(), snap(2), "a new word started a step");
-        assert_eq!(h.undo(snap(2)).unwrap(), snap(0), "the first word is one step");
+        assert_eq!(
+            h.undo(snap(4)).unwrap(),
+            snap(3),
+            "structure is its own step"
+        );
+        assert_eq!(
+            h.undo(snap(3)).unwrap(),
+            snap(2),
+            "a new word started a step"
+        );
+        assert_eq!(
+            h.undo(snap(2)).unwrap(),
+            snap(0),
+            "the first word is one step"
+        );
         assert!(!h.can_undo());
         assert_eq!(h.redo(snap(0)).unwrap(), snap(2));
         // A pause ends the step too.
@@ -1431,7 +1497,9 @@ mod tests {
     fn scene_with(texts: &[&str]) -> (SceneResponse, String, String, u64) {
         let mut scene = empty_scene();
         let mut seq = 0;
-        let named = crate::notebooks_model::apply_local(&mut scene, &create_document_ops("D"), &mut seq).unwrap();
+        let named =
+            crate::notebooks_model::apply_local(&mut scene, &create_document_ops("D"), &mut seq)
+                .unwrap();
         let nb = named["nb"].clone();
         let page = scene
             .nodes
@@ -1454,7 +1522,10 @@ mod tests {
 
     /// Edits the document locally, plans the save, applies the plan to the scene and checks that the
     /// scene reads back as what the screen showed (positions included).
-    fn saves_as_shown(texts: &[&str], edit: impl FnOnce(&mut Vec<Block>, &mut TempIds)) -> Vec<Block> {
+    fn saves_as_shown(
+        texts: &[&str],
+        edit: impl FnOnce(&mut Vec<Block>, &mut TempIds),
+    ) -> Vec<Block> {
         let (mut scene, nb, page, mut seq) = scene_with(texts);
         let base = read(&scene, &nb);
         let mut local = base.clone();

@@ -220,7 +220,13 @@ impl Shape {
     fn lines(&self, width: Pixels, window: &mut Window) -> Rc<WrappedLine> {
         let shaped = window
             .text_system()
-            .shape_text(self.text.clone(), self.font_size, &self.runs, Some(width), None)
+            .shape_text(
+                self.text.clone(),
+                self.font_size,
+                &self.runs,
+                Some(width),
+                None,
+            )
             .ok()
             .and_then(|mut l| (!l.is_empty()).then(|| l.remove(0)));
         Rc::new(shaped.unwrap_or_default())
@@ -349,15 +355,30 @@ impl Element for DocText {
                 let last = i + 1 == rows.len();
                 // An empty row inside a selection, and the line break after the last row, get a
                 // sliver so the selection reads as unbroken.
-                let tail = if *past && last && range.end >= len { px(6.0) } else { px(0.0) };
+                let tail = if *past && last && range.end >= len {
+                    px(6.0)
+                } else {
+                    px(0.0)
+                };
                 if a >= b && tail == px(0.0) {
                     continue;
                 }
-                let xa = if a < b { here.caret_point(a, false).x } else { here.caret_point(end, true).x };
-                let xb = if a < b { here.caret_point(b, true).x } else { xa } + tail;
+                let xa = if a < b {
+                    here.caret_point(a, false).x
+                } else {
+                    here.caret_point(end, true).x
+                };
+                let xb = if a < b {
+                    here.caret_point(b, true).x
+                } else {
+                    xa
+                } + tail;
                 let top = bounds.origin.y + self.line_height * i as f32;
                 window.paint_quad(gpui_kit::fill(
-                    Bounds::new(point(xa, top), size((xb - xa).max(px(2.0)), self.line_height)),
+                    Bounds::new(
+                        point(xa, top),
+                        size((xb - xa).max(px(2.0)), self.line_height),
+                    ),
                     self.sel_color,
                 ));
             }
@@ -388,7 +409,6 @@ impl Element for DocText {
         self.layouts.borrow_mut().insert(self.id.clone(), here);
     }
 }
-
 
 // ---- Reading the editor -------------------------------------------------------------------------
 
@@ -467,7 +487,10 @@ fn pos_at_utf16(blocks: &[Block], off: usize) -> Pos {
 
 impl NotebooksView {
     pub(super) fn ed_blocks(&self) -> &[Block] {
-        self.state.pages.first().map_or(&[], |p| p.blocks.as_slice())
+        self.state
+            .pages
+            .first()
+            .map_or(&[], |p| p.blocks.as_slice())
     }
 
     /// The selection of the editor.
@@ -510,6 +533,9 @@ impl NotebooksView {
 
     /// The block holding the caret.
     pub fn editing_block(&self) -> Option<&str> {
+        if !self.documents {
+            return self.editing.as_deref();
+        }
         let blocks = self.ed_blocks();
         (self.documents && self.ed.active)
             .then(|| blocks.get(self.ed.sel.head.block))
@@ -518,13 +544,17 @@ impl NotebooksView {
     }
 
     pub fn is_editing_block(&self) -> bool {
-        self.documents && self.ed.active
+        if self.documents {
+            self.ed.active
+        } else {
+            self.editing.is_some()
+        }
     }
 
     /// Whether the whole document is selected.
     pub fn doc_all(&self) -> bool {
         let blocks = self.ed_blocks();
-        self.ed.active && !blocks.is_empty() && self.ed.sel == de::select_all(blocks)
+        self.ed.active && !self.ed.sel.is_empty() && self.ed.sel == de::select_all(blocks)
     }
 
     /// The ids of the blocks a range selection touches.
@@ -558,14 +588,22 @@ impl NotebooksView {
 
     /// The source byte of a drawn byte of block ix.
     fn ed_source_byte(&self, ix: usize, rendered: &Rendered, shown: usize) -> usize {
-        let text = self.ed_blocks().get(ix).map(de::text_of).unwrap_or_default();
+        let text = self
+            .ed_blocks()
+            .get(ix)
+            .map(de::text_of)
+            .unwrap_or_default();
         let scalar = rendered.source_char_at(shown);
         de::snap_nearest(&text, doc_text::char_to_byte(&text, scalar))
     }
 
     /// The drawn byte of a source byte of block ix.
     fn ed_shown_byte(&self, ix: usize, rendered: &Rendered, byte: usize) -> usize {
-        let text = self.ed_blocks().get(ix).map(de::text_of).unwrap_or_default();
+        let text = self
+            .ed_blocks()
+            .get(ix)
+            .map(de::text_of)
+            .unwrap_or_default();
         rendered.shown_at_source_char(doc_text::byte_to_char(&text, byte.min(text.len())))
     }
 
@@ -592,8 +630,36 @@ impl NotebooksView {
                 best = Some((i, gap));
             }
         }
-        let (ix, _) = best?;
+        let (ix, gap) = best?;
+        // Past the first or last block the caret goes to the document's start or end.
+        let edge = if gap > px(0.0) {
+            rects
+                .get(&blocks[ix].id)
+                .map(|r| (at.y < r.top(), at.y > r.bottom()))
+        } else {
+            None
+        };
         drop(rects);
+        match edge {
+            Some((true, _)) if ix == 0 => {
+                return Some(Spot {
+                    pos: Pos::new(0, 0),
+                    upstream: false,
+                    block: 0,
+                    shown: None,
+                });
+            }
+            Some((_, true)) if ix + 1 == blocks.len() => {
+                let end = de::doc_end(blocks);
+                return Some(Spot {
+                    pos: end,
+                    upstream: false,
+                    block: ix,
+                    shown: None,
+                });
+            }
+            _ => {}
+        }
         let Some((layout, rendered)) = self.ed_geometry(ix) else {
             return Some(Spot {
                 pos: Pos::new(ix, 0),
@@ -670,7 +736,9 @@ impl NotebooksView {
         };
         let changed = !de::same_content(&before.blocks, &page.blocks);
         if changed {
-            self.ed.history.record(before, kind, new_word, Instant::now());
+            self.ed
+                .history
+                .record(before, kind, new_word, Instant::now());
         }
         self.ed.sel = sel;
         self.ed.active = true;
@@ -715,8 +783,17 @@ impl NotebooksView {
         let before = blocks
             .get(head.block)
             .map_or(0, |b| de::text_of(b).chars().count());
-        let kind = if sel.is_empty() { EditKind::Typing } else { EditKind::Other };
-        let new_word = text.starts_with(char::is_whitespace) || text.contains('\n');
+        let kind = EditKind::Typing;
+        // A word starts a step after a space, so Ctrl+Z leaves the space and takes the word.
+        let after_space = blocks.get(head.block).is_some_and(|b| {
+            de::text_of(b)[..head.byte.min(de::text_of(b).len())].ends_with(char::is_whitespace)
+        });
+        // Typing over a selection starts a step the next keys continue.
+        let new_word = text.contains('\n')
+            || !sel.is_empty()
+            || (after_space
+                && !text.starts_with(char::is_whitespace)
+                && self.ed.history.word_seen());
         let typed = text.to_owned();
         let done = self.ed_edit(kind, new_word, cx, |blocks, sel, ids| {
             let at = if sel.is_empty() {
@@ -724,8 +801,17 @@ impl NotebooksView {
             } else {
                 de::delete_range(blocks, sel.start(), sel.end())
             };
-            Some(Sel::caret(de::insert_text(blocks, at, &typed, marks.as_ref(), ids)))
+            Some(Sel::caret(de::insert_text(
+                blocks,
+                at,
+                &typed,
+                marks.as_ref(),
+                ids,
+            )))
         });
+        if done && text.contains(|c: char| !c.is_whitespace()) {
+            self.ed.history.mark_word();
+        }
         if done && !text.contains('\n') {
             self.ed_after_typing(before, cx);
         }
@@ -817,7 +903,11 @@ impl NotebooksView {
             .then(|| blocks.get(head.block).map(de::text_of))
             .flatten()
             .map(|t| Pos::new(head.block, de::prev_word(&t, head.byte)));
-        let kind = if sel.is_empty() && from.is_none() { EditKind::Deleting } else { EditKind::Other };
+        let kind = if sel.is_empty() && from.is_none() {
+            EditKind::Deleting
+        } else {
+            EditKind::Other
+        };
         self.ed_edit(kind, false, cx, |blocks, sel, _| match from {
             Some(a) => Some(Sel::caret(de::delete_range(blocks, a, sel.head))),
             None => de::backspace(blocks, sel).map(Sel::caret),
@@ -828,11 +918,16 @@ impl NotebooksView {
         let sel = self.ed.sel;
         let blocks = self.ed_blocks();
         let head = de::clamp(blocks, sel.head);
-        let to = blocks.get(head.block).map(de::text_of).filter(|t| {
-            word && sel.is_empty() && head.byte < t.len()
-        });
+        let to = blocks
+            .get(head.block)
+            .map(de::text_of)
+            .filter(|t| word && sel.is_empty() && head.byte < t.len());
         let to = to.map(|t| Pos::new(head.block, de::next_word(&t, head.byte)));
-        let kind = if sel.is_empty() && to.is_none() { EditKind::Deleting } else { EditKind::Other };
+        let kind = if sel.is_empty() && to.is_none() {
+            EditKind::Deleting
+        } else {
+            EditKind::Other
+        };
         self.ed_edit(kind, false, cx, |blocks, sel, _| match to {
             Some(b) => Some(Sel::caret(de::delete_range(blocks, sel.head, b))),
             None => de::delete_forward(blocks, sel).map(Sel::caret),
@@ -863,7 +958,9 @@ impl NotebooksView {
         if !self.documents || self.ed.sel.is_empty() {
             return;
         }
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(self.doc_selected_text()));
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+            self.doc_selected_text(),
+        ));
         if cut {
             self.ed_backspace(false, cx);
         }
@@ -917,7 +1014,13 @@ impl NotebooksView {
         Pos::new(ix, len)
     }
 
-    pub(super) fn ed_move(&mut self, mv: Move, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ed_move(
+        &mut self,
+        mv: Move,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.documents || self.annotate {
             return;
         }
@@ -940,7 +1043,9 @@ impl NotebooksView {
                 Pos::new(head.block, de::next_stop(&text, head.byte))
             }
             Move::Right if head.block + 1 < n => Pos::new(head.block + 1, 0),
-            Move::WordLeft if head.byte > 0 => Pos::new(head.block, de::prev_word(&text, head.byte)),
+            Move::WordLeft if head.byte > 0 => {
+                Pos::new(head.block, de::prev_word(&text, head.byte))
+            }
             Move::WordLeft if head.block > 0 => self.block_end(head.block - 1),
             Move::WordRight if head.byte < text.len() => {
                 Pos::new(head.block, de::next_word(&text, head.byte))
@@ -949,15 +1054,23 @@ impl NotebooksView {
             Move::Home | Move::End => {
                 let row = self.ed_geometry(head.block).map(|(layout, rendered)| {
                     let shown = self.ed_shown_byte(head.block, &rendered, head.byte);
-                    (layout.row_span(shown, self.ed.upstream), rendered, layout.line.len())
+                    (
+                        layout.row_span(shown, self.ed.upstream),
+                        rendered,
+                        layout.line.len(),
+                    )
                 });
                 match (row, mv) {
-                    (Some((span, rendered, _)), Move::Home) => {
-                        Pos::new(head.block, self.ed_source_byte(head.block, &rendered, span.start))
-                    }
+                    (Some((span, rendered, _)), Move::Home) => Pos::new(
+                        head.block,
+                        self.ed_source_byte(head.block, &rendered, span.start),
+                    ),
                     (Some((span, rendered, len)), _) => {
                         upstream = span.end < len;
-                        Pos::new(head.block, self.ed_source_byte(head.block, &rendered, span.end))
+                        Pos::new(
+                            head.block,
+                            self.ed_source_byte(head.block, &rendered, span.end),
+                        )
                     }
                     (None, Move::Home) => Pos::new(head.block, 0),
                     (None, _) => self.block_end(head.block),
@@ -1032,7 +1145,12 @@ impl NotebooksView {
 
     // ---- Pointer ----------------------------------------------------------------------------------
 
-    pub(super) fn ed_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ed_mouse_down(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.docs_live() || ev.button != MouseButton::Left {
             return;
         }
@@ -1043,14 +1161,19 @@ impl NotebooksView {
         };
         let m = ev.modifiers;
         if ev.click_count == 1 && !m.shift {
-            if let (Some(shown), Some((layout, rendered))) = (hit.shown, self.ed_geometry(hit.block)) {
+            if let (Some(shown), Some((layout, rendered))) =
+                (hit.shown, self.ed_geometry(hit.block))
+            {
                 if let Some(chip) = layout.chip_under(&rendered, ev.position) {
                     let target = rendered.chips[chip].target.clone();
                     self.open_target(&target, cx);
                     return;
                 }
                 if m.control || m.platform {
-                    if let Some(href) = rendered.href_at(shown).or_else(|| rendered.href_at(shown.saturating_sub(1))) {
+                    if let Some(href) = rendered
+                        .href_at(shown)
+                        .or_else(|| rendered.href_at(shown.saturating_sub(1)))
+                    {
                         cx.open_url(href);
                         return;
                     }
@@ -1085,7 +1208,11 @@ impl NotebooksView {
             .borrow()
             .get(&blocks.last().map(|b| b.id.clone()).unwrap_or_default())
             .is_some_and(|r| ev.position.y > r.bottom());
-        if below && blocks.last().is_some_and(de::is_divider) {
+        if below
+            && blocks
+                .last()
+                .is_some_and(|b| de::is_divider(b) || !de::text_of(b).is_empty())
+        {
             self.ed_edit(EditKind::Other, true, cx, |blocks, _, ids| {
                 blocks.push(de::blank(ids.next()));
                 Some(Sel::caret(Pos::new(blocks.len() - 1, 0)))
@@ -1153,8 +1280,13 @@ impl NotebooksView {
             return;
         }
         self.ed.drag_task = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(16)).await;
-            if !this.update(cx, |view, cx| view.ed_scroll_step(cx)).unwrap_or(false) {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            if !this
+                .update(cx, |view, cx| view.ed_scroll_step(cx))
+                .unwrap_or(false)
+            {
                 break;
             }
         }));
@@ -1185,7 +1317,10 @@ impl NotebooksView {
             return Vec::new();
         }
         if let (true, Some(p)) = (self.ed.sel.is_empty(), &self.ed.pending) {
-            return Mark::ALL.into_iter().filter(|m| p.contains_key(m.key())).collect();
+            return Mark::ALL
+                .into_iter()
+                .filter(|m| p.contains_key(m.key()))
+                .collect();
         }
         de::marks_at(self.ed_blocks(), self.ed.sel)
     }
@@ -1235,7 +1370,13 @@ impl NotebooksView {
     }
 
     /// A swatch of a colour palette (None clears): colours the selection.
-    pub fn apply_color(&mut self, kind: ColorMark, value: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn apply_color(
+        &mut self,
+        kind: ColorMark,
+        value: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.doc_menu = None;
         cx.notify();
         if !self.docs_live() || !self.ed.active {
@@ -1344,7 +1485,12 @@ impl NotebooksView {
     }
 
     /// The format bar: turns every block the selection touches into the type.
-    pub(super) fn set_doc_block(&mut self, to: DocBlock, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_doc_block(
+        &mut self,
+        to: DocBlock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.docs_live() || !self.ed.active {
             return;
         }
@@ -1381,7 +1527,7 @@ impl NotebooksView {
                     any = true;
                 }
             }
-            Some(sel).filter(|_| any)
+            any.then_some(sel)
         });
         self.ed.focus.focus(window, cx);
     }
@@ -1392,11 +1538,11 @@ impl NotebooksView {
         if !self.docs_live() {
             return;
         }
-        let ix = self
-            .ed
-            .active
-            .then(|| self.ed.sel.head.block)
-            .unwrap_or_else(|| self.ed_blocks().len().saturating_sub(1));
+        let ix = if self.ed.active {
+            self.ed.sel.head.block
+        } else {
+            self.ed_blocks().len().saturating_sub(1)
+        };
         self.ed_edit(EditKind::Other, true, cx, |blocks, _, ids| {
             if blocks.is_empty() {
                 return None;
@@ -1501,7 +1647,12 @@ impl NotebooksView {
     }
 
     /// Changes the text of every hit in place.
-    pub(super) fn ed_replace(&mut self, hits: &[&doc_tools::Hit], with: &str, cx: &mut Context<Self>) {
+    pub(super) fn ed_replace(
+        &mut self,
+        hits: &[&doc_tools::Hit],
+        with: &str,
+        cx: &mut Context<Self>,
+    ) {
         let ops = doc_tools::replace_ops(hits, with);
         let Ok(parsed) = parse_ops(&Value::Array(ops)) else {
             return;
@@ -1570,7 +1721,11 @@ impl NotebooksView {
         let chunks: Vec<Value> = de::chunk_groups(&plan.groups, WRITE_CHUNK)
             .iter()
             .map(|ops| {
-                Value::Array(ops.iter().filter_map(|o| serde_json::to_value(o).ok()).collect())
+                Value::Array(
+                    ops.iter()
+                        .filter_map(|o| serde_json::to_value(o).ok())
+                        .collect(),
+                )
             })
             .collect();
         if let Some(local) = self.local.as_mut() {
@@ -1643,7 +1798,13 @@ impl NotebooksView {
 
     /// The server took the plan: its new blocks have real ids, which replace the temporary ones
     /// wherever they are held (the screen, the undo steps, the base the next diff starts from).
-    fn ed_ack(&mut self, plan: de::SyncPlan, page_id: &str, made: HashMap<String, String>, cx: &mut Context<Self>) {
+    fn ed_ack(
+        &mut self,
+        plan: de::SyncPlan,
+        page_id: &str,
+        made: HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
         self.ed.epoch += 1;
         self.error = None;
         let real: HashMap<String, String> = plan
@@ -1688,7 +1849,6 @@ impl NotebooksView {
             .collect::<Vec<_>>()
             .join("\n")
     }
-
 }
 
 impl EntityInputHandler for NotebooksView {
@@ -1853,7 +2013,9 @@ macro_rules! moves {
         let mut el = $el;
         $(
             el = el.on_action($cx.listener(|view, _: &$act, window, cx| {
-                view.ed_move($mv, $extend, window, cx)
+                if view.ed.focus.is_focused(window) {
+                    view.ed_move($mv, $extend, window, cx)
+                }
             }));
         )*
         el
@@ -1904,24 +2066,74 @@ impl NotebooksView {
             DocSelectPageDown => (Move::PageDown, true),
         );
         sheet
-            .on_action(cx.listener(|view, _: &DocBackspace, _, cx| view.ed_backspace(false, cx)))
-            .on_action(cx.listener(|view, _: &DocWordBackspace, _, cx| view.ed_backspace(true, cx)))
-            .on_action(cx.listener(|view, _: &DocDelete, _, cx| view.ed_delete(false, cx)))
-            .on_action(cx.listener(|view, _: &DocWordDelete, _, cx| view.ed_delete(true, cx)))
-            .on_action(cx.listener(|view, _: &DocEnter, _, cx| view.ed_enter(cx)))
-            .on_action(cx.listener(|view, _: &DocTab, window, cx| view.indent_block(1, window, cx)))
-            .on_action(
-                cx.listener(|view, _: &DocShiftTab, window, cx| view.indent_block(-1, window, cx)),
-            )
-            .on_action(cx.listener(|view, _: &DocCopy, _, cx| view.ed_copy(false, cx)))
-            .on_action(cx.listener(|view, _: &DocCut, _, cx| view.ed_copy(true, cx)))
-            .on_action(cx.listener(|view, _: &DocPaste, _, cx| view.ed_paste(cx)))
-            .on_action(cx.listener(|view, _: &ToggleBold, window, cx| view.toggle_mark(Mark::Bold, window, cx)))
-            .on_action(cx.listener(|view, _: &ToggleItalic, window, cx| view.toggle_mark(Mark::Italic, window, cx)))
-            .on_action(cx.listener(|view, _: &ToggleUnderline, window, cx| view.toggle_mark(Mark::Underline, window, cx)))
-            .on_action(cx.listener(|view, _: &ToggleStrike, window, cx| view.toggle_mark(Mark::Strike, window, cx)))
-            .on_action(cx.listener(|view, _: &ToggleCode, window, cx| view.toggle_mark(Mark::Code, window, cx)))
-            .on_action(cx.listener(|view, _: &ToggleLink, window, cx| view.toggle_mark(Mark::Link, window, cx)))
+            .on_action(cx.listener(|view, _: &DocBackspace, window, cx| {
+                if view.ed.focus.is_focused(window) {
+                    view.ed_backspace(false, cx)
+                }
+            }))
+            .on_action(cx.listener(|view, _: &DocWordBackspace, window, cx| {
+                if view.ed.focus.is_focused(window) {
+                    view.ed_backspace(true, cx)
+                }
+            }))
+            .on_action(cx.listener(|view, _: &DocDelete, window, cx| {
+                if view.ed.focus.is_focused(window) {
+                    view.ed_delete(false, cx)
+                }
+            }))
+            .on_action(cx.listener(|view, _: &DocWordDelete, window, cx| {
+                if view.ed.focus.is_focused(window) {
+                    view.ed_delete(true, cx)
+                }
+            }))
+            .on_action(cx.listener(|view, _: &DocEnter, window, cx| {
+                if view.ed.focus.is_focused(window) {
+                    view.ed_enter(cx)
+                }
+            }))
+            .on_action(cx.listener(|view, _: &DocTab, window, cx| {
+                if view.ed.focus.is_focused(window) {
+                    view.indent_block(1, window, cx)
+                }
+            }))
+            .on_action(cx.listener(|view, _: &DocShiftTab, window, cx| {
+                if view.ed.focus.is_focused(window) {
+                    view.indent_block(-1, window, cx)
+                }
+            }))
+            .on_action(cx.listener(|view, _: &DocCopy, window, cx| {
+                if view.ed.focus.is_focused(window) {
+                    view.ed_copy(false, cx)
+                }
+            }))
+            .on_action(cx.listener(|view, _: &DocCut, window, cx| {
+                if view.ed.focus.is_focused(window) {
+                    view.ed_copy(true, cx)
+                }
+            }))
+            .on_action(cx.listener(|view, _: &DocPaste, window, cx| {
+                if view.ed.focus.is_focused(window) {
+                    view.ed_paste(cx)
+                }
+            }))
+            .on_action(cx.listener(|view, _: &ToggleBold, window, cx| {
+                view.toggle_mark(Mark::Bold, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &ToggleItalic, window, cx| {
+                view.toggle_mark(Mark::Italic, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &ToggleUnderline, window, cx| {
+                view.toggle_mark(Mark::Underline, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &ToggleStrike, window, cx| {
+                view.toggle_mark(Mark::Strike, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &ToggleCode, window, cx| {
+                view.toggle_mark(Mark::Code, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &ToggleLink, window, cx| {
+                view.toggle_mark(Mark::Link, window, cx)
+            }))
     }
 
     /// The divider's close button: the rule goes.
@@ -1936,7 +2148,11 @@ impl NotebooksView {
                 blocks.push(de::blank(ids.next()));
             }
             let at = Pos::new(ix.min(blocks.len() - 1), 0);
-            Some(if sel.head.block > ix { Sel::caret(Pos::new(sel.head.block - 1, sel.head.byte)) } else { Sel::caret(at) })
+            Some(if sel.head.block > ix {
+                Sel::caret(Pos::new(sel.head.block - 1, sel.head.byte))
+            } else {
+                Sel::caret(at)
+            })
         });
     }
 }

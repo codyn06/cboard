@@ -431,10 +431,15 @@ impl Rendered {
     /// [source_char_at]. A chip is one stop, so a scalar inside its token lands on its near edge.
     pub fn shown_at_source_char(&self, chars: usize) -> usize {
         for p in &self.pieces {
-            if chars < p.source.end || (chars == p.source.end && p.source.end >= self.source_len()) {
+            if chars < p.source.end || (chars == p.source.end && p.source.end >= self.source_len())
+            {
                 if p.atomic {
                     let mid = (p.source.start + p.source.end) / 2;
-                    return if chars <= mid { p.shown.start } else { p.shown.end };
+                    return if chars <= mid {
+                        p.shown.start
+                    } else {
+                        p.shown.end
+                    };
                 }
                 let head: usize = self
                     .text
@@ -972,7 +977,10 @@ mod tests {
         }
         assert_eq!(r.shown_at_source_char(9), 7, "inside a chip: its near edge");
         assert_eq!(r.source_len(), 22);
-        assert_eq!(render_spans(&[], &|_| String::new()).shown_at_source_char(0), 0);
+        assert_eq!(
+            render_spans(&[], &|_| String::new()).shown_at_source_char(0),
+            0
+        );
     }
 
     #[test]
