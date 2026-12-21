@@ -17,8 +17,10 @@ use crate::{
     },
     notebooks_model::NotebookSelection,
     notebooks_view::{
-        NotebookSelectionChanged, NotebooksView, OpenCiteTarget, StartNotebooksSidebarResize,
-        ToggleBold, ToggleCode, ToggleItalic, ToggleStrike, ToggleUnderline, DOC_FIELD_CONTEXT,
+        AlignCenter, AlignJustify, AlignLeft, AlignRight, DocRedo, DocSelectAll, DocUndo,
+        FindInDoc, NotebookSelectionChanged, NotebooksView, OpenCiteTarget, ReplaceInDoc,
+        StartNotebooksSidebarResize, ToggleBold, ToggleCode, ToggleItalic, ToggleStats,
+        ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT, DOC_FIELD_CONTEXT,
     },
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
@@ -130,6 +132,30 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-x", ToggleStrike, Some(DOC_FIELD_CONTEXT)),
         KeyBinding::new("ctrl-e", ToggleCode, Some(DOC_FIELD_CONTEXT)),
         KeyBinding::new("cmd-e", ToggleCode, Some(DOC_FIELD_CONTEXT)),
+        // The Documents view: shortcuts that need no block open, and the ones the field's own
+        // bindings would otherwise take (the field hands those back to the view).
+        KeyBinding::new("ctrl-a", DocSelectAll, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-a", DocSelectAll, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-z", DocUndo, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-z", DocUndo, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-y", DocRedo, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-y", DocRedo, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-shift-z", DocRedo, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-shift-z", DocRedo, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-f", FindInDoc, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-f", FindInDoc, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-h", ReplaceInDoc, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-shift-h", ReplaceInDoc, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-shift-c", ToggleStats, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-shift-c", ToggleStats, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-shift-l", AlignLeft, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-shift-l", AlignLeft, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-shift-e", AlignCenter, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-shift-e", AlignCenter, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-shift-r", AlignRight, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-shift-r", AlignRight, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-shift-j", AlignJustify, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-shift-j", AlignJustify, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -4040,7 +4066,7 @@ impl Render for CboardApp {
                 // outranks one with it, so the redirect lives here). Escape then Ctrl+K opens the palette.
                 if this.surface == Surface::Documents && !this.palette_open {
                     if let Some(docs) = this.user_docs.clone() {
-                        if docs.read(cx).is_editing_block() {
+                        if docs.read(cx).is_editing_block() || docs.read(cx).doc_all() {
                             docs.update(cx, |n, cx| {
                                 n.toggle_mark(crate::doc_text::Mark::Link, window, cx)
                             });
@@ -4054,7 +4080,17 @@ impl Render for CboardApp {
                     this.open_palette(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleSidebars, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleSidebars, window, cx| {
+                // Ctrl+\ is Clear formatting while a document block is open (this binding has no
+                // context, so it outranks the Documents view's own).
+                if this.surface == Surface::Documents && !this.palette_open && this.modal.is_none() {
+                    if let Some(docs) = this.user_docs.clone() {
+                        if docs.read(cx).is_editing_block() {
+                            docs.update(cx, |n, cx| n.clear_formatting(window, cx));
+                            return;
+                        }
+                    }
+                }
                 if (this.surface.has_left_sidebar() || this.surface.has_right_sidebar())
                     && !this.palette_open
                     && this.modal.is_none()

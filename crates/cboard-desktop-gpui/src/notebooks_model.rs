@@ -9,11 +9,14 @@ use cboard_canvas::{
 };
 use cboard_core::{
     scene::{PageTemplate, RichBlockKind, SceneNodeKind, SceneOp},
-    undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
+    undo::{CreatedNode, MarkRun, NodeState, Pending, SceneSnapshot, UndoHistory},
 };
 use cboard_web::{
     model::{SceneNode, SceneResponse},
-    notes::{self, Block, ListStyle, Notebook, NotesFilter, Page, Stroke},
+    notes::{
+        self, Align, Block, BlockLook, DocFont, ListStyle, Notebook, NotesFilter, Page, Stroke,
+        MAX_INDENT, SIZE_RANGE,
+    },
 };
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -203,6 +206,45 @@ impl NotebookState {
             .find(|b| b.id == id)
         {
             b.spans = spans;
+        }
+    }
+
+    /// Shows a block's new type before the server's read confirms it.
+    pub fn show_block_type(&mut self, id: &str, to: DocBlock) {
+        if let Some(b) = self
+            .pages
+            .iter_mut()
+            .flat_map(|p| p.blocks.iter_mut())
+            .find(|b| b.id == id)
+        {
+            b.kind = match to {
+                DocBlock::Paragraph => RichBlockKind::Paragraph,
+                DocBlock::Heading(level) => {
+                    b.level = level;
+                    RichBlockKind::Heading
+                }
+                DocBlock::List | DocBlock::Numbered | DocBlock::Task => {
+                    b.list = to.list_style();
+                    RichBlockKind::List
+                }
+                DocBlock::Quote => RichBlockKind::Callout,
+                DocBlock::Code => RichBlockKind::Code,
+            };
+            if to != DocBlock::Task {
+                b.checked = false;
+            }
+        }
+    }
+
+    /// Shows a block's new alignment, indent, font or size before the server's read confirms it.
+    pub fn set_block_look(&mut self, id: &str, look: BlockLook) {
+        if let Some(b) = self
+            .pages
+            .iter_mut()
+            .flat_map(|p| p.blocks.iter_mut())
+            .find(|b| b.id == id)
+        {
+            b.look = look;
         }
     }
 
@@ -411,8 +453,126 @@ pub fn toggle_task_ops(block: &Block) -> Value {
     json!([{"op": "set_meta", "node": block.id, "key": "checked", "value": !block.checked}])
 }
 
+fn set_meta_op(block: &str, key: &str, value: Value) -> Value {
+    json!({"op": "set_meta", "node": block, "key": key, "value": value})
+}
+
+/// Aligns a block. `None` when it already is. Left (the default) clears the key, so a block
+/// that was never aligned reads exactly as before.
+pub fn align_ops(block: &Block, to: Align) -> Option<Value> {
+    (block.look.align != to && !block.look.divider).then(|| {
+        json!([set_meta_op(
+            &block.id,
+            "align",
+            if to == Align::Left {
+                Value::Null
+            } else {
+                json!(to.as_str())
+            }
+        )])
+    })
+}
+
+/// Indents (`delta` > 0) or outdents a block by `delta` levels, within 0 to [`MAX_INDENT`].
+/// `None` when that changes nothing.
+pub fn indent_ops(block: &Block, delta: i8) -> Option<Value> {
+    let to =
+        (i16::from(block.look.indent) + i16::from(delta)).clamp(0, i16::from(MAX_INDENT)) as u8;
+    (to != block.look.indent && !block.look.divider).then(|| {
+        json!([set_meta_op(
+            &block.id,
+            "indent",
+            if to == 0 { Value::Null } else { json!(to) }
+        )])
+    })
+}
+
+/// Sets a block's font family. Sans (the default) clears the key.
+pub fn font_ops(block: &Block, to: DocFont) -> Option<Value> {
+    (block.look.font != to && !block.look.divider).then(|| {
+        json!([set_meta_op(
+            &block.id,
+            "font",
+            if to == DocFont::Sans {
+                Value::Null
+            } else {
+                json!(to.as_str())
+            }
+        )])
+    })
+}
+
+/// Sets a block's text size in px (clamped to [`SIZE_RANGE`]); `None` back to the block type's
+/// own size. `None` result when that changes nothing.
+pub fn size_ops(block: &Block, to: Option<u8>) -> Option<Value> {
+    let to = to.map(|s| s.clamp(*SIZE_RANGE.start(), *SIZE_RANGE.end()));
+    (block.look.size != to && !block.look.divider).then(|| {
+        json!([set_meta_op(
+            &block.id,
+            "size",
+            to.map_or(Value::Null, |s| json!(s))
+        )])
+    })
+}
+
+/// The ops that put a block's alignment, indent, font and size back to the default.
+pub fn clear_look_ops(block: &Block) -> Vec<Value> {
+    let look = block.look;
+    [
+        (look.align != Align::Left, "align"),
+        (look.indent > 0, "indent"),
+        (look.font != DocFont::Sans, "font"),
+        (look.size.is_some(), "size"),
+    ]
+    .into_iter()
+    .filter(|(set, _)| *set)
+    .map(|(_, key)| set_meta_op(&block.id, key, Value::Null))
+    .collect()
+}
+
+/// The look of a block once `ops` (as written to the server) have applied: the optimistic copy a
+/// block shows until the read-back confirms it.
+pub fn look_after(look: BlockLook, block: &str, ops: &[Value]) -> BlockLook {
+    let mut look = look;
+    for op in ops {
+        if op["op"] != "set_meta" || op["node"] != block {
+            continue;
+        }
+        let v = &op["value"];
+        match op["key"].as_str() {
+            Some("align") => look.align = v.as_str().map_or(Align::Left, Align::parse),
+            Some("indent") => {
+                look.indent = v.as_u64().map_or(0, |i| i.min(u64::from(MAX_INDENT)) as u8)
+            }
+            Some("font") => look.font = v.as_str().map_or(DocFont::Sans, DocFont::parse),
+            Some("size") => look.size = v.as_u64().and_then(|s| u8::try_from(s).ok()),
+            Some("divider") => look.divider = v.as_bool().unwrap_or(false),
+            _ => {}
+        }
+    }
+    look
+}
+
+/// A horizontal rule after child `index` of `page` (an empty paragraph with `meta.divider`),
+/// and the empty paragraph that follows it, created as `b` so it opens for typing.
+pub fn divider_ops(page: &str, index: usize) -> Value {
+    json!([
+        {"op": "create", "kind": "RichBlock", "parent": page, "index": index,
+         "meta": {"block": "paragraph", "divider": true}},
+        {"op": "create", "kind": "RichBlock", "parent": page, "index": index + 1,
+         "client_id": "b", "meta": {"block": "paragraph"}},
+    ])
+}
+
+/// The ops that turn a block into a divider: its text goes and `meta.divider` is set.
+pub fn make_divider_ops(block: &Block) -> Vec<Value> {
+    let mut ops = doc_edit_ops(block, "");
+    ops.push(set_meta_op(&block.id, "divider", json!(true)));
+    ops
+}
+
 /// What leads a block of a document: nothing, a bullet, its number in a run of numbered items
-/// (it restarts at 1 after any other block), or a task box.
+/// (it restarts at 1 after any other block, and a deeper level counts on its own), or a task box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListMarker {
     None,
@@ -422,24 +582,75 @@ pub enum ListMarker {
 }
 
 pub fn list_markers(blocks: &[Block]) -> Vec<ListMarker> {
-    let mut run = 0;
+    // One counter per indent level: a numbered item counts on its level and restarts the deeper
+    // ones; any other block restarts its own level and every deeper one (a paragraph is level 0).
+    let mut runs = [0usize; MAX_INDENT as usize + 1];
     blocks
         .iter()
-        .map(|b| match DocBlock::of(b) {
-            DocBlock::Numbered => {
-                run += 1;
-                ListMarker::Number(run)
+        .map(|b| {
+            let kind = DocBlock::of(b);
+            let level = if kind.is_list() {
+                usize::from(b.look.indent)
+            } else {
+                0
+            };
+            if kind == DocBlock::Numbered {
+                runs[level] += 1;
+                runs[level + 1..].fill(0);
+                return ListMarker::Number(runs[level]);
             }
-            other => {
-                run = 0;
-                match other {
-                    DocBlock::List => ListMarker::Bullet,
-                    DocBlock::Task => ListMarker::Task { checked: b.checked },
-                    _ => ListMarker::None,
-                }
+            runs[level..].fill(0);
+            match kind {
+                DocBlock::List => ListMarker::Bullet,
+                DocBlock::Task => ListMarker::Task { checked: b.checked },
+                _ => ListMarker::None,
             }
         })
         .collect()
+}
+
+/// A numbered item's label: 1., a., i. by depth (then 1. again), as in Google Docs.
+pub fn number_label(n: usize, level: u8) -> String {
+    match level % 3 {
+        1 => format!("{}.", letters(n)),
+        2 => format!("{}.", roman(n)),
+        _ => format!("{n}."),
+    }
+}
+
+fn letters(mut n: usize) -> String {
+    let mut out = Vec::new();
+    while n > 0 {
+        n -= 1;
+        out.push((b'a' + (n % 26) as u8) as char);
+        n /= 26;
+    }
+    out.iter().rev().collect()
+}
+
+fn roman(mut n: usize) -> String {
+    let mut out = String::new();
+    for (v, s) in [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ] {
+        while n >= v {
+            out.push_str(s);
+            n -= v;
+        }
+    }
+    out
 }
 
 /// The ops that turn a block's text into `new_text` in a document. Unlike a notebook's text box, an
@@ -451,6 +662,98 @@ pub fn doc_edit_ops(block: &Block, new_text: &str) -> Vec<Value> {
             json!({"op": "edit_text", "node": block.id, "pos": pos, "delete": delete, "insert": insert}),
         ],
         None => Vec::new(),
+    }
+}
+
+/// A typed run of more words than this is one undo step (a paste, not typing).
+const MAX_TYPING_STEPS: usize = 40;
+
+/// `text` cut after each run of spaces: "Brand new line" is "Brand ", "new ", "line" (and
+/// " today" stays whole).
+fn word_chunks(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut after_space = false;
+    for ch in text.chars() {
+        // Spaces before the first word belong to it: " today" is one chunk.
+        if after_space && !ch.is_whitespace() && cur.chars().any(|c| !c.is_whitespace()) {
+            out.push(std::mem::take(&mut cur));
+        }
+        cur.push(ch);
+        after_space = ch.is_whitespace();
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The ops that turn a block's text into `new_text`, as undo steps: text typed in (nothing
+/// replaced) is one step per word, so Ctrl+Z after Enter or a click away takes back a word, not
+/// the whole line; any other edit is one step. Each step is a list of ops for one write.
+pub fn typing_steps(block: &Block, new_text: &str) -> Vec<Vec<Value>> {
+    let old = notes::text_of(&block.spans);
+    let Some((pos, delete, insert)) = notes::diff_edit(&old, new_text) else {
+        return Vec::new();
+    };
+    let chunks = if delete == 0 {
+        word_chunks(&insert)
+    } else {
+        Vec::new()
+    };
+    if chunks.len() < 2 || chunks.len() > MAX_TYPING_STEPS {
+        return vec![doc_edit_ops(block, new_text)];
+    }
+    let mut at = pos;
+    chunks
+        .into_iter()
+        .map(|chunk| {
+            let step = vec![json!({
+                "op": "edit_text", "node": block.id, "pos": at, "delete": 0, "insert": chunk,
+            })];
+            at += chunk.chars().count();
+            step
+        })
+        .collect()
+}
+
+/// Captures each group of ops as an undo step of its own, each against the scene the groups
+/// before it leave (the server has not applied them yet). Empty when a group cannot be captured.
+pub fn capture_steps(
+    history: &mut UndoHistory,
+    scene: &SceneResponse,
+    groups: &[Value],
+) -> Vec<Pending> {
+    let mut later: Option<SceneResponse> = None;
+    let mut seq = u64::MAX / 2; // ids of the nodes a group creates in the scratch copy
+    let mut out = Vec::new();
+    for (i, group) in groups.iter().enumerate() {
+        let Ok(parsed) = parse_ops(group) else {
+            return Vec::new();
+        };
+        let before = later.as_ref().unwrap_or(scene);
+        let Ok(pending) = history.capture(&SceneView(before), &parsed) else {
+            return Vec::new();
+        };
+        out.push(pending);
+        if i + 1 < groups.len() {
+            let scratch = later.get_or_insert_with(|| scene.clone());
+            if apply_local_ordered(scratch, group, &mut seq).is_err() {
+                return Vec::new();
+            }
+        }
+    }
+    out
+}
+
+/// Records captured steps once their one write succeeded: the nodes it created go to the steps in
+/// order.
+pub fn record_steps(history: &mut UndoHistory, steps: Vec<Pending>, created: &[CreatedNode]) {
+    let mut rest = created;
+    for step in steps {
+        let (mine, tail) = rest.split_at(step.create_count().min(rest.len()));
+        let _ = history.record(step, mine);
+        rest = tail;
     }
 }
 
@@ -467,15 +770,21 @@ pub fn doc_block_spacing(block: DocBlock) -> (f32, f32) {
     }
 }
 
-/// Text size, bold and monospace for a block of a document, in logical pixels.
+/// Text size (in points, as in Google Docs: body text is 11), bold and monospace for a block of
+/// a document. [pt_to_px] gives what it is drawn at.
 pub fn doc_block_style(block: DocBlock) -> (f32, bool, bool) {
     match block {
-        DocBlock::Heading(1) => (28.0, true, false),
-        DocBlock::Heading(2) => (22.0, true, false),
-        DocBlock::Heading(_) => (18.0, true, false),
-        DocBlock::Code => (13.5, false, true),
-        _ => (15.0, false, false),
+        DocBlock::Heading(1) => (20.0, true, false),
+        DocBlock::Heading(2) => (16.0, true, false),
+        DocBlock::Heading(_) => (14.0, true, false),
+        DocBlock::Code => (10.0, false, true),
+        _ => (11.0, false, false),
     }
+}
+
+/// A size in points as logical pixels: 11 pt is 14.67 px and 12 pt is 16 px.
+pub fn pt_to_px(pt: f32) -> f32 {
+    pt * (4.0 / 3.0)
 }
 
 pub fn add_page_ops(notebook: &str) -> Value {
@@ -1025,8 +1334,28 @@ impl SceneSnapshot for SceneView<'_> {
         kids.into_iter().map(|n| n.id.clone()).collect()
     }
 
-    fn mark_runs(&self, _node: &str, _key: &str) -> Vec<MarkRun> {
-        Vec::new()
+    fn mark_runs(&self, node: &str, key: &str) -> Vec<MarkRun> {
+        let Some(n) = self.0.nodes.iter().find(|n| n.id == node) else {
+            return Vec::new();
+        };
+        // Undo of a mark (a colour, Clear formatting) is only admitted against the runs it saw.
+        let mut runs: Vec<MarkRun> = Vec::new();
+        let mut at = 0;
+        for span in node_spans(n) {
+            let len = span.text.chars().count();
+            if let Some(v) = span.marks.get(key).filter(|v| !v.is_null()) {
+                match runs.last_mut() {
+                    Some(l) if l.end == at && l.value == *v => l.end += len,
+                    _ => runs.push(MarkRun {
+                        start: at,
+                        end: at + len,
+                        value: v.clone(),
+                    }),
+                }
+            }
+            at += len;
+        }
+        runs
     }
 }
 
@@ -1164,6 +1493,7 @@ pub fn apply_local_ordered(
             }
             SceneOp::Delete { node } => {
                 let node = resolve(&named, &node);
+                let parent = find(resp, &node).and_then(|n| n.parent.clone());
                 let mut doomed = vec![node];
                 let mut i = 0;
                 while i < doomed.len() {
@@ -1177,6 +1507,16 @@ pub fn apply_local_ordered(
                     i += 1;
                 }
                 resp.nodes.retain(|n| !doomed.contains(&n.id));
+                // Siblings close the gap, as child positions do on the server.
+                let mut left: Vec<&mut SceneNode> = resp
+                    .nodes
+                    .iter_mut()
+                    .filter(|n| n.parent.is_some() && n.parent == parent)
+                    .collect();
+                left.sort_by_key(|n| n.position);
+                for (i, n) in left.into_iter().enumerate() {
+                    n.position = i as i64;
+                }
             }
             SceneOp::EditText {
                 node,
@@ -1202,6 +1542,11 @@ pub fn apply_local_ordered(
                 key,
                 value,
             } => {
+                // The server's rules: a key it does not know, or a colour it cannot read, is refused.
+                if !cboard_core::scene::TEXT_MARKS.contains(&key.as_str()) {
+                    return Err(format!("unknown text mark {key}"));
+                }
+                cboard_core::scene::check_mark_value(&key, &value).map_err(|e| e.to_string())?;
                 let node = resolve(&named, &node);
                 let n = find(resp, &node).ok_or(format!("node not found: {node}"))?;
                 if start > end || end > n.text.chars().count() {
@@ -1234,6 +1579,7 @@ mod tests {
             x: None,
             y: None,
             w: None,
+            look: Default::default(),
         }
     }
 
@@ -1725,6 +2071,46 @@ mod tests {
     }
 
     #[test]
+    fn sizes_are_points_drawn_at_four_thirds_of_a_pixel_each() {
+        assert!((pt_to_px(11.0) - 14.666_666).abs() < 1e-4);
+        assert_eq!(pt_to_px(12.0), 16.0);
+        assert_eq!(
+            doc_block_style(DocBlock::Paragraph).0,
+            11.0,
+            "body text is 11 pt"
+        );
+        assert_eq!(doc_block_style(DocBlock::Quote).0, 11.0);
+    }
+
+    #[test]
+    fn typed_text_is_a_step_per_word_and_only_when_nothing_is_replaced() {
+        assert_eq!(word_chunks("Brand new line"), ["Brand ", "new ", "line"]);
+        assert_eq!(word_chunks(" today"), [" today"]);
+        assert_eq!(word_chunks("a  b "), ["a  ", "b "]);
+        let mut b = block(RichBlockKind::Paragraph, 0);
+        b.spans = vec![cboard_core::notes::Span::plain("Ship it")];
+        let steps = typing_steps(&b, "Ship it is new here");
+        let inserted: Vec<&str> = steps
+            .iter()
+            .map(|s| s[0]["insert"].as_str().unwrap())
+            .collect();
+        assert_eq!(inserted, [" is ", "new ", "here"]);
+        let at: Vec<u64> = steps
+            .iter()
+            .map(|s| s[0]["pos"].as_u64().unwrap())
+            .collect();
+        assert_eq!(at, [7, 11, 15], "each lands after the one before");
+        // A word typed over another, a deletion and a one-word insert are one step each.
+        assert_eq!(typing_steps(&b, "Ship at").len(), 1);
+        assert_eq!(typing_steps(&b, "Ship").len(), 1);
+        assert_eq!(typing_steps(&b, "Ship it now").len(), 1);
+        assert!(typing_steps(&b, "Ship it").is_empty(), "nothing changed");
+        // A pasted wall of text is one step, not forty.
+        let wall = "w ".repeat(60);
+        assert_eq!(typing_steps(&b, &format!("Ship it {wall}")).len(), 1);
+    }
+
+    #[test]
     fn ink_edits_undo_and_redo_through_the_scene_history() {
         use cboard_core::undo::UndoHistory;
         let (mut r, mut st, nb, mut seq) = fresh();
@@ -1979,6 +2365,7 @@ mod tests {
             x: None,
             y: None,
             w: None,
+            look: Default::default(),
         };
         // Emptying the text removes the characters but never the block.
         assert_eq!(
@@ -2135,5 +2522,148 @@ mod tests {
             &mut seq
         )
         .is_err());
+    }
+
+    fn looked(id: &str, kind: RichBlockKind, list: ListStyle, indent: u8) -> Block {
+        Block {
+            id: id.into(),
+            kind,
+            list,
+            look: cboard_web::notes::BlockLook {
+                indent,
+                ..Default::default()
+            },
+            ..block(kind, 1)
+        }
+    }
+
+    #[test]
+    fn nested_numbered_items_count_on_their_own_level_and_restart_under_a_new_parent() {
+        let n = |id: &str, indent| looked(id, RichBlockKind::List, ListStyle::Numbered, indent);
+        let bullet = looked("bu", RichBlockKind::List, ListStyle::Bullet, 1);
+        let para = looked("p", RichBlockKind::Paragraph, ListStyle::Bullet, 0);
+        let blocks = [
+            n("a", 0),
+            n("b", 1),
+            n("c", 1),
+            n("d", 0),
+            n("e", 1),
+            bullet,
+            n("f", 1),
+            para,
+            n("g", 0),
+        ];
+        let numbers: Vec<Option<usize>> = list_markers(&blocks)
+            .into_iter()
+            .map(|m| match m {
+                ListMarker::Number(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            numbers,
+            [
+                Some(1),
+                Some(1),
+                Some(2),
+                Some(2),
+                Some(1),
+                None,
+                Some(1), // a bullet at its level ends that level's run
+                None,
+                Some(1) // a paragraph ends every run
+            ]
+        );
+        assert_eq!(
+            [
+                number_label(3, 0),
+                number_label(3, 1),
+                number_label(4, 2),
+                number_label(27, 1)
+            ],
+            ["3.", "c.", "iv.", "aa."]
+        );
+    }
+
+    #[test]
+    fn look_ops_set_clear_and_skip_no_ops() {
+        let mut b = block(RichBlockKind::Paragraph, 1);
+        assert!(align_ops(&b, Align::Left).is_none());
+        assert_eq!(
+            align_ops(&b, Align::Center).unwrap(),
+            json!([{"op": "set_meta", "node": "9@1", "key": "align", "value": "center"}])
+        );
+        b.look.align = Align::Center;
+        assert_eq!(align_ops(&b, Align::Left).unwrap()[0]["value"], Value::Null);
+        // Indent steps within 0..=MAX_INDENT and never writes a no-op.
+        assert!(indent_ops(&b, -1).is_none());
+        assert_eq!(indent_ops(&b, 1).unwrap()[0]["value"], json!(1));
+        b.look.indent = MAX_INDENT;
+        assert!(indent_ops(&b, 1).is_none());
+        assert_eq!(
+            indent_ops(&b, -1).unwrap()[0]["value"],
+            json!(MAX_INDENT - 1)
+        );
+        b.look.indent = 1;
+        assert_eq!(indent_ops(&b, -1).unwrap()[0]["value"], Value::Null);
+        assert_eq!(font_ops(&b, DocFont::Serif).unwrap()[0]["value"], "serif");
+        assert!(font_ops(&b, DocFont::Sans).is_none());
+        assert_eq!(size_ops(&b, Some(200)).unwrap()[0]["value"], json!(72));
+        assert_eq!(size_ops(&b, Some(2)).unwrap()[0]["value"], json!(8));
+        assert!(size_ops(&b, None).is_none());
+        b.look.font = DocFont::Mono;
+        b.look.size = Some(20);
+        let cleared = clear_look_ops(&b);
+        let keys: Vec<&str> = cleared.iter().filter_map(|o| o["key"].as_str()).collect();
+        assert_eq!(keys, ["align", "indent", "font", "size"]);
+        // A divider takes none of them.
+        b.look.divider = true;
+        assert!(align_ops(&b, Align::Right).is_none());
+        assert!(indent_ops(&b, 1).is_none());
+    }
+
+    #[test]
+    fn a_divider_is_an_empty_paragraph_with_meta_divider_and_a_paragraph_after_it() {
+        let ops = divider_ops("pg", 3);
+        assert_eq!(
+            ops[0]["meta"],
+            json!({"block": "paragraph", "divider": true})
+        );
+        assert_eq!(
+            (ops[0]["index"].as_u64(), ops[1]["index"].as_u64()),
+            (Some(3), Some(4))
+        );
+        assert_eq!(ops[1]["client_id"], "b");
+        let parsed = parse_ops(&ops).unwrap();
+        assert_eq!(parsed.len(), 2);
+        // Turning a typed "---" into one drops the text.
+        let mut b = block(RichBlockKind::Paragraph, 1);
+        b.spans = vec![cboard_core::notes::Span::plain("---")];
+        let ops = make_divider_ops(&b);
+        assert_eq!(ops[0]["delete"], json!(3));
+        assert_eq!(
+            ops[1],
+            json!({"op": "set_meta", "node": "9@1", "key": "divider", "value": true})
+        );
+    }
+
+    #[test]
+    fn the_local_scene_refuses_what_the_server_refuses() {
+        let (mut r, _, _, mut seq) = fresh();
+        let page = r
+            .nodes
+            .iter()
+            .find(|n| n.kind == "SpatialCanvas")
+            .map(|n| n.id.clone())
+            .expect("a notebook starts with a page");
+        let ops = json!([{"op": "create", "kind": "RichBlock", "parent": page, "client_id": "b",
+            "meta": {"block": "paragraph"}, "text": "hello"}]);
+        let made = apply_local(&mut r, &ops, &mut seq).unwrap();
+        let id = made["b"].clone();
+        let mark = |key: &str, value: Value| json!([{"op": "mark", "node": id, "start": 0, "end": 3, "key": key, "value": value}]);
+        assert!(apply_local(&mut r, &mark("color", json!("#dc2626")), &mut seq).is_ok());
+        assert!(apply_local(&mut r, &mark("highlight", json!("#fef08a")), &mut seq).is_ok());
+        assert!(apply_local(&mut r, &mark("color", json!("red")), &mut seq).is_err());
+        assert!(apply_local(&mut r, &mark("fontsize", json!(14)), &mut seq).is_err());
     }
 }

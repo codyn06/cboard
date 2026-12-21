@@ -8,16 +8,19 @@ use crate::context_menu::{self, PendingPress};
 use crate::{
     api::{AbortOnDrop, ApiClient},
     doc_text::{
-        self, active_marks, fallback_label, line_col_utf16, mark_ops, normalize_link, parse_target,
-        picker_items, render_spans, CiteTarget, Mark, PickerItem, PickerKind, Rendered,
+        self, active_marks, clear_marks_ops, fallback_label, line_col_utf16, mark_ops,
+        normalize_link, parse_target, picker_items, render_spans, set_mark_value_ops,
+        uniform_mark_value, CiteTarget, ColorMark, Mark, PickerItem, PickerKind, Rendered,
     },
+    doc_tools::{self, Hit},
     notebooks_model::{
-        active_page, add_page_ops, apply_local_ordered, content_height, create_notebook_ops,
-        delete_ops, edit_block_ops, empty_scene, erase_at, erase_ops, finish_anchored_stroke_ops,
-        local_stroke, move_block_ops, near_view, new_text_box_ops, nib, page_layout, parse_ops,
-        recolor_ops, rename_ops, scroll_target, set_template_ops, sweep, LoadState,
-        NotebookSelection, NotebookState, SceneView, Tool, HIGHLIGHT_ALPHA, INK_COLORS, INK_WIDTHS,
-        POINTER_PRESSURE, TEMPLATES,
+        active_page, add_page_ops, align_ops, apply_local_ordered, clear_look_ops, content_height,
+        create_notebook_ops, delete_ops, divider_ops, edit_block_ops, empty_scene, erase_at,
+        erase_ops, finish_anchored_stroke_ops, font_ops, indent_ops, local_stroke, look_after,
+        make_divider_ops, move_block_ops, near_view, new_text_box_ops, nib, number_label,
+        page_layout, parse_ops, recolor_ops, rename_ops, scroll_target, set_template_ops, size_ops,
+        sweep, DocBlock, LoadState, NotebookSelection, NotebookState, SceneView, Tool,
+        HIGHLIGHT_ALPHA, INK_COLORS, INK_WIDTHS, POINTER_PRESSURE, TEMPLATES,
         {
             crisp_fit, dot_diameter_dev, fit_zoom, lasso_select, move_strokes_ops, selection_box,
             shift_strokes, step_zoom_crisp, stroke_at, template_lines_dev, text_box_top,
@@ -33,7 +36,10 @@ use cboard_core::{
 };
 use cboard_web::{
     model::SceneResponse,
-    notes::{nearest_block, text_of, Eraser, Page, Stroke, BOX_W, NEAR_BLOCK_PX},
+    notes::{
+        nearest_block, text_of, Align, Block, DocFont, Eraser, Page, Stroke, BOX_W, NEAR_BLOCK_PX,
+        SIZE_RANGE,
+    },
 };
 use gpui_kit::{
     actions, anchored,
@@ -41,20 +47,22 @@ use gpui_kit::{
     canvas,
     component::{
         input::{
-            Backspace, InlineToken, Input, InputContent, InputEvent, InputState, MoveDown, MoveUp,
-            Position, Textarea, TextareaState,
+            Backspace, IndentInline, InlineToken, Input, InputContent, InputEvent, InputState,
+            MoveDown, MoveUp, OutdentInline, Position, Redo as InputRedo, Replace as InputReplace,
+            Search as InputSearch, SelectAll as InputSelectAll, Textarea, TextareaState,
+            Undo as InputUndo,
         },
         theme::Theme,
         Icon, Sizable as _,
     },
     deferred, div, fill, point,
     prelude::FluentBuilder as _,
-    px, size, AnyElement, AppContext as _, Bounds, ClickEvent, Context, Entity, EventEmitter,
-    FocusHandle, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText, Task,
-    TestSupportExt as _, UnderlineStyle, Window,
+    px, size, Action as _, AnyElement, AppContext as _, Bounds, ClickEvent, Context, Entity,
+    EventEmitter, FocusHandle, FontStyle, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, PinchEvent, Pixels, Point,
+    Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, StrikethroughStyle,
+    Styled as _, StyledText, Task, TestSupportExt as _, UnderlineStyle, Window,
 };
 use serde_json::Value;
 use std::{
@@ -74,9 +82,24 @@ actions!(
         ToggleUnderline,
         ToggleStrike,
         ToggleCode,
-        ToggleLink
+        ToggleLink,
+        ClearFormatting,
+        AlignLeft,
+        AlignCenter,
+        AlignRight,
+        AlignJustify,
+        FindInDoc,
+        ReplaceInDoc,
+        ToggleStats,
+        DocUndo,
+        DocRedo,
+        DocSelectAll
     ]
 );
+
+/// The key context of the Documents view: the shortcuts that need no block open (Find, undo and
+/// redo, the word count, alignment) bind here.
+pub const DOCS_VIEW_CONTEXT: &str = "DocsView";
 
 /// The key context of a document block's field: the mark shortcuts bind here, deeper than the
 /// app-wide Ctrl+K palette, so they win while a block is being edited.
@@ -343,6 +366,42 @@ pub struct NotebooksView {
     block_rects: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// The layout of the styled copy drawn under the field of the block being edited (tests).
     doc_overlay: Rc<RefCell<Option<gpui_kit::TextLayout>>>,
+    /// The format bar's open popover, and where each popover button was last painted.
+    doc_menu: Option<DocMenu>,
+    bar_rects: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    /// The bar buttons that did not fit the row, for the "more" menu drawn after the bar.
+    bar_overflow: RefCell<Vec<AnyElement>>,
+    /// Find and Replace: whether the bar is open, its two fields, and the hit in view.
+    find_open: bool,
+    find_input: Entity<InputState>,
+    replace_input: Entity<InputState>,
+    find_cur: usize,
+    /// Text to put in the find field and the field to focus (true: Replace) when it next renders.
+    pending_find: Option<(Option<String>, bool)>,
+    /// What the last Replace did ("Replaced 3"), shown where the counter is until the query changes.
+    find_note: Option<String>,
+    /// The word and character count under the sheet.
+    stats_open: bool,
+    /// The header title is being renamed in place, in its own field.
+    title_edit: bool,
+    title_input: Entity<InputState>,
+    pending_title_text: Option<String>,
+    /// The field's text length before its last change, so a Markdown prefix converts only on the
+    /// space just typed.
+    field_prev_len: usize,
+    /// Undos the field's own text engine took since the block opened: its Redo is the next one.
+    /// Ctrl+A twice: the whole document is selected, not one block. It takes the keys until a
+    /// click, Escape or an arrow ends it.
+    doc_all: bool,
+    /// With `doc_all`: the blocks a drag selected (where it began, where the pointer is), or
+    /// every block when None.
+    doc_range: Option<(String, String)>,
+    /// The block a left press began in, while the button is down: a drag out of it selects blocks.
+    doc_drag: Option<String>,
+    field_undos: usize,
+    /// When the field's own Undo or Redo last ran: the Change events right after it are the
+    /// action's, not new typing.
+    field_undo_at: Option<std::time::Instant>,
     emitted: NotebookSelection,
     select_last_page: bool,
     list_gen: u64,
@@ -350,6 +409,30 @@ pub struct NotebooksView {
     list_task: Option<Task<()>>,
     pages_task: Option<Task<()>>,
     refresh_again: bool,
+}
+
+/// A popover of the format bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DocMenu {
+    TextColor,
+    Highlight,
+    Font,
+    Style,
+    Align,
+    More,
+}
+
+impl DocMenu {
+    fn id(self) -> &'static str {
+        match self {
+            DocMenu::TextColor => "doc-text-color",
+            DocMenu::Highlight => "doc-highlight",
+            DocMenu::Font => "doc-font",
+            DocMenu::Style => "doc-style",
+            DocMenu::Align => "doc-align",
+            DocMenu::More => "doc-more",
+        }
+    }
 }
 
 /// The `[[` picker over the block being edited: where it opened, the characters before the caret
@@ -439,6 +522,9 @@ impl NotebooksView {
             TextareaState::new(window, cx)
                 .auto_grow(1, 400)
                 .submit_on_enter(true)
+                // Typing is one undo step only until a pause: Ctrl+Z takes back the last few
+                // words, not the whole line (a space also ends a step, see after_doc_change).
+                .undo_group_interval(DOC_UNDO_PAUSE)
         });
         cx.subscribe(&doc_input, |view, _, ev: &InputEvent, cx| match ev {
             InputEvent::PressEnter { shift: false, .. } => view.split_block(cx),
@@ -479,6 +565,34 @@ impl NotebooksView {
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Notebook name"));
         cx.subscribe(&rename_input, |view, _, ev: &InputEvent, cx| match ev {
             InputEvent::PressEnter { .. } | InputEvent::Blur => view.commit_rename(cx),
+            _ => {}
+        })
+        .detach();
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+        cx.subscribe_in(
+            &find_input,
+            window,
+            |view, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => view.find_changed(window, cx),
+                InputEvent::PressEnter { shift, .. } => view.find_step(!*shift, window, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
+        cx.subscribe_in(
+            &replace_input,
+            window,
+            |view, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    view.replace_current(window, cx);
+                }
+            },
+        )
+        .detach();
+        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Untitled document"));
+        cx.subscribe(&title_input, |view, _, ev: &InputEvent, cx| match ev {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => view.commit_title(cx),
             _ => {}
         })
         .detach();
@@ -546,6 +660,25 @@ impl NotebooksView {
             annotate: false,
             block_rects: Rc::default(),
             doc_overlay: Rc::default(),
+            doc_menu: None,
+            bar_rects: Rc::default(),
+            bar_overflow: RefCell::default(),
+            find_open: false,
+            find_input,
+            replace_input,
+            find_cur: 0,
+            pending_find: None,
+            find_note: None,
+            stats_open: true,
+            title_edit: false,
+            title_input,
+            pending_title_text: None,
+            field_prev_len: 0,
+            doc_all: false,
+            doc_range: None,
+            doc_drag: None,
+            field_undos: 0,
+            field_undo_at: None,
             pending_edit_text: None,
             renaming: None,
             rename_input,
@@ -815,36 +948,69 @@ impl NotebooksView {
     }
 
     /// Captures the inverse of ops against the last read, before they are applied.
-    fn capture(&mut self, ops: &Value) -> Option<(String, Pending)> {
+    fn capture(&mut self, groups: &[Value]) -> Option<(String, Vec<Pending>)> {
         let nb = self.state.selection.notebook.clone()?;
-        let parsed = parse_ops(ops).ok()?;
         let scene = self.local.as_ref().or(self.state.scene.as_ref())?;
         let history = self.histories.entry(nb.clone()).or_default();
-        history
-            .capture(&SceneView(scene), &parsed)
-            .ok()
-            .map(|pending| (nb, pending))
+        let steps = crate::notebooks_model::capture_steps(history, scene, groups);
+        (!steps.is_empty()).then_some((nb, steps))
     }
 
     fn record(
         &mut self,
-        pending: Option<(String, Pending)>,
+        pending: Option<(String, Vec<Pending>)>,
         created: &[cboard_core::undo::CreatedNode],
     ) {
-        if let Some((nb, pending)) = pending {
+        if let Some((nb, steps)) = pending {
             if let Some(history) = self.histories.get_mut(&nb) {
-                let _ = history.record(pending, created);
+                crate::notebooks_model::record_steps(history, steps, created);
             }
         }
     }
 
+    /// Several groups of ops in one request, each its own undo step: Ctrl+Z takes them back one
+    /// at a time. A text edit and the split after it are two steps, so is each word typed.
+    fn write_steps(&mut self, groups: Vec<Vec<Value>>, after: After, cx: &mut Context<Self>) {
+        let groups: Vec<Value> = groups
+            .into_iter()
+            .filter(|g| !g.is_empty())
+            .map(Value::Array)
+            .collect();
+        if groups.is_empty() {
+            return;
+        }
+        self.write_groups(groups, after, true, cx);
+    }
+
     fn write_with(&mut self, ops: Value, after: After, record: bool, cx: &mut Context<Self>) {
+        self.write_groups(vec![ops], after, record, cx);
+    }
+
+    fn write_groups(
+        &mut self,
+        groups: Vec<Value>,
+        after: After,
+        record: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.editable {
             self.error = Some("This project is read only.".to_owned());
             cx.notify();
             return;
         }
-        let pending = if record { self.capture(&ops) } else { None };
+        let pending = if record { self.capture(&groups) } else { None };
+        let ops = match groups.len() {
+            1 => groups.into_iter().next().unwrap_or_default(),
+            _ => Value::Array(
+                groups
+                    .into_iter()
+                    .flat_map(|g| match g {
+                        Value::Array(ops) => ops,
+                        one => vec![one],
+                    })
+                    .collect(),
+            ),
+        };
         if let Some(local) = self.local.as_mut() {
             match apply_local_ordered(local, &ops, &mut self.local_seq) {
                 Ok(created) => {
@@ -1063,6 +1229,7 @@ impl NotebooksView {
     }
 
     pub fn select_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.doc_all = false;
         self.commit_edit(cx);
         self.delete_armed = None;
         if self.state.select_notebook(id) {
@@ -1079,6 +1246,7 @@ impl NotebooksView {
 
     /// Opens a page from the rail: scrolls the column to it.
     pub fn select_page(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.doc_all = false;
         self.commit_edit(cx);
         if self.state.select_page(id) {
             self.emit_selection(cx);
@@ -1217,15 +1385,22 @@ impl NotebooksView {
     }
 
     fn begin_edit(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.doc_all = false;
         if !self.editable || self.editing.as_deref() == Some(id) {
             return;
         }
         self.commit_edit(cx);
         self.selection = None;
-        if let Some(text) = self.state.block(id).map(|b| text_of(&b.spans)) {
+        if let Some(text) = self
+            .state
+            .block(id)
+            .filter(|b| !b.look.divider)
+            .map(|b| text_of(&b.spans))
+        {
             self.editing = Some(id.to_owned());
             self.doc_focus = Some(id.to_owned());
             self.pending_edit_text = Some(text);
+            self.field_undos = 0;
             cx.notify();
         }
     }
@@ -1257,6 +1432,19 @@ impl NotebooksView {
         {
             return;
         }
+        // `---` and Enter is a horizontal rule.
+        if doc_tools::is_divider_text(&text) {
+            if let Some(block) = self
+                .state
+                .block(&id)
+                .filter(|b| DocBlock::of(b) == DocBlock::Paragraph && !b.look.divider)
+            {
+                // The saved text is what the edit removes, whatever was typed since.
+                let block = block.clone();
+                self.make_divider(block, cx);
+                return;
+            }
+        }
         let caret = self.doc_input.read(cx).cursor().min(text.len());
         let caret = (0..=caret)
             .rev()
@@ -1273,17 +1461,20 @@ impl NotebooksView {
             self.commit_edit(cx);
             return;
         };
-        let mut ops = crate::notebooks_model::doc_edit_ops(&block, &text);
+        // The typing is steps of its own, a word each: Ctrl+Z in the new line takes the line back
+        // and leaves what was typed, and the next ones take it back word by word.
+        let mut steps = crate::notebooks_model::typing_steps(&block, &text);
         // The marks of the typed-over text stay, so a bold tail is still bold in the new block.
         block.spans = doc_text::spans_after_text(&block.spans, &text);
-        ops.extend(
+        steps.push(
             cboard_web::notes::split_ops(&page, &block, at)
                 .iter()
-                .filter_map(|op| serde_json::to_value(op).ok()),
+                .filter_map(|op| serde_json::to_value(op).ok())
+                .collect(),
         );
         self.state.set_doc_block_text(&id, &text[..caret]);
         self.editing = None;
-        self.write_recorded(Value::Array(ops), After::EditNewBlock, cx);
+        self.write_steps(steps, After::EditNewBlock, cx);
     }
 
     /// Backspace with the caret at the start of a document block. A heading, list item, quote or
@@ -1303,7 +1494,16 @@ impl NotebooksView {
         // non-empty one with nothing above it. Otherwise the block joins the one above.
         if DocBlock::of(&cur) != DocBlock::Paragraph && (text.is_empty() || !has_prev) {
             let mut ops = doc_edit_ops(&cur, &text);
-            if let Some(Value::Array(more)) = set_block_type_ops(&cur, DocBlock::Paragraph) {
+            // An indented list item steps out one level first, as in Google Docs.
+            if let Some(Value::Array(out)) = DocBlock::of(&cur)
+                .is_list()
+                .then(|| indent_ops(&cur, -1))
+                .flatten()
+            {
+                let look = look_after(cur.look, &id, &out);
+                self.state.set_block_look(&id, look);
+                ops.extend(out);
+            } else if let Some(Value::Array(more)) = set_block_type_ops(&cur, DocBlock::Paragraph) {
                 ops.extend(more);
             }
             self.state.set_doc_block_text(&id, &text);
@@ -1316,6 +1516,11 @@ impl NotebooksView {
         let Some(prev) = self.state.doc_neighbours(&id).0.cloned() else {
             return false;
         };
+        // A rule above has no text to join: Backspace removes it.
+        if prev.look.divider {
+            self.delete_divider(&prev.id, cx);
+            return true;
+        }
         let prev_text = text_of(&prev.spans);
         let joined = format!("{prev_text}{text}");
         let mut cur = cur;
@@ -1340,8 +1545,17 @@ impl NotebooksView {
         let Some(id) = self.editing.clone().filter(|id| id != DRAFT_ID) else {
             return false;
         };
-        let (before, after) = self.state.doc_neighbours(&id);
-        let Some(target) = (if dir < 0 { before } else { after }).map(|b| b.id.clone()) else {
+        // The next block with text: a rule is stepped over.
+        let target = self.state.pages.iter().find_map(|pg| {
+            let i = pg.blocks.iter().position(|b| b.id == id)?;
+            let mut rest: Box<dyn Iterator<Item = &cboard_web::notes::Block>> = if dir < 0 {
+                Box::new(pg.blocks[..i].iter().rev())
+            } else {
+                Box::new(pg.blocks[i + 1..].iter())
+            };
+            rest.find(|b| !b.look.divider).map(|b| b.id.clone())
+        });
+        let Some(target) = target else {
             return false;
         };
         self.begin_edit(&target, cx);
@@ -1398,6 +1612,7 @@ impl NotebooksView {
             .and_then(|p| p.blocks.last().cloned());
         if let Some(last) = last.filter(|b| {
             crate::notebooks_model::DocBlock::of(b) == crate::notebooks_model::DocBlock::Paragraph
+                && !b.look.divider
                 && b.spans.iter().all(|s| s.text.is_empty())
         }) {
             if self.editing.as_deref() == Some(last.id.as_str()) {
@@ -1422,17 +1637,20 @@ impl NotebooksView {
     }
 
     /// The format bar: turns the block last edited into `to`.
-    fn set_doc_block(&mut self, to: crate::notebooks_model::DocBlock, cx: &mut Context<Self>) {
-        let Some(id) = self.editing.clone().or_else(|| self.doc_focus.clone()) else {
-            return;
-        };
-        let ops = self
-            .state
-            .block(&id)
-            .and_then(|b| crate::notebooks_model::set_block_type_ops(b, to));
-        if let Some(ops) = ops {
-            self.commit_edit(cx);
-            self.write_recorded(ops, After::Nothing, cx);
+    fn set_doc_block(
+        &mut self,
+        to: crate::notebooks_model::DocBlock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The open block stays open over the same selection, and a selected range stays selected:
+        // the type is one more change of look, written with the text typed so far.
+        self.change_look(window, cx, move |b| {
+            crate::notebooks_model::set_block_type_ops(b, to)
+        });
+        if self.editing_block().is_none() {
+            // No field holds the focus: keys (Ctrl+Z, Ctrl+Y) go to the view.
+            self.view_focus.focus(window, cx);
         }
     }
 
@@ -1459,6 +1677,7 @@ impl NotebooksView {
         let Some(id) = self.editing.take() else {
             return;
         };
+        self.field_undos = 0;
         let text = self.edit_value(cx);
         if id == DRAFT_ID {
             if let Some(draft) = self.draft.take() {
@@ -1469,14 +1688,14 @@ impl NotebooksView {
         }
         if self.documents {
             // A document keeps its emptied paragraphs: they are blank lines.
-            let ops = self
+            let steps = self
                 .state
                 .block(&id)
-                .map(|block| crate::notebooks_model::doc_edit_ops(block, &text))
-                .filter(|ops| !ops.is_empty());
-            if let Some(ops) = ops {
+                .map(|block| crate::notebooks_model::typing_steps(block, &text))
+                .filter(|steps| !steps.is_empty());
+            if let Some(steps) = steps {
                 self.state.set_doc_block_text(&id, &text);
-                self.write_recorded(Value::Array(ops), After::Nothing, cx);
+                self.write_steps(steps, After::Nothing, cx);
             }
             cx.notify();
             return;
@@ -2456,6 +2675,8 @@ impl Render for NotebooksView {
             if self.documents {
                 // The block's `[[cite:…]]` tokens are atomic chips in the field.
                 let content = self.doc_content(&text);
+                self.field_prev_len = text.chars().count();
+                self.field_undos = 0;
                 self.doc_input.update(cx, |input, cx| {
                     input.set_value(content, window, cx);
                     let at = match caret {
@@ -2497,6 +2718,24 @@ impl Render for NotebooksView {
                 input.focus(window, cx);
             });
         }
+        if let Some(text) = self.pending_title_text.take() {
+            self.title_input.update(cx, |input, cx| {
+                input.set_value(text, window, cx);
+                input.focus(window, cx);
+            });
+        }
+        if let Some((seed, replace)) = self.pending_find.take() {
+            if let Some(seed) = seed {
+                self.find_input
+                    .update(cx, |input, cx| input.set_value(seed, window, cx));
+            }
+            let target = if replace {
+                &self.replace_input
+            } else {
+                &self.find_input
+            };
+            target.update(cx, |input, cx| input.focus(window, cx));
+        }
         let sidebar = self.render_sidebar(p, cx);
         let strip = if self.documents {
             None
@@ -2505,10 +2744,78 @@ impl Render for NotebooksView {
         };
         let main = self.render_main(p, mode, window, cx);
         let menu = self.render_menu(p, cx);
+        let bar_menu = self.render_bar_menu(p, cx);
         div()
             .id("notebooks-surface")
             .test_support()
             .track_focus(&self.view_focus)
+            .when(self.documents, |this| {
+                this.key_context(DOCS_VIEW_CONTEXT)
+                    // A click anywhere ends a selected document (the bar and its menus keep it), and
+                    // a press on a block may become a drag across blocks.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, ev: &MouseDownEvent, _, cx| {
+                            view.clear_doc_all(cx);
+                            view.doc_drag = view.block_under(ev.position);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|view, ev: &MouseMoveEvent, window, cx| {
+                        view.drag_across_blocks(ev, window, cx)
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, _| view.doc_drag = None),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, _| view.doc_drag = None),
+                    )
+                    // Escape closes Find (or a popover) wherever the focus is in the view.
+                    .on_key_down(cx.listener(|view, ev: &KeyDownEvent, window, cx| {
+                        if view.doc_all && view.doc_all_key(ev, window, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if ev.keystroke.key != "escape" {
+                            return;
+                        }
+                        if view.find_open {
+                            view.close_find(window, cx);
+                        } else if view.doc_menu.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+                    .on_action(
+                        cx.listener(|view, _: &DocUndo, window, cx| view.doc_undo(window, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|view, _: &DocRedo, window, cx| view.doc_redo(window, cx)),
+                    )
+                    .on_action(cx.listener(|view, _: &DocSelectAll, window, cx| {
+                        view.select_document(window, cx)
+                    }))
+                    .on_action(cx.listener(|view, _: &FindInDoc, _, cx| view.open_find(false, cx)))
+                    .on_action(
+                        cx.listener(|view, _: &ReplaceInDoc, _, cx| view.open_find(true, cx)),
+                    )
+                    .on_action(cx.listener(|view, _: &ToggleStats, _, cx| view.toggle_stats(cx)))
+                    .on_action(cx.listener(|view, _: &ClearFormatting, window, cx| {
+                        view.clear_formatting(window, cx)
+                    }))
+                    .on_action(cx.listener(|view, _: &AlignLeft, window, cx| {
+                        view.set_align(Align::Left, window, cx)
+                    }))
+                    .on_action(cx.listener(|view, _: &AlignCenter, window, cx| {
+                        view.set_align(Align::Center, window, cx)
+                    }))
+                    .on_action(cx.listener(|view, _: &AlignRight, window, cx| {
+                        view.set_align(Align::Right, window, cx)
+                    }))
+                    .on_action(cx.listener(|view, _: &AlignJustify, window, cx| {
+                        view.set_align(Align::Justify, window, cx)
+                    }))
+            })
             .size_full()
             .flex()
             .overflow_hidden()
@@ -2556,6 +2863,7 @@ impl Render for NotebooksView {
             .when_some(strip, |this, strip| this.child(strip))
             .child(main)
             .when_some(menu, |this, menu| this.child(menu))
+            .when_some(bar_menu, |this, menu| this.child(menu))
     }
 }
 
@@ -3287,14 +3595,72 @@ impl NotebooksView {
 
     /// The format bar of a document: the block type of the block last edited, the inline marks of
     /// the selection, and the Annotate toggle.
+    /// A 28 px icon button of the format bar: it shows its state, takes no focus from the open
+    /// block, and drops its look of being usable when it is disabled. The caller adds on_click.
+    fn bar_icon(
+        &self,
+        p: Palette,
+        id: &'static str,
+        icon: AssetIcon,
+        tip: &'static str,
+        active: bool,
+        enabled: bool,
+    ) -> impl gpui_kit::StatefulInteractiveElement
+           + gpui_kit::ParentElement
+           + gpui_kit::Styled
+           + IntoElement {
+        div()
+            .id(id)
+            .test_support()
+            .h(px(28.0))
+            .min_w(px(26.0))
+            .flex_none()
+            .px(px(4.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(if active { p.accent_soft } else { p.surface })
+            .when(enabled, |this| {
+                this.cursor_pointer()
+                    .hover(|st| st.bg(if active { p.accent_soft } else { p.surface_2 }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .when(!enabled, |this| {
+                this.opacity(0.4)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+            })
+            .child(Icon::new(icon).xsmall().text_color(if active {
+                p.accent_text
+            } else {
+                p.text_2
+            }))
+    }
+
+    /// Records where an element was painted, so a popover can open under it.
+    fn bar_anchor(&self, key: &'static str) -> impl IntoElement {
+        let rects = Rc::clone(&self.bar_rects);
+        canvas(
+            move |bounds, _, _| {
+                rects.borrow_mut().insert(key, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
     fn render_doc_bar(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         use crate::notebooks_model::DocBlock;
-        let current = self
-            .editing
-            .as_ref()
-            .or(self.doc_focus.as_ref())
-            .and_then(|id| self.state.block(id))
-            .map(DocBlock::of);
+        let target = self
+            .doc_target()
+            .and_then(|id| self.state.block(&id))
+            .cloned();
+        let current = target.as_ref().map(DocBlock::of);
+        let look = target.as_ref().map(|b| b.look).unwrap_or_default();
         let active_marks = if self.annotate {
             Vec::new()
         } else {
@@ -3307,9 +3673,9 @@ impl NotebooksView {
                 .id(id)
                 .test_support()
                 .h(px(28.0))
-                .min_w(px(30.0))
+                .min_w(px(28.0))
                 .flex_none()
-                .px(px(8.0))
+                .px(px(6.0))
                 .rounded(px(6.0))
                 .flex()
                 .items_center()
@@ -3333,21 +3699,61 @@ impl NotebooksView {
                 .flex_none()
                 .bg(p.border)
         };
-        let mut bar = div()
+        let row = |id: &'static str| {
+            div()
+                .id(id)
+                .test_support()
+                .h(px(38.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .px(px(8.0))
+                // Wider than a narrow window: it scrolls instead of clipping.
+                .overflow_x_scroll()
+        };
+        let annotate_button = button("doc-annotate".to_owned(), self.annotate)
+            .px(px(10.0))
+            .gap(px(6.0))
+            .when(editable || self.annotate, |this| {
+                this.cursor_pointer()
+                    .hover(|st| {
+                        st.bg(if self.annotate {
+                            p.accent_soft
+                        } else {
+                            p.surface_2
+                        })
+                    })
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        let on = !view.annotate;
+                        view.set_annotate(on, cx);
+                    }))
+            })
+            .child("Annotate")
+            .when(marks_total > 0, |this| {
+                this.child(
+                    div()
+                        .id("doc-annotate-count")
+                        .test_support()
+                        .text_size(px(11.0))
+                        .text_color(p.text_3)
+                        .child(format!("{marks_total}")),
+                )
+            });
+        let outer = div()
             .id("doc-bar")
             .test_support()
-            .h(px(44.0))
             .flex_none()
             .flex()
-            .items_center()
-            .gap(px(2.0))
-            .px(px(8.0))
-            // Wider than a narrow window: it scrolls instead of clipping Annotate off.
-            .overflow_x_scroll()
+            .flex_col()
             .bg(p.surface)
             .border_b_1()
-            .border_color(p.border);
+            .border_color(p.border)
+            // Nothing on the bar takes the focus or ends a selection: the open block keeps its
+            // text selected and a selected document stays selected.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if self.annotate {
+            let mut bar = row("doc-bar-row-1");
             for (tool, label) in [(Tool::Pen, "Pen"), (Tool::Eraser, "Eraser")] {
                 let active = self.tool == tool;
                 bar = bar.child(
@@ -3388,97 +3794,610 @@ impl NotebooksView {
                         ),
                 );
             }
-        } else {
-            for kind in DocBlock::ALL {
-                // A thin rule between paragraph, headings and the block styles.
-                if matches!(
-                    kind,
-                    DocBlock::Heading(1) | DocBlock::List | DocBlock::Quote
-                ) {
-                    bar = bar.child(rule());
+            return outer
+                .child(bar.child(rule()).child(annotate_button))
+                .into_any_element();
+        }
+
+        // One row, so the bar never takes a second line: when the window is narrower than the row it
+        // scrolls sideways. History, style, font, size, marks, colours, align, lists, indent, find.
+        let (can_undo, can_redo) = (self.can_doc_undo(cx), self.can_doc_redo());
+        // The tools scroll sideways when the window is narrow; Find and Annotate stay in reach.
+        let mut top = div()
+            .id("doc-bar-scroll")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .pl(px(8.0))
+            .overflow_x_scroll();
+        let mut undo = self.bar_icon(
+            p,
+            "doc-undo",
+            AssetIcon::Undo2,
+            "Undo (Ctrl+Z)",
+            false,
+            can_undo,
+        );
+        if can_undo {
+            undo = undo.on_click(cx.listener(|view, _, window, cx| view.doc_undo(window, cx)));
+        }
+        let mut redo = self.bar_icon(
+            p,
+            "doc-redo",
+            AssetIcon::Redo2,
+            "Redo (Ctrl+Y)",
+            false,
+            can_redo,
+        );
+        if can_redo {
+            redo = redo.on_click(cx.listener(|view, _, window, cx| view.doc_redo(window, cx)));
+        }
+        let mut clear = self.bar_icon(
+            p,
+            "doc-clear-format",
+            AssetIcon::RemoveFormatting,
+            "Clear formatting (Ctrl+\\)",
+            false,
+            editable,
+        );
+        if editable {
+            clear = clear
+                .on_click(cx.listener(|view, _, window, cx| view.clear_formatting(window, cx)));
+        }
+        let size_now = target
+            .as_ref()
+            .map_or(11, |b| Self::block_size(b).round() as i32);
+        let step = |id: &'static str, icon: AssetIcon, tip: &'static str, delta: i32| {
+            let mut b = self.bar_icon(p, id, icon, tip, false, editable);
+            if editable {
+                b = b.on_click(
+                    cx.listener(move |view, _, window, cx| view.step_size(delta, window, cx)),
+                );
+            }
+            b
+        };
+        let style_open = self.doc_menu == Some(DocMenu::Style);
+        let style_button = button("doc-style".to_owned(), style_open)
+            .relative()
+            .w(px(94.0))
+            .justify_between()
+            .gap(px(4.0))
+            .when(editable, |this| {
+                this.cursor_pointer()
+                    .hover(|st| st.bg(p.surface_2))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_menu(DocMenu::Style, cx)))
+            })
+            .child(self.bar_anchor("doc-style"))
+            .child(current.map_or("Normal", style_label))
+            .child(
+                Icon::new(AssetIcon::ChevronDown)
+                    .xsmall()
+                    .text_color(p.text_3),
+            );
+        let align_open = self.doc_menu == Some(DocMenu::Align);
+        let align_button = button("doc-align".to_owned(), align_open)
+            .relative()
+            .w(px(46.0))
+            .justify_between()
+            .gap(px(1.0))
+            .when(editable, |this| {
+                this.cursor_pointer()
+                    .hover(|st| st.bg(p.surface_2))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_menu(DocMenu::Align, cx)))
+            })
+            .child(self.bar_anchor("doc-align"))
+            .child(
+                Icon::new(align_icon(look.align))
+                    .xsmall()
+                    .text_color(p.text_2),
+            )
+            .child(
+                Icon::new(AssetIcon::ChevronDown)
+                    .xsmall()
+                    .text_color(p.text_3),
+            );
+        let font_open = self.doc_menu == Some(DocMenu::Font);
+        let font_button = button("doc-font".to_owned(), font_open)
+            .relative()
+            .w(px(66.0))
+            .justify_between()
+            .gap(px(4.0))
+            .when(editable, |this| {
+                this.cursor_pointer()
+                    .hover(|st| st.bg(p.surface_2))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_menu(DocMenu::Font, cx)))
+            })
+            .child(self.bar_anchor("doc-font"))
+            .child(look.font.label())
+            .child(
+                Icon::new(AssetIcon::ChevronDown)
+                    .xsmall()
+                    .text_color(p.text_3),
+            );
+        top = top
+            .child(undo)
+            .child(redo)
+            .child(rule())
+            .child(style_button)
+            .child(font_button)
+            .child(step("doc-size-down", AssetIcon::Minus, "Smaller text", -1))
+            .child(
+                div()
+                    .id("doc-size")
+                    .test_support()
+                    .min_w(px(26.0))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(12.5))
+                    .text_color(p.text)
+                    .child(format!("{size_now}")),
+            )
+            .child(step("doc-size-up", AssetIcon::Plus, "Larger text", 1))
+            .child(rule());
+        for mark in Mark::ALL {
+            let active = active_marks.contains(&mark);
+            top = top.child(
+                button(format!("doc-mark-{}", mark.key()), active)
+                    .when(mark == Mark::Bold, |this| {
+                        this.font_weight(FontWeight::BOLD)
+                    })
+                    .when(mark == Mark::Italic, |this| this.italic())
+                    .when(mark == Mark::Underline, |this| this.underline())
+                    .when(mark == Mark::Strike, |this| this.line_through())
+                    .when(editable, |this| {
+                        this.cursor_pointer()
+                            .hover(|st| st.bg(if active { p.accent_soft } else { p.surface_2 }))
+                            // The bar must not take the field's focus (and so its selection).
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.toggle_mark(mark, window, cx)
+                            }))
+                    })
+                    .child(mark.label()),
+            );
+        }
+        top = top.child(rule());
+        for (kind, id, icon, tip, menu) in [
+            (
+                ColorMark::Text,
+                "doc-text-color",
+                AssetIcon::Baseline,
+                "Text color",
+                DocMenu::TextColor,
+            ),
+            (
+                ColorMark::Highlight,
+                "doc-highlight",
+                AssetIcon::Highlighter,
+                "Highlight color",
+                DocMenu::Highlight,
+            ),
+        ] {
+            let now = self.active_color(kind, cx);
+            let open = self.doc_menu == Some(menu);
+            let swatch = now.as_deref().map_or(
+                if kind == ColorMark::Text {
+                    p.text_3
+                } else {
+                    p.border_strong
+                },
+                color,
+            );
+            top = top.child(
+                self.bar_icon(p, id, icon, tip, open, editable)
+                    .relative()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(self.bar_anchor(id))
+                    .child(div().w(px(14.0)).h(px(3.0)).rounded(px(1.5)).bg(swatch))
+                    .when(editable, |this| {
+                        this.on_click(cx.listener(move |view, _, _, cx| view.toggle_menu(menu, cx)))
+                    }),
+            );
+        }
+
+        // Lists stay on the bar as icons; the other block types are in the Style menu.
+        top = top.child(rule()).child(align_button);
+        // The rest are plain buttons: when the row is too narrow for them they move to the
+        // "more" menu, last group first, so the bar never wraps.
+        let mut lists: Vec<AnyElement> = Vec::new();
+        let mut indents: Vec<AnyElement> = Vec::new();
+        for kind in [DocBlock::List, DocBlock::Numbered, DocBlock::Task] {
+            let active = current == Some(kind);
+            lists.push(
+                button(format!("doc-fmt-{}", kind.id()), active)
+                    .when(editable, |this| {
+                        this.cursor_pointer()
+                            .hover(|st| st.bg(if active { p.accent_soft } else { p.surface_2 }))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.set_doc_block(kind, window, cx)
+                            }))
+                    })
+                    .when_some(doc_block_icon(kind), |this, (icon, tip)| {
+                        this.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                        })
+                        .child(
+                            Icon::new(icon).xsmall().text_color(if active {
+                                p.accent_text
+                            } else {
+                                p.text_2
+                            }),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        for (delta, id, icon, tip) in [
+            (
+                -1i8,
+                "doc-outdent",
+                AssetIcon::ListIndentDecrease,
+                "Decrease indent (Shift+Tab)",
+            ),
+            (
+                1,
+                "doc-indent",
+                AssetIcon::ListIndentIncrease,
+                "Increase indent (Tab)",
+            ),
+        ] {
+            let mut b = self.bar_icon(p, id, icon, tip, false, editable);
+            if editable {
+                b = b.on_click(
+                    cx.listener(move |view, _, window, cx| view.indent_block(delta, window, cx)),
+                );
+            }
+            indents.push(b.into_any_element());
+        }
+        let mut divider = self.bar_icon(
+            p,
+            "doc-divider",
+            AssetIcon::Minus,
+            "Insert divider (type --- and Enter)",
+            false,
+            editable,
+        );
+        let mut find = self.bar_icon(
+            p,
+            "doc-find-open",
+            AssetIcon::Search,
+            "Find and replace (Ctrl+F)",
+            self.find_open,
+            true,
+        );
+        if editable {
+            divider = divider
+                .on_click(cx.listener(|view, _, window, cx| view.insert_divider(window, cx)));
+        }
+        find = find.on_click(cx.listener(|view, _, _, cx| {
+            if view.find_open() {
+                view.find_open = false;
+                cx.notify();
+            } else {
+                view.open_find(false, cx);
+            }
+        }));
+        // What fits: the full bar is WIDE px; each group that does not fit goes to "more".
+        let room = self
+            .bar_rects
+            .borrow()
+            .get("doc-bar-row")
+            .map_or(f32::MAX, |r| f32::from(r.size.width));
+        let mut need = BAR_WIDE;
+        let mut hidden = [false; 4]; // divider, clear, indent, lists
+        for (ix, width) in [BAR_DIVIDER, BAR_CLEAR, BAR_INDENT, BAR_LISTS]
+            .into_iter()
+            .enumerate()
+        {
+            if need > room {
+                need -= width - if ix == 0 { BAR_MORE } else { 0.0 };
+                hidden[ix] = true;
+            }
+        }
+        let mut more: Vec<AnyElement> = Vec::new();
+        let groups = [
+            (3, vec![divider.into_any_element()]),
+            (2, vec![clear.into_any_element()]),
+            (1, indents),
+            (0, lists),
+        ];
+        // Bar order: lists, indent, clear, divider.
+        for (ix, items) in groups.into_iter().rev() {
+            if hidden[3 - ix] {
+                more.extend(items);
+            } else {
+                top = top.child(rule()).children(items);
+            }
+        }
+        if !more.is_empty() {
+            let open = self.doc_menu == Some(DocMenu::More);
+            top = top.child(rule()).child(
+                self.bar_icon(p, "doc-more", AssetIcon::Ellipsis, "More", open, true)
+                    .relative()
+                    .child(self.bar_anchor("doc-more"))
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_menu(DocMenu::More, cx))),
+            );
+        }
+        *self.bar_overflow.borrow_mut() = more;
+        let end = div()
+            .id("doc-bar-end")
+            .test_support()
+            .flex_none()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .px(px(8.0))
+            .child(rule())
+            .child(find)
+            .child(annotate_button);
+        outer
+            .child(
+                div()
+                    .id("doc-bar-row-1")
+                    .test_support()
+                    .relative()
+                    .h(px(38.0))
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(self.bar_anchor("doc-bar-row"))
+                    .child(top)
+                    .child(end),
+            )
+            .into_any_element()
+    }
+
+    /// The popover of the format bar that is open: a colour palette or the font list, under the
+    /// button that opened it.
+    fn render_bar_menu(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.doc_menu?;
+        let at = self
+            .bar_rects
+            .borrow()
+            .get(menu.id())
+            .copied()?
+            .bottom_left();
+        let mut panel = div()
+            .id(format!("{}-menu", menu.id()))
+            .test_support()
+            .p(px(8.0))
+            .rounded(px(8.0))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border_strong)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            // The popover must not take the field's focus (and so its selection).
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        match menu {
+            DocMenu::TextColor | DocMenu::Highlight => {
+                let kind = if menu == DocMenu::TextColor {
+                    ColorMark::Text
+                } else {
+                    ColorMark::Highlight
+                };
+                let now = self.active_color(kind, cx);
+                let mut grid = div().w(px(5.0 * 28.0)).flex().flex_wrap().gap(px(4.0));
+                for (ix, code) in kind.swatches().iter().enumerate() {
+                    let active = now.as_deref() == Some(*code);
+                    grid = grid.child(
+                        div()
+                            .id(format!("{}-{ix}", menu.id()))
+                            .test_support()
+                            .size(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(if active { p.accent } else { p.border })
+                            .hover(|st| st.border_color(p.border_strong))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.apply_color(kind, Some(code), window, cx)
+                            }))
+                            .child(div().size(px(16.0)).rounded(px(4.0)).bg(color(code))),
+                    );
                 }
-                let active = current == Some(kind);
-                bar = bar.child(
-                    button(format!("doc-fmt-{}", kind.id()), active)
-                        .when(editable, |this| {
-                            this.cursor_pointer()
-                                .hover(|st| st.bg(if active { p.accent_soft } else { p.surface_2 }))
-                                .on_click(
-                                    cx.listener(move |view, _, _, cx| view.set_doc_block(kind, cx)),
-                                )
-                        })
-                        .when_some(doc_block_icon(kind), |this, (icon, tip)| {
-                            this.tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-                            })
-                            .child(
-                                Icon::new(icon).xsmall().text_color(if active {
-                                    p.accent_text
-                                } else {
-                                    p.text_2
-                                }),
-                            )
-                        })
-                        .when(doc_block_icon(kind).is_none(), |this| {
-                            this.child(kind.label())
+                panel = panel.child(grid).child(
+                    div()
+                        .id(format!("{}-none", menu.id()))
+                        .test_support()
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .text_color(p.text_2)
+                        .hover(|st| st.bg(p.surface_2))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.apply_color(kind, None, window, cx)
+                        }))
+                        .child(if kind == ColorMark::Text {
+                            "Default color"
+                        } else {
+                            "No highlight"
                         }),
                 );
             }
-            bar = bar.child(rule());
-            for mark in Mark::ALL {
-                let active = active_marks.contains(&mark);
-                bar = bar.child(
-                    button(format!("doc-mark-{}", mark.key()), active)
-                        .when(mark == Mark::Bold, |this| {
-                            this.font_weight(FontWeight::BOLD)
-                        })
-                        .when(mark == Mark::Italic, |this| this.italic())
-                        .when(mark == Mark::Underline, |this| this.underline())
-                        .when(mark == Mark::Strike, |this| this.line_through())
-                        .when(editable, |this| {
-                            this.cursor_pointer()
-                                .hover(|st| st.bg(if active { p.accent_soft } else { p.surface_2 }))
-                                // The bar must not take the field's focus (and so its selection).
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.toggle_mark(mark, window, cx)
-                                }))
-                        })
-                        .child(mark.label()),
-                );
+            DocMenu::Style => {
+                let now = self
+                    .doc_target()
+                    .and_then(|id| self.state.block(&id))
+                    .map(crate::notebooks_model::DocBlock::of);
+                for kind in [
+                    DocBlock::Paragraph,
+                    DocBlock::Heading(1),
+                    DocBlock::Heading(2),
+                    DocBlock::Heading(3),
+                    DocBlock::Quote,
+                    DocBlock::Code,
+                ] {
+                    let on = now == Some(kind);
+                    panel = panel.child(
+                        div()
+                            .id(format!("doc-fmt-{}", kind.id()))
+                            .test_support()
+                            .w(px(150.0))
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .text_size(px(match kind {
+                                DocBlock::Heading(1) => 16.0,
+                                DocBlock::Heading(2) => 14.5,
+                                _ => 13.0,
+                            }))
+                            .font_weight(if matches!(kind, DocBlock::Heading(_)) {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(p.text)
+                            .when(on, |this| this.bg(p.accent_soft))
+                            .hover(|st| st.bg(p.surface_2))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.doc_menu = None;
+                                view.set_doc_block(kind, window, cx);
+                            }))
+                            .child(style_label(kind))
+                            .when(on, |this| {
+                                this.child(
+                                    Icon::new(AssetIcon::Check)
+                                        .xsmall()
+                                        .text_color(p.accent_text),
+                                )
+                            }),
+                    );
+                }
+            }
+            DocMenu::More => {
+                let items: Vec<AnyElement> = self.bar_overflow.take();
+                panel = panel.child(div().flex().items_center().gap(px(2.0)).children(items));
+            }
+            DocMenu::Align => {
+                let now = self
+                    .doc_target()
+                    .and_then(|id| self.state.block(&id))
+                    .map(|b| b.look.align);
+                for (align, id, tip) in [
+                    (Align::Left, "doc-align-left", "Align left  Ctrl+Shift+L"),
+                    (Align::Center, "doc-align-center", "Center  Ctrl+Shift+E"),
+                    (Align::Right, "doc-align-right", "Align right  Ctrl+Shift+R"),
+                    (Align::Justify, "doc-align-justify", "Justify  Ctrl+Shift+J"),
+                ] {
+                    let on = now == Some(align);
+                    panel = panel.child(
+                        div()
+                            .id(id)
+                            .test_support()
+                            .w(px(220.0))
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .text_color(p.text)
+                            .when(on, |this| this.bg(p.accent_soft))
+                            .hover(|st| st.bg(p.surface_2))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.doc_menu = None;
+                                view.set_align(align, window, cx);
+                            }))
+                            .child(Icon::new(align_icon(align)).xsmall().text_color(if on {
+                                p.accent_text
+                            } else {
+                                p.text_2
+                            }))
+                            .child(div().flex_1().child(tip)),
+                    );
+                }
+            }
+            DocMenu::Font => {
+                let now = self
+                    .doc_target()
+                    .and_then(|id| self.state.block(&id))
+                    .map(|b| b.look.font);
+                for font in DocFont::ALL {
+                    let family = match font {
+                        DocFont::Sans => None,
+                        DocFont::Serif => Some(gpui_kit::SharedString::from(SERIF_FAMILY)),
+                        DocFont::Mono => Some(Theme::global(cx).mono_font_family.clone()),
+                    };
+                    panel = panel.child(
+                        div()
+                            .id(format!("doc-font-{}", font.as_str()))
+                            .test_support()
+                            .w(px(120.0))
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .text_size(px(13.5))
+                            .text_color(p.text)
+                            .when(now == Some(font), |this| this.bg(p.accent_soft))
+                            .hover(|st| st.bg(p.surface_2))
+                            .when_some(family, |this, f| this.font_family(f))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.set_font(font, window, cx)
+                            }))
+                            .child(font.label())
+                            .when(now == Some(font), |this| {
+                                this.child(
+                                    Icon::new(AssetIcon::Check)
+                                        .xsmall()
+                                        .text_color(p.accent_text),
+                                )
+                            }),
+                    );
+                }
             }
         }
-        bar = bar.child(rule()).child(
-            button("doc-annotate".to_owned(), self.annotate)
-                .px(px(10.0))
-                .gap(px(6.0))
-                .when(editable || self.annotate, |this| {
-                    this.cursor_pointer()
-                        .hover(|st| {
-                            st.bg(if self.annotate {
-                                p.accent_soft
-                            } else {
-                                p.surface_2
-                            })
-                        })
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            let on = !view.annotate;
-                            view.set_annotate(on, cx);
-                        }))
-                })
-                .child("Annotate")
-                .when(marks_total > 0, |this| {
-                    this.child(
-                        div()
-                            .id("doc-annotate-count")
-                            .test_support()
-                            .text_size(px(11.0))
-                            .text_color(p.text_3)
-                            .child(format!("{marks_total}")),
+        Some(
+            deferred(
+                div()
+                    .id("doc-menu-overlay")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, cx| {
+                            view.doc_menu = None;
+                            cx.notify();
+                        }),
                     )
-                }),
-        );
-        bar.into_any_element()
+                    .child(
+                        anchored()
+                            .position(at + point(px(0.0), px(4.0)))
+                            .child(panel),
+                    ),
+            )
+            .into_any_element(),
+        )
     }
 
     /// The open document as one continuous page: a sheet 816 px wide with the text in a 680 px
@@ -3510,6 +4429,18 @@ impl NotebooksView {
                 .retain(|id, _| live.contains(id.as_str()));
         }
         *self.doc_overlay.borrow_mut() = None;
+        // The blocks of a selected document, or of the range a drag selected.
+        let selected: HashSet<String> = if self.doc_all {
+            self.doc_all_blocks().into_iter().map(|b| b.id).collect()
+        } else {
+            HashSet::new()
+        };
+        // Find: the hits of every block, and the one in view.
+        let hits = self.hits(cx);
+        let cur_hit = self.find_cur.min(hits.len().saturating_sub(1));
+        // What the sheet draws, for the word count.
+        let mut drawn: Vec<String> = Vec::new();
+        let serif = gpui_kit::SharedString::from(SERIF_FAMILY);
         for page in &self.state.pages {
             last_page = Some(page.id.clone());
             let markers: HashMap<String, ListMarker> = page
@@ -3519,8 +4450,23 @@ impl NotebooksView {
                 .map(|(b, m)| (b.id.clone(), m))
                 .collect();
             for b in &page.blocks {
+                if b.look.divider {
+                    column = column.child(self.render_divider(b, p, cx));
+                    continue;
+                }
                 let kind = DocBlock::of(b);
-                let (size, bold, mono) = doc_block_style(kind);
+                let (own_size, bold, code) = doc_block_style(kind);
+                // The size is in points, as in Google Docs; the screen takes pixels.
+                let size =
+                    crate::notebooks_model::pt_to_px(b.look.size.map_or(own_size, f32::from));
+                // Code is always mono; any other block takes the font the writer chose.
+                let family = match (code, b.look.font) {
+                    (true, _) | (_, DocFont::Mono) => Some(mono_family.clone()),
+                    (_, DocFont::Serif) => Some(serif.clone()),
+                    (_, DocFont::Sans) => None,
+                };
+                let mono = code;
+                let align = text_align_of(b.look.align);
                 let (top, bottom) = doc_block_spacing(kind);
                 let editing = self.editing.as_deref() == Some(b.id.as_str());
                 // The block being edited shows what is in the field (marks kept), the rest what was saved.
@@ -3542,9 +4488,20 @@ impl NotebooksView {
                 let look = FieldLook {
                     size,
                     bold,
-                    mono: mono.then(|| mono_family.clone()),
+                    family: family.clone(),
+                    align,
+                    italic: kind == DocBlock::Quote,
                 };
-                let has_marks = rendered.runs.iter().any(|(_, s)| !s.is_plain());
+                drawn.push(rendered.text.clone());
+                // Find's hits in this block, as ranges of the drawn text.
+                let finds: Vec<(std::ops::Range<usize>, bool)> = hits
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, h)| h.block == b.id)
+                    .map(|(i, h)| (h.shown.clone(), i == cur_hit))
+                    .collect();
+                let has_marks =
+                    rendered.runs.iter().any(|(_, s)| !s.is_plain()) || !finds.is_empty();
                 let has_chips = !rendered.chips.is_empty();
                 // Marks show in place: the field's own text is clear and a styled copy of the
                 // block is drawn under it. A chip is drawn by the field at its own width, so a
@@ -3554,19 +4511,23 @@ impl NotebooksView {
                 let body = if in_place {
                     // The field lays its text out in one weight, so bold is drawn by striking the
                     // bold runs twice a hair apart: every glyph keeps the width the field gave it.
-                    let (base, strike) = in_place_layers(&run_highlights(&rendered, p), color);
+                    let (base, strike) =
+                        in_place_layers(&run_highlights(&rendered, p, &finds), color);
                     let bolded = !strike.is_empty();
                     let styled = StyledText::new(rendered.text.clone()).with_highlights(base);
                     *self.doc_overlay.borrow_mut() = Some(styled.layout().clone());
-                    let copy = |left: f32, text: StyledText| {
+                    // The field's text sits at its inset; the field is pulled out by that much, so the
+                    // copies start at the block's own edge, where the drawn text is.
+                    let copy = |dx: f32, text: StyledText| {
                         div()
                             .absolute()
-                            .top(px(DOC_FIELD_INSET.1))
-                            .left(px(left))
+                            .text_align(align)
+                            .top(px(0.0))
+                            .left(px(dx))
                             // Both copies are as wide as the field's text, so they wrap alike.
-                            .right(px(DOC_FIELD_INSET.0 - (left - DOC_FIELD_INSET.0)))
+                            .right(px(-dx))
                             // The strike copy draws only its bold runs: its gaps stay clear.
-                            .text_color(if left == DOC_FIELD_INSET.0 {
+                            .text_color(if dx == 0.0 {
                                 color
                             } else {
                                 gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)
@@ -3578,10 +4539,10 @@ impl NotebooksView {
                         .test_support()
                         .relative()
                         .w_full()
-                        .child(copy(DOC_FIELD_INSET.0, styled))
+                        .child(copy(0.0, styled))
                         .when(bolded, |this| {
                             this.child(copy(
-                                DOC_FIELD_INSET.0 + 0.6,
+                                0.6,
                                 StyledText::new(rendered.text.clone()).with_highlights(strike),
                             ))
                         })
@@ -3611,7 +4572,7 @@ impl NotebooksView {
                                     .text_color(p.text_2)
                                     .child(
                                         StyledText::new(rendered.text.clone())
-                                            .with_highlights(run_highlights(&rendered, p)),
+                                            .with_highlights(run_highlights(&rendered, p, &finds)),
                                     ),
                             )
                             .into_any_element()
@@ -3620,7 +4581,7 @@ impl NotebooksView {
                     }
                 } else {
                     let styled = StyledText::new(rendered.text.clone())
-                        .with_highlights(run_highlights(&rendered, p));
+                        .with_highlights(run_highlights(&rendered, p, &finds));
                     let layout = styled.layout().clone();
                     let (rendered, id) = (rendered.clone(), id.clone());
                     div()
@@ -3653,8 +4614,12 @@ impl NotebooksView {
                         .into_any_element()
                 };
                 let marker = match markers.get(&b.id) {
-                    Some(ListMarker::Bullet) => Some("\u{2022}".to_owned()),
-                    Some(ListMarker::Number(n)) => Some(format!("{n}.")),
+                    // A nested bullet changes shape with its depth, as a nested number its kind.
+                    Some(ListMarker::Bullet) => Some(
+                        ["\u{2022}", "\u{25e6}", "\u{25aa}"][usize::from(b.look.indent) % 3]
+                            .to_owned(),
+                    ),
+                    Some(ListMarker::Number(n)) => Some(number_label(*n, b.look.indent)),
                     _ => None,
                 };
                 let task = matches!(markers.get(&b.id), Some(ListMarker::Task { .. }));
@@ -3672,12 +4637,15 @@ impl NotebooksView {
                         .mb(px(bottom))
                         .flex()
                         .items_start()
-                        .gap(px(8.0))
+                        // A list marker sits close to its text, as in Google Docs.
+                        .gap(px(MARKER_GAP))
+                        .pl(px(INDENT_PX * f32::from(b.look.indent)))
                         .text_size(px(size))
                         .line_height(px(doc_line_height(size)))
                         .text_color(color)
+                        .text_align(align)
                         .when(bold, |this| this.font_weight(FontWeight::BOLD))
-                        .when(mono, |this| this.font_family(mono_family.clone()))
+                        .when_some(family.clone(), |this, f| this.font_family(f))
                         .when(self.editable && !editing && !self.annotate, |this| {
                             this.cursor_text().on_click(
                                 cx.listener(move |view, _, _, cx| view.begin_edit(&id, cx)),
@@ -3695,13 +4663,22 @@ impl NotebooksView {
                             .size_full(),
                         )
                         .when_some(marker, |this, m| {
+                            let dot = matches!(markers.get(&b.id), Some(ListMarker::Bullet));
                             this.child(
                                 div()
                                     .id(format!("doc-marker-{}", b.id))
                                     .test_support()
-                                    .min_w(px(18.0))
+                                    .min_w(px(MARKER_BOX))
                                     .flex_none()
-                                    .pl(px(4.0))
+                                    // The glyph ends at the box's edge, so the gap to the text is
+                                    // the same for a dot, "1." and "10.".
+                                    .flex()
+                                    .justify_end()
+                                    // The dot is a bigger glyph so it has the weight of a Docs bullet.
+                                    .when(dot, |this| {
+                                        this.text_size(px(size * 1.35))
+                                            .font_weight(FontWeight::BOLD)
+                                    })
                                     .child(m),
                             )
                         })
@@ -3752,6 +4729,10 @@ impl NotebooksView {
                                 .when(kind == DocBlock::Task && ticked, |this| {
                                     this.text_color(p.text_3).line_through()
                                 })
+                                // Ctrl+A twice: the whole document is selected.
+                                .when(selected.contains(&b.id), |this| {
+                                    this.bg(p.accent_soft).rounded(px(3.0))
+                                })
                                 .child(body),
                         ),
                 );
@@ -3769,12 +4750,26 @@ impl NotebooksView {
                     .on_click(cx.listener(move |view, _, _, cx| view.append_block(&page, cx))),
             );
         }
-        div()
+        // The word count: the whole sheet, or the selection of the open block beside it.
+        let (words, chars) = doc_tools::doc_stats(drawn.iter().map(String::as_str));
+        let selected = self
+            .editing_block()
+            .filter(|_| self.pending_edit_text.is_none())
+            .map(|_| {
+                let (text, sel) = self.doc_selection(cx);
+                doc_tools::doc_stats([text.get(sel).unwrap_or("")])
+            });
+        let stats = doc_tools::stats_label(words, chars, selected);
+        let find = self
+            .find_open
+            .then(|| self.render_find_bar(p, hits.len(), cur_hit, cx));
+        let scroller = div()
             .id("doc-scroll")
             .test_support()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .bg(p.bg_app)
             .child(
                 div().w_full().flex().justify_center().py(px(24.0)).child(
@@ -3799,6 +4794,171 @@ impl NotebooksView {
                         .when_some(self.render_picker(p, cx), |this, el| this.child(el))
                         .when_some(self.render_link_entry(p, cx), |this, el| this.child(el)),
                 ),
+            );
+        // Find floats top right and the count bottom right of the viewport, not of the sheet.
+        div()
+            .id("doc-viewport")
+            .test_support()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(scroller)
+            .when_some(find, |this, bar| this.child(bar))
+            .when(self.stats_open, |this| {
+                this.child(
+                    div()
+                        .id("doc-stats")
+                        .test_support()
+                        .absolute()
+                        .bottom(px(10.0))
+                        .right(px(22.0))
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(12.0))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(11.5))
+                        .text_color(p.text_3)
+                        .child(stats),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// A horizontal rule between blocks; its ✕ (on hover) removes it.
+    fn render_divider(&self, b: &Block, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let id = b.id.clone();
+        let group = format!("doc-divider-group-{}", b.id);
+        div()
+            .id(format!("doc-block-{}", b.id))
+            .test_support()
+            .group(group.clone())
+            .w_full()
+            .py(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .id(format!("doc-divider-{}", b.id))
+                    .test_support()
+                    .flex_1()
+                    .h(px(1.0))
+                    .bg(p.border_strong),
+            )
+            .when(self.editable && !self.annotate, |this| {
+                this.child(
+                    div()
+                        .id(format!("doc-divider-del-{}", b.id))
+                        .test_support()
+                        .size(px(18.0))
+                        .flex_none()
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .opacity(0.0)
+                        .group_hover(group, |st| st.opacity(1.0))
+                        .hover(|st| st.bg(p.surface_3))
+                        .on_click(cx.listener(move |view, _, _, cx| view.delete_divider(&id, cx)))
+                        .child(Icon::new(AssetIcon::X).xsmall().text_color(p.text_3)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The Find and Replace card at the top right of the viewport.
+    fn render_find_bar(
+        &self,
+        p: Palette,
+        len: usize,
+        cur: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let note = self
+            .find_note
+            .clone()
+            .unwrap_or_else(|| doc_tools::hit_counter(&self.find_query(cx), cur, len));
+        let nav = |id: &'static str, icon: AssetIcon, forward: bool| {
+            self.icon_button(id, icon, p, false).on_click(
+                cx.listener(move |view, _, window, cx| view.find_step(forward, window, cx)),
+            )
+        };
+        div()
+            .id("doc-find")
+            .test_support()
+            .absolute()
+            .top(px(10.0))
+            .right(px(26.0))
+            .w(px(360.0))
+            .p(px(8.0))
+            .rounded(px(8.0))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border_strong)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .on_key_down(cx.listener(|view, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    view.close_find(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.find_input).id("doc-find-input")),
+                    )
+                    .child(
+                        div()
+                            .id("doc-find-count")
+                            .test_support()
+                            .min_w(px(62.0))
+                            .flex_none()
+                            .text_size(px(11.5))
+                            .text_color(p.text_3)
+                            .child(note),
+                    )
+                    .child(nav("doc-find-prev", AssetIcon::ChevronUp, false))
+                    .child(nav("doc-find-next", AssetIcon::ChevronDown, true))
+                    .child(
+                        self.icon_button("doc-find-close", AssetIcon::X, p, false)
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.close_find(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.replace_input).id("doc-replace-input")),
+                    )
+                    .child(self.pill_button("doc-replace", "Replace", p).on_click(
+                        cx.listener(|view, _, window, cx| view.replace_current(window, cx)),
+                    ))
+                    .child(
+                        self.pill_button("doc-replace-all", "All", p).on_click(
+                            cx.listener(|view, _, window, cx| view.replace_all(window, cx)),
+                        ),
+                    ),
             )
             .into_any_element()
     }
@@ -3976,14 +5136,45 @@ impl NotebooksView {
                     .px(px(12.0))
                     .border_b_1()
                     .border_color(p.border)
-                    .child(
+                    .child(if self.title_edit {
+                        // Click-to-rename in place, as the title of a Google Doc: Enter or a click
+                        // elsewhere saves, Escape leaves it.
+                        div()
+                            .id("nb-header-rename-box")
+                            .flex_1()
+                            .min_w_0()
+                            .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, cx| {
+                                if ev.keystroke.key == "escape" {
+                                    view.cancel_title(cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .child(Input::new(&self.title_input).id("nb-header-rename"))
+                            .into_any_element()
+                    } else {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
+                            .flex()
+                            .child(
+                                div()
+                                    .id("nb-header-title")
+                                    .test_support()
+                                    .max_w_full()
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(self.documents && self.editable, |this| {
+                                        this.cursor_text().hover(|st| st.bg(p.surface_2)).on_click(
+                                            cx.listener(|view, _, _, cx| view.begin_title_edit(cx)),
+                                        )
+                                    })
+                                    .child(title),
+                            )
+                            .into_any_element()
+                    })
                     .when(!self.editable, |this| {
                         this.child(div().text_color(p.warn).child("Read only"))
                     }),
@@ -4502,57 +5693,106 @@ impl NotebooksView {
     /// start and Up/Down at the edge lines are taken before the text engine sees them.
     fn doc_field(&self, text_color: Hsla, look: FieldLook, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity();
+        // The text component pads its text by its size's inset, which would push the text of an
+        // open block right and down of where it is drawn when it is shut. The field is pulled out
+        // by that inset (the column it stands in stretches it back), so the text does not move.
+        let field =
+            div()
+                .ml(px(-DOC_FIELD_INSET.0))
+                // The field wraps its text 10 px short of its right edge; the extra width gives the
+                // wrap back, so a line breaks where it does when the block is shut.
+                .mr(px(-DOC_FIELD_INSET.0 - DOC_FIELD_WRAP_MARGIN))
+                .my(px(-DOC_FIELD_INSET.1))
+                .key_context(DOC_FIELD_CONTEXT)
+                .on_action(cx.listener(|view, _: &ToggleBold, window, cx| {
+                    view.toggle_mark(Mark::Bold, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ToggleItalic, window, cx| {
+                    view.toggle_mark(Mark::Italic, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ToggleUnderline, window, cx| {
+                    view.toggle_mark(Mark::Underline, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ToggleStrike, window, cx| {
+                    view.toggle_mark(Mark::Strike, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ToggleCode, window, cx| {
+                    view.toggle_mark(Mark::Code, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ToggleLink, window, cx| {
+                    view.toggle_mark(Mark::Link, window, cx)
+                }))
+                .on_key_down(cx.listener(|view, ev: &gpui_kit::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        view.cancel_edit(cx);
+                    }
+                }))
+                .capture_action(cx.listener(|view, _: &Backspace, _, cx| {
+                    view.doc_action(DocKey::Backspace, cx);
+                }))
+                // The field's own bindings (undo, redo, find, replace, Tab) belong to the document.
+                .capture_action(cx.listener(|view, _: &InputUndo, window, cx| {
+                    view.field_undo_key(true, window, cx)
+                }))
+                .capture_action(cx.listener(|view, _: &InputRedo, window, cx| {
+                    view.field_undo_key(false, window, cx)
+                }))
+                // Ctrl+A in a block that is all selected (or empty) selects the whole document.
+                .capture_action(cx.listener(|view, _: &InputSelectAll, window, cx| {
+                    let (text, sel) = view.doc_selection(cx);
+                    if view.documents
+                        && view.pending_edit_text.is_none()
+                        && (text.is_empty() || (sel.start == 0 && sel.end == text.len()))
+                    {
+                        view.select_document(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_action(cx.listener(|view, _: &InputSearch, _, cx| {
+                    view.open_find(false, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|view, _: &InputReplace, _, cx| {
+                    view.open_find(true, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|view, _: &IndentInline, window, cx| {
+                    view.indent_block(1, window, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|view, _: &OutdentInline, window, cx| {
+                    view.indent_block(-1, window, cx);
+                    cx.stop_propagation();
+                }))
+                .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
+                    view.doc_action(DocKey::Up, cx);
+                }))
+                .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
+                    view.doc_action(DocKey::Down, cx);
+                }))
+                .child(
+                    Textarea::new(&self.doc_input)
+                        .appearance(false)
+                        .bordered(false)
+                        .text_color(text_color)
+                        // The block's own type, so the field's text sits where the drawn text does.
+                        .text_size(px(look.size))
+                        .line_height(px(doc_line_height(look.size)))
+                        .p_0()
+                        .text_align(look.align)
+                        .when(look.bold, |this| this.font_weight(FontWeight::BOLD))
+                        .when(look.italic, |this| this.italic())
+                        .when_some(look.family, |this, family| this.font_family(family))
+                        .on_token_click(move |ev, _, app| {
+                            let target = ev.token().id().to_string();
+                            me.update(app, |view, cx| view.open_target(&target, cx));
+                        }),
+                );
         div()
             .w_full()
-            .key_context(DOC_FIELD_CONTEXT)
-            .on_action(cx.listener(|view, _: &ToggleBold, window, cx| {
-                view.toggle_mark(Mark::Bold, window, cx)
-            }))
-            .on_action(cx.listener(|view, _: &ToggleItalic, window, cx| {
-                view.toggle_mark(Mark::Italic, window, cx)
-            }))
-            .on_action(cx.listener(|view, _: &ToggleUnderline, window, cx| {
-                view.toggle_mark(Mark::Underline, window, cx)
-            }))
-            .on_action(cx.listener(|view, _: &ToggleStrike, window, cx| {
-                view.toggle_mark(Mark::Strike, window, cx)
-            }))
-            .on_action(cx.listener(|view, _: &ToggleCode, window, cx| {
-                view.toggle_mark(Mark::Code, window, cx)
-            }))
-            .on_action(cx.listener(|view, _: &ToggleLink, window, cx| {
-                view.toggle_mark(Mark::Link, window, cx)
-            }))
-            .on_key_down(cx.listener(|view, ev: &gpui_kit::KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
-                    view.cancel_edit(cx);
-                }
-            }))
-            .capture_action(cx.listener(|view, _: &Backspace, _, cx| {
-                view.doc_action(DocKey::Backspace, cx);
-            }))
-            .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
-                view.doc_action(DocKey::Up, cx);
-            }))
-            .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
-                view.doc_action(DocKey::Down, cx);
-            }))
-            .child(
-                Textarea::new(&self.doc_input)
-                    .appearance(false)
-                    .bordered(false)
-                    .text_color(text_color)
-                    // The block's own type, so the field's text sits where the drawn text does.
-                    .text_size(px(look.size))
-                    .line_height(px(doc_line_height(look.size)))
-                    .p_0()
-                    .when(look.bold, |this| this.font_weight(FontWeight::BOLD))
-                    .when_some(look.mono, |this, family| this.font_family(family))
-                    .on_token_click(move |ev, _, app| {
-                        let target = ev.token().id().to_string();
-                        me.update(app, |view, cx| view.open_target(&target, cx));
-                    }),
-            )
+            .flex()
+            .flex_col()
+            .child(field)
             .into_any_element()
     }
 
@@ -4570,6 +5810,48 @@ impl NotebooksView {
                     .text_color(text_color),
             )
             .into_any_element()
+    }
+}
+
+/// A list marker's box and the gap from it to the text: about 10 px from glyph to text.
+const MARKER_BOX: f32 = 18.0;
+const MARKER_GAP: f32 = 10.0;
+
+/// The text component's right margin, taken off the width its text wraps at (gpui-base).
+const DOC_FIELD_WRAP_MARGIN: f32 = 10.0;
+
+// The widths of the bar (logical px): all of it, and the groups that move to "more" when the row
+// is narrower, in the order they leave.
+const BAR_WIDE: f32 = 1000.0;
+const BAR_DIVIDER: f32 = 36.0;
+const BAR_CLEAR: f32 = 36.0;
+const BAR_INDENT: f32 = 64.0;
+const BAR_LISTS: f32 = 100.0;
+const BAR_MORE: f32 = 36.0;
+
+/// What the Style menu calls a block type.
+fn style_label(kind: crate::notebooks_model::DocBlock) -> &'static str {
+    use crate::notebooks_model::DocBlock;
+    match kind {
+        DocBlock::Paragraph => "Normal",
+        DocBlock::Heading(1) => "Heading 1",
+        DocBlock::Heading(2) => "Heading 2",
+        DocBlock::Heading(_) => "Heading 3",
+        DocBlock::Quote => "Quote",
+        DocBlock::Code => "Code",
+        DocBlock::List => "Bulleted",
+        DocBlock::Numbered => "Numbered",
+        DocBlock::Task => "Tasks",
+    }
+}
+
+/// The icon of an alignment.
+fn align_icon(align: Align) -> AssetIcon {
+    match align {
+        Align::Left => AssetIcon::TextAlignStart,
+        Align::Center => AssetIcon::TextAlignCenter,
+        Align::Right => AssetIcon::TextAlignEnd,
+        Align::Justify => AssetIcon::TextAlignJustify,
     }
 }
 
@@ -4620,8 +5902,38 @@ fn in_place_layers(all: &[StyledRange], ink: Hsla) -> (Vec<StyledRange>, Vec<Sty
 struct FieldLook {
     size: f32,
     bold: bool,
-    mono: Option<gpui_kit::SharedString>,
+    /// The font family the block is drawn in (mono for code and the Mono font), else the app's.
+    family: Option<gpui_kit::SharedString>,
+    align: gpui_kit::TextAlign,
+    italic: bool,
 }
+
+/// The serif face of the font menu; a machine without it falls back to its default.
+const SERIF_FAMILY: &str = "Georgia";
+
+/// GPUI aligns left, centre and right; Justify is stored but drawn left.
+fn text_align_of(align: Align) -> gpui_kit::TextAlign {
+    match align {
+        Align::Center => gpui_kit::TextAlign::Center,
+        Align::Right => gpui_kit::TextAlign::Right,
+        Align::Left | Align::Justify => gpui_kit::TextAlign::Left,
+    }
+}
+
+/// The byte `at` clamped into `text` and onto a character boundary.
+fn st_cursor_clamped(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// A pause this long in typing starts a new undo step in the open field.
+const DOC_UNDO_PAUSE: std::time::Duration = std::time::Duration::from_millis(900);
+
+/// How far a nesting level pushes a block in, in logical pixels.
+const INDENT_PX: f32 = 28.0;
 
 /// Where the field's text starts inside the field: the styled copy under it is drawn here.
 const DOC_FIELD_INSET: (f32, f32) = (10.0, 8.0);
@@ -4643,9 +5955,16 @@ fn marks_label(n: usize) -> String {
 
 /// The highlights that draw a block's marks over its text: weight, slant, rules, a code
 /// background, link colour, and the chip look of a cite.
-fn run_highlights(r: &Rendered, p: Palette) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+fn run_highlights(
+    r: &Rendered,
+    p: Palette,
+    finds: &[(std::ops::Range<usize>, bool)],
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
     let mut cuts: Vec<usize> = vec![0, r.text.len()];
     for (range, _) in &r.runs {
+        cuts.extend([range.start, range.end]);
+    }
+    for (range, _) in finds {
         cuts.extend([range.start, range.end]);
     }
     for c in &r.chips {
@@ -4693,6 +6012,23 @@ fn run_highlights(r: &Rendered, p: Palette) -> Vec<(std::ops::Range<usize>, High
                     wavy: false,
                 });
             }
+            // A colour the writer chose beats the link's and the code background.
+            if let Some(c) = &run.color {
+                style.color = Some(color(c));
+            }
+            if let Some(h) = &run.highlight {
+                style.background_color = Some(color(h));
+            }
+        }
+        if let Some((_, current)) = finds
+            .iter()
+            .find(|(range, _)| range.start <= a && b <= range.end)
+        {
+            style.background_color = Some(if *current {
+                p.warn.opacity(0.65)
+            } else {
+                p.warn_soft
+            });
         }
         if r.chips
             .iter()
@@ -4739,6 +6075,10 @@ impl NotebooksView {
     /// Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+E, Ctrl+K and the format bar: toggles `mark` over the selection.
     pub fn toggle_mark(&mut self, mark: Mark, window: &mut Window, cx: &mut Context<Self>) {
         if !self.documents || !self.editable || self.annotate {
+            return;
+        }
+        if self.doc_all {
+            self.mark_all(mark, cx);
             return;
         }
         // Only the open block: the field holds nothing else, so its text and selection would be
@@ -4972,7 +6312,7 @@ impl NotebooksView {
 
     /// Each change of the field: typing the second `[` opens the picker over the caret.
     fn after_doc_change(&mut self, cx: &mut Context<Self>) {
-        if !self.documents || !self.editable || self.picker.is_some() {
+        if !self.documents || !self.editable {
             return;
         }
         let Some(block) = self.editing_block().map(str::to_owned) else {
@@ -4981,9 +6321,39 @@ impl NotebooksView {
         let st = self.doc_input.read(cx);
         let text = st.value().to_string();
         let caret = doc_text::byte_to_char(&text, st.cursor());
-        if !cboard_web::notes::picker_trigger(&text, caret) {
+        let before = std::mem::replace(&mut self.field_prev_len, text.chars().count());
+        // New typing drops the field's redo stack, so its count of undone steps goes too.
+        // shortcut: a time window, because the field does not say what raised a Change event.
+        let moved = self
+            .field_undo_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(150));
+        if !moved && self.pending_edit_text.is_none() {
+            self.field_undos = 0;
+        }
+        // A word typed and followed by a space is one undo step: the space ends it.
+        let word_end = !moved
+            && self.pending_edit_text.is_none()
+            && text.chars().count() > before
+            && text[..st_cursor_clamped(&text, self.doc_input.read(cx).cursor())]
+                .ends_with(char::is_whitespace);
+        if word_end {
+            self.doc_input.update(cx, |st, cx| {
+                // Setting the selection to itself ends the run of typing the field merges.
+                let range = st.selected_range();
+                st.set_selected_range(range, cx);
+            });
+        }
+        // Text the field's own undo or redo restored is not a prefix just typed.
+        if !moved
+            && self.pending_edit_text.is_none()
+            && self.try_markdown_shortcut(&block, &text, caret, before, cx)
+        {
             return;
         }
+        if self.picker.is_some() || !cboard_web::notes::picker_trigger(&text, caret) {
+            return;
+        }
+        let st = self.doc_input.read(cx);
         let at = st
             .cursor_layout()
             .map(|(c, _)| c.bottom_left())
@@ -5355,6 +6725,7 @@ impl NotebooksView {
     /// The Annotate toggle: on, a drag on the sheet inks into the margin and the text is not
     /// edited; off, selection and editing are back at once.
     pub fn set_annotate(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.doc_all = false;
         if !self.documents || self.annotate == on || (on && !self.editable) {
             return;
         }
@@ -5554,6 +6925,1020 @@ impl NotebooksView {
                 })
                 .into_any_element(),
         )
+    }
+}
+
+// ---- Documents: history, look, colour, Find and Replace, divider, title and count ------------
+
+/// Edits of a document block made in one gesture are one undo step.
+impl NotebooksView {
+    fn docs_live(&self) -> bool {
+        self.documents && self.editable && !self.annotate
+    }
+
+    /// The block the format bar acts on: the one open for editing, else the one last edited.
+    fn doc_target(&self) -> Option<String> {
+        self.editing_block()
+            .map(str::to_owned)
+            .or_else(|| self.doc_focus.clone())
+            .filter(|id| self.state.block(id).is_some_and(|b| !b.look.divider))
+    }
+
+    /// Whether the open field holds text the scene does not have yet.
+    fn field_dirty(&self, cx: &gpui_kit::App) -> bool {
+        let Some(id) = self.editing_block() else {
+            return false;
+        };
+        if self.pending_edit_text.is_some() {
+            return false;
+        }
+        let saved = self.state.block(id).map(|b| text_of(&b.spans));
+        saved.is_some_and(|s| self.doc_input.read(cx).value() != s.as_str())
+    }
+
+    pub fn can_doc_undo(&self, cx: &gpui_kit::App) -> bool {
+        self.editable && (self.can_undo() || self.field_dirty(cx))
+    }
+
+    pub fn can_doc_redo(&self) -> bool {
+        self.editable && (self.can_redo() || self.field_undos > 0)
+    }
+
+    /// Ctrl+Z and the Undo button: text typed into the open block is taken back by the field
+    /// first, character run by character run; once it matches the scene, each press takes back
+    /// one saved step (text, block split or join, format, alignment, indent).
+    pub fn doc_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc_all = false;
+        if self.field_dirty(cx) {
+            self.refocus_field(None, window, cx);
+            window.dispatch_action(InputUndo.boxed_clone(), cx);
+        } else {
+            self.field_undos = 0;
+            self.undo(cx);
+            self.keys_to_view(window, cx);
+        }
+    }
+
+    pub fn doc_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc_all = false;
+        if self.field_undos > 0 && self.editing_block().is_some() {
+            self.refocus_field(None, window, cx);
+            window.dispatch_action(InputRedo.boxed_clone(), cx);
+        } else {
+            self.redo(cx);
+            self.keys_to_view(window, cx);
+        }
+    }
+
+    /// The field's own Undo reached the document field: it takes the key while it has typing to
+    /// take back, else the saved history does.
+    fn field_undo_key(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.documents {
+            return;
+        }
+        let own = if undo {
+            self.field_dirty(cx)
+        } else {
+            self.field_undos > 0
+        };
+        if own {
+            self.field_undos = if undo {
+                self.field_undos + 1
+            } else {
+                self.field_undos - 1
+            };
+            self.field_undo_at = Some(std::time::Instant::now());
+            return; // the field's text engine handles it
+        }
+        cx.stop_propagation();
+        if undo {
+            self.field_undos = 0;
+            self.undo(cx);
+        } else {
+            self.redo(cx);
+        }
+        self.keys_to_view(window, cx);
+    }
+
+    /// When no block is open the field is not drawn: the keys (the next Ctrl+Z) go to the view.
+    fn keys_to_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_block().is_none() {
+            self.view_focus.focus(window, cx);
+        }
+    }
+
+    /// The text edit of the block being edited that is not written yet (nothing for any other).
+    fn pending_text_ops(&self, id: &str, block: &Block, cx: &gpui_kit::App) -> Vec<Value> {
+        if self.editing_block() == Some(id) && self.pending_edit_text.is_none() {
+            let typed = self.doc_input.read(cx).value().to_string();
+            crate::notebooks_model::doc_edit_ops(block, &typed)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Writes the ops of one block (its pending text first, then marks and meta) as one undo step,
+    /// shows them at once, and keeps the field open over the same selection.
+    fn write_block_ops(
+        &mut self,
+        id: &str,
+        ops: Vec<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ops.is_empty() {
+            return;
+        }
+        // A new action ends what the field's own Undo could still have given back.
+        self.field_undos = 0;
+        let Some(block) = self.state.block(id).cloned() else {
+            return;
+        };
+        let value = Value::Array(ops.clone());
+        let editing = self.editing_block() == Some(id) && self.pending_edit_text.is_none();
+        let sel = editing.then(|| self.doc_selection(cx).1);
+        if let Ok(parsed) = parse_ops(&value) {
+            let spans = cboard_web::notes::apply_local(&block.spans, id, &parsed);
+            self.state.set_block_spans(id, spans);
+        }
+        self.state
+            .set_block_look(id, look_after(block.look, id, &ops));
+        self.doc_focus = Some(id.to_owned());
+        // Text typed since the block was last saved goes in as the steps typing is (a word each),
+        // so one Ctrl+Z after a mark or a list button takes back the button, not the whole line.
+        let lead = ops.iter().take_while(|o| o["op"] == "edit_text").count();
+        let typed = if editing && lead > 0 {
+            crate::notebooks_model::typing_steps(&block, &self.doc_input.read(cx).value())
+        } else {
+            Vec::new()
+        };
+        if typed.is_empty() {
+            self.write_recorded(value, After::Nothing, cx);
+        } else {
+            let mut groups = typed;
+            groups.push(ops[lead..].to_vec());
+            self.write_steps(groups, After::Nothing, cx);
+        }
+        if editing {
+            self.editing = Some(id.to_owned());
+            self.refocus_field(sel, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Changes the look of the block the bar acts on: `build` makes the meta ops, or none.
+    fn change_look(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl Fn(&Block) -> Option<Value>,
+    ) {
+        if self.doc_all && self.docs_live() {
+            self.look_all(build, cx);
+            return;
+        }
+        if !self.docs_live() || self.pending_edit_text.is_some() {
+            return;
+        }
+        let Some(id) = self.doc_target() else {
+            return;
+        };
+        let Some(block) = self.state.block(&id).cloned() else {
+            return;
+        };
+        let Some(ops) = build(&block) else {
+            return;
+        };
+        let mut all = self.pending_text_ops(&id, &block, cx);
+        match ops {
+            Value::Array(more) => all.extend(more),
+            one => all.push(one),
+        }
+        self.write_block_ops(&id, all, window, cx);
+    }
+
+    pub fn set_align(&mut self, to: Align, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_look(window, cx, |b| align_ops(b, to));
+    }
+
+    /// Tab and Shift+Tab (and the bar): one level deeper or shallower, so a list item nests.
+    pub fn indent_block(&mut self, delta: i8, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_look(window, cx, |b| indent_ops(b, delta));
+    }
+
+    pub fn set_font(&mut self, to: DocFont, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc_menu = None;
+        self.change_look(window, cx, |b| font_ops(b, to));
+        cx.notify();
+    }
+
+    /// The size of a block in points: its own, else its type's.
+    fn block_size(block: &Block) -> f32 {
+        block.look.size.map_or_else(
+            || crate::notebooks_model::doc_block_style(DocBlock::of(block)).0,
+            f32::from,
+        )
+    }
+
+    /// The A- and A+ buttons: one point smaller or larger, within 8 to 72 pt.
+    pub fn step_size(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_look(window, cx, |b| {
+            let own = crate::notebooks_model::doc_block_style(DocBlock::of(b))
+                .0
+                .round() as i32;
+            let to = (Self::block_size(b).round() as i32 + delta)
+                .clamp(i32::from(*SIZE_RANGE.start()), i32::from(*SIZE_RANGE.end()));
+            size_ops(b, (to != own).then_some(to as u8))
+        });
+    }
+
+    // ---- The whole document selected (Ctrl+A twice) ----------------------------------------
+
+    /// Whether the whole document is selected.
+    pub fn doc_all(&self) -> bool {
+        self.doc_all
+    }
+
+    /// Ends the whole-document selection (a click, Find, another page or document, Annotate).
+    fn clear_doc_all(&mut self, cx: &mut Context<Self>) {
+        if self.doc_all {
+            self.doc_all = false;
+            cx.notify();
+        }
+    }
+
+    /// Ctrl+A in a block that is already all selected or empty, or with no block open: selects
+    /// every block, so Copy, Delete and the format bar act on the whole document.
+    pub fn select_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.documents || self.annotate {
+            return;
+        }
+        self.commit_edit(cx);
+        if self.editing.is_some() {
+            return; // the block is still opening
+        }
+        self.doc_menu = None;
+        self.doc_range = None;
+        self.doc_all = self.state.pages.iter().any(|p| !p.blocks.is_empty());
+        self.view_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The blocks that are selected, dividers too: the whole document, or the dragged range.
+    fn doc_range_blocks(&self) -> Vec<Block> {
+        let all: Vec<&Block> = self
+            .state
+            .pages
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .collect();
+        let Some((from, to)) = &self.doc_range else {
+            return all.into_iter().cloned().collect();
+        };
+        let at = |id: &String| all.iter().position(|b| &b.id == id);
+        match (at(from), at(to)) {
+            (Some(a), Some(b)) => all[a.min(b)..=a.max(b)]
+                .iter()
+                .map(|b| (*b).clone())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The text blocks that are selected, in order (a divider has no text).
+    fn doc_all_blocks(&self) -> Vec<Block> {
+        let mut blocks = self.doc_range_blocks();
+        blocks.retain(|b| !b.look.divider);
+        blocks
+    }
+
+    /// The block the pointer is on.
+    fn block_under(&self, at: Point<Pixels>) -> Option<String> {
+        self.block_rects
+            .borrow()
+            .iter()
+            .find(|(_, r)| r.contains(&at))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// The block at the pointer's height: the one above it when the pointer is between blocks,
+    /// the first or last when it is beyond them.
+    fn block_at_height(&self, y: Pixels) -> Option<String> {
+        let rects = self.block_rects.borrow();
+        let mut shown: Vec<(&String, &Bounds<Pixels>)> = rects.iter().collect();
+        shown.sort_by(|a, b| a.1.origin.y.partial_cmp(&b.1.origin.y).unwrap());
+        shown
+            .iter()
+            .rev()
+            .find(|(_, r)| r.origin.y <= y)
+            .or_else(|| shown.first())
+            .map(|(id, _)| (*id).clone())
+    }
+
+    /// A press that began in a block and moves into another: every block between them is
+    /// selected, so Copy, Delete, the format bar and the list buttons act on all of them.
+    fn drag_across_blocks(
+        &mut self,
+        ev: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.doc_drag = None;
+            return;
+        }
+        let Some(anchor) = self.doc_drag.clone() else {
+            return;
+        };
+        let Some(head) = self.block_at_height(ev.position.y) else {
+            return;
+        };
+        if !self.doc_all {
+            if head == anchor {
+                return; // still inside the block: its own text selection
+            }
+            self.commit_edit(cx);
+            if self.editing.is_some() {
+                return; // the block is still opening
+            }
+            self.selection = None;
+            self.doc_menu = None;
+        }
+        let range = Some((anchor, head));
+        if self.doc_all && self.doc_range == range {
+            return;
+        }
+        self.doc_range = range;
+        self.doc_all = true;
+        self.view_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The keys of a selected document: delete, copy, cut, typing over it, bold and the like.
+    /// True when the key was taken.
+    fn doc_all_key(&mut self, ev: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+        // Only while the view itself holds the keys: not in Find, the title or a popover's input.
+        if !self.view_focus.is_focused(window) {
+            return false;
+        }
+        let m = ev.keystroke.modifiers;
+        let cmd = m.control || m.platform;
+        let key = ev.keystroke.key.as_str();
+        match key {
+            "escape" | "left" | "right" | "up" | "down" | "home" | "end" | "pageup"
+            | "pagedown" => {
+                self.doc_all = false;
+                cx.notify();
+                // Escape also closes Find or a popover: let it through.
+                return key != "escape" || (!self.find_open && self.doc_menu.is_none());
+            }
+            "backspace" | "delete" if !cmd => self.replace_document(String::new(), cx),
+            "enter" if !cmd => self.replace_document(String::new(), cx),
+            "c" if cmd && !m.shift => self.copy_document(cx),
+            "x" if cmd && !m.shift => {
+                self.copy_document(cx);
+                self.replace_document(String::new(), cx);
+            }
+            "b" if cmd && !m.shift => self.mark_all(Mark::Bold, cx),
+            "i" if cmd && !m.shift => self.mark_all(Mark::Italic, cx),
+            "u" if cmd && !m.shift => self.mark_all(Mark::Underline, cx),
+            "e" if cmd && !m.shift => self.mark_all(Mark::Code, cx),
+            "x" if cmd && m.shift => self.mark_all(Mark::Strike, cx),
+            _ => {
+                // Typing replaces the document, as in any editor.
+                let typed = ev
+                    .keystroke
+                    .key_char
+                    .as_deref()
+                    .filter(|c| !cmd && !m.alt && c.chars().all(|ch| !ch.is_control()));
+                match typed {
+                    Some(c) => self.replace_document(c.to_owned(), cx),
+                    None => return false,
+                }
+            }
+        }
+        true
+    }
+
+    fn copy_document(&self, cx: &mut Context<Self>) {
+        let text: Vec<String> = self
+            .doc_all_blocks()
+            .iter()
+            .map(|b| text_of(&b.spans))
+            .collect();
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.join("\n")));
+    }
+
+    /// Delete (or typing) over the selected document: the first block keeps `with` as its text and
+    /// is a plain paragraph again, every other block goes, as one undo step. The caret is in it.
+    fn replace_document(&mut self, with: String, cx: &mut Context<Self>) {
+        if !self.docs_live() {
+            return;
+        }
+        let blocks = self.doc_all_blocks();
+        let Some(first) = blocks.first().cloned() else {
+            return;
+        };
+        let mut ops: Vec<Value> = Vec::new();
+        for b in self.doc_range_blocks().iter().filter(|b| b.id != first.id) {
+            match delete_ops(&b.id) {
+                Value::Array(more) => ops.extend(more),
+                one => ops.push(one),
+            }
+        }
+        ops.extend(crate::notebooks_model::doc_edit_ops(&first, &with));
+        if let Some(Value::Array(more)) =
+            crate::notebooks_model::set_block_type_ops(&first, DocBlock::Paragraph)
+        {
+            ops.extend(more);
+        }
+        ops.extend(clear_look_ops(&first));
+        self.doc_all = false;
+        self.field_undos = 0;
+        self.state.set_doc_block_text(&first.id, &with);
+        self.write_recorded(Value::Array(ops), After::Nothing, cx);
+        self.begin_edit_at(&first.id, Caret::End, cx);
+        cx.notify();
+    }
+
+    /// Writes the ops of several blocks as one undo step, showing the marks and looks at once.
+    fn write_each(&mut self, per_block: Vec<(String, Vec<Value>)>, cx: &mut Context<Self>) {
+        let mut all = Vec::new();
+        for (id, ops) in per_block {
+            let Some(block) = self.state.block(&id).cloned() else {
+                continue;
+            };
+            if let Ok(parsed) = parse_ops(&Value::Array(ops.clone())) {
+                let spans = cboard_web::notes::apply_local(&block.spans, &id, &parsed);
+                self.state.set_block_spans(&id, spans);
+            }
+            self.state
+                .set_block_look(&id, look_after(block.look, &id, &ops));
+            all.extend(ops);
+        }
+        if all.is_empty() {
+            return;
+        }
+        self.field_undos = 0;
+        self.write_recorded(Value::Array(all), After::Nothing, cx);
+        cx.notify();
+    }
+
+    /// Toggles `mark` over the whole document: off when every block has it, else on everywhere.
+    fn mark_all(&mut self, mark: Mark, cx: &mut Context<Self>) {
+        if mark == Mark::Link || !self.docs_live() {
+            return; // a link needs its address, from one block
+        }
+        let blocks: Vec<Block> = self
+            .doc_all_blocks()
+            .into_iter()
+            .filter(|b| !text_of(&b.spans).is_empty())
+            .collect();
+        let has = |b: &Block| {
+            let n = text_of(&b.spans).chars().count();
+            cboard_web::notes::has_mark(&b.spans, 0, n, mark.key())
+        };
+        let remove = blocks.iter().all(has);
+        let per = blocks
+            .iter()
+            .filter(|b| remove || !has(b))
+            .filter_map(|b| {
+                let text = text_of(&b.spans);
+                mark_ops(b, &text, 0..text.len(), mark, None).map(|ops| (b.id.clone(), ops))
+            })
+            .collect();
+        self.write_each(per, cx);
+    }
+
+    fn color_all(&mut self, kind: ColorMark, value: Option<&str>, cx: &mut Context<Self>) {
+        let per = self
+            .doc_all_blocks()
+            .iter()
+            .filter_map(|b| {
+                let text = text_of(&b.spans);
+                set_mark_value_ops(b, &text, 0..text.len(), kind.key(), value)
+                    .map(|ops| (b.id.clone(), ops))
+            })
+            .collect();
+        self.write_each(per, cx);
+    }
+
+    fn clear_all(&mut self, cx: &mut Context<Self>) {
+        let per = self
+            .doc_all_blocks()
+            .iter()
+            .map(|b| {
+                let text = text_of(&b.spans);
+                let mut ops = clear_marks_ops(b, &text, 0..text.len());
+                if let Some(Value::Array(more)) =
+                    crate::notebooks_model::set_block_type_ops(b, DocBlock::Paragraph)
+                {
+                    ops.extend(more);
+                }
+                ops.extend(clear_look_ops(b));
+                (b.id.clone(), ops)
+            })
+            .collect();
+        self.write_each(per, cx);
+    }
+
+    /// A look change (alignment, indent, font, size, block type) on every block.
+    fn look_all(&mut self, build: impl Fn(&Block) -> Option<Value>, cx: &mut Context<Self>) {
+        let per = self
+            .doc_all_blocks()
+            .iter()
+            .filter_map(|b| {
+                let ops = match build(b)? {
+                    Value::Array(ops) => ops,
+                    one => vec![one],
+                };
+                Some((b.id.clone(), ops))
+            })
+            .collect();
+        self.write_each(per, cx);
+    }
+
+    /// Strips the inline marks of the selection (the whole block when none is open) and puts the
+    /// block back to a plain paragraph.
+    pub fn clear_formatting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.doc_all && self.docs_live() {
+            self.clear_all(cx);
+            return;
+        }
+        if !self.docs_live() || self.pending_edit_text.is_some() {
+            return;
+        }
+        let Some(id) = self.doc_target() else {
+            return;
+        };
+        let Some(block) = self.state.block(&id).cloned() else {
+            return;
+        };
+        let mut ops = if self.editing_block() == Some(id.as_str()) {
+            let (text, sel) = self.doc_selection(cx);
+            clear_marks_ops(&block, &text, sel)
+        } else {
+            let text = text_of(&block.spans);
+            let all = 0..text.len();
+            clear_marks_ops(&block, &text, all)
+        };
+        if let Some(Value::Array(more)) =
+            crate::notebooks_model::set_block_type_ops(&block, DocBlock::Paragraph)
+        {
+            ops.extend(more);
+        }
+        ops.extend(clear_look_ops(&block));
+        self.write_block_ops(&id, ops, window, cx);
+    }
+
+    /// The text or highlight colour of the selection, when it is one colour.
+    fn active_color(&self, kind: ColorMark, cx: &gpui_kit::App) -> Option<String> {
+        let block = self.editing_block().and_then(|id| self.state.block(id))?;
+        let (text, sel) = self.doc_selection(cx);
+        let spans = doc_text::spans_after_text(&block.spans, &text);
+        uniform_mark_value(&spans, &text, sel, kind.key())
+    }
+
+    /// A swatch of a colour palette (None clears): colours the selection of the open block.
+    pub fn apply_color(
+        &mut self,
+        kind: ColorMark,
+        value: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.doc_menu = None;
+        cx.notify();
+        if self.doc_all && self.docs_live() {
+            self.color_all(kind, value, cx);
+            return;
+        }
+        if !self.docs_live() || self.pending_edit_text.is_some() {
+            return;
+        }
+        let Some(id) = self.editing_block().map(str::to_owned) else {
+            return;
+        };
+        let Some(block) = self.state.block(&id).cloned() else {
+            return;
+        };
+        let (text, sel) = self.doc_selection(cx);
+        if let Some(ops) = set_mark_value_ops(&block, &text, sel, kind.key(), value) {
+            self.write_block_ops(&id, ops, window, cx);
+        }
+    }
+
+    fn toggle_menu(&mut self, menu: DocMenu, cx: &mut Context<Self>) {
+        self.doc_menu = if self.doc_menu == Some(menu) {
+            None
+        } else {
+            Some(menu)
+        };
+        cx.notify();
+    }
+
+    // ---- Markdown shortcuts and the divider ---------------------------------------------------
+
+    /// A typed `# `, `- `, `1. `, `[] ` or `> ` at the start of a paragraph becomes that block, with
+    /// the prefix removed, in one write.
+    fn try_markdown_shortcut(
+        &mut self,
+        id: &str,
+        text: &str,
+        caret: usize,
+        before: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((kind, len)) = doc_tools::shortcut_fired(text, caret, before) else {
+            return false;
+        };
+        let Some(block) = self.state.block(id).cloned() else {
+            return false;
+        };
+        if DocBlock::of(&block) != DocBlock::Paragraph || block.look.divider {
+            return false;
+        }
+        let rest: String = text.chars().skip(len).collect();
+        let mut ops = crate::notebooks_model::doc_edit_ops(&block, &rest);
+        if let Some(Value::Array(more)) = crate::notebooks_model::set_block_type_ops(&block, kind) {
+            ops.extend(more);
+        }
+        self.state.set_doc_block_text(id, &rest);
+        self.state.show_block_type(id, kind);
+        self.pending_edit_text = Some(rest);
+        self.pending_cursor = Some(Caret::Start);
+        self.field_prev_len = 0;
+        self.write_recorded(Value::Array(ops), After::Nothing, cx);
+        cx.notify();
+        true
+    }
+
+    /// The page and the position of `id` among its page's children.
+    fn page_of(&self, id: &str) -> Option<(String, usize)> {
+        self.state.pages.iter().find_map(|pg| {
+            pg.blocks
+                .iter()
+                .find(|b| b.id == id)
+                .map(|b| (pg.id.clone(), b.pos))
+        })
+    }
+
+    /// A paragraph typed as `---` (Enter) becomes a divider, and a new paragraph opens after it.
+    fn make_divider(&mut self, block: Block, cx: &mut Context<Self>) {
+        let Some((page, pos)) = self.page_of(&block.id) else {
+            return;
+        };
+        let mut ops = make_divider_ops(&block);
+        if let Value::Array(more) = cboard_web::notes::add_block_ops(&page, Some(pos + 1), None) {
+            ops.extend(more);
+        }
+        self.state.set_doc_block_text(&block.id, "");
+        let look = look_after(block.look, &block.id, &ops);
+        self.state.set_block_look(&block.id, look);
+        self.editing = None;
+        self.write_recorded(Value::Array(ops), After::EditNewBlock, cx);
+        cx.notify();
+    }
+
+    /// The bar's divider: a rule after the block being edited (it replaces an empty paragraph),
+    /// then a paragraph to carry on in.
+    pub fn insert_divider(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.docs_live() || self.pending_edit_text.is_some() {
+            return;
+        }
+        let last = self
+            .state
+            .pages
+            .last()
+            .and_then(|pg| pg.blocks.last())
+            .map(|b| b.id.clone());
+        let Some(id) = self
+            .editing_block()
+            .map(str::to_owned)
+            .or(self.doc_focus.clone())
+            .or(last)
+        else {
+            return;
+        };
+        let Some(block) = self.state.block(&id).cloned() else {
+            return;
+        };
+        let Some((page, pos)) = self.page_of(&id) else {
+            return;
+        };
+        let typed = if self.editing_block() == Some(id.as_str()) {
+            Some(self.doc_input.read(cx).value().to_string())
+        } else {
+            None
+        };
+        let text = typed.clone().unwrap_or_else(|| text_of(&block.spans));
+        if text.is_empty() && DocBlock::of(&block) == DocBlock::Paragraph && !block.look.divider {
+            self.make_divider(block, cx);
+            return;
+        }
+        let mut ops = typed
+            .as_deref()
+            .map(|t| crate::notebooks_model::doc_edit_ops(&block, t))
+            .unwrap_or_default();
+        if let Some(t) = &typed {
+            self.state.set_doc_block_text(&id, t);
+        }
+        if let Value::Array(more) = divider_ops(&page, pos + 1) {
+            ops.extend(more);
+        }
+        self.editing = None;
+        self.write_recorded(Value::Array(ops), After::EditNewBlock, cx);
+        cx.notify();
+    }
+
+    /// The divider's ✕: the rule goes.
+    fn delete_divider(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.editable {
+            self.write_recorded(
+                serde_json::json!([{"op": "delete", "node": id}]),
+                After::Nothing,
+                cx,
+            );
+        }
+    }
+
+    // ---- Find and Replace ---------------------------------------------------------------------
+
+    /// What each block draws, with the text of the block being edited as typed: what Find reads.
+    fn doc_rendered(&self, cx: &gpui_kit::App) -> Vec<(String, Rendered)> {
+        let live = self
+            .editing_block()
+            .filter(|_| self.pending_edit_text.is_none())
+            .map(|id| (id.to_owned(), self.doc_input.read(cx).value().to_string()));
+        self.state
+            .pages
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .filter(|b| !b.look.divider)
+            .map(|b| {
+                let spans = match &live {
+                    Some((id, typed)) if *id == b.id => doc_text::spans_after_text(&b.spans, typed),
+                    _ => b.spans.clone(),
+                };
+                (b.id.clone(), render_spans(&spans, &|t| self.cite_label(t)))
+            })
+            .collect()
+    }
+
+    fn find_query(&self, cx: &gpui_kit::App) -> String {
+        self.find_input.read(cx).value().to_string()
+    }
+
+    fn hits(&self, cx: &gpui_kit::App) -> Vec<Hit> {
+        if !self.find_open {
+            return Vec::new();
+        }
+        doc_tools::find_hits(&self.doc_rendered(cx), &self.find_query(cx))
+    }
+
+    /// Ctrl+F (find) and Ctrl+H (replace): the bar opens top right and takes the focus, with the
+    /// selected text as the query.
+    pub fn open_find(&mut self, replace: bool, cx: &mut Context<Self>) {
+        self.doc_all = false;
+        if !self.documents {
+            return;
+        }
+        let seed = (self.editing_block().is_some() && self.pending_edit_text.is_none())
+            .then(|| {
+                let (text, sel) = self.doc_selection(cx);
+                text.get(sel).map(str::to_owned)
+            })
+            .flatten()
+            .filter(|s| !s.is_empty() && !s.contains('\n'));
+        // Every block draws as text while the bar is open, so its hits show.
+        self.commit_edit(cx);
+        self.find_open = true;
+        self.pending_find = Some((seed, replace));
+        cx.notify();
+    }
+
+    pub fn find_open(&self) -> bool {
+        self.find_open
+    }
+
+    /// How many hits the query has and which one is in view (tests and the status line).
+    pub fn find_counts(&self, cx: &gpui_kit::App) -> (usize, usize) {
+        let len = self.hits(cx).len();
+        (len, self.find_cur.min(len.saturating_sub(1)))
+    }
+
+    /// The last write error shown to the user, if any.
+    pub fn last_error(&self) -> Option<String> {
+        self.error.clone()
+    }
+
+    /// The text in the open field (what is typed, before it is saved).
+    /// The selected range of the open field, in bytes of its text.
+    pub fn field_selection(&self, cx: &gpui_kit::App) -> std::ops::Range<usize> {
+        self.doc_selection(cx).1
+    }
+
+    /// The blocks a selected document or a drag across blocks has selected, in order.
+    pub fn selected_blocks(&self) -> Vec<String> {
+        if !self.doc_all {
+            return Vec::new();
+        }
+        self.doc_all_blocks().into_iter().map(|b| b.id).collect()
+    }
+
+    pub fn field_text(&self, cx: &gpui_kit::App) -> String {
+        self.doc_input.read(cx).value().to_string()
+    }
+
+    /// Where the text of the open field starts on screen, so a test can compare it with where the
+    /// same text is drawn when the block is not open.
+    pub fn field_text_origin(&self, cx: &gpui_kit::App) -> Option<Point<Pixels>> {
+        self.doc_input.read(cx).text_bounds().map(|b| b.origin)
+    }
+
+    /// The words and characters of the sheet as drawn.
+    pub fn doc_counts(&self, cx: &gpui_kit::App) -> (usize, usize) {
+        let drawn = self.doc_rendered(cx);
+        doc_tools::doc_stats(drawn.iter().map(|(_, r)| r.text.as_str()))
+    }
+
+    /// The title as typed so far while it is renamed in the header.
+    pub fn title_text(&self, cx: &gpui_kit::App) -> String {
+        self.title_input.read(cx).value().to_string()
+    }
+
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_open {
+            self.find_open = false;
+            self.find_note = None;
+            self.find_cur = 0;
+            self.view_focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn find_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.find_open {
+            return;
+        }
+        self.find_cur = 0;
+        self.find_note = None;
+        self.reveal_hit(cx);
+        cx.notify();
+    }
+
+    /// Enter and Shift+Enter in the find field, and the arrows: the next or previous hit.
+    pub fn find_step(&mut self, forward: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.hits(cx).len();
+        self.find_cur = doc_tools::step_hit(self.find_cur.min(len.saturating_sub(1)), len, forward);
+        self.reveal_hit(cx);
+        cx.notify();
+    }
+
+    /// Scrolls the hit in view into the viewport.
+    fn reveal_hit(&self, cx: &gpui_kit::App) {
+        let hits = self.hits(cx);
+        let Some(hit) = hits.get(self.find_cur.min(hits.len().saturating_sub(1))) else {
+            return;
+        };
+        let Some(rect) = self.block_rects.borrow().get(&hit.block).copied() else {
+            return;
+        };
+        let view = self.scroll.bounds();
+        let top: f32 = (rect.top() - view.top()).into();
+        let height: f32 = view.size.height.into();
+        if top < 48.0 || top > height - 96.0 {
+            let o = self.scroll.offset();
+            let max: f32 = self.scroll.max_offset().y.into();
+            let y: f32 = o.y.into();
+            self.scroll.set_offset(point(
+                o.x,
+                px((y - (top - height * 0.3)).clamp(-max.max(0.0), 0.0)),
+            ));
+        }
+    }
+
+    /// Replaces the hit in view and moves on to the next.
+    pub fn replace_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.docs_live() {
+            return;
+        }
+        self.commit_edit(cx);
+        let hits = self.hits(cx);
+        if hits.is_empty() {
+            return;
+        }
+        let cur = self.find_cur.min(hits.len() - 1);
+        let with = self.replace_input.read(cx).value().to_string();
+        let ops = doc_tools::replace_ops(&[&hits[cur]], &with);
+        let block = hits[cur].block.clone();
+        self.write_block_ops(&block, ops, window, cx);
+        // A replacement that still matches is stepped over; otherwise the hit is gone.
+        // The replacement may carry the query any number of times; those new hits come first.
+        let query = self.find_query(cx).to_lowercase();
+        let added = if query.is_empty() {
+            0
+        } else {
+            with.to_lowercase().matches(&query).count()
+        };
+        self.find_cur = cur + added;
+        // Past the last hit the counter wraps to the first.
+        if self.find_cur >= hits.len() - 1 + added {
+            self.find_cur = 0;
+        }
+        self.find_note = None;
+        self.reveal_hit(cx);
+        cx.notify();
+    }
+
+    /// Replaces every hit in one write (one undo step; a very long list goes in several).
+    pub fn replace_all(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.docs_live() {
+            return;
+        }
+        self.commit_edit(cx);
+        let hits = self.hits(cx);
+        if hits.is_empty() {
+            return;
+        }
+        let with = self.replace_input.read(cx).value().to_string();
+        let refs: Vec<&Hit> = hits.iter().collect();
+        let ops = doc_tools::replace_ops(&refs, &with);
+        let value = Value::Array(ops.clone());
+        if let Ok(parsed) = parse_ops(&value) {
+            let ids: HashSet<&str> = hits.iter().map(|h| h.block.as_str()).collect();
+            for id in ids {
+                if let Some(block) = self.state.block(id).cloned() {
+                    let spans = cboard_web::notes::apply_local(&block.spans, id, &parsed);
+                    self.state.set_block_spans(id, spans);
+                }
+            }
+        }
+        // The server takes 500 ops in a call.
+        for chunk in ops.chunks(400) {
+            self.write_recorded(Value::Array(chunk.to_vec()), After::Nothing, cx);
+        }
+        self.find_cur = 0;
+        self.find_note = Some(format!("Replaced {}", hits.len()));
+        cx.notify();
+    }
+
+    // ---- Header title, word count ---------------------------------------------------------------
+
+    /// A click on the document's title in the header: it becomes a field.
+    pub fn begin_title_edit(&mut self, cx: &mut Context<Self>) {
+        self.doc_all = false;
+        if !self.documents || !self.editable || self.title_edit {
+            return;
+        }
+        let Some(title) = self.state.selected_notebook().map(|n| n.title.clone()) else {
+            return;
+        };
+        self.commit_edit(cx);
+        self.title_edit = true;
+        self.pending_title_text = Some(title);
+        cx.notify();
+    }
+
+    pub fn title_editing(&self) -> bool {
+        self.title_edit
+    }
+
+    fn commit_title(&mut self, cx: &mut Context<Self>) {
+        if self.pending_title_text.is_some() || !self.title_edit {
+            return;
+        }
+        self.title_edit = false;
+        let Some((id, current)) = self
+            .state
+            .selected_notebook()
+            .map(|n| (n.id.clone(), n.title.clone()))
+        else {
+            return;
+        };
+        let title = self.title_input.read(cx).value().to_string();
+        if let Some(ops) = rename_ops(&id, &current, &title) {
+            self.state.set_title(&id, &title);
+            self.write(ops, After::Nothing, cx);
+        }
+        cx.notify();
+    }
+
+    fn cancel_title(&mut self, cx: &mut Context<Self>) {
+        self.pending_title_text = None;
+        if std::mem::take(&mut self.title_edit) {
+            cx.notify();
+        }
+    }
+
+    /// Ctrl+Shift+C: shows or hides the word count.
+    pub fn toggle_stats(&mut self, cx: &mut Context<Self>) {
+        self.stats_open = !self.stats_open;
+        cx.notify();
+    }
+
+    pub fn stats_open(&self) -> bool {
+        self.stats_open
     }
 }
 
@@ -5770,6 +8155,182 @@ mod tests {
         server.shutdown();
     }
 
+    /// Writes `groups` as one request, each an undo step, and reads the document back.
+    async fn write_steps_to(
+        api: &ApiClient,
+        project: &str,
+        nb: &str,
+        st: &mut NotebookState,
+        history: &mut cboard_core::undo::UndoHistory,
+        groups: Vec<Value>,
+    ) {
+        let scene = st.scene.clone().unwrap();
+        let steps = crate::notebooks_model::capture_steps(history, &scene, &groups);
+        assert_eq!(steps.len(), groups.len(), "every group is captured");
+        let flat: Vec<Value> = groups
+            .into_iter()
+            .flat_map(|g| g.as_array().cloned().unwrap_or_default())
+            .collect();
+        let reply = api
+            .write_scene_ops(project, Value::Array(flat))
+            .await
+            .unwrap();
+        crate::notebooks_model::record_steps(
+            history,
+            steps,
+            &crate::scene::created_nodes_from_reply(&reply),
+        );
+        load_pages(api, project, nb, st).await;
+    }
+
+    /// One undo or redo, as the view does it: replay the inverse, then read back.
+    async fn replay_to(
+        api: &ApiClient,
+        project: &str,
+        nb: &str,
+        st: &mut NotebookState,
+        history: &mut cboard_core::undo::UndoHistory,
+        undo: bool,
+    ) {
+        let scene = st.scene.clone().unwrap();
+        let snapshot = SceneView(&scene);
+        let replay = if undo {
+            history.undo(&snapshot)
+        } else {
+            history.redo(&snapshot)
+        }
+        .unwrap()
+        .expect("a step to replay");
+        let reply = api
+            .write_scene_ops(project, serde_json::to_value(&replay.ops).unwrap())
+            .await
+            .unwrap();
+        history.resolve(&replay, &crate::scene::created_nodes_from_reply(&reply));
+        load_pages(api, project, nb, st).await;
+    }
+
+    fn doc_texts_of(st: &NotebookState) -> Vec<String> {
+        st.pages[0]
+            .blocks
+            .iter()
+            .map(|b| text_of(&b.spans))
+            .collect()
+    }
+
+    #[test]
+    fn typed_words_and_enter_undo_one_step_at_a_time_on_the_embedded_server() {
+        use crate::notebooks_model::{create_document_ops, typing_steps};
+        use cboard_core::undo::UndoHistory;
+        let data = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let api = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let project = api.create_project("Undo", "private").await.unwrap().id;
+            let reply = api
+                .write_scene_ops(&project, create_document_ops("Doc"))
+                .await
+                .unwrap();
+            let nb = reply
+                .created
+                .iter()
+                .find(|c| c.client_id.as_deref() == Some("nb"))
+                .map(|c| c.node_id.clone())
+                .unwrap();
+            let mut st = NotebookState::for_documents(Default::default());
+            st.apply_list(&api.fetch_notes_scene(&project, None).await.unwrap());
+            load_pages(&api, &project, &nb, &mut st).await;
+            let page = st.pages[0].id.clone();
+            api.write_scene_ops(
+                &project,
+                cboard_web::notes::add_block_ops(&page, Some(0), None),
+            )
+            .await
+            .unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            let first = st.pages[0].blocks[0].clone();
+            let mut history = UndoHistory::new();
+
+            // A line typed and Enter: one write, a step per word and one for the split.
+            let line = "Brand new line";
+            let mut groups: Vec<Value> = typing_steps(&first, line)
+                .into_iter()
+                .map(Value::Array)
+                .collect();
+            assert_eq!(groups.len(), 3, "a step per word");
+            let mut typed = first.clone();
+            typed.spans = crate::doc_text::spans_after_text(&first.spans, line);
+            groups.push(Value::Array(
+                cboard_web::notes::split_ops(&page, &typed, line.chars().count())
+                    .iter()
+                    .filter_map(|op| serde_json::to_value(op).ok())
+                    .collect(),
+            ));
+            write_steps_to(&api, &project, &nb, &mut st, &mut history, groups).await;
+            assert_eq!(doc_texts_of(&st), [line, ""]);
+
+            // Each Ctrl+Z takes back one step: the new line, then a word at a time.
+            for expect in [
+                vec!["Brand new line"],
+                vec!["Brand new "],
+                vec!["Brand "],
+                vec![""],
+            ] {
+                replay_to(&api, &project, &nb, &mut st, &mut history, true).await;
+                assert_eq!(doc_texts_of(&st), expect);
+            }
+            replay_to(&api, &project, &nb, &mut st, &mut history, false).await;
+            assert_eq!(doc_texts_of(&st), ["Brand "]);
+
+            // The whole document deleted but its first block, then one undo: every block is back.
+            let more = ["Second", "Third"];
+            for i in 0..more.len() {
+                api.write_scene_ops(
+                    &project,
+                    cboard_web::notes::add_block_ops(&page, Some(i + 1), None),
+                )
+                .await
+                .unwrap();
+            }
+            load_pages(&api, &project, &nb, &mut st).await;
+            for (i, t) in more.iter().enumerate() {
+                let ops = crate::notebooks_model::doc_edit_ops(&st.pages[0].blocks[i + 1], t);
+                api.write_scene_ops(&project, Value::Array(ops))
+                    .await
+                    .unwrap();
+            }
+            load_pages(&api, &project, &nb, &mut st).await;
+            assert_eq!(doc_texts_of(&st), ["Brand ", "Second", "Third"]);
+            let mut ops: Vec<Value> = Vec::new();
+            for b in &st.pages[0].blocks[1..] {
+                ops.extend(delete_ops(&b.id).as_array().cloned().unwrap_or_default());
+            }
+            ops.extend(crate::notebooks_model::doc_edit_ops(
+                &st.pages[0].blocks[0],
+                "",
+            ));
+            write_steps_to(
+                &api,
+                &project,
+                &nb,
+                &mut st,
+                &mut history,
+                vec![Value::Array(ops)],
+            )
+            .await;
+            assert_eq!(doc_texts_of(&st), [""]);
+            replay_to(&api, &project, &nb, &mut st, &mut history, true).await;
+            assert_eq!(doc_texts_of(&st), ["Brand ", "Second", "Third"]);
+            replay_to(&api, &project, &nb, &mut st, &mut history, false).await;
+            assert_eq!(doc_texts_of(&st), [""]);
+        });
+        drop(api);
+        server.shutdown();
+    }
+
     #[test]
     fn document_lists_marks_cites_and_margin_ink_persist_through_the_embedded_server() {
         use crate::{
@@ -5902,6 +8463,132 @@ mod tests {
             // It follows the block when the block moves down the sheet.
             let moved = stroke.origin(Some(cboard_canvas::Point::new(68.0, 300.0)));
             assert!((moved.y - (stroke.y + 200.0)).abs() < 0.01);
+        });
+        drop(api);
+        server.shutdown();
+    }
+
+    #[test]
+    fn colour_look_and_divider_persist_through_the_embedded_server() {
+        use crate::{
+            doc_text::{clear_marks_ops, set_mark_value_ops},
+            notebooks_model::{
+                align_ops, create_document_ops, divider_ops, font_ops, indent_ops,
+                make_divider_ops, size_ops,
+            },
+        };
+        use cboard_web::notes::{has_mark, Align, DocFont};
+        let data = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let api = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let project = api.create_project("Docs", "private").await.unwrap().id;
+            let reply = api
+                .write_scene_ops(&project, create_document_ops("Doc"))
+                .await
+                .unwrap();
+            let nb = reply
+                .created
+                .iter()
+                .find(|c| c.client_id.as_deref() == Some("nb"))
+                .map(|c| c.node_id.clone())
+                .unwrap();
+            let mut st = NotebookState::for_documents(Default::default());
+            st.apply_list(&api.fetch_notes_scene(&project, None).await.unwrap());
+            load_pages(&api, &project, &nb, &mut st).await;
+            let page = st.pages[0].id.clone();
+            let reply = api
+                .write_scene_ops(
+                    &project,
+                    cboard_web::notes::add_block_ops(&page, Some(0), None),
+                )
+                .await
+                .unwrap();
+            let block = reply
+                .created
+                .iter()
+                .find(|c| c.client_id.as_deref() == Some("b"))
+                .map(|c| c.node_id.clone())
+                .unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            let text = "Hello brave world";
+            let ops = edit_block_ops(st.block(&block).unwrap(), text).unwrap();
+            api.write_scene_ops(&project, ops).await.unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+
+            // Colour and highlight marks, then Clear formatting, against the real validator.
+            for (key, value) in [("color", "#dc2626"), ("highlight", "#fef08a")] {
+                let ops =
+                    set_mark_value_ops(st.block(&block).unwrap(), text, 6..11, key, Some(value))
+                        .unwrap();
+                api.write_scene_ops(&project, Value::Array(ops))
+                    .await
+                    .unwrap();
+            }
+            load_pages(&api, &project, &nb, &mut st).await;
+            let b = st.block(&block).unwrap();
+            assert!(has_mark(&b.spans, 6, 11, "color") && has_mark(&b.spans, 6, 11, "highlight"));
+            assert!(!has_mark(&b.spans, 0, 5, "color"));
+            let ops = clear_marks_ops(st.block(&block).unwrap(), text, 0..text.len());
+            api.write_scene_ops(&project, Value::Array(ops))
+                .await
+                .unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            assert!(!has_mark(&st.block(&block).unwrap().spans, 6, 11, "color"));
+            // The server refuses a colour that is not a hex code.
+            let bad = serde_json::json!([{"op": "mark", "node": block, "start": 0, "end": 3,
+                "key": "color", "value": "red"}]);
+            assert!(api.write_scene_ops(&project, bad).await.is_err());
+
+            // Alignment, indent, font and size are block meta, read back as the block's look.
+            for ops in [
+                align_ops(st.block(&block).unwrap(), Align::Justify),
+                indent_ops(st.block(&block).unwrap(), 2),
+                font_ops(st.block(&block).unwrap(), DocFont::Serif),
+                size_ops(st.block(&block).unwrap(), Some(24)),
+            ] {
+                api.write_scene_ops(&project, ops.unwrap()).await.unwrap();
+            }
+            load_pages(&api, &project, &nb, &mut st).await;
+            let look = st.block(&block).unwrap().look;
+            assert_eq!(
+                (look.align, look.indent, look.font, look.size),
+                (Align::Justify, 2, DocFont::Serif, Some(24))
+            );
+            // Back to the defaults removes the keys, so an old reader sees a plain block.
+            api.write_scene_ops(
+                &project,
+                align_ops(st.block(&block).unwrap(), Align::Left).unwrap(),
+            )
+            .await
+            .unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            assert_eq!(st.block(&block).unwrap().look.align, Align::Left);
+
+            // A divider is a paragraph with meta.divider, with a paragraph after it.
+            let at = st.pages[0].blocks.len();
+            let reply = api
+                .write_scene_ops(&project, divider_ops(&page, at))
+                .await
+                .unwrap();
+            assert!(reply
+                .created
+                .iter()
+                .any(|c| c.client_id.as_deref() == Some("b")));
+            load_pages(&api, &project, &nb, &mut st).await;
+            let blocks = st.pages[0].blocks.clone();
+            assert!(blocks[at].look.divider && !blocks[at + 1].look.divider);
+            // A typed "---" turns the open block itself into one.
+            let ops = make_divider_ops(&blocks[at + 1]);
+            api.write_scene_ops(&project, Value::Array(ops))
+                .await
+                .unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            assert!(st.pages[0].blocks[at + 1].look.divider);
         });
         drop(api);
         server.shutdown();

@@ -4,6 +4,7 @@ pub mod canvas_view;
 pub mod color_picker;
 pub mod context_menu;
 pub mod doc_text;
+pub mod doc_tools;
 mod docs_view;
 mod graph_api;
 mod graph_view;
