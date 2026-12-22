@@ -13,4 +13,4 @@ pub mod tokens;
 pub mod users;
 pub mod workspaces;
 
-pub use db::{Db, DbError};
+pub use db::{Db, DbError, PooledReader};
