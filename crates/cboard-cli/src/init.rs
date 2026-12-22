@@ -6,8 +6,8 @@ use crate::{config::InitConfig, migrate::DB_FILE, serve};
 use cboard_context::kit::{
     config::{is_uuid, DEFAULT_SERVER},
     init::{
-        bind_repository, create_project_http, existing_binding, infer_title, is_local_server,
-        repo_root,
+        bind_repository, create_project_http, existing_binding, infer_title, install_sync_hook,
+        is_local_server, repo_root,
     },
     mcp::local_healthy,
 };
@@ -40,6 +40,15 @@ async fn init(cwd: &Path, cfg: &InitConfig) -> Result<(), String> {
                     root.display()
                 ));
             }
+        }
+        if cfg.sync_hook {
+            let hook = install_sync_hook(&root)?;
+            log(&format!(
+                "{} post-commit sync hook at {}",
+                if hook.changed { "installed" } else { "kept" },
+                hook.path.display()
+            ));
+            return Ok(());
         }
         log(&format!(
             "{} is already bound to project {project} (server {server}); nothing to do",
@@ -116,6 +125,14 @@ async fn init(cwd: &Path, cfg: &InitConfig) -> Result<(), String> {
     ));
     for rel in &bound.ignored {
         log(&format!("added {rel} to .gitignore"));
+    }
+    if cfg.sync_hook {
+        let hook = install_sync_hook(&root)?;
+        log(&format!(
+            "{} post-commit sync hook at {}",
+            if hook.changed { "installed" } else { "kept" },
+            hook.path.display()
+        ));
     }
     log("global agent setup, once per machine: cboard setup");
     Ok(())

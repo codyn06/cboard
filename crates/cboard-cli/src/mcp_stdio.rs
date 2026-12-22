@@ -9,7 +9,7 @@
 use crate::{config::McpConfig, migrate::DB_FILE};
 use cboard_context::kit::{
     config::{find_root, read_token, resolve_config, token_fix, DEFAULT_SERVER},
-    mcp::{local_healthy, post_rpc},
+    mcp::{local_healthy, post_rpc, McpErrorKind},
     util::dotenv_env,
 };
 use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
@@ -29,21 +29,22 @@ use std::{
     io::{BufRead, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 
 /// A local server that does not answer `/healthz` this fast is treated as not running.
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(400);
+/// Minimum interval between `/healthz` probes while running offline in-process.
+const DEFAULT_HEALTH_COOLDOWN: Duration = Duration::from_secs(12);
 /// One forwarded request (a hosted server may need to wake up).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a client gets to answer `roots/list`.
 const ROOTS_TIMEOUT: Duration = Duration::from_secs(3);
-const ROOTS_REQUEST_ID: &str = "cboard-roots-1";
 const SERVER_ERROR: i64 = -32000;
 const PARSE_ERROR: i64 = -32700;
 
-/// The project a session talks to, resolved once from the workspace.
+/// The project a session talks to, resolved from the workspace.
 #[derive(Debug, Clone)]
 struct Target {
     api: String,
@@ -53,6 +54,12 @@ struct Target {
     token: Option<cboard_context::api::Token>,
     /// `.cboard.json` is unusable: every request answers with this.
     error: Option<String>,
+}
+
+impl Target {
+    fn same_binding(&self, other: &Self) -> bool {
+        self.api == other.api && self.project == other.project && self.hosted == other.hosted
+    }
 }
 
 fn resolve_target(root: Option<&Path>) -> Target {
@@ -135,7 +142,10 @@ fn rpc_error(id: &Value, code: i64, message: impl Into<String>) -> Value {
 
 struct Session {
     data_dir: PathBuf,
+    health_cooldown: Duration,
+    last_health_check: Option<Instant>,
     client_has_roots: bool,
+    next_roots_id: u64,
     target: Option<Target>,
     state: Option<Arc<AppState>>,
     pending: VecDeque<String>,
@@ -161,9 +171,12 @@ impl Session {
         })
     }
 
-    /// After `notifications/initialized`: ask a roots-capable client where its workspace is.
+    /// After `notifications/initialized` or `notifications/roots/list_changed`: ask a
+    /// roots-capable client where its workspace is and rebind if the resolved target changed.
     async fn discover_workspace(&mut self, rx: &mut mpsc::UnboundedReceiver<String>) {
-        emit(&json!({"jsonrpc": "2.0", "id": ROOTS_REQUEST_ID, "method": "roots/list"}));
+        let req_id = format!("cboard-roots-{}", self.next_roots_id);
+        self.next_roots_id += 1;
+        emit(&json!({"jsonrpc": "2.0", "id": req_id, "method": "roots/list"}));
         let deadline = tokio::time::Instant::now() + ROOTS_TIMEOUT;
         let mut roots = Vec::new();
         loop {
@@ -172,7 +185,7 @@ impl Session {
                 break;
             };
             let message: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-            if message["id"] == ROOTS_REQUEST_ID && message.get("method").is_none() {
+            if message["id"] == req_id && message.get("method").is_none() {
                 roots = message["result"]["roots"]
                     .as_array()
                     .into_iter()
@@ -185,7 +198,18 @@ impl Session {
         }
         let cwd = std::env::current_dir().unwrap_or_default();
         let target = resolve_target(bound_root(&roots, &cwd).as_deref());
-        note_target(&target);
+        match &self.target {
+            Some(prev) if !prev.same_binding(&target) => {
+                // Drop any cached offline SQLite handle so it is never held across a rebind or
+                // used for a hosted target.
+                self.state = None;
+                self.last_health_check = None;
+                note("workspace roots changed; rebinding");
+                note_target(&target);
+            }
+            None => note_target(&target),
+            Some(_) => {}
+        }
         self.target = Some(target);
     }
 
@@ -216,14 +240,12 @@ impl Session {
         if let Some(error) = &target.error {
             return Some(rpc_error(&id, SERVER_ERROR, error.clone()));
         }
-        let online = target.hosted || local_healthy(&target.api, HEALTH_TIMEOUT).await;
-        if online {
-            // A hosted token is project-scoped; a local server is bound by the header.
-            let project = target.project.as_deref().filter(|_| !target.hosted);
+        if target.hosted {
+            // A hosted token is project-scoped; never fall back to a local database.
             let answer = post_rpc(
                 &target.api,
                 target.token.as_ref(),
-                project,
+                None,
                 request,
                 REQUEST_TIMEOUT,
             )
@@ -231,14 +253,70 @@ impl Session {
             return match answer {
                 Ok(Some(value)) => Some(value),
                 Ok(None) => None,
-                Err(e) if target.hosted => Some(rpc_error(
+                Err(e) => Some(rpc_error(
                     &id,
                     SERVER_ERROR,
-                    format!("cboard hosted server unreachable: {e}; not falling back to a local database"),
+                    format!(
+                        "cboard hosted server unreachable: {e}; not falling back to a local database"
+                    ),
                 )),
-                Err(e) => Some(rpc_error(&id, SERVER_ERROR, format!("cboard server: {e}"))),
             };
         }
+
+        // Local target: check whether to proxy over HTTP or dispatch offline in-process.
+        let try_http = if self.state.is_some() {
+            let due = self
+                .last_health_check
+                .is_none_or(|t| t.elapsed() >= self.health_cooldown);
+            if due {
+                let healthy = local_healthy(&target.api, HEALTH_TIMEOUT).await;
+                self.last_health_check = Some(Instant::now());
+                if healthy {
+                    // Release SQLite so WAL auto-checkpointing is never blocked while the server
+                    // handles live WS/relay updates.
+                    self.state = None;
+                    note(&format!(
+                        "local server at {} is online; releasing local database and proxying over HTTP",
+                        target.api
+                    ));
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else if self.last_health_check.is_none() {
+            let healthy = local_healthy(&target.api, HEALTH_TIMEOUT).await;
+            self.last_health_check = Some(Instant::now());
+            healthy
+        } else {
+            true
+        };
+
+        if try_http {
+            let answer = post_rpc(
+                &target.api,
+                None,
+                target.project.as_deref(),
+                request,
+                REQUEST_TIMEOUT,
+            )
+            .await;
+            match answer {
+                Ok(Some(value)) => return Some(value),
+                Ok(None) => return None,
+                Err(e) if e.kind == McpErrorKind::Unreachable => {
+                    note(&format!(
+                        "local server at {} unreachable ({e}); falling back to offline database",
+                        target.api
+                    ));
+                    self.last_health_check = Some(Instant::now());
+                }
+                Err(e) => return Some(rpc_error(&id, SERVER_ERROR, format!("cboard server: {e}"))),
+            }
+        }
+
         // Offline, local only.
         let state = match self.offline_state() {
             Ok(state) => state,
@@ -284,7 +362,8 @@ impl Session {
             (Some("ping"), true) => {
                 Some(json!({"jsonrpc": "2.0", "id": message["id"], "result": {}}))
             }
-            (Some("notifications/initialized"), false) => {
+            (Some("notifications/initialized"), false)
+            | (Some("notifications/roots/list_changed"), false) => {
                 if self.client_has_roots {
                     self.discover_workspace(rx).await;
                 }
@@ -349,7 +428,10 @@ pub async fn run(cfg: McpConfig) -> Result<(), String> {
     });
     let mut session = Session {
         data_dir: cfg.data_dir,
+        health_cooldown: cfg.health_cooldown.unwrap_or(DEFAULT_HEALTH_COOLDOWN),
+        last_health_check: None,
         client_has_roots: false,
+        next_roots_id: 1,
         target: None,
         state: None,
         pending: VecDeque::new(),

@@ -315,6 +315,221 @@ fn mcp_finds_the_repository_from_the_clients_workspace_roots() {
     assert_eq!(mcp.whoami()["data"]["project"]["id"], project.as_str());
 }
 
+#[tokio::test]
+async fn mcp_offline_to_online_handoff_and_online_to_offline_fallback() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (data, project) = database("Offline DB");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let healthy = Arc::new(AtomicBool::new(false));
+    let health_hits = Arc::new(AtomicUsize::new(0));
+    let mcp_hits = Arc::new(AtomicUsize::new(0));
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let srv_healthy = Arc::clone(&healthy);
+    let srv_health_hits = Arc::clone(&health_hits);
+    let srv_mcp_hits = Arc::clone(&mcp_hits);
+    let srv_project = project.clone();
+    let server_task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = tokio::select! {
+                _ = &mut shutdown_rx => break,
+                accepted = listener.accept() => match accepted {
+                    Ok(pair) => pair,
+                    Err(_) => break,
+                },
+            };
+            let healthy = Arc::clone(&srv_healthy);
+            let health_hits = Arc::clone(&srv_health_hits);
+            let mcp_hits = Arc::clone(&srv_mcp_hits);
+            let project = srv_project.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                let header_end = loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                let content_len: usize = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + content_len {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let first_line = headers.lines().next().unwrap_or_default();
+                let response = if first_line.starts_with("GET /healthz") {
+                    health_hits.fetch_add(1, Ordering::SeqCst);
+                    if healthy.load(Ordering::SeqCst) {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            .to_string()
+                    } else {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndown"
+                            .to_string()
+                    }
+                } else {
+                    mcp_hits.fetch_add(1, Ordering::SeqCst);
+                    let req: Value =
+                        serde_json::from_slice(&buf[header_end..header_end + content_len])
+                            .unwrap_or(Value::Null);
+                    let payload = json!({
+                        "data": {
+                            "project": {"id": project, "title": "Online HTTP"}
+                        }
+                    })
+                    .to_string();
+                    let body = json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {"content": [{"type": "text", "text": payload}]}
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+
+    let repo = repo(&format!("http://127.0.0.1:{port}"), Some(&project));
+    let repo_path = repo.path().to_path_buf();
+    let data_path = data.path().to_path_buf();
+    let healthy_flag = Arc::clone(&healthy);
+    let health_count = Arc::clone(&health_hits);
+    let mcp_count = Arc::clone(&mcp_hits);
+
+    let (shutdown_done_tx, shutdown_done_rx) = std::sync::mpsc::channel::<()>();
+    let (ask_shutdown_tx, ask_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let stopper = tokio::spawn(async move {
+        let _ = ask_shutdown_rx.await;
+        let _ = shutdown_tx.send(());
+        let _ = server_task.await;
+        let _ = shutdown_done_tx.send(());
+    });
+
+    tokio::task::spawn_blocking(move || {
+        // Use a 150ms cooldown so rapid calls stay within cooldown while a 200ms sleep expires it.
+        let mut mcp = Mcp::start(
+            &repo_path,
+            &data_path,
+            &[("CBOARD_MCP_HEALTH_COOLDOWN_MS", "150")],
+        );
+        mcp.initialize();
+
+        // 1. Server unhealthy: first call probes /healthz once and falls back to offline SQLite.
+        let first = mcp.whoami();
+        assert_eq!(first["data"]["project"]["title"], "Offline DB");
+        assert_eq!(health_count.load(Ordering::SeqCst), 1);
+        assert_eq!(mcp_count.load(Ordering::SeqCst), 0);
+
+        // 2. Subsequent calls inside the cooldown do NOT probe /healthz again.
+        let second = mcp.whoami();
+        assert_eq!(second["data"]["project"]["title"], "Offline DB");
+        assert_eq!(health_count.load(Ordering::SeqCst), 1);
+
+        // 3. Mock server becomes healthy; after cooldown expires, cboard mcp hands off to HTTP.
+        healthy_flag.store(true, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let online = mcp.whoami();
+        assert_eq!(online["data"]["project"]["title"], "Online HTTP");
+        assert_eq!(health_count.load(Ordering::SeqCst), 2);
+        assert_eq!(mcp_count.load(Ordering::SeqCst), 1);
+
+        // 4. Server shuts down: online call hits connection error and falls back to offline SQLite.
+        let _ = ask_shutdown_tx.send(());
+        let _ = shutdown_done_rx.recv();
+        let fallback = mcp.whoami();
+        assert_eq!(fallback["data"]["project"]["title"], "Offline DB");
+    })
+    .await
+    .unwrap();
+    let _ = stopper.await;
+}
+
+#[test]
+fn mcp_rebinds_dynamically_on_roots_list_changed() {
+    let (data, project_a) = database("Project A");
+    let project_b = {
+        let db = Db::open(data.path().join("cboard.db")).unwrap();
+        let now = SystemClock.now();
+        let user = ensure_local_user(&db, &SystemIdGen, now).unwrap();
+        projects::create(&db, &SystemIdGen, now, &user, "Project B", "private").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let server = format!("http://127.0.0.1:{}", closed_port());
+    let repo_a = repo(&server, Some(&project_a));
+    let repo_b = repo(&server, Some(&project_b));
+    let elsewhere = tempfile::tempdir().unwrap();
+
+    let to_uri = |p: &Path| {
+        format!(
+            "file:///{}",
+            p.display()
+                .to_string()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        )
+    };
+
+    let mut mcp = Mcp::start(elsewhere.path(), data.path(), &[]);
+    mcp.request(
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "capabilities": {"roots": {}}, "clientInfo": {"name": "t", "version": "0"}}),
+    );
+    mcp.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let asked_1 = mcp.read();
+    assert_eq!(asked_1["method"], "roots/list");
+    mcp.send(json!({
+        "jsonrpc": "2.0",
+        "id": asked_1["id"],
+        "result": {"roots": [{"uri": to_uri(repo_a.path()), "name": "a"}]}
+    }));
+    assert_eq!(mcp.whoami()["data"]["project"]["id"], project_a.as_str());
+
+    // Notify roots changed; interleave a client ping before replying to roots/list to verify no deadlock.
+    mcp.send(json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"}));
+    let asked_2 = mcp.read();
+    assert_eq!(asked_2["method"], "roots/list");
+    assert_ne!(
+        asked_2["id"], asked_1["id"],
+        "rebind must use a unique request id"
+    );
+    mcp.send(json!({"jsonrpc": "2.0", "id": 999, "method": "ping", "params": {}}));
+    mcp.send(json!({
+        "jsonrpc": "2.0",
+        "id": asked_2["id"],
+        "result": {"roots": [{"uri": to_uri(repo_b.path()), "name": "b"}]}
+    }));
+    let ping_reply = mcp.read();
+    assert_eq!(ping_reply["id"], 999);
+    assert_eq!(ping_reply["result"], json!({}));
+
+    assert_eq!(mcp.whoami()["data"]["project"]["id"], project_b.as_str());
+}
+
 // --- init ---
 
 fn init(cwd: &Path, data_dir: &Path, args: &[&str]) -> (i32, String, String) {
@@ -441,6 +656,33 @@ fn init_refuses_a_hosted_server() {
     assert_eq!(code, 2);
     assert!(err.contains("cboard connect"), "{err}");
     assert!(!data.path().join("cboard.db").exists());
+}
+
+#[test]
+fn init_sync_hook_is_opt_in_and_installs_post_commit() {
+    let (data, _) = database("Hooked");
+    let dir = tempfile::tempdir().unwrap();
+    let git_ok = Command::new("git")
+        .args(["init"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap()
+        .success();
+    assert!(git_ok);
+
+    // Default init touches only .cboard.json and .gitignore, not hooks/post-commit.
+    let (code, _, err) = init(dir.path(), data.path(), &["--name", "Hooked"]);
+    assert_eq!(code, 0, "{err}");
+    let hook_path = dir.path().join(".git").join("hooks").join("post-commit");
+    assert!(!hook_path.exists());
+
+    // Opt-in --sync-hook works even when the repo is already bound.
+    let (code, out, err) = init(dir.path(), data.path(), &["--sync-hook"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("post-commit sync hook"), "{out}");
+    let hook = std::fs::read_to_string(&hook_path).unwrap();
+    assert!(hook.contains("# cboard:begin sync-hook"), "{hook}");
+    assert!(hook.contains("# cboard:end sync-hook"), "{hook}");
 }
 
 // --- setup ---

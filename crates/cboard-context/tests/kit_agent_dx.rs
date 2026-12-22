@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use cboard_context::kit::brief::{brief_in, parse_brief_args, BriefArgs, BriefFormat};
 use cboard_context::kit::headers::headers_result;
 use cboard_context::kit::init::{
-    bind_repository, existing_binding, repo_name_from_remote, repo_root,
+    bind_repository, existing_binding, install_sync_hook, repo_name_from_remote, repo_root,
 };
 use cboard_context::kit::setup::{plan, run_setup_in, Action, SetupOptions};
 use serde_json::{json, Value};
@@ -183,6 +183,224 @@ async fn brief_fails_fast_when_the_local_server_is_down_and_formats_the_fallback
     // Plain: the same text, no JSON envelope, the warning is its first line.
     assert_eq!(plain, context);
     assert!(serde_json::from_str::<Value>(&plain).is_err());
+}
+
+fn run_git(cwd: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[tokio::test]
+async fn brief_emits_stale_head_warning_when_synced_differs_and_omits_when_equal() {
+    use axum::{
+        extract::State,
+        http::header::CONTENT_TYPE,
+        routing::{get, post},
+        Router,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let synced: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some(
+        "1111111222222233333334444444555555566666".to_string(),
+    )));
+    let app = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route(
+            "/mcp",
+            post(
+                |State(synced): State<Arc<Mutex<Option<String>>>>, body: String| async move {
+                    let req: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    let name = req["params"]["name"].as_str().unwrap_or_default();
+                    let payload = match name {
+                        "whoami" => json!({
+                            "data": {
+                                "project": {"id": PROJECT.to_ascii_lowercase(), "title": "Brief Repo"},
+                                "scopes": ["graph:read", "graph:write"],
+                                "readOnly": false
+                            }
+                        }),
+                        "query_graph" => {
+                            let types = req["params"]["arguments"]["types"].as_array();
+                            let is_repo = types.is_some_and(|t| t.iter().any(|v| v == "repository"));
+                            if is_repo {
+                                let guard = synced.lock().unwrap();
+                                match guard.as_deref() {
+                                    Some(sha) => json!({
+                                        "data": {
+                                            "nodes": [{"id": "repo-1", "provenance": [{"commit": sha}]}]
+                                        }
+                                    }),
+                                    None => json!({"data": {"nodes": []}}),
+                                }
+                            } else {
+                                json!({"data": {"nodes": []}})
+                            }
+                        }
+                        "graph_activity" => json!({"data": {"revision": 1, "items": []}}),
+                        _ => json!({"data": {}}),
+                    };
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {"content": [{"type": "text", "text": payload.to_string()}]}
+                    });
+                    ([(CONTENT_TYPE, "application/json")], resp.to_string())
+                },
+            ),
+        )
+        .with_state(Arc::clone(&synced));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    run_git(dir.path(), &["init"]);
+    run_git(dir.path(), &["config", "user.email", "test@example.com"]);
+    run_git(dir.path(), &["config", "user.name", "Test"]);
+    run_git(dir.path(), &["commit", "--allow-empty", "-m", "init"]);
+    let head = run_git(dir.path(), &["rev-parse", "HEAD"]);
+    let head_short = &head[..7];
+
+    std::fs::write(
+        dir.path().join(".cboard.json"),
+        json!({
+            "server": format!("http://127.0.0.1:{port}"),
+            "projectId": PROJECT.to_ascii_lowercase(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 1. Synced commit differs from HEAD -> warning present in both plain and claude formats.
+    let expected = format!("Graph stale: synced 1111111 vs HEAD {head_short} — run 'cboard sync'.");
+    let plain = brief_in(
+        dir.path(),
+        &BriefArgs {
+            format: BriefFormat::Plain,
+            wait: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(plain.contains(&expected), "{plain}");
+
+    let claude = brief_in(dir.path(), &BriefArgs::default()).await.unwrap();
+    let hook: Value = serde_json::from_str(&claude).unwrap();
+    let context = hook["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(context.contains(&expected), "{context}");
+
+    // 2. Synced commit matches HEAD -> warning omitted in both formats.
+    *synced.lock().unwrap() = Some(head.clone());
+    let plain_eq = brief_in(
+        dir.path(),
+        &BriefArgs {
+            format: BriefFormat::Plain,
+            wait: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!plain_eq.contains("Graph stale:"), "{plain_eq}");
+
+    let claude_eq = brief_in(dir.path(), &BriefArgs::default()).await.unwrap();
+    assert!(!claude_eq.contains("Graph stale:"), "{claude_eq}");
+
+    // 3. No synced commit recorded -> warning omitted.
+    *synced.lock().unwrap() = None;
+    let plain_none = brief_in(
+        dir.path(),
+        &BriefArgs {
+            format: BriefFormat::Plain,
+            wait: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!plain_none.contains("Graph stale:"), "{plain_none}");
+}
+
+#[test]
+fn init_sync_hook_creates_preserves_is_idempotent_and_works_in_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    run_git(dir.path(), &["init"]);
+    run_git(dir.path(), &["config", "user.email", "test@example.com"]);
+    run_git(dir.path(), &["config", "user.name", "Test"]);
+    run_git(dir.path(), &["commit", "--allow-empty", "-m", "init"]);
+
+    // 1. Fresh install creates post-commit with shebang, marked block, LF endings, no BOM.
+    let first = install_sync_hook(dir.path()).unwrap();
+    assert!(first.changed);
+    let raw = std::fs::read(&first.path).unwrap();
+    assert!(
+        !raw.starts_with(&[0xEF, 0xBB, 0xBF]),
+        "hook must not have BOM"
+    );
+    let text = String::from_utf8(raw.clone()).unwrap();
+    assert!(!text.contains("\r\n"), "hook must use LF endings");
+    assert!(text.starts_with("#!/bin/sh\n"), "{text}");
+    assert!(text.contains("# cboard:begin sync-hook"), "{text}");
+    assert!(text.contains("# cboard:end sync-hook"), "{text}");
+    assert!(text.contains("cboard sync"), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&first.path).unwrap().permissions().mode();
+        assert_ne!(mode & 0o111, 0, "hook must be executable on Unix");
+    }
+
+    // 2. Re-running is idempotent.
+    let second = install_sync_hook(dir.path()).unwrap();
+    assert!(!second.changed);
+    assert_eq!(std::fs::read(&second.path).unwrap(), raw);
+
+    // 3. Pre-existing hook content is preserved and re-run stays idempotent.
+    std::fs::write(&first.path, "#!/bin/sh\necho custom-hook\n").unwrap();
+    let merged = install_sync_hook(dir.path()).unwrap();
+    assert!(merged.changed);
+    let merged_text = std::fs::read_to_string(&merged.path).unwrap();
+    assert!(merged_text.contains("echo custom-hook"), "{merged_text}");
+    assert_eq!(merged_text.matches("# cboard:begin sync-hook").count(), 1);
+    let merged_again = install_sync_hook(dir.path()).unwrap();
+    assert!(!merged_again.changed);
+
+    // 4. Linked git worktree resolves to the common hooks directory via git rev-parse --git-path.
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt_dir = wt_parent.path().join("linked-wt");
+    run_git(
+        dir.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-branch",
+            wt_dir.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_file(&first.path).unwrap();
+    let wt_hook = install_sync_hook(&wt_dir).unwrap();
+    assert!(wt_hook.changed);
+    assert!(wt_hook.path.exists());
+    assert_eq!(
+        std::fs::canonicalize(&wt_hook.path).unwrap(),
+        std::fs::canonicalize(&first.path).unwrap()
+    );
+    let wt_text = std::fs::read_to_string(&wt_hook.path).unwrap();
+    assert!(wt_text.contains("# cboard:begin sync-hook"), "{wt_text}");
 }
 
 // --- init (repository side) ---

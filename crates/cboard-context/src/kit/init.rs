@@ -157,6 +157,112 @@ pub fn bind_repository(root: &Path, server: &str, project_id: &str) -> Result<Bo
     })
 }
 
+const SYNC_HOOK_BEGIN: &str = "# cboard:begin sync-hook";
+const SYNC_HOOK_END: &str = "# cboard:end sync-hook";
+const SYNC_HOOK_BLOCK: &str = "# cboard:begin sync-hook\nif command -v cboard >/dev/null 2>&1; then\n  (cboard sync </dev/null >/dev/null 2>&1 &) || true\nfi\n# cboard:end sync-hook";
+
+/// Result of installing or updating the background `post-commit` sync hook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncHook {
+    pub path: PathBuf,
+    pub changed: bool,
+}
+
+/// Idempotently creates or appends a marked detached-background `cboard sync` block in the
+/// repository's `post-commit` hook (resolved via `git rev-parse --git-path hooks/post-commit` so
+/// linked git worktrees work). Always writes UTF-8 without BOM and LF line endings.
+pub fn install_sync_hook(root: &Path) -> Result<SyncHook, String> {
+    let raw_path = git(root, &["rev-parse", "--git-path", "hooks/post-commit"])
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "{} is not a git repository (cannot install post-commit hook)",
+                root.display()
+            )
+        })?;
+    let p = PathBuf::from(raw_path);
+    let path = if p.is_absolute() { p } else { root.join(p) };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let next = match existing.as_deref() {
+        None => format!("#!/bin/sh\n{SYNC_HOOK_BLOCK}\n"),
+        Some(text) => {
+            let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+            let normalized = clean.replace("\r\n", "\n");
+            if normalized.trim().is_empty() {
+                format!("#!/bin/sh\n{SYNC_HOOK_BLOCK}\n")
+            } else if let (Some(start), Some(end_rel)) = (
+                normalized.find(SYNC_HOOK_BEGIN),
+                normalized.find(SYNC_HOOK_END),
+            ) {
+                if end_rel >= start {
+                    let end = end_rel + SYNC_HOOK_END.len();
+                    format!(
+                        "{}{SYNC_HOOK_BLOCK}{}",
+                        &normalized[..start],
+                        &normalized[end..]
+                    )
+                } else {
+                    append_hook_block(&normalized)
+                }
+            } else {
+                append_hook_block(&normalized)
+            }
+        }
+    };
+    let content_changed = existing.as_deref() != Some(next.as_str());
+    if content_changed {
+        std::fs::write(&path, next.as_bytes())
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    let perm_changed = ensure_executable(&path)?;
+    Ok(SyncHook {
+        path,
+        changed: content_changed || perm_changed,
+    })
+}
+
+fn append_hook_block(normalized: &str) -> String {
+    let mut out = String::new();
+    if !normalized.starts_with("#!") {
+        out.push_str("#!/bin/sh\n");
+    }
+    out.push_str(normalized);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(SYNC_HOOK_BLOCK);
+    out.push('\n');
+    out
+}
+
+#[cfg(unix)]
+fn ensure_executable(path: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta =
+        std::fs::metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+    let mode = meta.permissions().mode();
+    let wanted = mode | 0o755;
+    if wanted == mode {
+        return Ok(false);
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted))
+        .map_err(|e| format!("cannot chmod {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+#[cfg(not(unix))]
+fn ensure_executable(_path: &Path) -> Result<bool, String> {
+    Ok(false)
+}
+
 /// Creates a project on a running local server (`POST /v1/projects`, as the window would) and
 /// returns its id. The server must be local: it mints the one local user's session on request.
 pub async fn create_project_http(server: &str, title: &str) -> Result<String, String> {
