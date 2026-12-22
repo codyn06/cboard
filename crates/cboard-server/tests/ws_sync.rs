@@ -95,6 +95,48 @@ impl Client {
         assert_eq!(s["type"], "snapshot", "{s}");
         s
     }
+
+    /// Waits for `ping -> pong`, guaranteeing `join()` has completed.
+    async fn barrier(&mut self) {
+        self.send(&json!({"type": "ping"})).await;
+        assert_eq!(self.recv().await, json!({"type": "pong"}));
+    }
+
+    /// Reads until the server's close frame, asserting no `snapshot` frame arrives first.
+    async fn closed_without_snapshot(&mut self) -> (u16, String) {
+        loop {
+            let m = tokio::time::timeout(WAIT, self.ws.next())
+                .await
+                .expect("no close within 5 s");
+            match m {
+                Some(Ok(Message::Text(t))) => {
+                    let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                    assert_ne!(v["type"], "snapshot", "unexpected snapshot: {v}");
+                }
+                Some(Ok(Message::Close(Some(f)))) => {
+                    return (u16::from(f.code), f.reason.to_string())
+                }
+                Some(Ok(Message::Close(None))) | None | Some(Err(_)) => {
+                    return (1005, String::new())
+                }
+                Some(Ok(_)) => continue,
+            }
+        }
+    }
+
+    /// Sends `hello` and asserts the first non-empty-presence frame is `snapshot` (no `perm`).
+    async fn hello_no_perm(&mut self, last_seq: Option<i64>) -> Value {
+        self.send(&json!({"type": "hello", "protocol": 1, "lastSeq": last_seq}))
+            .await;
+        loop {
+            let v = self.recv().await;
+            assert_ne!(v["type"], "perm", "unexpected perm frame: {v}");
+            if !(v["type"] == "presence" && v["peers"] == json!([])) {
+                assert_eq!(v["type"], "snapshot", "{v}");
+                return v;
+            }
+        }
+    }
 }
 
 fn rect(id: &str, version: i64, nonce: i64) -> Value {
@@ -636,4 +678,286 @@ async fn ws_hello_is_handled_while_permission_checks_cycle() {
         assert_eq!(s["type"], "snapshot", "{s}");
         assert_eq!(s["mode"], "edit", "{s}");
     }
+}
+
+#[tokio::test]
+async fn ws_hello_revoked_and_expired_between_connect_and_hello() {
+    let (mut app, addr) = app_with(SyncOptions {
+        permission_poll: Duration::from_secs(60),
+        hello_timeout: Duration::from_secs(5),
+        ..fast()
+    })
+    .await;
+    let p = app.project("HelloRevoke").await;
+    let (board, _) = app.boards_of(&p);
+    let user = app.user.clone();
+    let h = session_headers(&app);
+
+    // (a) Revoked between connect/join and hello -> 4403 permission_revoked, no snapshot.
+    let mut c = connect(addr, &board, &h).await;
+    c.barrier().await;
+    app.set_role(&p, &user, None);
+    c.send(&json!({"type": "hello", "protocol": 1, "lastSeq": null}))
+        .await;
+    assert_eq!(
+        c.closed_without_snapshot().await,
+        (4403, "permission_revoked".into())
+    );
+    app.set_role(&p, &user, Some("owner"));
+
+    // (b) Session expired between connect/join and hello -> 4401 session_expired, no snapshot.
+    let mut c = connect(addr, &board, &h).await;
+    c.barrier().await;
+    app.advance_secs(9 * 3600);
+    c.send(&json!({"type": "hello", "protocol": 1, "lastSeq": null}))
+        .await;
+    assert_eq!(
+        c.closed_without_snapshot().await,
+        (4401, "session_expired".into())
+    );
+}
+
+#[tokio::test]
+async fn ws_hello_role_change_and_archive_between_connect_and_hello_no_stray_perm() {
+    let (mut app, addr) = app_with(SyncOptions {
+        permission_poll: Duration::from_secs(60),
+        hello_timeout: Duration::from_secs(5),
+        ..fast()
+    })
+    .await;
+    let p = app.project("HelloPerm").await;
+    let (board, _) = app.boards_of(&p);
+    let user = app.user.clone();
+    let h = session_headers(&app);
+
+    // (a) Demoted owner -> viewer before hello: snapshot mode=read, no perm, ops refused read_only.
+    let mut c = connect(addr, &board, &h).await;
+    c.barrier().await;
+    app.set_role(&p, &user, Some("viewer"));
+    let s = c.hello_no_perm(None).await;
+    assert_eq!(s["mode"], "read", "{s}");
+    c.send(&ops("demoted", vec![rect("d-1", 1, 1)])).await;
+    let ack = c.recv_main().await;
+    assert_eq!(ack["rejected"][0]["reason"], "read_only", "{ack}");
+    drop(c);
+
+    // (b) Promoted viewer -> owner before hello: snapshot mode=edit, no perm, ops accepted.
+    let mut c = connect(addr, &board, &h).await;
+    c.barrier().await;
+    app.set_role(&p, &user, Some("owner"));
+    let s = c.hello_no_perm(None).await;
+    assert_eq!(s["mode"], "edit", "{s}");
+    c.send(&ops("promoted", vec![rect("p-1", 1, 1)])).await;
+    let ack = c.recv_main().await;
+    assert_eq!(ack["accepted"].as_array().unwrap().len(), 1, "{ack}");
+    drop(c);
+
+    // (c) Archived project before hello: snapshot mode=read, no perm.
+    let mut c = connect(addr, &board, &h).await;
+    c.barrier().await;
+    let r = app
+        .post(&format!("/v1/projects/{p}/archive"), json!({}))
+        .await;
+    assert_eq!(r.status, 200);
+    let s = c.hello_no_perm(None).await;
+    assert_eq!(s["mode"], "read", "{s}");
+}
+
+#[tokio::test]
+async fn ws_hello_last_seq_boundaries_and_uppercase_board_id() {
+    let (mut app, addr) = app_with(SyncOptions {
+        permission_poll: Duration::from_secs(60),
+        hello_timeout: Duration::from_secs(5),
+        ..fast()
+    })
+    .await;
+    let p = app.project("HelloSeq").await;
+    let (board, _) = app.boards_of(&p);
+    let h = session_headers(&app);
+
+    // Seed 3 ops: seq 1 (e1), seq 2 (e2), seq 3 (e1 tombstone).
+    let mut seed = connect(addr, &board, &h).await;
+    seed.hello(None).await;
+    let mut tomb = rect("e1", 2, 2);
+    tomb["isDeleted"] = json!(true);
+    for (op_id, el, want_seq) in [
+        ("s-1", rect("e1", 1, 1), 1),
+        ("s-2", rect("e2", 1, 1), 2),
+        ("s-3", tomb, 3),
+    ] {
+        seed.send(&ops(op_id, vec![el])).await;
+        let ack = seed.recv_main().await;
+        assert_eq!(ack["seq"], want_seq, "{ack}");
+    }
+    drop(seed);
+
+    // (a) lastSeq=1 -> seq 3, 2 elements in ascending seq order (seq 2 then seq 3 tombstone).
+    let mut c = connect(addr, &board, &h).await;
+    let s = c.hello(Some(1)).await;
+    assert_eq!(s["seq"], 3, "{s}");
+    let els = s["elements"].as_array().unwrap();
+    assert_eq!(els.len(), 2, "{s}");
+    assert_eq!(els[0]["id"], "e2");
+    assert_eq!(els[0]["isDeleted"], false);
+    assert_eq!(els[1]["id"], "e1");
+    assert_eq!(els[1]["isDeleted"], true);
+    assert_eq!(s["meta"]["e2"]["seq"], 2);
+    assert_eq!(s["meta"]["e1"]["seq"], 3);
+    drop(c);
+
+    // (b) lastSeq=3 -> seq 3, empty elements and meta.
+    let mut c = connect(addr, &board, &h).await;
+    let s = c.hello(Some(3)).await;
+    assert_eq!(s["seq"], 3, "{s}");
+    assert_eq!(s["elements"], json!([]));
+    assert_eq!(s["meta"], json!({}));
+    drop(c);
+
+    // (c) lastSeq=99 (ahead of board) -> seq 3, full scene fallback.
+    let mut c = connect(addr, &board, &h).await;
+    let s = c.hello(Some(99)).await;
+    assert_eq!(s["seq"], 3, "{s}");
+    let els = s["elements"].as_array().unwrap();
+    assert_eq!(els.len(), 2, "{s}");
+    assert_eq!(els[0]["id"], "e2");
+    assert_eq!(els[1]["id"], "e1");
+    assert_eq!(els[1]["isDeleted"], true);
+    drop(c);
+
+    // (d) Uppercase board id is echoed verbatim and resolves to the same board.
+    let upper = board.to_ascii_uppercase();
+    let mut c = connect(addr, &upper, &h).await;
+    let s = c.hello(None).await;
+    assert_eq!(s["boardId"], upper, "{s}");
+    assert_eq!(s["seq"], 3, "{s}");
+    assert_eq!(s["elements"].as_array().unwrap().len(), 2, "{s}");
+}
+
+#[tokio::test]
+async fn ws_hello_room_cursor_init_and_no_clobber_by_second_socket() {
+    let mut app = TestApp::with_config(|cfg| {
+        cfg.board_sync = SyncOptions {
+            permission_poll: Duration::from_secs(60),
+            hello_timeout: Duration::from_secs(5),
+            ..fast()
+        };
+    });
+    app.login().await;
+    let p = app.project("HelloCursor").await;
+    let (_, ai) = app.boards_of(&p);
+    let (router, state) = (app.router.clone(), app.state.clone().unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let h = session_headers(&app);
+    let agent = cboard_core::ids::Id::new_v7().to_string();
+    let write_agent = |id: &str, version: i64, nonce: i64| {
+        let (ai, agent, id) = (ai.clone(), agent.clone(), id.to_owned());
+        app.db
+            .write(|c| {
+                cboard_storage::boards::write_agent_element(
+                    c,
+                    &ai,
+                    &agent,
+                    &id,
+                    version,
+                    nonce,
+                    Some("a0"),
+                    false,
+                    &rect(&id, version, nonce),
+                )
+            })
+            .unwrap()
+    };
+
+    // (a) Cold-room init on non-empty board: ag-init written while no sockets are open.
+    assert_eq!(write_agent("ag-init", 1, 1), 1);
+    let mut a = connect(addr, &ai, &h).await;
+    let s = a.hello(None).await;
+    assert_eq!(s["seq"], 1, "{s}");
+    assert_eq!(s["elements"].as_array().unwrap().len(), 1, "{s}");
+    assert_eq!(s["elements"][0]["id"], "ag-init");
+
+    // Must NOT emit a duplicate delta for ag-init; the next delta A sees must be seq 2 (ag-2).
+    cboard_server::ws::notify_board_changed(&state, &ai).await;
+    assert_eq!(write_agent("ag-2", 1, 2), 2);
+    cboard_server::ws::notify_board_changed(&state, &ai).await;
+    let d = a.recv_main().await;
+    assert_eq!(d["type"], "delta", "{d}");
+    assert_eq!(d["seq"], 2, "{d}");
+    assert_eq!(d["elements"].as_array().unwrap().len(), 1, "{d}");
+    assert_eq!(d["elements"][0]["id"], "ag-2");
+
+    // (b) Second socket hello must NOT clobber room cursor.
+    assert_eq!(write_agent("ag-unflushed", 1, 3), 3);
+    let mut b = connect(addr, &ai, &h).await;
+    let sb = b.hello(None).await;
+    assert_eq!(sb["seq"], 3, "{sb}");
+    assert!(
+        sb["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == "ag-unflushed"),
+        "{sb}"
+    );
+    cboard_server::ws::notify_board_changed(&state, &ai).await;
+    let da = a.recv_main().await;
+    assert_eq!(da["type"], "delta", "{da}");
+    assert_eq!(da["seq"], 3, "{da}");
+    assert_eq!(da["elements"].as_array().unwrap().len(), 1, "{da}");
+    assert_eq!(da["elements"][0]["id"], "ag-unflushed");
+}
+
+#[tokio::test]
+async fn ws_hello_pre_hello_presence_ignored_and_pre_join_edge_cases() {
+    let (mut app, addr) = app_with(fast()).await;
+    let p = app.project("HelloEdges").await;
+    let (board, _) = app.boards_of(&p);
+    let h = session_headers(&app);
+
+    // (a) Valid presence before hello is silently ignored; socket stays alive for ping/pong until hello_timeout.
+    let mut c = connect(addr, &board, &h).await;
+    c.send(&json!({
+        "type": "presence",
+        "pointer": {"x": 1, "y": 2},
+        "selection": [],
+        "tool": "select"
+    }))
+    .await;
+    c.barrier().await;
+    assert_eq!(c.closed().await, (4408, "hello_timeout".into()));
+
+    // (b) Plain HTTP GET /ws/boards/<id> returns HTTP 404.
+    let r = app.get(&format!("/ws/boards/{board}")).await;
+    assert_eq!(r.status, 404);
+
+    // (c) Duplicated cboard_session cookie closes 4401 session.
+    let tok = app.cookie.clone().unwrap();
+    let dup = vec![
+        ("origin", ORIGIN.to_owned()),
+        (
+            "cookie",
+            format!("cboard_session={tok}; cboard_session={tok}"),
+        ),
+    ];
+    let mut c = connect(addr, &board, &dup).await;
+    assert_eq!(c.closed().await, (4401, "session".into()));
+
+    // (d) Anonymous on missing board closes 4401 no_access.
+    let missing = cboard_core::ids::Id::new_v7().to_string();
+    let mut c = connect(addr, &missing, &[("origin", ORIGIN.to_owned())]).await;
+    assert_eq!(c.closed().await, (4401, "no_access".into()));
+
+    // (e) Authorization + bad Origin closes 4403 agent (precedence).
+    let mut c = connect(
+        addr,
+        &board,
+        &[
+            ("origin", "http://evil.example".to_owned()),
+            ("authorization", "Bearer cbp_x".to_owned()),
+        ],
+    )
+    .await;
+    assert_eq!(c.closed().await, (4403, "agent".into()));
 }

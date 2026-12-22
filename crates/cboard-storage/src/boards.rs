@@ -270,6 +270,30 @@ pub fn snapshot(
     Ok(collect(seq, &rows_since(conn, board_id, since)?))
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct HelloSnapshot {
+    pub mode: Mode,
+    pub snapshot: ElementSet,
+}
+
+/// Access check and snapshot in one read transaction (for WS `hello`).
+/// Returns `Ok(None)` without reading elements when the board does not exist or access is denied.
+pub fn hello_read(
+    conn: &Connection,
+    board_id: &str,
+    user: Option<&str>,
+    last_seq: Option<i64>,
+) -> Result<Option<HelloSnapshot>, DbError> {
+    let Some(access) = board_access(conn, board_id, user)? else {
+        return Ok(None);
+    };
+    let Some(mode) = access.mode else {
+        return Ok(None);
+    };
+    let snapshot = snapshot(conn, &access.board_id, last_seq)?;
+    Ok(Some(HelloSnapshot { mode, snapshot }))
+}
+
 /// Rows changed after `since` with the seq they are consistent with (changesSince).
 pub fn changes_since(conn: &Connection, board_id: &str, since: i64) -> Result<ElementSet, DbError> {
     snapshot(conn, board_id, Some(since))
@@ -646,5 +670,291 @@ pub fn write_file(
             ..
         }) => Ok(FileWrite::Quota),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod oracle {
+    use super::*;
+    use crate::Db;
+    use cboard_core::{ids::Id, seams::SystemIdGen};
+
+    /// Baseline 3-reader sequence:
+    /// 1. `BEGIN; board_access; COMMIT` (short-circuits on `None` or `mode == None`)
+    /// 2. If `last_cursor.is_none()`: `BEGIN; board_seq; COMMIT` -> `*last_cursor = Some(s)`
+    /// 3. `BEGIN; snapshot; COMMIT`
+    fn hello_read_three_txn(
+        db: &Db,
+        board_id: &str,
+        user: Option<&str>,
+        last_seq: Option<i64>,
+        last_cursor: &mut Option<i64>,
+    ) -> Result<Option<HelloSnapshot>, DbError> {
+        let access = {
+            let conn = db.reader()?;
+            conn.execute_batch("BEGIN")?;
+            let r = board_access(&conn, board_id, user);
+            let _ = conn.execute_batch("COMMIT");
+            r?
+        };
+        let Some(access) = access else {
+            return Ok(None);
+        };
+        let Some(mode) = access.mode else {
+            return Ok(None);
+        };
+        if last_cursor.is_none() {
+            let conn = db.reader()?;
+            conn.execute_batch("BEGIN")?;
+            let r = board_seq(&conn, &access.board_id);
+            let _ = conn.execute_batch("COMMIT");
+            *last_cursor = Some(r?);
+        }
+        let snap = {
+            let conn = db.reader()?;
+            conn.execute_batch("BEGIN")?;
+            let r = snapshot(&conn, &access.board_id, last_seq);
+            let _ = conn.execute_batch("COMMIT");
+            r?
+        };
+        Ok(Some(HelloSnapshot {
+            mode,
+            snapshot: snap,
+        }))
+    }
+
+    /// Optimized 1-reader sequence using `hello_read`.
+    fn hello_read_one_txn(
+        db: &Db,
+        board_id: &str,
+        user: Option<&str>,
+        last_seq: Option<i64>,
+        last_cursor: &mut Option<i64>,
+    ) -> Result<Option<HelloSnapshot>, DbError> {
+        let res = {
+            let conn = db.reader()?;
+            conn.execute_batch("BEGIN")?;
+            let r = hello_read(&conn, board_id, user, last_seq);
+            let _ = conn.execute_batch("COMMIT");
+            r?
+        };
+        if let Some(hs) = &res {
+            if last_cursor.is_none() {
+                *last_cursor = Some(hs.snapshot.seq);
+            }
+        }
+        Ok(res)
+    }
+
+    fn rect_el(id: &str, version: i64, nonce: i64, is_deleted: bool) -> WireElement {
+        let v = json!({
+            "id": id,
+            "type": "rectangle",
+            "x": 1,
+            "y": 2,
+            "width": 10,
+            "height": 10,
+            "version": version,
+            "versionNonce": nonce,
+            "index": "a0",
+            "isDeleted": is_deleted,
+        });
+        WireElement {
+            id: id.to_owned(),
+            version,
+            version_nonce: nonce,
+            index: Some("a0".into()),
+            is_deleted,
+            data: v.as_object().unwrap().clone(),
+        }
+    }
+
+    fn make_user(db: &Db, now: Timestamp, name: &str) -> String {
+        let id = Id::new_v7().to_string();
+        db.write(|c| {
+            c.execute(
+                "INSERT INTO users(id, display_name, created_at) VALUES (?1, ?2, ?3)",
+                (&id, name, now.to_string()),
+            )?;
+            Ok::<(), DbError>(())
+        })
+        .unwrap();
+        id
+    }
+
+    fn add_member(db: &Db, project: &str, user: &str, role: &str, removed_at: Option<&str>) {
+        db.write(|c| {
+            c.execute(
+                "INSERT INTO project_members(project_id, user_id, role, removed_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                (project, user, role, removed_at),
+            )?;
+            Ok::<(), DbError>(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn hello_read_matches_three_txn_oracle_exhaustively() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("oracle.db")).unwrap();
+        crate::migrate::migrate(&db).unwrap();
+        let now = Timestamp::from_unix_ms(1_800_000_000_000);
+
+        let owner = make_user(&db, now, "Owner");
+        let admin = make_user(&db, now, "Admin");
+        let editor = make_user(&db, now, "Editor");
+        let viewer = make_user(&db, now, "Viewer");
+        let removed = make_user(&db, now, "Removed");
+        let outsider = make_user(&db, now, "Outsider");
+
+        // Private project with populated human board, empty AI board, and archived board.
+        let priv_proj = crate::projects::create(&db, &SystemIdGen, now, &owner, "Priv", "private")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        add_member(&db, &priv_proj, &admin, "admin", None);
+        add_member(&db, &priv_proj, &editor, "editor", None);
+        add_member(&db, &priv_proj, &viewer, "viewer", None);
+        add_member(
+            &db,
+            &priv_proj,
+            &removed,
+            "editor",
+            Some("2026-01-01T00:00:00Z"),
+        );
+
+        let (priv_human, priv_ai): (String, String) = {
+            let conn = db.reader().unwrap();
+            let get = |surface: &str| -> String {
+                conn.query_row(
+                    "SELECT id FROM whiteboards WHERE project_id = ?1 AND surface = ?2",
+                    (&priv_proj, surface),
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            (get("human"), get("ai"))
+        };
+        let priv_archived_board = Id::new_v7().to_string();
+        db.write(|c| {
+            c.execute(
+                "INSERT INTO whiteboards(id, project_id, surface, name, archived, created_by, created_by_kind, created_at)
+                 VALUES (?1, ?2, 'human', 'ArchivedBoard', 1, ?3, 'human', ?4)",
+                (&priv_archived_board, &priv_proj, &owner, now.to_string()),
+            )?;
+            Ok::<(), DbError>(())
+        })
+        .unwrap();
+
+        // Populate priv_human with 4 ops (seq 1..=4, seq 4 is tombstone of e1).
+        db.write(|c| {
+            for (op_id, el) in [
+                ("op-1", rect_el("e1", 1, 1, false)),
+                ("op-2", rect_el("e2", 1, 1, false)),
+                ("op-3", rect_el("e3", 1, 1, false)),
+                ("op-4", rect_el("e1", 2, 2, true)),
+            ] {
+                match apply_ops(c, now, &priv_human, &owner, op_id, &[el])? {
+                    ApplyResult::Applied { .. } => {}
+                    ApplyResult::Refused { mode } => panic!("refused: {mode:?}"),
+                }
+            }
+            Ok::<(), DbError>(())
+        })
+        .unwrap();
+
+        // Archived private project with a board.
+        let arch_proj = crate::projects::create(&db, &SystemIdGen, now, &owner, "Arch", "private")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let arch_board: String = db
+            .reader()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM whiteboards WHERE project_id = ?1 AND surface = 'human'",
+                [&arch_proj],
+                |r| r.get(0),
+            )
+            .unwrap();
+        crate::projects::archive(&db, &SystemIdGen, now, &owner, &arch_proj).unwrap();
+
+        // Public project with a board.
+        let pub_proj = crate::projects::create(&db, &SystemIdGen, now, &owner, "Pub", "public")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let pub_board: String = db
+            .reader()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM whiteboards WHERE project_id = ?1 AND surface = 'human'",
+                [&pub_proj],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        let missing_uuid = Id::new_v7().to_string();
+        let priv_human_upper = priv_human.to_ascii_uppercase();
+        let owner_upper = owner.to_ascii_uppercase();
+
+        let boards: Vec<&str> = vec![
+            &priv_human,
+            &priv_human_upper,
+            &priv_ai,
+            &priv_archived_board,
+            &arch_board,
+            &pub_board,
+            &missing_uuid,
+            "not-a-uuid",
+        ];
+        let users: Vec<Option<&str>> = vec![
+            None,
+            Some(&owner),
+            Some(&owner_upper),
+            Some(&admin),
+            Some(&editor),
+            Some(&viewer),
+            Some(&removed),
+            Some(&outsider),
+        ];
+        let last_seqs = [
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(4),
+            Some(5),
+            Some(i64::MAX),
+        ];
+        let init_cursors = [None, Some(0), Some(1), Some(4)];
+
+        let mut checks = 0usize;
+        for &b in &boards {
+            for &u in &users {
+                for &ls in &last_seqs {
+                    for &ic in &init_cursors {
+                        let mut c_ref = ic;
+                        let mut c_opt = ic;
+                        let r_ref = hello_read_three_txn(&db, b, u, ls, &mut c_ref).unwrap();
+                        let r_opt = hello_read_one_txn(&db, b, u, ls, &mut c_opt).unwrap();
+                        assert_eq!(
+                            (r_opt, c_opt),
+                            (r_ref, c_ref),
+                            "mismatch for board={b} user={u:?} last_seq={ls:?} init_cursor={ic:?}"
+                        );
+                        checks += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            checks,
+            boards.len() * users.len() * last_seqs.len() * init_cursors.len()
+        );
     }
 }

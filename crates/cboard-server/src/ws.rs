@@ -832,22 +832,34 @@ async fn hello(
     last_seq: Option<i64>,
 ) -> ApiResult<()> {
     let mut last = room.chain.lock().await;
-    if c.is_closing() || !recheck(st, c).await? {
+    if c.is_closing() || session_expired(st, c) {
         return Ok(());
     }
-    let Some(mode) = c.mode() else {
+    let (key, user) = (c.key.clone(), c.user_id.clone());
+    let result = read(st, move |conn| {
+        boards::hello_read(conn, &key, user.as_deref(), last_seq)
+    })
+    .await?;
+    if c.is_closing() {
+        return Ok(());
+    }
+    let Some(hs) = result else {
+        apply_mode_inline(c, None);
         return Ok(());
     };
-    ensure_seq(st, &c.key, &mut last).await?;
-    let key = c.key.clone();
-    let snap = read(st, move |conn| boards::snapshot(conn, &key, last_seq)).await?;
-    let mut msg = snap.fields();
+    if !apply_mode_inline(c, Some(hs.mode)) {
+        return Ok(());
+    }
+    if last.is_none() {
+        *last = Some(hs.snapshot.seq);
+    }
+    let mut msg = hs.snapshot.fields();
     msg.insert("type".into(), "snapshot".into());
     msg.insert("protocol".into(), PROTOCOL_VERSION.into());
     msg.insert("boardId".into(), c.board_id.clone().into());
     let surface = lock(&c.state).surface;
     msg.insert("surface".into(), surface.as_str().into());
-    msg.insert("mode".into(), mode_str(mode).into());
+    msg.insert("mode".into(), mode_str(hs.mode).into());
     c.send(&Value::Object(msg));
     c.ready.store(true, Ordering::SeqCst);
     Ok(())
@@ -1023,6 +1035,25 @@ mod tests {
     }
 
     #[test]
+    fn ws_inline_mode_change_while_not_ready_suppresses_perm_and_bumps_perm_gen() {
+        let (c, mut rx) = conn(1 << 20);
+        c.ready.store(false, Ordering::SeqCst);
+        assert!(apply_mode_inline(&c, Some(Mode::Edit)));
+        assert_eq!(c.mode(), Some(Mode::Edit));
+        assert_eq!(c.perm_gen.load(Ordering::SeqCst), 1);
+        assert!(rx.try_recv().is_err(), "no perm frame while !ready");
+        finish_check(&c, 0, Ok(None));
+        assert!(!c.is_closing(), "stale background revocation is dropped");
+        assert_eq!(c.mode(), Some(Mode::Edit));
+        assert!(!apply_mode_inline(&c, None));
+        assert_eq!(c.perm_gen.load(Ordering::SeqCst), 2);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Out::Close(4403, "permission_revoked"))
+        ));
+    }
+
+    #[test]
     fn ws_stale_background_check_is_dropped() {
         let (c, mut rx) = conn(1 << 20);
         c.perm_gen.fetch_add(1, Ordering::SeqCst);
@@ -1066,5 +1097,298 @@ mod tests {
         assert!(!b.take());
         std::thread::sleep(Duration::from_millis(5));
         assert!(b.take(), "refilled");
+    }
+}
+
+#[cfg(test)]
+mod oracle {
+    use super::*;
+    use crate::{build_app_with_state, ensure_local_user, ServerConfig};
+    use cboard_core::{seams::Clock, time::Timestamp};
+    use cboard_storage::{boards::ApplyResult, Db, DbError};
+    use std::sync::atomic::AtomicI64;
+
+    struct TestClock(AtomicI64);
+
+    impl Clock for TestClock {
+        fn now(&self) -> Timestamp {
+            Timestamp::from_unix_ms(self.0.load(Ordering::SeqCst))
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum ComparableOut {
+        Text(Value),
+        Close(u16, &'static str),
+        Other(&'static str),
+    }
+
+    fn drain_out(rx: &mut mpsc::UnboundedReceiver<Out>) -> Vec<ComparableOut> {
+        let mut out = Vec::new();
+        while let Ok(o) = rx.try_recv() {
+            out.push(match o {
+                Out::Text(t) => ComparableOut::Text(serde_json::from_str(&t).unwrap()),
+                Out::Close(code, reason) => ComparableOut::Close(code, reason),
+                Out::Binary(_) => ComparableOut::Other("binary"),
+                Out::Ping => ComparableOut::Other("ping"),
+            });
+        }
+        out
+    }
+
+    /// Unmodified 3-read baseline `hello` for differential comparison against `super::hello`.
+    async fn hello_reference(
+        st: &Arc<AppState>,
+        c: &Arc<Conn>,
+        room: &Arc<Room>,
+        last_seq: Option<i64>,
+    ) -> ApiResult<()> {
+        let mut last = room.chain.lock().await;
+        if c.is_closing() || !recheck(st, c).await? {
+            return Ok(());
+        }
+        let Some(mode) = c.mode() else {
+            return Ok(());
+        };
+        ensure_seq(st, &c.key, &mut last).await?;
+        let key = c.key.clone();
+        let snap = read(st, move |conn| boards::snapshot(conn, &key, last_seq)).await?;
+        let mut msg = snap.fields();
+        msg.insert("type".into(), "snapshot".into());
+        msg.insert("protocol".into(), PROTOCOL_VERSION.into());
+        msg.insert("boardId".into(), c.board_id.clone().into());
+        let surface = lock(&c.state).surface;
+        msg.insert("surface".into(), surface.as_str().into());
+        msg.insert("mode".into(), mode_str(mode).into());
+        c.send(&Value::Object(msg));
+        c.ready.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn make_pair(
+        board_id: &str,
+        user_id: Option<&str>,
+        expires_at_ms: Option<i64>,
+        initial_mode: Option<Mode>,
+        closing: bool,
+        init_cursor: Option<i64>,
+    ) -> (Arc<Conn>, Arc<Room>, mpsc::UnboundedReceiver<Out>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let room = Arc::new(Room {
+            key: board_id.to_ascii_lowercase(),
+            chain: AsyncMutex::new(init_cursor),
+            conns: Mutex::new(Vec::new()),
+            presence_scheduled: AtomicBool::new(false),
+        });
+        let c = Arc::new(Conn {
+            id: Id::new_v7().to_string(),
+            board_id: board_id.to_owned(),
+            key: board_id.to_ascii_lowercase(),
+            user_id: user_id.map(str::to_owned),
+            expires_at_ms,
+            state: Mutex::new(ConnState {
+                surface: Surface::Human,
+                mode: initial_mode,
+                presence: None,
+                room: Some(Arc::clone(&room)),
+            }),
+            helloed: AtomicBool::new(true),
+            ready: AtomicBool::new(false),
+            closing: AtomicBool::new(closing),
+            closed: Notify::new(),
+            perm_gen: AtomicU64::new(0),
+            out: tx,
+            buffered: Arc::new(AtomicUsize::new(0)),
+            max_buffered: 1 << 20,
+        });
+        (c, room, rx)
+    }
+
+    fn rect_el(id: &str, version: i64, nonce: i64) -> WireElement {
+        let v = json!({
+            "id": id,
+            "type": "rectangle",
+            "x": 1,
+            "y": 2,
+            "width": 10,
+            "height": 10,
+            "version": version,
+            "versionNonce": nonce,
+            "index": "a0",
+            "isDeleted": false,
+        });
+        WireElement {
+            id: id.to_owned(),
+            version,
+            version_nonce: nonce,
+            index: Some("a0".into()),
+            is_deleted: false,
+            data: v.as_object().unwrap().clone(),
+        }
+    }
+
+    #[tokio::test]
+    async fn ws_hello_matches_three_read_oracle_state_transitions() {
+        let t0 = 1_800_000_000_000_i64;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::open(dir.path().join("ws_oracle.db")).unwrap());
+        cboard_storage::migrate::migrate(&db).unwrap();
+        let clock = Arc::new(TestClock(AtomicI64::new(t0)));
+        let ids = cboard_core::seams::SystemIdGen;
+        let owner = ensure_local_user(&db, &ids, clock.now()).unwrap();
+        let mut cfg = ServerConfig::new(Arc::clone(&db), vec![7u8; 32], owner.clone());
+        cfg.clock = clock.clone();
+        cfg.start_background = false;
+        let (_router, st) = build_app_with_state(cfg).unwrap();
+
+        let proj =
+            cboard_storage::projects::create(&db, &ids, clock.now(), &owner, "Oracle", "private")
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let board: String = db
+            .reader()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM whiteboards WHERE project_id = ?1 AND surface = 'human'",
+                [&proj],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        // Seed 3 elements (seqs 1, 2, 3).
+        db.write(|c| {
+            for (op_id, el) in [
+                ("op-1", rect_el("e1", 1, 1)),
+                ("op-2", rect_el("e2", 1, 1)),
+                ("op-3", rect_el("e3", 1, 1)),
+            ] {
+                match boards::apply_ops(c, clock.now(), &board, &owner, op_id, &[el])? {
+                    ApplyResult::Applied { .. } => {}
+                    ApplyResult::Refused { mode } => panic!("refused: {mode:?}"),
+                }
+            }
+            Ok::<(), DbError>(())
+        })
+        .unwrap();
+
+        let viewer = Id::new_v7().to_string();
+        let revoked = Id::new_v7().to_string();
+        db.write(|c| {
+            c.execute(
+                "INSERT INTO users(id, display_name, created_at) VALUES (?1, 'Viewer', ?2)",
+                (&viewer, clock.now().to_string()),
+            )?;
+            c.execute(
+                "INSERT INTO project_members(project_id, user_id, role) VALUES (?1, ?2, 'viewer')",
+                (&proj, &viewer),
+            )?;
+            c.execute(
+                "INSERT INTO users(id, display_name, created_at) VALUES (?1, 'Revoked', ?2)",
+                (&revoked, clock.now().to_string()),
+            )?;
+            c.execute(
+                "INSERT INTO project_members(project_id, user_id, role, removed_at)
+                 VALUES (?1, ?2, 'editor', ?3)",
+                (&proj, &revoked, clock.now().to_string()),
+            )?;
+            Ok::<(), DbError>(())
+        })
+        .unwrap();
+
+        // (label, user, expires_at_ms, initial_mode_at_join, closing)
+        type Scenario<'a> = (&'a str, Option<&'a str>, Option<i64>, Option<Mode>, bool);
+        let scenarios: Vec<Scenario<'_>> = vec![
+            (
+                "valid_edit",
+                Some(&owner),
+                Some(t0 + 60_000),
+                Some(Mode::Edit),
+                false,
+            ),
+            (
+                "valid_read",
+                Some(&viewer),
+                Some(t0 + 60_000),
+                Some(Mode::Read),
+                false,
+            ),
+            (
+                "demoted_since_join",
+                Some(&viewer),
+                Some(t0 + 60_000),
+                Some(Mode::Edit),
+                false,
+            ),
+            (
+                "promoted_since_join",
+                Some(&owner),
+                Some(t0 + 60_000),
+                Some(Mode::Read),
+                false,
+            ),
+            (
+                "revoked_since_join",
+                Some(&revoked),
+                Some(t0 + 60_000),
+                Some(Mode::Edit),
+                false,
+            ),
+            (
+                "expired_session",
+                Some(&owner),
+                Some(t0),
+                Some(Mode::Edit),
+                false,
+            ),
+            (
+                "already_closing",
+                Some(&owner),
+                Some(t0 + 60_000),
+                Some(Mode::Edit),
+                true,
+            ),
+        ];
+        let cursors = [None, Some(0), Some(1), Some(3)];
+        let last_seqs = [None, Some(0), Some(1), Some(3), Some(99)];
+
+        let mut checks = 0usize;
+        for (label, user, exp, init_mode, closing) in scenarios {
+            for &ic in &cursors {
+                for &ls in &last_seqs {
+                    let (c_ref, r_ref, mut rx_ref) =
+                        make_pair(&board, user, exp, init_mode, closing, ic);
+                    let (c_opt, r_opt, mut rx_opt) =
+                        make_pair(&board, user, exp, init_mode, closing, ic);
+
+                    hello_reference(&st, &c_ref, &r_ref, ls).await.unwrap();
+                    super::hello(&st, &c_opt, &r_opt, ls).await.unwrap();
+
+                    let ref_state = (
+                        drain_out(&mut rx_ref),
+                        c_ref.is_ready(),
+                        c_ref.is_closing(),
+                        c_ref.mode(),
+                        c_ref.perm_gen.load(Ordering::SeqCst),
+                        *r_ref.chain.lock().await,
+                    );
+                    let opt_state = (
+                        drain_out(&mut rx_opt),
+                        c_opt.is_ready(),
+                        c_opt.is_closing(),
+                        c_opt.mode(),
+                        c_opt.perm_gen.load(Ordering::SeqCst),
+                        *r_opt.chain.lock().await,
+                    );
+                    assert_eq!(
+                        opt_state, ref_state,
+                        "mismatch in scenario={label} init_cursor={ic:?} last_seq={ls:?}"
+                    );
+                    checks += 1;
+                }
+            }
+        }
+        assert_eq!(checks, 7 * cursors.len() * last_seqs.len());
     }
 }
