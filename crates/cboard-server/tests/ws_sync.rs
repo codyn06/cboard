@@ -289,12 +289,14 @@ async fn ws_transcripts_seed_board_convergence_and_errors() {
     let h = session_headers(&app);
 
     // Two clients: deltas to the other socket, presence relayed, a same-version tie bumped.
+    // Connect `b` after `a`'s hello completes so `b` does not sit idle against the 300 ms
+    // hello_timeout while `a` runs its initial SQLite snapshot reads under parallel test load.
     let fa = frames(&mut app, "ws/convergence-client-a");
     let fb = frames(&mut app, "ws/convergence-client-b");
     let mut a = connect(addr, &board, &h).await;
-    let mut b = connect(addr, &board, &h).await;
     a.send(&fa[0].1).await;
     assert_same(&mut app, "A snapshot", &fa[1].1, &a.recv_main().await);
+    let mut b = connect(addr, &board, &h).await;
     b.send(&fb[0].1).await;
     assert_same(&mut app, "B snapshot", &fb[1].1, &b.recv_main().await);
     a.send(&fa[2].1).await;
@@ -554,9 +556,11 @@ async fn ws_human_beats_agent_and_agent_rows_reach_sockets() {
             })
             .unwrap()
     };
+    // Connect `b` after `a`'s hello completes so `b` does not sit idle against the 300 ms
+    // hello_timeout while `a` runs its initial SQLite snapshot reads under parallel test load.
     let mut a = connect(addr, &ai, &h).await;
-    let mut b = connect(addr, &ai, &h).await;
     a.hello(None).await;
+    let mut b = connect(addr, &ai, &h).await;
     b.hello(None).await;
 
     // An agent row written outside the sockets reaches them as one delta.
