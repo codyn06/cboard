@@ -173,6 +173,7 @@ fn makes_no_freshness_recommendation_when_the_graph_is_current() {
             commits_after_status: Some(0),
             code_commit: Some("abc".into()),
             code_commits_behind: Some(0),
+            ..Freshness::default()
         },
         ..input()
     });

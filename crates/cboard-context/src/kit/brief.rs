@@ -89,6 +89,34 @@ pub struct Freshness {
     pub commits_after_status: Option<i64>,
     pub code_commit: Option<String>,
     pub code_commits_behind: Option<i64>,
+    pub head_commit: Option<String>,
+}
+
+/// One concise warning line when local `HEAD` differs from the graph's last synced commit;
+/// empty when they match or either commit is unknown.
+pub fn format_stale_head_warning(freshness: &Freshness) -> String {
+    let (Some(synced), Some(head)) = (
+        freshness
+            .code_commit
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        freshness
+            .head_commit
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) else {
+        return String::new();
+    };
+    let synced_lc = synced.to_ascii_lowercase();
+    let head_lc = head.to_ascii_lowercase();
+    if synced_lc == head_lc || head_lc.starts_with(&synced_lc) || synced_lc.starts_with(&head_lc) {
+        return String::new();
+    }
+    let synced_short: String = synced_lc.chars().take(7).collect();
+    let head_short: String = head_lc.chars().take(7).collect();
+    format!("Graph stale: synced {synced_short} vs HEAD {head_short} — run 'cboard sync'.")
 }
 
 fn clip(text: &str, bytes: i64) -> String {
@@ -489,6 +517,11 @@ pub fn build_brief(input: &BriefInput) -> String {
     head_lines.push(if input.research_only {
         String::new()
     } else {
+        format_stale_head_warning(&input.freshness)
+    });
+    head_lines.push(if input.research_only {
+        String::new()
+    } else {
         recommendations(&input.freshness, &sync, input.release.as_ref(), kit)
     });
     head_lines.push(drift_line(kit, input.latest.as_deref()));
@@ -689,6 +722,8 @@ pub struct RunBrief {
     /// A local server (desktop app or `cboard serve`): tokenless, bound to `project_id` by header,
     /// and without `list_projects`.
     pub local: bool,
+    /// Local `git rev-parse HEAD` commit SHA, if available (for the stale `HEAD` warning).
+    pub head_commit: Option<String>,
     /// The local server never answered /healthz within the wait: skip the graph calls, so the
     /// brief stays inside the wait limit (a closed port costs about 2 s per call on Windows).
     pub down: bool,
@@ -715,6 +750,7 @@ impl RunBrief {
             references: Vec::new(),
             research_only: false,
             local: false,
+            head_commit: None,
             down: false,
         }
     }
@@ -888,15 +924,20 @@ async fn build_from_graph(o: &RunBrief) -> Result<String, ()> {
     .get("data")
     .cloned()
     .filter(|d| !d.is_null());
-    let mut freshness = Freshness::default();
-    if let Some(repo) = &o.repo {
-        if let Some(created) = status
-            .as_ref()
-            .and_then(|s| s.get("createdAt"))
-            .and_then(Value::as_str)
-            .filter(|c| !c.is_empty())
-        {
-            freshness.commits_after_status = Some((repo.commits_after)(created).unwrap_or(0));
+    let mut freshness = Freshness {
+        head_commit: o.head_commit.clone(),
+        ..Freshness::default()
+    };
+    if o.repo.is_some() || o.head_commit.is_some() {
+        if let Some(repo) = &o.repo {
+            if let Some(created) = status
+                .as_ref()
+                .and_then(|s| s.get("createdAt"))
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
+            {
+                freshness.commits_after_status = Some((repo.commits_after)(created).unwrap_or(0));
+            }
         }
         let code = call(
             "query_graph",
@@ -921,7 +962,9 @@ async fn build_from_graph(o: &RunBrief) -> Result<String, ()> {
             });
         if let Some(commit) = commit {
             freshness.code_commit = Some(commit.to_string());
-            freshness.code_commits_behind = Some((repo.commits_since)(commit).unwrap_or(0));
+            if let Some(repo) = &o.repo {
+                freshness.code_commits_behind = Some((repo.commits_since)(commit).unwrap_or(0));
+            }
         }
     }
     // Older servers lack graph_health; any failure just means no health line.
@@ -1103,6 +1146,10 @@ pub async fn brief_for_root(options: BriefForRoot<'_>) -> String {
     run.status_node_id = status_node_id;
     run.project_id = config.project_id.clone();
     run.repo = (!research_only).then(|| RepoProbe::git(root));
+    run.head_commit = (!research_only)
+        .then(|| git_text(root, &["rev-parse", "HEAD"], GIT_TIMEOUT, &[]))
+        .flatten()
+        .filter(|s| !s.is_empty());
     run.research_only = research_only;
     run.release = release;
     run.release_branch = config.release_branch.clone().filter(|_| !research_only);

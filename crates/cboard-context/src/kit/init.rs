@@ -157,6 +157,209 @@ pub fn bind_repository(root: &Path, server: &str, project_id: &str) -> Result<Bo
     })
 }
 
+const SYNC_HOOK_BEGIN: &str = "# cboard:begin sync-hook";
+const SYNC_HOOK_END: &str = "# cboard:end sync-hook";
+const SYNC_HOOK_BLOCK: &str = "# cboard:begin sync-hook\nif command -v cboard >/dev/null 2>&1; then\n  (cboard sync </dev/null >/dev/null 2>&1 &) || true\nfi\n# cboard:end sync-hook";
+
+/// Result of installing or updating the background `post-commit` sync hook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncHook {
+    pub path: PathBuf,
+    pub changed: bool,
+}
+
+/// Idempotently creates or appends a marked detached-background `cboard sync` block in the
+/// repository's `post-commit` hook (resolved via `git rev-parse --git-path hooks/post-commit` so
+/// linked git worktrees work). Always writes UTF-8 without BOM and LF line endings.
+pub fn install_sync_hook(root: &Path) -> Result<SyncHook, String> {
+    let raw_path = git(root, &["rev-parse", "--git-path", "hooks/post-commit"])
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "{} is not a git repository (cannot install post-commit hook)",
+                root.display()
+            )
+        })?;
+    let p = PathBuf::from(raw_path);
+    let path = if p.is_absolute() { p } else { root.join(p) };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let next = match existing.as_deref() {
+        None => format!("#!/bin/sh\n{SYNC_HOOK_BLOCK}\n"),
+        Some(text) => {
+            let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+            let normalized = clean.replace("\r\n", "\n");
+            if normalized.trim().is_empty() {
+                format!("#!/bin/sh\n{SYNC_HOOK_BLOCK}\n")
+            } else if let (Some(start), Some(end_rel)) = (
+                normalized.find(SYNC_HOOK_BEGIN),
+                normalized.find(SYNC_HOOK_END),
+            ) {
+                if end_rel >= start {
+                    let end = end_rel + SYNC_HOOK_END.len();
+                    format!(
+                        "{}{SYNC_HOOK_BLOCK}{}",
+                        &normalized[..start],
+                        &normalized[end..]
+                    )
+                } else {
+                    append_hook_block(&normalized)
+                }
+            } else {
+                append_hook_block(&normalized)
+            }
+        }
+    };
+    let content_changed = existing.as_deref() != Some(next.as_str());
+    if content_changed {
+        std::fs::write(&path, next.as_bytes())
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    let perm_changed = ensure_executable(&path)?;
+    let exclude_changed = exclude_untracked_in_tree_hook(root, &path)?;
+    Ok(SyncHook {
+        path,
+        changed: content_changed || perm_changed || exclude_changed,
+    })
+}
+
+/// If `hook_path` lives inside the working tree (e.g. `core.hooksPath = .githooks`) and is not
+/// tracked by Git, idempotently append its repo-relative POSIX path to `info/exclude` (resolved
+/// via `git rev-parse --git-path info/exclude` so worktrees work). Standard `.git/hooks/...` and
+/// already-tracked hooks are left untouched.
+fn exclude_untracked_in_tree_hook(root: &Path, hook_path: &Path) -> Result<bool, String> {
+    let Some(toplevel_raw) = git(root, &["rev-parse", "--show-toplevel"]).filter(|s| !s.is_empty())
+    else {
+        return Ok(false);
+    };
+    let toplevel =
+        std::fs::canonicalize(&toplevel_raw).unwrap_or_else(|_| PathBuf::from(&toplevel_raw));
+    let canonical_hook = std::fs::canonicalize(hook_path).unwrap_or_else(|_| resolve(hook_path));
+    let Ok(rel) = canonical_hook.strip_prefix(&toplevel) else {
+        return Ok(false);
+    };
+    // Skip paths inside `.git` (standard `.git/hooks/post-commit` or custom `.git/...`).
+    if rel
+        .components()
+        .next()
+        .is_some_and(|c| c.as_os_str() == ".git")
+    {
+        return Ok(false);
+    }
+    if let Some(git_dir_raw) = git(root, &["rev-parse", "--git-dir"]).filter(|s| !s.is_empty()) {
+        let git_dir_path = PathBuf::from(&git_dir_raw);
+        let git_dir_abs = if git_dir_path.is_absolute() {
+            git_dir_path
+        } else {
+            root.join(git_dir_path)
+        };
+        let canonical_git_dir =
+            std::fs::canonicalize(&git_dir_abs).unwrap_or_else(|_| resolve(&git_dir_abs));
+        if canonical_hook.starts_with(&canonical_git_dir) {
+            return Ok(false);
+        }
+    }
+    let rel_posix = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    if rel_posix.is_empty() {
+        return Ok(false);
+    }
+    // Already tracked by Git: do not add to info/exclude.
+    if git(root, &["ls-files", "--error-unmatch", "--", &rel_posix]).is_some() {
+        return Ok(false);
+    }
+    let Some(exclude_raw) =
+        git(root, &["rev-parse", "--git-path", "info/exclude"]).filter(|s| !s.is_empty())
+    else {
+        return Ok(false);
+    };
+    let exclude_p = PathBuf::from(exclude_raw);
+    let exclude_path = if exclude_p.is_absolute() {
+        exclude_p
+    } else {
+        root.join(exclude_p)
+    };
+    if let Some(parent) = exclude_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let existing = match std::fs::read_to_string(&exclude_path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot read {}: {e}", exclude_path.display())),
+    };
+    let normalized = existing
+        .as_deref()
+        .map(|t| {
+            t.strip_prefix('\u{feff}')
+                .unwrap_or(t)
+                .replace("\r\n", "\n")
+        })
+        .unwrap_or_default();
+    if normalized
+        .lines()
+        .any(|l| l.trim() == rel_posix || l.trim() == format!("/{rel_posix}"))
+    {
+        return Ok(false);
+    }
+    let mut next = normalized;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(&rel_posix);
+    next.push('\n');
+    std::fs::write(&exclude_path, next.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", exclude_path.display()))?;
+    Ok(true)
+}
+
+fn append_hook_block(normalized: &str) -> String {
+    let mut out = String::new();
+    if !normalized.starts_with("#!") {
+        out.push_str("#!/bin/sh\n");
+    }
+    out.push_str(normalized);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(SYNC_HOOK_BLOCK);
+    out.push('\n');
+    out
+}
+
+#[cfg(unix)]
+fn ensure_executable(path: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta =
+        std::fs::metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+    let mode = meta.permissions().mode();
+    let wanted = mode | 0o755;
+    if wanted == mode {
+        return Ok(false);
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted))
+        .map_err(|e| format!("cannot chmod {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+#[cfg(not(unix))]
+fn ensure_executable(_path: &Path) -> Result<bool, String> {
+    Ok(false)
+}
+
 /// Creates a project on a running local server (`POST /v1/projects`, as the window would) and
 /// returns its id. The server must be local: it mints the one local user's session on request.
 pub async fn create_project_http(server: &str, title: &str) -> Result<String, String> {

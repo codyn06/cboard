@@ -17,8 +17,9 @@ pub const USAGE: &str = "usage:
   cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
   cboard issues sync [--state all|open] [--limit N] [--link-code on|off] [--repo PATH] ...
   cboard connect [--project UUID] [--server URL] [--goal TEXT] ...   (cboard connect --help)
-  cboard init [--name TITLE] [--project UUID] [--data-dir PATH]
-                        bind this repository to a local project (writes .cboard.json only)
+  cboard init [--name TITLE] [--project UUID] [--data-dir PATH] [--sync-hook]
+                        bind this repository to a local project (writes .cboard.json only;
+                        --sync-hook also installs a background git post-commit sync hook)
   cboard setup [--dry-run]
                         once per machine: global `cboard mcp` server, cboard-graph skill and
                         SessionStart brief hook for Claude Code, Antigravity and Codex
@@ -86,6 +87,8 @@ pub enum ContextCommand {
 pub struct McpConfig {
     /// Where `cboard.db` lives, for the offline fallback of a local project.
     pub data_dir: PathBuf,
+    /// Optional override for the offline-to-online `/healthz` probe cooldown (tests/internal).
+    pub health_cooldown: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +96,7 @@ pub struct InitConfig {
     pub name: Option<String>,
     pub project: Option<String>,
     pub data_dir: PathBuf,
+    pub sync_hook: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,8 +163,15 @@ pub fn parse_args_with_env(
         }
         "-h" | "--help" => Ok(Command::Help),
         "serve" => parse_serve(&args[1..], &env),
-        "mcp" => parse_data_dir_only(&args[1..], &env)
-            .map(|data_dir| Command::Mcp(McpConfig { data_dir })),
+        "mcp" => parse_data_dir_only(&args[1..], &env).map(|data_dir| {
+            let health_cooldown = env("CBOARD_MCP_HEALTH_COOLDOWN_MS")
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(std::time::Duration::from_millis);
+            Command::Mcp(McpConfig {
+                data_dir,
+                health_cooldown,
+            })
+        }),
         "init" => parse_init(&args[1..], &env),
         "setup" => Ok(Command::Context(ContextCommand::Setup, args[1..].to_vec())),
         "db" => parse_db(&args[1..], &env),
@@ -313,6 +324,7 @@ fn flag_value(
 
 fn parse_init(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Command, String> {
     let (mut name, mut project, mut data_dir_flag) = (None, None, None);
+    let mut sync_hook = false;
     let mut i = 0;
     while i < args.len() {
         let (flag, inline_val) = split_flag(&args[i]);
@@ -323,6 +335,7 @@ fn parse_init(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<
             "--data-dir" => {
                 data_dir_flag = Some(PathBuf::from(flag_value(args, &mut i, flag, inline_val)?));
             }
+            "--sync-hook" if inline_val.is_none() => sync_hook = true,
             _ => return Err(format!("unknown option {}", args[i])),
         }
         i += 1;
@@ -331,6 +344,7 @@ fn parse_init(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<
         name,
         project,
         data_dir: resolve_data_dir(data_dir_flag, env),
+        sync_hook,
     }))
 }
 
