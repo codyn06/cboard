@@ -11,7 +11,7 @@ Thank you for helping improve **cboard**!
 
 Active agent, MCP, and local toolchain files are gitignored. Copy any template you want to use locally:
 
-Normally you need none of these: run `cboard setup` once per machine (global `cboard mcp` server, `cboard-graph` skill and `SessionStart` brief hook for Claude Code, Antigravity and Codex; `--dry-run` shows the plan) and `cboard init` once per repository (writes `.cboard.json`). The templates are per-repository alternatives:
+Normally you need none of these: run `cboard setup` once per machine (global `cboard mcp` server and `cboard-graph` skill for Claude Code, Antigravity and Codex, plus a `SessionStart` brief hook for Claude Code and Antigravity only—Codex hooks are untouched, so Codex startup orientation relies on `~/.codex/AGENTS.md` calling `whoami` / `query_graph` when `.cboard.json` is present; `--dry-run` shows the plan) and `cboard init` once per repository (writes `.cboard.json`). The templates are per-repository alternatives:
 
 - `.mcp.json.example` → `.mcp.json` (the stdio `cboard mcp` server; it proxies to the Desktop App or `cboard serve` on `3847` and falls back to the local database when none runs)
 - `.cboard.json.example` → `.cboard.json` (what `cboard init` writes; hosted projects use `cboard connect`)

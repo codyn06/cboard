@@ -17,7 +17,7 @@ Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite f
 
 1. Download the native installer for Windows (`.msi`), macOS (`.dmg`), or Linux (`.AppImage`) from [codyn06.github.io/cboard](https://codyn06.github.io/cboard/) or [GitHub Releases](https://github.com/codyn06/cboard/releases/latest).
 2. Install and launch **cboard**, then open a project. Closing the window minimizes it to the system tray so the built-in MCP server stays available at `http://127.0.0.1:3847/mcp`.
-3. Run `cboard setup` once (Claude Code, Antigravity and Codex get a global `cboard mcp` server, the `cboard-graph` skill and a session-start brief), then `cboard init` in each repository to bind it to a project. Zero-token localhost access, scoped to the repository's project. Or copy `.mcp.json.example` to `.mcp.json` (gitignored) to use `cboard mcp` in one repository only.
+3. Run `cboard setup` once (Claude Code, Antigravity and Codex get a global `cboard mcp` server and the `cboard-graph` skill; Claude Code and Antigravity also get a `SessionStart` brief hook—Codex hooks are untouched, so Codex startup orientation relies on `~/.codex/AGENTS.md` calling `whoami` / `query_graph` when `.cboard.json` is present), then `cboard init` in each repository to bind it to a project. Zero-token localhost access, scoped to the repository's project. Or copy `.mcp.json.example` to `.mcp.json` (gitignored) to use `cboard mcp` in one repository only.
 
 ### Headless CLI + MCP
 
