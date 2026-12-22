@@ -1,17 +1,11 @@
 {
-  "enabledMcpjsonServers": ["cboard"],
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "cboard graph up 2>&1 || { echo \"cboard: graph up failed (exit $?); start the desktop app or run cboard serve\" >&2; exit 1; }",
-            "timeout": 120
-          },
-          {
-            "type": "command",
-            "command": "cboard brief || { echo \"cboard: brief failed (exit $?); run cboard check\" >&2; exit 1; }",
+            "command": "cboard brief --format claude",
             "timeout": 60
           }
         ]

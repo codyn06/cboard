@@ -17,6 +17,12 @@ fn base() -> Value {
     json!({"server": DEFAULT_SERVER, "projectId": PROJECT})
 }
 
+const TRUST: (&str, &str) = ("CBOARD_TRUSTED_SERVERS", HOSTED);
+
+fn hosted() -> Value {
+    json!({"server": HOSTED, "projectId": PROJECT})
+}
+
 fn with(mut v: Value, key: &str, value: Value) -> Value {
     v[key] = value;
     v
@@ -302,8 +308,8 @@ fn the_token_fix_hint_states_precedence_and_scopes() {
 
 #[test]
 fn headers_print_the_bearer_header_and_exit_zero() {
-    let dir = repo(Some(base()));
-    let result = headers_result(&env(&[("CBOARD_PAT", "dummy")]), dir.path(), None);
+    let dir = repo(Some(hosted()));
+    let result = headers_result(&env(&[("CBOARD_PAT", "dummy"), TRUST]), dir.path(), None);
     assert_eq!(result.code, 0);
     assert_eq!(
         result.stdout.as_deref(),
@@ -313,12 +319,12 @@ fn headers_print_the_bearer_header_and_exit_zero() {
 
 #[test]
 fn headers_exit_one_with_a_fix_hint_when_there_is_no_token() {
-    let dir = repo(Some(base()));
-    let none = headers_result(&env(&[]), dir.path(), None);
+    let dir = repo(Some(hosted()));
+    let none = headers_result(&env(&[TRUST]), dir.path(), None);
     assert_eq!(none.code, 1);
     assert!(none.stdout.is_none());
     let hint = none.stderr.unwrap();
-    assert!(hint.contains("Agent tokens") && hint.contains(".local/cboard.pat"));
+    assert!(hint.contains("Agent tokens") && hint.contains(".cboard/token"));
 }
 
 #[test]
@@ -361,10 +367,12 @@ fn reference_headers_use_the_reference_token_only() {
         (0, Some("{\"Authorization\":\"Bearer ref-token\"}"))
     );
     assert_eq!(headers_result(&pat, dir.path(), Some("nope")).code, 1);
-    assert!(headers_result(&pat, dir.path(), None)
-        .stdout
-        .unwrap()
-        .contains("main-token"));
+    // A local server needs no token: the main (writable) token is never printed, the project is.
+    let main = headers_result(&pat, dir.path(), None).stdout.unwrap();
+    assert!(
+        main.contains("X-Cboard-Project") && !main.contains("main-token"),
+        "{main}"
+    );
 }
 
 #[test]

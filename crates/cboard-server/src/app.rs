@@ -57,6 +57,9 @@ pub struct ServerConfig {
     /// Optional repository root bound to `initial_active_project` at startup
     /// (`cboard serve --workspace`); replaces any stored binding.
     pub initial_workspace: Option<PathBuf>,
+    /// Start the relay room loops and the legacy scene catch-up. A server that only answers
+    /// in-process calls (`cboard mcp` without a running server) turns this off.
+    pub start_background: bool,
 }
 
 impl ServerConfig {
@@ -77,6 +80,7 @@ impl ServerConfig {
             mcp_body_timeout: crate::mcp::transport::BODY_TIMEOUT,
             initial_active_project: None,
             initial_workspace: None,
+            start_background: true,
         }
     }
 
@@ -358,6 +362,7 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
         None => None,
     };
     let next = NextUi::open(cfg.next_dist).map_err(StartupError)?;
+    let start_background = cfg.start_background;
     let initial_active = cfg.initial_active_project.map(|s| s.to_ascii_lowercase());
     if let Some(ws) = &cfg.initial_workspace {
         bind_initial_workspace(&cfg.db, initial_active.as_deref(), ws, cfg.clock.now())?;
@@ -412,7 +417,7 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             pdf: crate::pdf::PdfService::default(),
         }
     });
-    if tokio::runtime::Handle::try_current().is_ok() {
+    if start_background && tokio::runtime::Handle::try_current().is_ok() {
         state.sync.start_all();
         // Phase B of the scene migration: legacy rows written since the last start (the legacy
         // whiteboard and journal UI still writes them) are added to each project's scene.

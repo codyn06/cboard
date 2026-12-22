@@ -1,7 +1,8 @@
 //! `POST /mcp`: stateless Streamable HTTP transport (JSON responses, no SSE, no session id)
 //! for the local MCP endpoint. No bearer tokens are required; localhost `Host` and `Origin` checks
 //! guard against cross-origin DNS-rebinding from external browser tabs. A request runs against the
-//! project named by `X-Cboard-Project`, else the project open in the window (`tools_graph::Binding`).
+//! project named by `/mcp/p/<uuid>` or `X-Cboard-Project`, else the project open in the window
+//! (`tools_graph::Binding`).
 
 use super::{prompts, tools_graph, INSTRUCTIONS_TEXT};
 use crate::{app::AppState, errors::json_response, routes::graph::guard};
@@ -20,7 +21,7 @@ const BODY_LIMIT: usize = 4 * 1024 * 1024;
 /// Longest a `/mcp` request body may take to arrive before returning 408.
 pub const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
-const SUPPORTED_VERSIONS: [&str; 5] = [
+pub const SUPPORTED_VERSIONS: [&str; 5] = [
     "2025-11-25",
     "2025-06-18",
     "2025-03-26",
@@ -35,9 +36,10 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const TRANSPORT_ERROR: i64 = -32000;
 
-/// Only `/mcp` is served; `/mcp/p/<uuid>` and trailing slashes are not MCP endpoints.
+/// `/mcp` and `/mcp/p/<uuid>` (a request bound to one project) are served; trailing slashes and
+/// other ids are not MCP endpoints.
 pub fn route(path: &str) -> bool {
-    path == "/mcp"
+    path == "/mcp" || tools_graph::project_in_path(path).is_some()
 }
 
 /// An error of the SDK transport: a JSON-RPC error with a null id.
@@ -88,7 +90,7 @@ pub async fn respond(st: &Arc<AppState>, parts: &Parts, body: Body) -> Response<
         id: LOCAL_MCP_AGENT_ID.to_owned(),
         user_id: st.local_user.clone(),
     };
-    post(st, principal, &parts.headers, &bytes).await
+    post(st, principal, parts.uri.path(), &parts.headers, &bytes).await
 }
 
 fn declared_length(headers: &HeaderMap) -> Option<usize> {
@@ -142,6 +144,7 @@ fn classify(v: &Value) -> Option<Message> {
 async fn post(
     st: &Arc<AppState>,
     principal: Principal,
+    path: &str,
     headers: &HeaderMap,
     bytes: &[u8],
 ) -> Response<Body> {
@@ -199,17 +202,11 @@ async fn post(
         }
     }
     // Read once per HTTP request; each message resolves it on its own (only if it needs a project).
-    let binding = tools_graph::Binding::from_headers(headers);
+    let binding = tools_graph::Binding::from_request(path, headers);
     let mut responses = Vec::new();
     for m in messages {
         if let Message::Request { id, method, params } = m {
-            let reply = match dispatch(st, &principal, &binding, &method, &params).await {
-                Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                Err((code, message)) => {
-                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-                }
-            };
-            responses.push(reply);
+            responses.push(reply(st, &principal, &binding, id, &method, &params).await);
         }
     }
     if responses.is_empty() {
@@ -227,9 +224,64 @@ async fn post(
     )
 }
 
-type RpcResult = Result<Value, (i64, String)>;
+pub type RpcResult = Result<Value, (i64, String)>;
 
-async fn dispatch(
+/// The JSON-RPC response to one request.
+pub async fn reply(
+    st: &Arc<AppState>,
+    principal: &Principal,
+    binding: &tools_graph::Binding,
+    id: Value,
+    method: &str,
+    params: &Value,
+) -> Value {
+    match dispatch(st, principal, binding, method, params).await {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err((code, message)) => {
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+        }
+    }
+}
+
+/// One JSON-RPC message of a non-HTTP transport (`cboard mcp` without a server): the response, or
+/// None for a notification or a client response.
+pub async fn handle_message(
+    st: &Arc<AppState>,
+    principal: &Principal,
+    binding: &tools_graph::Binding,
+    message: &Value,
+) -> Option<Value> {
+    match classify(message) {
+        Some(Message::Request { id, method, params }) => {
+            Some(reply(st, principal, binding, id, &method, &params).await)
+        }
+        Some(Message::Silent) => None,
+        None => Some(json!({
+            "jsonrpc": "2.0", "id": null,
+            "error": {"code": INVALID_REQUEST, "message": "Invalid Request"},
+        })),
+    }
+}
+
+/// The `initialize` result: the newest protocol version both sides speak, plus the instructions.
+pub fn initialize_result(params: &Value) -> RpcResult {
+    let asked = params["protocolVersion"].as_str().ok_or((
+        INVALID_PARAMS,
+        "Invalid params: protocolVersion must be a string".to_owned(),
+    ))?;
+    let version = SUPPORTED_VERSIONS
+        .iter()
+        .find(|v| **v == asked)
+        .unwrap_or(&LATEST_VERSION);
+    Ok(json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {"listChanged": true}, "prompts": {"listChanged": true}, "resources": {"listChanged": false}},
+        "serverInfo": {"name": "cboard", "version": env!("CARGO_PKG_VERSION")},
+        "instructions": INSTRUCTIONS_TEXT,
+    }))
+}
+
+pub async fn dispatch(
     st: &Arc<AppState>,
     principal: &Principal,
     binding: &tools_graph::Binding,
@@ -237,22 +289,7 @@ async fn dispatch(
     params: &Value,
 ) -> RpcResult {
     match method {
-        "initialize" => {
-            let asked = params["protocolVersion"].as_str().ok_or((
-                INVALID_PARAMS,
-                "Invalid params: protocolVersion must be a string".to_owned(),
-            ))?;
-            let version = SUPPORTED_VERSIONS
-                .iter()
-                .find(|v| **v == asked)
-                .unwrap_or(&LATEST_VERSION);
-            Ok(json!({
-                "protocolVersion": version,
-                "capabilities": {"tools": {"listChanged": true}, "prompts": {"listChanged": true}, "resources": {"listChanged": false}},
-                "serverInfo": {"name": "cboard", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": INSTRUCTIONS_TEXT,
-            }))
-        }
+        "initialize" => initialize_result(params),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools_graph::definitions()})),
         "tools/call" => {
@@ -292,16 +329,53 @@ mod tests {
     fn mcp_graph_routes() {
         let id = "019A4000-0000-7000-8000-0000000000AA";
         assert!(route("/mcp"));
+        // A project-bound path, in either case.
+        assert!(route(&format!("/mcp/p/{id}")));
+        assert!(route(&format!("/mcp/p/{}", id.to_ascii_lowercase())));
         for p in [
-            format!("/mcp/p/{id}"),
             "/mcp/".to_owned(),
             "/mcp/p/".to_owned(),
             "/mcp/p/nope".to_owned(),
             "/mcpx".to_owned(),
             "/mcp/p/019a4000-0000-7000-8000-0000000000aa/".to_owned(),
+            "/mcp/p/019a4000000070008000000000000aa".to_owned(),
+            "/mcp/p/019a4000-0000-7000-8000-0000000000zz".to_owned(),
+            format!("/mcp/p/{id}/extra"),
+            format!("/mcp/x/{id}"),
         ] {
             assert!(!route(&p), "{p}");
         }
+    }
+
+    #[test]
+    fn a_project_path_binds_the_request_and_may_not_contradict_the_header() {
+        use axum::http::HeaderValue;
+        let a = "019a4000-0000-7000-8000-0000000000aa";
+        let b = "019a4000-0000-7000-8000-0000000000bb";
+        let mut headers = HeaderMap::new();
+        let path = format!("/mcp/p/{}", a.to_ascii_uppercase());
+        assert!(matches!(
+            tools_graph::Binding::from_request(&path, &headers),
+            tools_graph::Binding::Project(p) if p == a
+        ));
+        assert!(matches!(
+            tools_graph::Binding::from_request("/mcp", &headers),
+            tools_graph::Binding::Open
+        ));
+        headers.insert("x-cboard-project", HeaderValue::from_str(a).unwrap());
+        assert!(matches!(
+            tools_graph::Binding::from_request(&path, &headers),
+            tools_graph::Binding::Project(p) if p == a
+        ));
+        headers.insert("x-cboard-project", HeaderValue::from_str(b).unwrap());
+        assert!(matches!(
+            tools_graph::Binding::from_request(&path, &headers),
+            tools_graph::Binding::Bad
+        ));
+        assert!(matches!(
+            tools_graph::Binding::from_request("/mcp/p/nope", &HeaderMap::new()),
+            tools_graph::Binding::Bad
+        ));
     }
 
     #[test]

@@ -1,10 +1,13 @@
 //! cboard command line: `serve`, `db`, relay `sync share|join|status`, the repository-context
-//! commands (`sync`, `docs sync`, `issues sync`), and `--version`.
+//! commands (`sync`, `docs sync`, `issues sync`, `connect`, `brief`, `headers`), the agent
+//! commands (`init`, `setup`, `mcp`) and `--version`.
 //! This is the only crate in the workspace that reads environment variables, resolves OS
 //! directories, or opens a browser.
 
 mod config;
 mod import;
+mod init;
+mod mcp_stdio;
 mod migrate;
 mod serve;
 mod sync;
@@ -30,6 +33,11 @@ async fn main() -> ExitCode {
         Ok(Command::SyncJoin(cfg)) => sync::run_join(cfg).await,
         Ok(Command::SyncStatus(cfg)) => sync::run_status(cfg),
         Ok(Command::Serve(cfg)) => serve::run(cfg).await,
+        Ok(Command::Mcp(cfg)) => mcp_stdio::run(cfg).await,
+        Ok(Command::Init(cfg)) => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            return ExitCode::from(u8::try_from(init::run_in(&cwd, &cfg).await).unwrap_or(1));
+        }
         Ok(Command::Context(cmd, argv)) => {
             // These commands print their own errors and pick their exit codes (as the JS did).
             let code = match cmd {
@@ -41,6 +49,7 @@ async fn main() -> ExitCode {
                 ContextCommand::Brief => cboard_context::kit::brief::run_brief(&argv).await,
                 ContextCommand::Headers => cboard_context::kit::headers::run_headers(&argv).await,
                 ContextCommand::Graph => cboard_context::kit::graph_up::run_graph(&argv).await,
+                ContextCommand::Setup => cboard_context::kit::setup::run_setup(&argv).await,
             };
             return ExitCode::from(u8::try_from(code).unwrap_or(1));
         }

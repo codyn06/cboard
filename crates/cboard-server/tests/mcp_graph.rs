@@ -183,9 +183,8 @@ async fn mcp_graph_protocol_and_security() {
         .unwrap()
         .contains("decision"));
 
-    // Legacy project-scoped MCP URLs and unknown subpaths return 404.
-    let p_url = format!("/mcp/p/{}", w.p);
-    for path in [&p_url, "/mcp/", "/mcp/p/nope", "/mcpx"] {
+    // Unknown subpaths and malformed project ids return 404.
+    for path in ["/mcp/", "/mcp/p/nope", "/mcpx"] {
         let r = w.app.get(path).await;
         assert_eq!(r.status, 404, "{path}");
         let r = w
@@ -203,6 +202,24 @@ async fn mcp_graph_protocol_and_security() {
             .await;
         assert_eq!(r.status, 404, "POST {path}");
     }
+
+    // `/mcp/p/<uuid>` is an MCP endpoint (bound to that project): POST answers, GET is not allowed.
+    let p_url = format!("/mcp/p/{}", w.p);
+    assert_eq!(w.app.get(&p_url).await.status, 405, "GET {p_url}");
+    let r = w
+        .app
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri(&p_url)
+                .header(header::HOST, HOST)
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(init.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status, 200, "POST {p_url}");
 
     // DNS rebinding guard: non-loopback Host and non-loopback Origin are rejected with 403.
     let r = w

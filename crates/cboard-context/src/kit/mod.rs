@@ -12,9 +12,12 @@ pub mod device;
 pub mod drift;
 pub mod graph_up;
 pub mod headers;
+pub mod init;
+mod json_edit;
 pub mod mcp;
 pub mod references;
-mod util;
+pub mod setup;
+pub mod util;
 pub mod wait;
 
 pub use brief::run_brief;
