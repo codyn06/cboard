@@ -403,6 +403,58 @@ fn init_sync_hook_creates_preserves_is_idempotent_and_works_in_worktree() {
     assert!(wt_text.contains("# cboard:begin sync-hook"), "{wt_text}");
 }
 
+#[test]
+fn init_sync_hook_auto_excludes_untracked_in_tree_hooks_and_skips_tracked() {
+    let dir = tempfile::tempdir().unwrap();
+    run_git(dir.path(), &["init"]);
+    run_git(dir.path(), &["config", "user.email", "test@example.com"]);
+    run_git(dir.path(), &["config", "user.name", "Test"]);
+    run_git(dir.path(), &["commit", "--allow-empty", "-m", "init"]);
+    run_git(dir.path(), &["config", "core.hooksPath", ".githooks"]);
+
+    // 1. Untracked in-tree hook is created and auto-excluded via info/exclude so git status is clean.
+    let first = install_sync_hook(dir.path()).unwrap();
+    assert!(first.changed);
+    assert!(dir.path().join(".githooks/post-commit").exists());
+    let exclude_path = dir.path().join(".git/info/exclude");
+    let exclude_raw = std::fs::read(&exclude_path).unwrap();
+    assert!(!exclude_raw.starts_with(&[0xEF, 0xBB, 0xBF]));
+    let exclude = String::from_utf8(exclude_raw).unwrap();
+    assert!(!exclude.contains("\r\n"));
+    assert_eq!(
+        exclude
+            .lines()
+            .filter(|l| l.trim() == ".githooks/post-commit")
+            .count(),
+        1,
+        "{exclude}"
+    );
+    assert_eq!(run_git(dir.path(), &["status", "--porcelain"]), "");
+
+    // 2. Re-running is idempotent: no duplicate line in info/exclude.
+    let second = install_sync_hook(dir.path()).unwrap();
+    assert!(!second.changed);
+    let exclude_after = std::fs::read_to_string(&exclude_path).unwrap();
+    assert_eq!(exclude_after, exclude);
+
+    // 3. When the in-tree hook is already tracked in Git, info/exclude is NOT modified.
+    std::fs::write(&exclude_path, "# clean exclude\n").unwrap();
+    run_git(dir.path(), &["add", "-f", ".githooks/post-commit"]);
+    run_git(dir.path(), &["commit", "-m", "track post-commit"]);
+    // Modify hook slightly so install_sync_hook runs through the full update path.
+    std::fs::write(
+        dir.path().join(".githooks/post-commit"),
+        "#!/bin/sh\necho tracked\n",
+    )
+    .unwrap();
+    let tracked = install_sync_hook(dir.path()).unwrap();
+    assert!(tracked.changed);
+    assert_eq!(
+        std::fs::read_to_string(&exclude_path).unwrap(),
+        "# clean exclude\n"
+    );
+}
+
 // --- init (repository side) ---
 
 #[test]

@@ -223,10 +223,107 @@ pub fn install_sync_hook(root: &Path) -> Result<SyncHook, String> {
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     let perm_changed = ensure_executable(&path)?;
+    let exclude_changed = exclude_untracked_in_tree_hook(root, &path)?;
     Ok(SyncHook {
         path,
-        changed: content_changed || perm_changed,
+        changed: content_changed || perm_changed || exclude_changed,
     })
+}
+
+/// If `hook_path` lives inside the working tree (e.g. `core.hooksPath = .githooks`) and is not
+/// tracked by Git, idempotently append its repo-relative POSIX path to `info/exclude` (resolved
+/// via `git rev-parse --git-path info/exclude` so worktrees work). Standard `.git/hooks/...` and
+/// already-tracked hooks are left untouched.
+fn exclude_untracked_in_tree_hook(root: &Path, hook_path: &Path) -> Result<bool, String> {
+    let Some(toplevel_raw) = git(root, &["rev-parse", "--show-toplevel"]).filter(|s| !s.is_empty())
+    else {
+        return Ok(false);
+    };
+    let toplevel =
+        std::fs::canonicalize(&toplevel_raw).unwrap_or_else(|_| PathBuf::from(&toplevel_raw));
+    let canonical_hook = std::fs::canonicalize(hook_path).unwrap_or_else(|_| resolve(hook_path));
+    let Ok(rel) = canonical_hook.strip_prefix(&toplevel) else {
+        return Ok(false);
+    };
+    // Skip paths inside `.git` (standard `.git/hooks/post-commit` or custom `.git/...`).
+    if rel
+        .components()
+        .next()
+        .is_some_and(|c| c.as_os_str() == ".git")
+    {
+        return Ok(false);
+    }
+    if let Some(git_dir_raw) = git(root, &["rev-parse", "--git-dir"]).filter(|s| !s.is_empty()) {
+        let git_dir_path = PathBuf::from(&git_dir_raw);
+        let git_dir_abs = if git_dir_path.is_absolute() {
+            git_dir_path
+        } else {
+            root.join(git_dir_path)
+        };
+        let canonical_git_dir =
+            std::fs::canonicalize(&git_dir_abs).unwrap_or_else(|_| resolve(&git_dir_abs));
+        if canonical_hook.starts_with(&canonical_git_dir) {
+            return Ok(false);
+        }
+    }
+    let rel_posix = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    if rel_posix.is_empty() {
+        return Ok(false);
+    }
+    // Already tracked by Git: do not add to info/exclude.
+    if git(root, &["ls-files", "--error-unmatch", "--", &rel_posix]).is_some() {
+        return Ok(false);
+    }
+    let Some(exclude_raw) =
+        git(root, &["rev-parse", "--git-path", "info/exclude"]).filter(|s| !s.is_empty())
+    else {
+        return Ok(false);
+    };
+    let exclude_p = PathBuf::from(exclude_raw);
+    let exclude_path = if exclude_p.is_absolute() {
+        exclude_p
+    } else {
+        root.join(exclude_p)
+    };
+    if let Some(parent) = exclude_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let existing = match std::fs::read_to_string(&exclude_path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot read {}: {e}", exclude_path.display())),
+    };
+    let normalized = existing
+        .as_deref()
+        .map(|t| {
+            t.strip_prefix('\u{feff}')
+                .unwrap_or(t)
+                .replace("\r\n", "\n")
+        })
+        .unwrap_or_default();
+    if normalized
+        .lines()
+        .any(|l| l.trim() == rel_posix || l.trim() == format!("/{rel_posix}"))
+    {
+        return Ok(false);
+    }
+    let mut next = normalized;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(&rel_posix);
+    next.push('\n');
+    std::fs::write(&exclude_path, next.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", exclude_path.display()))?;
+    Ok(true)
 }
 
 fn append_hook_block(normalized: &str) -> String {
