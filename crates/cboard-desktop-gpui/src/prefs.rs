@@ -59,6 +59,9 @@ pub struct AppPrefs {
     /// The width and eraser sizes of the Notebooks ribbon.
     #[serde(default)]
     pub ink_presets: InkPresets,
+    /// The sizes of Annotate (margin ink) on Documents; nothing is shared with `ink_presets`.
+    #[serde(default)]
+    pub annotate_ink_presets: InkPresets,
 }
 
 fn default_true() -> bool {
@@ -86,6 +89,7 @@ impl Default for AppPrefs {
             window_width: None,
             window_height: None,
             ink_presets: InkPresets::default(),
+            annotate_ink_presets: InkPresets::default(),
         }
     }
 }
@@ -111,6 +115,7 @@ impl AppPrefs {
             .filter(|h| h.is_finite())
             .map(|h| h.clamp(480.0, 2160.0));
         self.ink_presets = self.ink_presets.sanitized();
+        self.annotate_ink_presets = self.annotate_ink_presets.sanitized();
         self.last_active_project = self.last_active_project.filter(|id| !id.trim().is_empty());
         self
     }
@@ -206,6 +211,7 @@ mod tests {
             window_width: Some(1440.0),
             window_height: Some(100.0),
             ink_presets: InkPresets::default(),
+            annotate_ink_presets: InkPresets::default(),
         };
         save_prefs(&path, &prefs).unwrap();
         let loaded = load_prefs(&path);
@@ -371,5 +377,123 @@ mod tests {
             [2.0, 4.0, 24.0],
             "NaN is the slot's default"
         );
+    }
+
+    /// Sizes that differ from the defaults and from [`ANNOTATE`] in every slot.
+    const NOTEBOOKS: InkPresets = InkPresets {
+        pen: [3.0, 5.0, 9.0],
+        highlighter: [16.0, 32.0, 40.0],
+        eraser: [4.0, 10.0, 30.0],
+    };
+    const ANNOTATE: InkPresets = InkPresets {
+        pen: [1.0, 7.0, 24.0],
+        highlighter: [4.0, 20.0, 64.0],
+        eraser: [2.0, 17.0, 50.0],
+    };
+
+    fn json_of(p: &InkPresets) -> String {
+        serde_json::to_string(p).unwrap()
+    }
+
+    #[test]
+    fn notebooks_and_annotate_sizes_are_saved_side_by_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(GPUI_PREFS_FILE);
+        for (ink_presets, annotate_ink_presets) in [
+            (NOTEBOOKS, ANNOTATE),
+            (NOTEBOOKS, InkPresets::default()),
+            (InkPresets::default(), ANNOTATE),
+        ] {
+            let prefs = AppPrefs {
+                theme: ThemePreference::Light,
+                ink_presets,
+                annotate_ink_presets,
+                ..AppPrefs::default()
+            };
+            save_prefs(&path, &prefs).unwrap();
+            assert_eq!(load_prefs(&path), prefs);
+        }
+    }
+
+    #[test]
+    fn a_prefs_file_without_annotate_sizes_gives_them_the_defaults_not_the_notebooks_ones() {
+        let p = load_with(&format!(r#""ink_presets": {}"#, json_of(&NOTEBOOKS)));
+        others_kept(&p, "no annotate sizes");
+        assert_eq!(p.ink_presets, NOTEBOOKS);
+        assert_eq!(p.annotate_ink_presets, InkPresets::default());
+        // The other way round too.
+        let p = load_with(&format!(
+            r#""annotate_ink_presets": {}"#,
+            json_of(&ANNOTATE)
+        ));
+        others_kept(&p, "no notebooks sizes");
+        assert_eq!(p.ink_presets, InkPresets::default());
+        assert_eq!(p.annotate_ink_presets, ANNOTATE);
+    }
+
+    #[test]
+    fn malformed_annotate_sizes_fall_back_alone_and_keep_the_other_prefs() {
+        let load = |annotate: &str| {
+            let p = load_with(&format!(
+                r#""ink_presets": {}, "annotate_ink_presets": {annotate}"#,
+                json_of(&NOTEBOOKS)
+            ));
+            others_kept(&p, annotate);
+            assert_eq!(p.ink_presets, NOTEBOOKS, "{annotate}");
+            p.annotate_ink_presets
+        };
+        for whole in ["null", "7", "\"big\"", "[]", "[1, 2, 3]", "{}"] {
+            assert_eq!(load(whole), InkPresets::default(), "{whole}");
+        }
+        // One bad slot or list costs only itself.
+        let got = load(r#"{"pen": [1, "wide", 24], "highlighter": 5, "eraser": [2, 17, 50]}"#);
+        assert_eq!(got.pen, [1.0, 4.0, 24.0]);
+        assert_eq!(got.highlighter, HIGHLIGHTER);
+        assert_eq!(got.eraser, [2.0, 17.0, 50.0]);
+    }
+
+    #[test]
+    fn malformed_notebooks_sizes_leave_the_annotate_sizes_alone() {
+        for whole in ["null", "7", "[1, 2, 3]", r#"{"pen": "wide"}"#] {
+            let p = load_with(&format!(
+                r#""ink_presets": {whole}, "annotate_ink_presets": {}"#,
+                json_of(&ANNOTATE)
+            ));
+            others_kept(&p, whole);
+            assert_eq!(p.ink_presets, InkPresets::default(), "{whole}");
+            assert_eq!(p.annotate_ink_presets, ANNOTATE, "{whole}");
+        }
+    }
+
+    #[test]
+    fn annotate_sizes_out_of_range_are_clamped_on_load_and_on_save() {
+        let p = load_with(
+            r#""annotate_ink_presets": {"pen": [0, -3, 500], "highlighter": [1, 24, 65], "eraser": [1, 12, 1e300]}"#,
+        );
+        others_kept(&p, "out of range");
+        let clamped = InkPresets {
+            pen: [1.0, 1.0, 24.0],
+            highlighter: [4.0, 24.0, 64.0],
+            eraser: [2.0, 12.0, 64.0],
+        };
+        assert_eq!(p.annotate_ink_presets, clamped);
+
+        // `sanitized` is what the app runs on its launch prefs, so it must cover these as well.
+        let wild = AppPrefs {
+            annotate_ink_presets: InkPresets {
+                pen: [f64::NAN, 4.0, 99.0],
+                ..clamped
+            },
+            ..AppPrefs::default()
+        };
+        let want = InkPresets {
+            pen: [2.0, 4.0, 24.0],
+            ..clamped
+        };
+        assert_eq!(wild.clone().sanitized().annotate_ink_presets, want);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(GPUI_PREFS_FILE);
+        save_prefs(&path, &wild).unwrap();
+        assert_eq!(load_prefs(&path).annotate_ink_presets, want);
     }
 }

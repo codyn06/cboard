@@ -4272,12 +4272,14 @@ fn annotate_inks_into_the_margin_and_off_restores_editing(cx: &mut TestAppContex
     });
 }
 
-/// Margin ink has no size dots of its own: it takes the first slot of the saved pen and eraser.
+/// Margin ink takes its own saved sizes, not those of Notebooks.
 #[gpui_kit::test]
 fn margin_ink_on_a_document_takes_the_saved_pen_and_eraser_sizes(cx: &mut TestAppContext) {
     let mut config = LaunchConfig::default();
-    config.initial_prefs.ink_presets.pen[0] = 9.0;
-    config.initial_prefs.ink_presets.eraser[0] = 30.0;
+    config.initial_prefs.annotate_ink_presets.pen[0] = 9.0;
+    config.initial_prefs.annotate_ink_presets.eraser[0] = 30.0;
+    config.initial_prefs.ink_presets.pen[0] = 3.0;
+    config.initial_prefs.ink_presets.eraser[0] = 2.0;
     let (window, _app, view) = open_spec_document_with(cx, config);
     step(cx, window, |window, cx| {
         window.click("doc-annotate", cx);
@@ -4303,6 +4305,495 @@ fn margin_ink_on_a_document_takes_the_saved_pen_and_eraser_sizes(cx: &mut TestAp
             assert_eq!(strokes.len(), left, "{off} px off the line");
         }
     });
+}
+
+/// The two places that ink, each with its own sizes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum InkPlace {
+    Notebooks,
+    Annotate,
+}
+
+impl InkPlace {
+    fn other(self) -> Self {
+        match self {
+            Self::Notebooks => Self::Annotate,
+            Self::Annotate => Self::Notebooks,
+        }
+    }
+
+    /// The id prefix of its size dots; the popover they open has the same ids in both.
+    fn dots(self) -> &'static str {
+        match self {
+            Self::Notebooks => "nb-width",
+            Self::Annotate => "doc-width",
+        }
+    }
+}
+
+const SIZED_TOOLS: [cboard_desktop_gpui::notebooks_model::Tool; 3] = [
+    cboard_desktop_gpui::notebooks_model::Tool::Pen,
+    cboard_desktop_gpui::notebooks_model::Tool::Highlighter,
+    cboard_desktop_gpui::notebooks_model::Tool::Eraser,
+];
+
+type InkView = Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>;
+
+/// A fresh app on the prefs saved at `path`, as a restart makes it, holding one notebook and one
+/// document.
+fn launch_with_saved_prefs(
+    cx: &mut TestAppContext,
+    path: &std::path::Path,
+) -> (WindowHandle<Root>, Entity<CboardApp>) {
+    let config = LaunchConfig {
+        prefs_path: Some(path.to_owned()),
+        initial_prefs: load_prefs(path),
+        ..LaunchConfig::default()
+    };
+    let (window, app, project_id) = mount_test_app_with_config(cx, config);
+    seed_canvas(cx, window, &app, &project_id);
+    step(cx, window, |_, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    });
+    (window, app)
+}
+
+/// Switches to the place, ready to ink: the notebook "Alpha", or "Spec" with Annotate on.
+fn go_to_ink(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    app: &Entity<CboardApp>,
+    place: InkPlace,
+) -> InkView {
+    step(cx, window, |window, cx| match place {
+        InkPlace::Notebooks => {
+            window.click("nav-tab-Notebooks", cx);
+            window.render_frame(cx);
+            window.click("nb-open-1@1", cx);
+        }
+        InkPlace::Annotate => {
+            window.click("nav-tab-Documents", cx);
+            window.render_frame(cx);
+            window.click("docs-tab-mine", cx);
+        }
+    });
+    settle(cx, window);
+    let view = step(cx, window, |window, cx| match place {
+        InkPlace::Notebooks => nb_view(app, cx),
+        InkPlace::Annotate => {
+            let view = doc_view(app, cx);
+            if !view.read(cx).annotating() {
+                window.click("doc-annotate", cx);
+            }
+            view
+        }
+    });
+    settle(cx, window);
+    view
+}
+
+/// Saves `sizes` as a popover does: the view takes them and tells the shell.
+fn save_sizes(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    view: &InkView,
+    sizes: cboard_desktop_gpui::notebooks_model::InkPresets,
+) {
+    step(cx, window, |_, cx| {
+        view.update(cx, |v, cx| {
+            v.set_ink_presets(sizes, cx);
+            cx.emit(cboard_desktop_gpui::notebooks_view::InkPresetsChanged(
+                sizes,
+            ));
+        });
+    });
+    settle(cx, window);
+}
+
+/// Saves sizes in `first`, then others in the other place, and reads both again after a surface
+/// switch and after a restart.
+fn sizes_saved_in_one_place_never_reach_the_other(cx: &mut TestAppContext, first: InkPlace) {
+    use cboard_desktop_gpui::notebooks_model::InkPresets;
+    let ours = InkPresets {
+        pen: [3.0, 5.0, 9.0],
+        highlighter: [16.0, 32.0, 40.0],
+        eraser: [4.0, 10.0, 30.0],
+    };
+    let theirs = InkPresets {
+        pen: [1.0, 7.0, 24.0],
+        highlighter: [4.0, 20.0, 64.0],
+        eraser: [2.0, 17.0, 50.0],
+    };
+    let second = first.other();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(GPUI_PREFS_FILE);
+    let (window, app) = launch_with_saved_prefs(cx, &path);
+    let sizes =
+        |cx: &mut TestAppContext, view: &InkView| view.read_with(cx, |v, _| v.ink_presets());
+
+    let view = go_to_ink(cx, window, &app, first);
+    assert_eq!(sizes(cx, &view), InkPresets::default());
+    save_sizes(cx, window, &view, ours);
+    let view = go_to_ink(cx, window, &app, second);
+    assert_eq!(
+        sizes(cx, &view),
+        InkPresets::default(),
+        "sizes changed in {first:?} reached {second:?}"
+    );
+    save_sizes(cx, window, &view, theirs);
+    let view = go_to_ink(cx, window, &app, first);
+    assert_eq!(sizes(cx, &view), ours, "{first:?} after a surface switch");
+    let view = go_to_ink(cx, window, &app, second);
+    assert_eq!(
+        sizes(cx, &view),
+        theirs,
+        "{second:?} after a surface switch"
+    );
+
+    let (window, app) = launch_with_saved_prefs(cx, &path);
+    for (place, want) in [(first, ours), (second, theirs)] {
+        let view = go_to_ink(cx, window, &app, place);
+        assert_eq!(sizes(cx, &view), want, "{place:?} after a restart");
+    }
+}
+
+#[gpui_kit::test]
+fn sizes_saved_in_notebooks_never_reach_documents_annotate(cx: &mut TestAppContext) {
+    sizes_saved_in_one_place_never_reach_the_other(cx, InkPlace::Notebooks);
+}
+
+#[gpui_kit::test]
+fn sizes_saved_in_documents_annotate_never_reach_notebooks(cx: &mut TestAppContext) {
+    sizes_saved_in_one_place_never_reach_the_other(cx, InkPlace::Annotate);
+}
+
+/// Chooses dot `slot` of `tool` with the mouse, opens its popover and clicks - or + once.
+fn step_a_size_by_hand(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    view: &InkView,
+    place: InkPlace,
+    (tool, slot, button): (
+        cboard_desktop_gpui::notebooks_model::Tool,
+        usize,
+        &'static str,
+    ),
+) {
+    let dot = format!("{}-{slot}", place.dots());
+    step(cx, window, |window, cx| {
+        // The bar of a document has no highlighter button.
+        view.update(cx, |v, cx| v.set_tool(tool, cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find(dot.clone()).is_some(),
+            "{place:?} has no size dot {dot} for {tool:?}"
+        );
+        window.click(dot.clone(), cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).nib_choice().1, slot, "{place:?} {tool:?}");
+        assert!(!popover_open(window), "the first click only chooses");
+        window.click(dot.clone(), cx);
+        window.render_frame(cx);
+        assert!(popover_open(window), "{place:?} {tool:?}: the second opens");
+        window.click(button, cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!popover_open(window), "{place:?} {tool:?}: Escape closes");
+    });
+    settle(cx, window);
+}
+
+/// The same by hand: the chosen dot and the popover's steps, for all three tools.
+fn dots_and_popover_steps_stay_in_their_place(cx: &mut TestAppContext, first: InkPlace) {
+    use cboard_desktop_gpui::notebooks_model::InkPresets;
+    let second = first.other();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(GPUI_PREFS_FILE);
+    let (window, app) = launch_with_saved_prefs(cx, &path);
+    let slots = |cx: &mut TestAppContext, view: &InkView| {
+        step(cx, window, |_, cx| {
+            SIZED_TOOLS.map(|tool| {
+                view.update(cx, |v, cx| {
+                    v.set_tool(tool, cx);
+                    v.nib_choice().1
+                })
+            })
+        })
+    };
+    // The third dot up by one in the first place, the second dot down by one in the other.
+    let ours = InkPresets {
+        pen: [2.0, 4.0, 9.0],
+        highlighter: [12.0, 24.0, 49.0],
+        eraser: [6.0, 12.0, 25.0],
+    };
+    let theirs = InkPresets {
+        pen: [2.0, 3.0, 8.0],
+        highlighter: [12.0, 23.0, 48.0],
+        eraser: [6.0, 11.0, 24.0],
+    };
+
+    let view = go_to_ink(cx, window, &app, first);
+    for tool in SIZED_TOOLS {
+        step_a_size_by_hand(cx, window, &view, first, (tool, 2, "nb-width-plus"));
+    }
+    assert_eq!(view.read_with(cx, |v, _| v.ink_presets()), ours);
+    assert_eq!(slots(cx, &view), [2; 3], "each tool keeps its chosen dot");
+
+    let view = go_to_ink(cx, window, &app, second);
+    assert_eq!(slots(cx, &view), [0; 3], "no dot was chosen in {second:?}");
+    let got = view.read_with(cx, |v, _| v.ink_presets());
+    assert_eq!(got, InkPresets::default(), "{second:?} was not touched");
+    for tool in SIZED_TOOLS {
+        step_a_size_by_hand(cx, window, &view, second, (tool, 1, "nb-width-minus"));
+    }
+    assert_eq!(view.read_with(cx, |v, _| v.ink_presets()), theirs);
+
+    let view = go_to_ink(cx, window, &app, first);
+    assert_eq!(view.read_with(cx, |v, _| v.ink_presets()), ours);
+    let chosen = slots(cx, &view);
+    assert!(
+        !chosen.contains(&1),
+        "{second:?}'s dot came over: {chosen:?}"
+    );
+
+    let (window, app) = launch_with_saved_prefs(cx, &path);
+    for (place, want) in [(second, theirs), (first, ours)] {
+        let view = go_to_ink(cx, window, &app, place);
+        let got = view.read_with(cx, |v, _| v.ink_presets());
+        assert_eq!(got, want, "{place:?} after a restart");
+    }
+}
+
+#[gpui_kit::test]
+fn dots_and_popover_steps_in_notebooks_leave_documents_annotate_alone(cx: &mut TestAppContext) {
+    dots_and_popover_steps_stay_in_their_place(cx, InkPlace::Notebooks);
+}
+
+#[gpui_kit::test]
+fn dots_and_popover_steps_in_documents_annotate_leave_notebooks_alone(cx: &mut TestAppContext) {
+    dots_and_popover_steps_stay_in_their_place(cx, InkPlace::Annotate);
+}
+
+#[gpui_kit::test]
+fn annotate_shows_a_size_selector_whose_popover_works_like_the_notebooks_one(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::notebooks_model::InkPresets;
+    let (window, _app, view) = open_spec_document(cx);
+    let dots = ["doc-width-0", "doc-width-1", "doc-width-2"];
+    step(cx, window, |window, cx| {
+        for id in dots {
+            assert!(window.try_find(id).is_none(), "{id} before Annotate is on");
+        }
+        window.click("doc-annotate", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        for (button, tool) in [("doc-ink-pen", "pen"), ("doc-ink-eraser", "eraser")] {
+            window.click(button, cx);
+            window.render_frame(cx);
+            // Three dots, inside the bar, that grow with their size.
+            let bar = window.find("doc-bar").bounds();
+            let mut widths = Vec::new();
+            for (i, id) in dots.into_iter().enumerate() {
+                let found = window.try_find(id);
+                let b = found
+                    .unwrap_or_else(|| panic!("Annotate has no size dot {id} for the {tool}"))
+                    .bounds();
+                assert!(
+                    b.left() >= bar.left() && b.right() <= bar.right(),
+                    "{id}: {b:?} in {bar:?}"
+                );
+                let dot = window.find(format!("doc-width-dot-{i}")).bounds();
+                widths.push(f32::from(dot.size.width));
+            }
+            assert!(
+                widths[0] < widths[1] && widths[1] < widths[2],
+                "{tool}: {widths:?}"
+            );
+            // The right button chooses and opens; the popover hangs under its dot.
+            window.right_click(dots[1], cx);
+            window.render_frame(cx);
+            assert!(popover_open(window), "{tool}: a right-click opens it");
+            assert_eq!(view.read(cx).nib_choice().1, 1);
+            let (dot, pop) = (
+                window.find(dots[1]).bounds(),
+                window.find("nb-width-popover").bounds(),
+            );
+            assert!(
+                pop.top() >= dot.bottom() && pop.top() <= dot.bottom() + px(12.0),
+                "{tool}: {pop:?} under {dot:?}"
+            );
+            assert!(
+                pop.left() <= dot.right() && pop.right() >= dot.left(),
+                "{tool}: {pop:?} at {dot:?}"
+            );
+            window.click("nb-width-plus", cx);
+            window.render_frame(cx);
+            // A press on the sheet only closes it.
+            let before = view.read(cx).state().pages[0].strokes.len();
+            window.click_at("doc-sheet", point(px(50.0), px(400.0)), cx);
+            window.render_frame(cx);
+            assert!(!popover_open(window), "{tool}: a press outside closes it");
+            assert_eq!(view.read(cx).state().pages[0].strokes.len(), before);
+        }
+        assert_eq!(
+            view.read(cx).ink_presets(),
+            InkPresets {
+                pen: [2.0, 5.0, 8.0],
+                eraser: [6.0, 13.0, 24.0],
+                ..InkPresets::default()
+            }
+        );
+        // The next stroke takes the chosen size.
+        window.click("doc-ink-pen", cx);
+        window.render_frame(cx);
+        let sheet = window.find("doc-sheet").bounds().origin;
+        let at = |x: f32, y: f32| sheet + point(px(x), px(y));
+        window.drag(at(20.0, 200.0), at(80.0, 200.0), cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).state().pages[0].strokes[0].stroke_width, 5.0);
+        // Off: the dots go with the ink tools.
+        window.click("doc-annotate", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(dots[0]).is_none());
+    });
+}
+
+/// The ink painted in one frame that starts within 2 px of `from` (a thumbnail of the same stroke
+/// starts elsewhere).
+fn painted_from(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    from: gpui_kit::Point<gpui_kit::Pixels>,
+) -> Vec<cboard_desktop_gpui::notebooks_view::PaintedInk> {
+    use cboard_desktop_gpui::notebooks_view::take_painted_ink_for_test;
+    take_painted_ink_for_test();
+    window.render_frame(cx);
+    let mut painted = take_painted_ink_for_test();
+    painted.retain(|s| {
+        let d = s.points[0] - from;
+        f32::from(d.x).abs() <= 2.0 && f32::from(d.y).abs() <= 2.0
+    });
+    painted
+}
+
+/// Left, top, right and bottom of the centre line.
+fn extent(ink: &cboard_desktop_gpui::notebooks_view::PaintedInk) -> [f32; 4] {
+    let init = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    ink.points.iter().fold(init, |e, p| {
+        let (x, y) = (f32::from(p.x), f32::from(p.y));
+        [e[0].min(x), e[1].min(y), e[2].max(x), e[3].max(y)]
+    })
+}
+
+/// Draws on the element `sheet` and compares what is painted while the pointer is down with what is
+/// painted once it is up: before the write is answered, and after. `scale` is the zoom of the place.
+fn ink_is_painted_the_same_before_and_after_the_pointer_lifts(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    view: &InkView,
+    sheet: &'static str,
+    scale: f32,
+) {
+    use cboard_desktop_gpui::notebooks_model::{InkPresets, Tool};
+    use gpui_kit::test::TestEventExt;
+    // The nib, and the width its saved stroke is painted at: a mouse presses at one half, which is
+    // 5/8 of a pen's nib; a highlighter ignores the pressure.
+    let nibs = [
+        (Tool::Pen, 4.0, 2.5),
+        (Tool::Pen, 8.0, 5.0),
+        (Tool::Pen, 24.0, 15.0),
+        (Tool::Highlighter, 12.0, 12.0),
+        (Tool::Highlighter, 48.0, 48.0),
+    ];
+    let mut wrong = Vec::new();
+    step(cx, window, |window, cx| {
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        for (i, (tool, nib, width)) in nibs.into_iter().enumerate() {
+            let mut sizes = InkPresets::default();
+            sizes.set(tool, 0, nib);
+            view.update(cx, |v, cx| {
+                v.set_ink_presets(sizes, cx);
+                v.set_tool(tool, cx);
+            });
+            window.render_frame(cx);
+            let from =
+                window.find(sheet).bounds().origin + point(px(30.0), px(150.0 + 60.0 * i as f32));
+            let ends = [(60.0, 0.0), (90.0, 30.0)].map(|(x, y)| from + point(px(x), px(y)));
+            // A line with a bend, then a tap, which is a dot.
+            for (what, moves) in [("line", &ends[..]), ("tap", &[])] {
+                let from = if what == "tap" {
+                    from + point(px(150.0), px(0.0))
+                } else {
+                    from
+                };
+                window.pointer_move(from, None, cx);
+                window.pointer_down(from, MouseButton::Left, cx);
+                for to in moves {
+                    window.pointer_move(*to, Some(MouseButton::Left), cx);
+                }
+                let live = painted_from(window, cx, from);
+                window.pointer_up(*moves.last().unwrap_or(&from), MouseButton::Left, cx);
+                let lifted = painted_from(window, cx, from);
+                view.update(cx, |v, cx| v.answer_write_for_test(Ok(()), cx));
+                let saved = painted_from(window, cx, from);
+
+                let name = format!("{tool:?} {nib} px {what}");
+                for (when, frame) in [("live", &live), ("lifted", &lifted), ("saved", &saved)] {
+                    assert_eq!(frame.len(), 1, "{name}, {when}: painted once: {frame:?}");
+                }
+                let widths = [live[0].width, lifted[0].width, saved[0].width];
+                if widths.iter().any(|w| (w - width * scale).abs() > 0.01) {
+                    wrong.push(format!(
+                        "{name}: painted {} px wide while the pointer is down, {} px once it is \
+                         up, {} px once saved; the ink is {} px",
+                        widths[0],
+                        widths[1],
+                        widths[2],
+                        width * scale
+                    ));
+                }
+                let places = [&live, &lifted, &saved].map(|f| extent(&f[0]));
+                for place in &places[1..] {
+                    if place
+                        .iter()
+                        .zip(places[0])
+                        .any(|(a, b)| (a - b).abs() > 1.0)
+                    {
+                        wrong.push(format!("{name}: the line moved: {places:?}"));
+                    }
+                }
+            }
+        }
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[gpui_kit::test]
+fn margin_ink_on_a_document_is_painted_the_same_before_and_after_the_pointer_lifts(
+    cx: &mut TestAppContext,
+) {
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-annotate", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    ink_is_painted_the_same_before_and_after_the_pointer_lifts(cx, window, &view, "doc-sheet", 1.0);
+}
+
+#[gpui_kit::test]
+fn notebook_ink_is_painted_the_same_before_and_after_the_pointer_lifts(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    let (view, zoom) = step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        (nb_view(&app, cx), nb(&app, cx).zoom())
+    });
+    let page = "nb-page-5@1";
+    ink_is_painted_the_same_before_and_after_the_pointer_lifts(cx, window, &view, page, zoom);
 }
 
 #[gpui_kit::test]

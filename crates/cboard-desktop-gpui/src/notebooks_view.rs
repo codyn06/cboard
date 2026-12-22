@@ -305,6 +305,24 @@ fn paint_stroke(s: &Stroke, by: (f64, f64)) -> PaintStroke {
     }
 }
 
+/// The stroke under the pointer, as wide as it will be once saved. `color` and `width` are the
+/// nib's.
+fn live_stroke(samples: &[Sample], highlighter: bool, code: &str, width: f64) -> PaintStroke {
+    PaintStroke {
+        pts: smooth(samples, SMOOTH_STEPS)
+            .iter()
+            .map(|s| (s.x as f32, s.y as f32))
+            .collect(),
+        width: if highlighter {
+            width as f32
+        } else {
+            width_at(width, POINTER_PRESSURE) as f32
+        },
+        color: color(code),
+        highlighter,
+    }
+}
+
 fn build_paint(page: &Page, hidden: &HashSet<String>) -> PagePaint {
     let mut paint = PagePaint {
         template: page.template,
@@ -2418,6 +2436,28 @@ fn thumb_border(p: &Palette, active: bool) -> Hsla {
     }
 }
 
+/// One stroke as [`paint_strokes`] handed it to the window: the line width and the points of its
+/// centre line, in window px.
+#[cfg(any(test, feature = "test-seams"))]
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct PaintedInk {
+    pub width: f32,
+    pub points: Vec<Point<Pixels>>,
+}
+
+#[cfg(any(test, feature = "test-seams"))]
+thread_local! {
+    static PAINTED_INK: RefCell<Vec<PaintedInk>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The strokes painted on this thread since the last call.
+#[cfg(any(test, feature = "test-seams"))]
+#[doc(hidden)]
+pub fn take_painted_ink_for_test() -> Vec<PaintedInk> {
+    PAINTED_INK.take()
+}
+
 fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintStroke], zoom: f32) {
     let at = |x: f32, y: f32| bounds.origin + point(px(x * zoom), px(y * zoom));
     for s in strokes {
@@ -2430,6 +2470,13 @@ fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintSt
             s.color
         };
         let w = (s.width * zoom).max(1.0);
+        #[cfg(any(test, feature = "test-seams"))]
+        PAINTED_INK.with_borrow_mut(|painted| {
+            painted.push(PaintedInk {
+                width: w,
+                points: s.pts.iter().map(|&(x, y)| at(x, y)).collect(),
+            })
+        });
         if s.pts.len() == 1 {
             // A tap is a dot.
             let origin = at(fx, fy) - point(px(w / 2.0), px(w / 2.0));
@@ -3146,54 +3193,17 @@ impl NotebooksView {
         let widths_on = editable && tool.has_width();
         // Text and Select have no sizes: the disabled dots show the pen's.
         let sized = if tool.has_width() { tool } else { Tool::Pen };
-        let (min, max) = InkPresets::range(sized).unwrap_or((0.0, 1.0));
         for i in 0..3 {
-            let chosen = self.chosen_width(sized) == i;
-            let share = ((self.presets.get(sized, i) - min) / (max - min)).clamp(0.0, 1.0);
-            let diameter = (4.0 + 14.0 * share.sqrt()) as f32;
-            let rects = Rc::clone(&self.dot_rects);
-            let mut b = self
-                .ribbon_button(format!("nb-width-{i}"), p, chosen && widths_on, widths_on)
-                .w(px(28.0))
-                .px(px(0.0))
-                .relative()
-                .child(
-                    canvas(
-                        move |bounds, _, _| rects.borrow_mut()[i] = bounds,
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
+            let b = self
+                .ribbon_button(
+                    format!("nb-width-{i}"),
+                    p,
+                    self.chosen_width(sized) == i && widths_on,
+                    widths_on,
                 )
-                .child(
-                    div()
-                        .id(format!("nb-width-dot-{i}"))
-                        .test_support()
-                        .size(px(diameter))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(if chosen && widths_on {
-                            p.accent_text
-                        } else {
-                            p.text_2
-                        }),
-                );
-            if widths_on {
-                // A click chooses a slot; on the chosen one, or with the right button, it opens.
-                b = b
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if view.chosen_width(view.active_tool()) == i {
-                            view.open_width_popover(i, cx);
-                        } else {
-                            view.pick_width(i, cx);
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |view, _, _, cx| view.open_width_popover(i, cx)),
-                    );
-            }
-            bar = bar.child(b);
+                .w(px(28.0))
+                .px(px(0.0));
+            bar = bar.child(self.width_dot(b, "nb-width", i, sized, widths_on, p, cx));
         }
         bar = bar.child(self.ribbon_separator(p));
         let (can_undo, can_redo) = (editable && self.can_undo(), editable && self.can_redo());
@@ -3246,6 +3256,67 @@ impl NotebooksView {
         }
         bar = bar.child(add);
         bar.into_any_element()
+    }
+
+    /// Puts size slot `i` of `tool` into `button`: a dot that grows with the size. When `on`, a
+    /// click chooses the slot; on the chosen one, or with the right button, it opens the slider.
+    #[allow(clippy::too_many_arguments)]
+    fn width_dot<B>(
+        &self,
+        button: B,
+        id: &str,
+        i: usize,
+        tool: Tool,
+        on: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> B
+    where
+        B: gpui_kit::StatefulInteractiveElement + gpui_kit::ParentElement + gpui_kit::Styled,
+    {
+        let (min, max) = InkPresets::range(tool).unwrap_or((0.0, 1.0));
+        let share = ((self.presets.get(tool, i) - min) / (max - min)).clamp(0.0, 1.0);
+        let diameter = (4.0 + 14.0 * share.sqrt()) as f32;
+        let chosen = self.chosen_width(tool) == i;
+        let rects = Rc::clone(&self.dot_rects);
+        let button = button
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, _| rects.borrow_mut()[i] = bounds,
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                div()
+                    .id(format!("{id}-dot-{i}"))
+                    .test_support()
+                    .size(px(diameter))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(if chosen && on {
+                        p.accent_text
+                    } else {
+                        p.text_2
+                    }),
+            );
+        if !on {
+            return button;
+        }
+        button
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if view.chosen_width(view.active_tool()) == i {
+                    view.open_width_popover(i, cx);
+                } else {
+                    view.pick_width(i, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, _, _, cx| view.open_width_popover(i, cx)),
+            )
     }
 
     /// The slider of a width dot, over a backdrop that takes every press outside it, so that such a
@@ -3771,6 +3842,21 @@ impl NotebooksView {
                                 .border_color(if active { p.accent } else { p.border_strong }),
                         ),
                 );
+            }
+            bar = bar.child(rule());
+            let sized = if self.tool.has_width() {
+                self.tool
+            } else {
+                Tool::Pen
+            };
+            for i in 0..3 {
+                let on = editable && self.tool.has_width();
+                let b = button(
+                    format!("doc-width-{i}"),
+                    on && self.chosen_width(sized) == i,
+                )
+                .when(on, |this| this.cursor_pointer());
+                bar = bar.child(self.width_dot(b, "doc-width", i, sized, on, p, cx));
             }
             return outer
                 .child(bar.child(rule()).child(annotate_button))
@@ -5440,19 +5526,7 @@ impl NotebooksView {
                 highlighter,
                 color: c,
                 width,
-            }) if gp == &page.id => Some(PaintStroke {
-                pts: smooth(samples, SMOOTH_STEPS)
-                    .iter()
-                    .map(|s| (s.x as f32, s.y as f32))
-                    .collect(),
-                width: if *highlighter {
-                    *width as f32
-                } else {
-                    width_at(*width, POINTER_PRESSURE) as f32
-                },
-                color: color(c),
-                highlighter: *highlighter,
-            }),
+            }) if gp == &page.id => Some(live_stroke(samples, *highlighter, c, *width)),
             _ => None,
         };
         card = card.child(
@@ -6201,6 +6275,7 @@ impl NotebooksView {
         if !self.documents || self.annotate == on || (on && !self.editable) {
             return;
         }
+        self.close_width_popover(cx);
         self.commit_edit(cx);
         self.editing = None;
         self.gesture = None;
@@ -6346,15 +6421,7 @@ impl NotebooksView {
                 color: c,
                 width,
                 page: pg,
-            } if *pg == page_id => Some(PaintStroke {
-                pts: smooth(samples, SMOOTH_STEPS)
-                    .iter()
-                    .map(|q| (q.x as f32, q.y as f32))
-                    .collect(),
-                width: *width as f32,
-                color: color(c),
-                highlighter: *highlighter,
-            }),
+            } if *pg == page_id => Some(live_stroke(samples, *highlighter, c, *width)),
             _ => None,
         });
         let live = draft.map(|stroke| {
