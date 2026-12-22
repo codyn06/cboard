@@ -9,8 +9,10 @@
 ## Graph-first orientation (owner D-23)
 
 - Connect to the cboard graph at the start of every session. Run `cboard setup` once per machine
-  (global `cboard mcp` stdio server, `cboard-graph` skill and `SessionStart` brief hook for Claude Code,
-  Antigravity and Codex; `--dry-run` shows the plan) and `cboard init` once per repository (writes the
+  (global `cboard mcp` stdio server and `cboard-graph` skill for Claude Code, Antigravity and Codex,
+  plus a `SessionStart` brief hook for Claude Code and Antigravity only—Codex hooks are untouched, so
+  Codex startup orientation relies on `~/.codex/AGENTS.md` calling `whoami` / `query_graph` when
+  `.cboard.json` is present; `--dry-run` shows the plan) and `cboard init` once per repository (writes the
   gitignored `.cboard.json`). `.mcp.json.example`, `.cboard.json.example` and
   `.claude/settings.json.example` are per-repository alternatives. `cboard mcp` proxies to the running
   server and, for a local project only, falls back to the database when none runs.

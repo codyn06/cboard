@@ -21,8 +21,11 @@ pub const USAGE: &str = "usage:
                         bind this repository to a local project (writes .cboard.json only;
                         --sync-hook also installs a background git post-commit sync hook)
   cboard setup [--dry-run]
-                        once per machine: global `cboard mcp` server, cboard-graph skill and
-                        SessionStart brief hook for Claude Code, Antigravity and Codex
+                        once per machine: global `cboard mcp` server and cboard-graph skill for
+                        Claude Code, Antigravity and Codex, plus SessionStart brief hook for
+                        Claude Code and Antigravity only (Codex hooks are untouched; Codex
+                        startup orientation relies on ~/.codex/AGENTS.md calling whoami /
+                        query_graph when .cboard.json is present)
   cboard mcp [--data-dir PATH]
                         stdio MCP server for the repository's project (proxies to the running
                         server; a local project falls back to the database when none runs)
