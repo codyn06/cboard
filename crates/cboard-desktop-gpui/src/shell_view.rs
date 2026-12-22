@@ -15,7 +15,7 @@ use crate::{
         status_pill, step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
         SettingsSection, SidebarState, Surface, Toast, ToastKind, REFRESH_SPIN_PERIOD, TOAST_SECS,
     },
-    notebooks_model::NotebookSelection,
+    notebooks_model::{InkPresets, NotebookSelection},
     notebooks_view::{
         AlignCenter, AlignJustify, AlignLeft, AlignRight, DocBackspace, DocBottom, DocCopy, DocCut,
         DocDelete, DocDown, DocEnd, DocEnter, DocHome, DocLeft, DocPageDown, DocPageUp, DocPaste,
@@ -23,9 +23,9 @@ use crate::{
         DocSelectHome, DocSelectLeft, DocSelectPageDown, DocSelectPageUp, DocSelectRight,
         DocSelectTop, DocSelectUp, DocSelectWordLeft, DocSelectWordRight, DocShiftTab, DocTab,
         DocTop, DocUndo, DocUp, DocWordBackspace, DocWordDelete, DocWordLeft, DocWordRight,
-        FindInDoc, NotebookSelectionChanged, NotebooksView, OpenCiteTarget, ReplaceInDoc,
-        StartNotebooksSidebarResize, ToggleBold, ToggleCode, ToggleItalic, ToggleStats,
-        ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT, DOC_FIELD_CONTEXT,
+        FindInDoc, InkPresetsChanged, NotebookSelectionChanged, NotebooksView, OpenCiteTarget,
+        ReplaceInDoc, StartNotebooksSidebarResize, ToggleBold, ToggleCode, ToggleItalic,
+        ToggleStats, ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT, DOC_FIELD_CONTEXT,
     },
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
@@ -1004,6 +1004,24 @@ impl CboardApp {
 
     pub fn workspace_editing(&self) -> bool {
         self.workspace_editing
+    }
+
+    /// Gives a new notebooks view the saved ink sizes and saves the ones changed in it. Once per
+    /// view: on every render it would overwrite a slider being dragged.
+    /// `sizes` picks the prefs this view owns: Notebooks and Annotate each have their own.
+    fn give_ink_presets(
+        &mut self,
+        view: &Entity<NotebooksView>,
+        sizes: fn(&mut AppPrefs) -> &mut InkPresets,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = *sizes(&mut self.prefs);
+        view.update(cx, |v, cx| v.set_ink_presets(saved, cx));
+        cx.subscribe(view, move |this, _, ev: &InkPresetsChanged, _| {
+            *sizes(&mut this.prefs) = ev.0;
+            this.persist_prefs();
+        })
+        .detach();
     }
 
     fn persist_prefs(&self) {
@@ -3899,6 +3917,7 @@ impl Render for CboardApp {
                     let view = cx.new(|cx| {
                         NotebooksView::new_documents(api, project, selection, seed, window, cx)
                     });
+                    self.give_ink_presets(&view, |p| &mut p.annotate_ink_presets, cx);
                     cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {
                         this.user_doc_selection = ev.0.clone();
                     })
@@ -3946,6 +3965,7 @@ impl Render for CboardApp {
                 let seed = self.notebooks_seed.clone();
                 let view =
                     cx.new(|cx| NotebooksView::new(api, project, selection, seed, window, cx));
+                self.give_ink_presets(&view, |p| &mut p.ink_presets, cx);
                 // The view may have picked a notebook before this subscription existed.
                 self.notebook_selection = view.read(cx).state().selection.clone();
                 cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {

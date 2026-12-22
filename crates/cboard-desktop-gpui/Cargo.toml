@@ -12,6 +12,11 @@ path = "src/lib.rs"
 name = "cboard-desktop-gpui"
 path = "src/main.rs"
 
+[features]
+# Test-only hooks (held writes, separately delivered reads). Turned on by the dev-dependency on this
+# crate below, so `cargo build` never compiles them in.
+test-seams = []
+
 [dependencies]
 gpui-kit = "1"
 cboard-core.workspace = true
@@ -27,7 +32,9 @@ tokio-tungstenite.workspace = true
 futures-util.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
+cboard-desktop-gpui = { path = ".", features = ["test-seams"] }
 gpui-kit = { version = "1", features = ["test-support"] }
 tempfile.workspace = true

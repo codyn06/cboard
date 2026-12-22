@@ -1471,6 +1471,7 @@ version = "0.3.0"
 dependencies = [
  "cboard-canvas",
  "cboard-core",
+ "cboard-desktop-gpui",
  "cboard-graph-layout",
  "cboard-server",
  "cboard-storage",
@@ -1484,6 +1485,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]
