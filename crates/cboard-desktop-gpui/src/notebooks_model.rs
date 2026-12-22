@@ -18,8 +18,12 @@ use cboard_web::{
         MAX_INDENT, SIZE_RANGE,
     },
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+
+#[cfg(test)]
+mod pending_oracle;
 
 /// Which notebook and page are open. It lives on the app, not the view, so switching to another
 /// surface and back reopens the same page.
@@ -864,17 +868,14 @@ impl Tool {
         self != Tool::Eraser && self != Tool::Select
     }
 
-    /// Whether the stroke width presets apply.
+    /// Whether the size presets apply: nib widths, or the eraser's radius.
     pub fn has_width(self) -> bool {
-        self.draws()
+        self.inks()
     }
 }
 
 /// Swatches shared by pen, highlighter and text (the same five the web client offers).
 pub const INK_COLORS: [&str; 5] = ["#1e293b", "#2563eb", "#dc2626", "#16a34a", "#ca8a04"];
-/// Pen width presets in page px; a highlighter is [`HIGHLIGHT_X`] times as wide.
-pub const INK_WIDTHS: [f64; 3] = [2.0, 4.0, 8.0];
-pub const HIGHLIGHT_X: f64 = 6.0;
 pub const HIGHLIGHT_ALPHA: f32 = 0.35;
 /// A mouse has no pressure; the web client records 0.5 for it too, so strokes look alike.
 pub const POINTER_PRESSURE: f32 = 0.5;
@@ -886,22 +887,117 @@ pub const TEMPLATES: [PageTemplate; 4] = [
     PageTemplate::Dotted,
 ];
 
+/// The three sizes each ink tool offers, in page px: the nib widths of pen and highlighter, and the
+/// eraser's radius.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct InkPresets {
+    pub pen: [f64; 3],
+    pub highlighter: [f64; 3],
+    pub eraser: [f64; 3],
+}
+
+impl Default for InkPresets {
+    fn default() -> Self {
+        Self {
+            pen: [2.0, 4.0, 8.0],
+            highlighter: [12.0, 24.0, 48.0],
+            eraser: [6.0, 12.0, 24.0],
+        }
+    }
+}
+
+impl InkPresets {
+    /// The smallest and largest size of `tool`; None for a tool that has no sizes.
+    pub fn range(tool: Tool) -> Option<(f64, f64)> {
+        match tool {
+            Tool::Pen => Some((1.0, 24.0)),
+            Tool::Highlighter => Some((4.0, 64.0)),
+            Tool::Eraser => Some((2.0, 64.0)),
+            Tool::Text | Tool::Select => None,
+        }
+    }
+
+    fn sizes(&self, tool: Tool) -> Option<&[f64; 3]> {
+        match tool {
+            Tool::Pen => Some(&self.pen),
+            Tool::Highlighter => Some(&self.highlighter),
+            Tool::Eraser => Some(&self.eraser),
+            Tool::Text | Tool::Select => None,
+        }
+    }
+
+    fn sizes_mut(&mut self, tool: Tool) -> Option<&mut [f64; 3]> {
+        match tool {
+            Tool::Pen => Some(&mut self.pen),
+            Tool::Highlighter => Some(&mut self.highlighter),
+            Tool::Eraser => Some(&mut self.eraser),
+            Tool::Text | Tool::Select => None,
+        }
+    }
+
+    /// The size in `slot` (the last one past the end); 0 for a tool that has no sizes.
+    pub fn get(&self, tool: Tool, slot: usize) -> f64 {
+        self.sizes(tool).map_or(0.0, |s| s[slot.min(2)])
+    }
+
+    /// Sets one slot, rounded to a whole px and kept inside the tool's range. A value that is not
+    /// finite gives the slot its default.
+    pub fn set(&mut self, tool: Tool, slot: usize, value: f64) {
+        let Some((min, max)) = Self::range(tool) else {
+            return;
+        };
+        let slot = slot.min(2);
+        let value = if value.is_finite() {
+            value.round().clamp(min, max)
+        } else {
+            Self::default().get(tool, slot)
+        };
+        if let Some(sizes) = self.sizes_mut(tool) {
+            sizes[slot] = value;
+        }
+    }
+
+    /// Every slot put through [`Self::set`].
+    pub fn sanitized(mut self) -> Self {
+        for tool in Tool::ALL {
+            for slot in 0..3 {
+                self.set(tool, slot, self.get(tool, slot));
+            }
+        }
+        self
+    }
+}
+
+/// Lenient, slot by slot: what is missing or not a number keeps its default, so a damaged entry
+/// never costs the rest of the prefs file.
+impl<'de> Deserialize<'de> for InkPresets {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let saved = Value::deserialize(de)?;
+        let mut out = Self::default();
+        for (tool, name) in [
+            (Tool::Pen, "pen"),
+            (Tool::Highlighter, "highlighter"),
+            (Tool::Eraser, "eraser"),
+        ] {
+            for slot in 0..3 {
+                let size = saved.get(name).and_then(|l| l.get(slot));
+                if let Some(size) = size.and_then(Value::as_f64) {
+                    out.set(tool, slot, size);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 pub fn valid_color(code: &str) -> bool {
     code.len() == 7 && code.starts_with('#') && code[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Colour and nib width (page px) a new stroke takes.
-pub fn nib(tool: Tool, color: usize, width: usize) -> (&'static str, f64) {
+pub fn nib(tool: Tool, color: usize, slot: usize, presets: &InkPresets) -> (&'static str, f64) {
     let c = INK_COLORS[color.min(INK_COLORS.len() - 1)];
-    let w = INK_WIDTHS[width.min(INK_WIDTHS.len() - 1)];
-    (
-        c,
-        if tool == Tool::Highlighter {
-            w * HIGHLIGHT_X
-        } else {
-            w
-        },
-    )
+    (c, presets.get(tool, slot))
 }
 
 /// The create batch of one stroke: into the page's first ink layer, or into a new layer made in
@@ -960,19 +1056,32 @@ pub fn placed_strokes<'a>(
     page.strokes
         .iter()
         .filter(|s| !hidden.contains(&s.id))
-        .map(|s| (s.id.as_str(), s.placed(s.origin(None)), s.stroke_width))
+        .map(|s| {
+            let mut samples = s.placed(s.origin(None));
+            // A highlighter is painted at its full width, whatever the pressure.
+            if s.highlighter {
+                samples.iter_mut().for_each(|s| s.p = 1.0);
+            }
+            (s.id.as_str(), samples, s.stroke_width)
+        })
         .collect()
 }
 
-/// Ids of the strokes the eraser touches at any of `pts` (page-local), each once, in page order.
-pub fn erase_at(page: &Page, hidden: &HashSet<String>, pts: &[(f64, f64)]) -> Vec<String> {
+/// Ids of the strokes an eraser of `radius` touches at any of `pts` (page-local), each once, in
+/// page order.
+pub fn erase_at(
+    page: &Page,
+    hidden: &HashSet<String>,
+    pts: &[(f64, f64)],
+    radius: f64,
+) -> Vec<String> {
     let placed = placed_strokes(page, hidden);
     let mut out: Vec<String> = Vec::new();
     for (x, y) in pts {
         let hits = erase_hits(
             placed.iter().map(|(id, s, w)| (*id, s.as_slice(), *w)),
             Point::new(*x, *y),
-            ERASER_TOL,
+            radius,
         );
         for id in hits {
             if !out.iter().any(|o| o == id) {
@@ -983,6 +1092,11 @@ pub fn erase_at(page: &Page, hidden: &HashSet<String>, pts: &[(f64, f64)]) -> Ve
     out
 }
 
+/// How far apart the points of an eraser drag may be for `radius`.
+pub fn sweep_step(radius: f64) -> f64 {
+    (radius / 2.0).min(4.0)
+}
+
 /// Points from `a` (excluded) to `b` (included) at most `step` apart: a fast eraser sweep
 /// must not skip over a thin stroke between two mouse events.
 pub fn sweep(a: (f64, f64), b: (f64, f64), step: f64) -> Vec<(f64, f64)> {
@@ -990,7 +1104,7 @@ pub fn sweep(a: (f64, f64), b: (f64, f64), step: f64) -> Vec<(f64, f64)> {
     if !d.is_finite() || d == 0.0 {
         return vec![b];
     }
-    let n = (d / step.max(0.5)).ceil().clamp(1.0, 512.0) as usize;
+    let n = (d / step.max(0.5)).ceil().clamp(1.0, 4096.0) as usize;
     (1..=n)
         .map(|i| {
             let t = i as f64 / n as f64;
@@ -1076,7 +1190,7 @@ pub fn lasso_select(page: &Page, hidden: &HashSet<String>, path: &[(f64, f64)]) 
 
 /// The topmost stroke under a click at `pt`, if any.
 pub fn stroke_at(page: &Page, hidden: &HashSet<String>, pt: (f64, f64)) -> Option<String> {
-    erase_at(page, hidden, &[pt])
+    erase_at(page, hidden, &[pt], ERASER_TOL)
         .into_iter()
         .rev()
         .find(|id| !is_pending(id))
@@ -1084,6 +1198,94 @@ pub fn stroke_at(page: &Page, hidden: &HashSet<String>, pt: (f64, f64)) -> Optio
 
 fn is_pending(id: &str) -> bool {
     id.starts_with("pending-")
+}
+
+/// Strokes drawn here that no page read has shown yet. Each has a client key that is also in its
+/// create op's `meta.client_key`, so a read that holds the saved stroke can be told from one that
+/// does not.
+#[derive(Debug, Clone, Default)]
+pub struct PendingStrokes {
+    list: Vec<PendingStroke>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingStroke {
+    key: String,
+    page: String,
+    stroke: Stroke,
+    /// The newest page read begun when the server accepted the write; None until it has.
+    confirm_gen: Option<u64>,
+}
+
+impl PendingStrokes {
+    /// Shows `stroke` on `page` under an id that starts with `pending-`, until a read or a failure
+    /// settles it.
+    pub fn push(&mut self, pages: &mut [Page], key: &str, page: &str, mut stroke: Stroke) {
+        stroke.id = pending_id(key);
+        show_on(pages, page, &stroke);
+        self.list.push(PendingStroke {
+            key: key.to_owned(),
+            page: page.to_owned(),
+            stroke,
+            confirm_gen: None,
+        });
+    }
+
+    /// The server accepted the write while `pages_gen` was the newest page read. The stroke stays as
+    /// it is until [`Self::merge`] drops it.
+    pub fn confirm(&mut self, key: &str, pages_gen: u64) {
+        if let Some(e) = self.list.iter_mut().find(|e| e.key == key) {
+            e.confirm_gen = Some(pages_gen);
+        }
+    }
+
+    /// The write failed: takes that one stroke off the list and the page.
+    pub fn fail(&mut self, pages: &mut [Page], key: &str) {
+        self.forget(key);
+        let id = pending_id(key);
+        for p in pages {
+            p.strokes.retain(|s| s.id != id);
+        }
+    }
+
+    /// Takes the stroke off the list and leaves the pages alone: for a write whose read-back
+    /// replaces them at once.
+    pub fn forget(&mut self, key: &str) {
+        self.list.retain(|e| e.key != key);
+    }
+
+    /// Run on the pages of every read (`resp`, begun as number `read_gen`): drops the strokes the
+    /// read settles and puts the others back on their pages.
+    pub fn merge(&mut self, pages: &mut [Page], resp: &SceneResponse, read_gen: u64) {
+        self.list.retain(|e| {
+            let saved = resp.nodes.iter().any(|n| {
+                n.kind == "InkStroke"
+                    && n.meta.get("client_key").and_then(Value::as_str) == Some(e.key.as_str())
+            });
+            // A read begun after the reply is the truth, with the stroke or without it.
+            !saved && e.confirm_gen.is_none_or(|gen| read_gen <= gen)
+        });
+        for e in &self.list {
+            show_on(pages, &e.page, &e.stroke);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
+fn pending_id(key: &str) -> String {
+    format!("pending-{key}")
+}
+
+/// Puts `stroke` on page `page` if that page is here and does not have it.
+fn show_on(pages: &mut [Page], page: &str, stroke: &Stroke) {
+    if let Some(p) = pages.iter_mut().find(|p| p.id == page) {
+        if !p.strokes.iter().any(|s| s.id == stroke.id) {
+            p.strokes.push(stroke.clone());
+        }
+    }
 }
 
 /// Selection frame `(x, y, w, h)` around the strokes `ids`, page-local, a few px wider than
@@ -1840,10 +2042,11 @@ mod tests {
 
     #[test]
     fn nib_takes_the_preset_and_widens_a_highlighter() {
-        assert_eq!(nib(Tool::Pen, 1, 2), ("#2563eb", 8.0));
-        assert_eq!(nib(Tool::Highlighter, 4, 0), ("#ca8a04", 2.0 * HIGHLIGHT_X));
+        let presets = InkPresets::default();
+        assert_eq!(nib(Tool::Pen, 1, 2, &presets), ("#2563eb", 8.0));
+        assert_eq!(nib(Tool::Highlighter, 4, 0, &presets), ("#ca8a04", 12.0));
         assert_eq!(
-            nib(Tool::Pen, 99, 99),
+            nib(Tool::Pen, 99, 99, &presets),
             ("#ca8a04", 8.0),
             "out of range clamps"
         );
@@ -1915,34 +2118,37 @@ mod tests {
         let (left, right) = (page.strokes[0].id.clone(), page.strokes[1].id.clone());
         let none = HashSet::new();
         assert_eq!(
-            erase_at(&page, &none, &[(100.0, 200.0)]),
+            erase_at(&page, &none, &[(100.0, 200.0)], ERASER_TOL),
             std::slice::from_ref(&left)
         );
         assert_eq!(
-            erase_at(&page, &none, &[(104.0, 200.0)]),
+            erase_at(&page, &none, &[(104.0, 200.0)], ERASER_TOL),
             std::slice::from_ref(&left),
             "within reach"
         );
         assert!(
-            erase_at(&page, &none, &[(200.0, 200.0)]).is_empty(),
+            erase_at(&page, &none, &[(200.0, 200.0)], ERASER_TOL).is_empty(),
             "between them"
         );
         assert!(
-            erase_at(&page, &none, &[(100.0, 400.0)]).is_empty(),
+            erase_at(&page, &none, &[(100.0, 400.0)], ERASER_TOL).is_empty(),
             "past the end"
         );
         // Hidden (already erased) strokes are not hit again.
         let hidden: HashSet<String> = [left.clone()].into();
-        assert!(erase_at(&page, &hidden, &[(100.0, 200.0)]).is_empty());
+        assert!(erase_at(&page, &hidden, &[(100.0, 200.0)], ERASER_TOL).is_empty());
 
         // Two sparse mouse events 400 px apart: without sweeping, both strokes are missed.
-        assert!(erase_at(&page, &none, &[(0.0, 200.0), (400.0, 200.0)]).is_empty());
+        assert!(erase_at(&page, &none, &[(0.0, 200.0), (400.0, 200.0)], ERASER_TOL).is_empty());
         let pts = sweep((0.0, 200.0), (400.0, 200.0), 4.0);
         assert_eq!(pts.last(), Some(&(400.0, 200.0)));
         assert!(pts
             .windows(2)
             .all(|w| (w[1].0 - w[0].0).abs() <= 4.0 + 1e-9));
-        assert_eq!(erase_at(&page, &none, &pts), [left.clone(), right.clone()]);
+        assert_eq!(
+            erase_at(&page, &none, &pts, ERASER_TOL),
+            [left.clone(), right.clone()]
+        );
         assert_eq!(sweep((5.0, 5.0), (5.0, 5.0), 4.0), [(5.0, 5.0)]);
 
         // Persist: one delete batch removes exactly those strokes.
@@ -1958,6 +2164,209 @@ mod tests {
             .map(|b| b.as_array().unwrap().len())
             .collect();
         assert_eq!(sizes, [500, 500, 200], "split at the per-call limit");
+    }
+
+    // ---- Preset sizes, the eraser's reach and its sweep ---------------------------------------
+
+    const SIZED: [Tool; 3] = [Tool::Pen, Tool::Highlighter, Tool::Eraser];
+
+    /// A page with one stroke through `samples`, as the server gives it back.
+    fn page_with(samples: &[Sample], highlighter: bool, width: f64) -> Page {
+        let (_, st, _, _) = fresh();
+        let mut page = st.pages[0].clone();
+        let ops = finish_stroke_ops(&page, samples, highlighter, "#1e293b", width).unwrap();
+        let meta = &ops.as_array().unwrap().last().unwrap()["meta"];
+        page.strokes = vec![local_stroke("s", meta).unwrap()];
+        page
+    }
+
+    fn erases(page: &Page, at: (f64, f64), radius: f64) -> bool {
+        !erase_at(page, &HashSet::new(), &[at], radius).is_empty()
+    }
+
+    #[test]
+    fn each_ink_tool_has_three_sizes_and_a_range() {
+        let p = InkPresets::default();
+        assert_eq!(p.pen, [2.0, 4.0, 8.0]);
+        assert_eq!(p.highlighter, [12.0, 24.0, 48.0]);
+        assert_eq!(p.eraser, [6.0, 12.0, 24.0], "radii");
+        assert_eq!(InkPresets::range(Tool::Pen), Some((1.0, 24.0)));
+        assert_eq!(InkPresets::range(Tool::Highlighter), Some((4.0, 64.0)));
+        assert_eq!(InkPresets::range(Tool::Eraser), Some((2.0, 64.0)));
+        for tool in Tool::ALL {
+            let sized = SIZED.contains(&tool);
+            assert_eq!(tool.has_width(), sized, "{tool:?}");
+            assert_eq!(InkPresets::range(tool).is_some(), sized, "{tool:?}");
+        }
+        for (tool, sizes) in SIZED.into_iter().zip([p.pen, p.highlighter, p.eraser]) {
+            assert_eq!([0, 1, 2].map(|i| p.get(tool, i)), sizes, "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn a_preset_is_set_to_the_nearest_whole_px_inside_the_range() {
+        for tool in SIZED {
+            let (min, max) = InkPresets::range(tool).expect("a sized tool");
+            for slot in 0..3 {
+                // Quarter steps from well under every range to well over it.
+                for quarter in -40..=400 {
+                    let asked = f64::from(quarter) / 4.0;
+                    let before = InkPresets::default();
+                    let mut p = before;
+                    p.set(tool, slot, asked);
+                    let got = p.get(tool, slot);
+                    let what = format!("{tool:?} slot {slot}: asked {asked}, got {got}");
+                    assert_eq!(got.fract(), 0.0, "{what}");
+                    if asked <= min {
+                        assert_eq!(got, min, "{what}");
+                    } else if asked >= max {
+                        assert_eq!(got, max, "{what}");
+                    } else {
+                        assert!((got - asked).abs() <= 0.5, "{what}");
+                    }
+                    // Nothing else moves, and setting the result again changes nothing.
+                    for (t, i) in SIZED.into_iter().flat_map(|t| [(t, 0), (t, 1), (t, 2)]) {
+                        if (t, i) != (tool, slot) {
+                            assert_eq!(p.get(t, i), before.get(t, i), "{what} moved {t:?} {i}");
+                        }
+                    }
+                    let mut again = p;
+                    again.set(tool, slot, got);
+                    assert_eq!(again, p, "{what}");
+                }
+                for odd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    let mut p = InkPresets::default();
+                    p.set(tool, slot, odd);
+                    let got = p.get(tool, slot);
+                    assert!((min..=max).contains(&got), "{tool:?}: {odd} gave {got}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_widest_pen_and_highlighter_are_saved_and_read_unchanged() {
+        for tool in [Tool::Pen, Tool::Highlighter] {
+            let (_, max) = InkPresets::range(tool).expect("a sized tool");
+            let highlighter = tool == Tool::Highlighter;
+            let samples = line(100.0, 100.0, 200.0, 100.0);
+            let meta = notes::stroke_meta(&samples, max, "#1e293b", highlighter, None).unwrap();
+            // Through text, as the server stores it.
+            let meta: Value = serde_json::from_str(&meta.to_string()).unwrap();
+            let s = notes::stroke_from_meta("s", &meta).unwrap();
+            assert_eq!(
+                (s.stroke_width, s.highlighter),
+                (max, highlighter),
+                "{tool:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_eraser_reaches_its_radius_past_the_painted_edge_and_no_further() {
+        // A mouse has half pressure: an 8 px pen paints 5 px wide, 2.5 px each side of its line.
+        let pen = page_with(&line(200.0, 100.0, 200.0, 300.0), false, 8.0);
+        for radius in [2.0, 6.0, 12.0, 24.0, 64.0] {
+            let edge = 2.5 + radius;
+            for side in [-1.0, 1.0] {
+                assert!(
+                    erases(&pen, (200.0 + side * (edge - 0.05), 200.0), radius),
+                    "{radius}"
+                );
+                assert!(
+                    !erases(&pen, (200.0 + side * (edge + 0.05), 200.0), radius),
+                    "{radius}"
+                );
+            }
+            // Past the end of the line it is round.
+            assert!(
+                erases(&pen, (200.0, 300.0 + edge - 0.05), radius),
+                "{radius}"
+            );
+            assert!(
+                !erases(&pen, (200.0, 300.0 + edge + 0.05), radius),
+                "{radius}"
+            );
+        }
+        // Picking a stroke with a click keeps its own reach of 6 px, whatever the eraser is.
+        let none = HashSet::new();
+        assert!(stroke_at(&pen, &none, (200.0 + 8.45, 200.0)).is_some());
+        assert!(stroke_at(&pen, &none, (200.0 + 8.55, 200.0)).is_none());
+    }
+
+    #[test]
+    fn a_highlighter_is_hit_up_to_its_painted_edge() {
+        // Painted without pressure: 24 px wide is 12 px each side.
+        let page = page_with(&line(100.0, 200.0, 300.0, 200.0), true, 24.0);
+        for radius in [2.0, 6.0, 24.0] {
+            let edge = 12.0 + radius;
+            assert!(
+                erases(&page, (200.0, 200.0 + edge - 0.05), radius),
+                "{radius}"
+            );
+            assert!(
+                !erases(&page, (200.0, 200.0 + edge + 0.05), radius),
+                "{radius}"
+            );
+        }
+        let none = HashSet::new();
+        assert!(
+            stroke_at(&page, &none, (200.0, 217.95)).is_some(),
+            "the click pick too"
+        );
+        assert!(stroke_at(&page, &none, (200.0, 218.05)).is_none());
+    }
+
+    #[test]
+    fn a_small_eraser_leaves_no_gap_between_two_sweep_points() {
+        for (radius, step) in [(2.0, 1.0), (3.0, 1.5), (6.0, 3.0), (8.0, 4.0), (64.0, 4.0)] {
+            assert_eq!(sweep_step(radius), step, "radius {radius}");
+        }
+        // Radius 2 over a 2 px pen (1.25 px painted): it reaches 2.625 px. Both marks sit 90% of
+        // that off the path, level with the middle of two points 4 px apart.
+        let y = 100.0 + 0.9 * 2.625;
+        let dot = page_with(&[Sample::new(42.0, y, POINTER_PRESSURE)], false, 2.0);
+        let end = page_with(&line(42.0, y, 42.0, y + 60.0), false, 2.0);
+        let swept = |page: &Page, radius: f64| {
+            let pts = sweep((0.0, 100.0), (120.0, 100.0), sweep_step(radius));
+            !erase_at(page, &HashSet::new(), &pts, radius).is_empty()
+        };
+        assert!(swept(&dot, 2.0), "a dot between two points");
+        assert!(swept(&end, 2.0), "a stroke end between two points");
+
+        // Any size, wherever the dot falls between two points: at 96.8% of the reach it is always
+        // caught, and past the reach never.
+        for radius in [2.0, 3.0, 5.0, 6.0, 12.0, 24.0, 64.0] {
+            let reach = radius + 0.625;
+            for tenth in 0..=40 {
+                let x = 60.0 + f64::from(tenth) / 10.0;
+                for (off, caught) in [(0.968 * reach - 0.01, true), (reach + 0.05, false)] {
+                    let dot = Sample::new(x, 100.0 + off, POINTER_PRESSURE);
+                    let page = page_with(&[dot], false, 2.0);
+                    assert_eq!(
+                        swept(&page, radius),
+                        caught,
+                        "radius {radius}, x {x}, off {off}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sweep_keeps_its_step_across_a_page_and_stops_at_the_point_cap() {
+        let widest_gap = |pts: &[(f64, f64)]| {
+            pts.windows(2)
+                .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                .fold(0.0, f64::max)
+        };
+        // Corner to corner of a tall page in one mouse move, at the smallest eraser's step.
+        let pts = sweep((0.0, 0.0), (1200.0, 3500.0), 1.0);
+        assert!(widest_gap(&pts) <= 1.0 + 1e-9, "gap {}", widest_gap(&pts));
+        assert_eq!(pts.last(), Some(&(1200.0, 3500.0)));
+        let far = sweep((0.0, 0.0), (1e7, 0.0), 1.0);
+        assert_eq!(far.len(), 4096);
+        assert_eq!(far.last(), Some(&(1e7, 0.0)));
     }
 
     #[test]

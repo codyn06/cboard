@@ -1668,7 +1668,14 @@ fn notebooks_scene() -> cboard_web::model::SceneResponse {
 }
 
 fn mount_notebooks(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<CboardApp>) {
-    let (window, app, project_id) = mount_test_app(cx);
+    mount_notebooks_with(cx, LaunchConfig::default())
+}
+
+fn mount_notebooks_with(
+    cx: &mut TestAppContext,
+    config: LaunchConfig,
+) -> (WindowHandle<Root>, Entity<CboardApp>) {
+    let (window, app, project_id) = mount_test_app_with_config(cx, config);
     seed_canvas(cx, window, &app, &project_id);
     cx.update_window(window.into(), |_, _, cx| {
         app.update(cx, |app, cx| {
@@ -2201,6 +2208,8 @@ fn notebooks_pen_highlighter_and_eraser_draw_sweep_and_undo(cx: &mut TestAppCont
         // Highlighter: wider and translucent (flagged), saved beside the pen stroke.
         window.click("nb-tool-highlighter", cx);
         window.click("nb-color-4", cx);
+        // Each tool has its own width slot: slot 1 of the highlighter is 24 px.
+        window.click("nb-width-1", cx);
         window.drag(at(120.0, 300.0), at(320.0, 300.0), cx);
         window.render_frame(cx);
         let strokes = strokes_of(&app, cx, "5@1");
@@ -2254,6 +2263,767 @@ fn notebooks_pen_highlighter_and_eraser_draw_sweep_and_undo(cx: &mut TestAppCont
         window.render_frame(cx);
         assert_eq!(strokes_of(&app, cx, "5@1").len(), 2);
         assert!(!nb(&app, cx).has_selection());
+    });
+}
+
+fn nb_view(
+    app: &Entity<CboardApp>,
+    cx: &gpui_kit::App,
+) -> Entity<cboard_desktop_gpui::notebooks_view::NotebooksView> {
+    app.read(cx)
+        .notebooks_view()
+        .expect("notebooks view")
+        .clone()
+}
+
+/// How many strokes of `color` page 5@1 shows.
+fn count_of(app: &Entity<CboardApp>, cx: &gpui_kit::App, color: &str) -> usize {
+    strokes_of(app, cx, "5@1")
+        .iter()
+        .filter(|s| s.color == color)
+        .count()
+}
+
+const BLUE: &str = "#2563eb";
+const RED: &str = "#dc2626";
+
+/// Draws one horizontal stroke on page 5@1, `y` screen px under its top edge, in swatch `color`.
+fn draw_line(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, color: usize, y: f32) {
+    window.click(format!("nb-color-{color}"), cx);
+    window.render_frame(cx);
+    let card = window.find("nb-page-5@1").bounds().origin;
+    window.drag(
+        card + point(px(200.0), px(y)),
+        card + point(px(320.0), px(y)),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+/// The ink flicker: a page read that began before the pen went down can land after it went up, while
+/// the write is still on its way. The stroke must stay on the page.
+#[gpui_kit::test]
+fn a_stroke_stays_on_the_page_through_a_read_that_began_before_it(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 1, "the seeded stroke");
+        let (read, before) = view.update(cx, |v, _| {
+            v.hold_writes_for_test();
+            (v.begin_read_for_test(), v.server_scene_for_test())
+        });
+        draw_line(window, cx, 1, 300.0);
+        assert_eq!(
+            count_of(&app, cx, BLUE),
+            1,
+            "shown as soon as the pen lifts"
+        );
+        assert_eq!(view.read(cx).held_writes_for_test(), 1, "its write is out");
+
+        view.update(cx, |v, cx| v.deliver_read_for_test(read, before, cx));
+        window.render_frame(cx);
+        assert_eq!(
+            count_of(&app, cx, BLUE),
+            1,
+            "a read that began before the stroke took it off the page"
+        );
+    });
+}
+
+/// The reply can overtake a read: one that began before the reply may still lack the stroke.
+#[gpui_kit::test]
+fn a_saved_stroke_stays_until_a_read_that_began_after_the_reply(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        draw_line(window, cx, 1, 300.0);
+        let (read, before) = view.update(cx, |v, _| {
+            (v.begin_read_for_test(), v.server_scene_for_test())
+        });
+        view.update(cx, |v, cx| v.answer_write_for_test(Ok(()), cx));
+        assert_eq!(count_of(&app, cx, BLUE), 1, "after the reply");
+        view.update(cx, |v, cx| v.deliver_read_for_test(read, before, cx));
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 1, "after the older read");
+        // A read from now on is the truth, whatever it holds.
+        view.update(cx, |v, cx| {
+            let read = v.begin_read_for_test();
+            let scene = v.server_scene_for_test();
+            v.deliver_read_for_test(read, scene, cx);
+        });
+        window.render_frame(cx);
+        let blue: Vec<_> = strokes_of(&app, cx, "5@1")
+            .into_iter()
+            .filter(|s| s.color == BLUE)
+            .collect();
+        assert_eq!(blue.len(), 1, "one copy");
+        assert!(!blue[0].id.starts_with("pending-"), "the saved one");
+    });
+}
+
+#[gpui_kit::test]
+fn a_stroke_that_was_not_saved_goes_at_once_and_alone(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        draw_line(window, cx, 1, 300.0);
+        draw_line(window, cx, 2, 340.0);
+        assert_eq!((count_of(&app, cx, BLUE), count_of(&app, cx, RED)), (1, 1));
+        view.update(cx, |v, cx| {
+            v.answer_write_for_test(Err("offline".into()), cx)
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            (count_of(&app, cx, BLUE), count_of(&app, cx, RED)),
+            (0, 1),
+            "the failed stroke goes without a read; the other one is still being saved"
+        );
+        assert_eq!(
+            strokes_of(&app, cx, "5@1").len(),
+            2,
+            "with the seeded stroke"
+        );
+        assert!(view
+            .read(cx)
+            .last_error()
+            .is_some_and(|e| e.contains("offline")));
+        // A read without either: the failed one is not brought back.
+        view.update(cx, |v, cx| {
+            let read = v.begin_read_for_test();
+            let scene = v.server_scene_for_test();
+            v.deliver_read_for_test(read, scene, cx);
+        });
+        assert_eq!((count_of(&app, cx, BLUE), count_of(&app, cx, RED)), (0, 1));
+    });
+}
+
+#[gpui_kit::test]
+fn drawing_then_undo_and_redo_leaves_one_copy_of_the_stroke(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        // With no server every write is applied, and read back, at once.
+        draw_line(window, cx, 1, 300.0);
+        assert_eq!(count_of(&app, cx, BLUE), 1);
+        for _ in 0..2 {
+            window.click("nb-undo", cx);
+            window.render_frame(cx);
+            assert_eq!(count_of(&app, cx, BLUE), 0, "undone");
+            window.click("nb-redo", cx);
+            window.render_frame(cx);
+            assert_eq!(count_of(&app, cx, BLUE), 1, "redone, once");
+        }
+        // The same with a server: the reply, then the read that follows it, then undo and redo.
+        let view = nb_view(&app, cx);
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        draw_line(window, cx, 2, 340.0);
+        let read_now = |cx: &mut gpui_kit::App| {
+            view.update(cx, |v, cx| {
+                let read = v.begin_read_for_test();
+                let scene = v.server_scene_for_test();
+                v.deliver_read_for_test(read, scene, cx);
+            });
+        };
+        view.update(cx, |v, cx| v.answer_write_for_test(Ok(()), cx));
+        read_now(cx);
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, RED), 1);
+        window.click("nb-undo", cx);
+        read_now(cx);
+        window.render_frame(cx);
+        assert_eq!((count_of(&app, cx, BLUE), count_of(&app, cx, RED)), (1, 0));
+        window.click("nb-redo", cx);
+        read_now(cx);
+        window.render_frame(cx);
+        assert_eq!((count_of(&app, cx, BLUE), count_of(&app, cx, RED)), (1, 1));
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+    });
+}
+
+/// Undo is captured against the last read, so a stroke no read holds yet must not be erased or
+/// picked: its delete could not be taken back.
+#[gpui_kit::test]
+fn a_new_stroke_is_out_of_reach_until_a_read_holds_it_then_erase_and_undo_work(
+    cx: &mut TestAppContext,
+) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        draw_line(window, cx, 1, 300.0);
+        view.update(cx, |v, cx| v.answer_write_for_test(Ok(()), cx));
+
+        let card = window.find("nb-page-5@1").bounds().origin;
+        let at = |x: f32, y: f32| card + point(px(x), px(y));
+        window.click("nb-tool-eraser", cx);
+        window.drag(at(260.0, 270.0), at(260.0, 330.0), cx);
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 1, "the eraser leaves it");
+        assert_eq!(view.read(cx).held_writes_for_test(), 0, "no delete is sent");
+        window.click("nb-tool-select", cx);
+        window.click_at("nb-page-5@1", point(px(260.0), px(300.0)), cx);
+        window.render_frame(cx);
+        assert!(!view.read(cx).has_selection(), "nor can it be picked");
+
+        view.update(cx, |v, cx| {
+            let read = v.begin_read_for_test();
+            let scene = v.server_scene_for_test();
+            v.deliver_read_for_test(read, scene, cx);
+        });
+        window.click("nb-tool-eraser", cx);
+        window.drag(at(260.0, 270.0), at(260.0, 330.0), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).held_writes_for_test(),
+            1,
+            "now the delete is sent"
+        );
+        view.update(cx, |v, cx| {
+            v.answer_write_for_test(Ok(()), cx);
+            let read = v.begin_read_for_test();
+            let scene = v.server_scene_for_test();
+            v.deliver_read_for_test(read, scene, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 0, "erased");
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 1, "undo restores it");
+    });
+}
+
+#[gpui_kit::test]
+fn every_new_stroke_is_saved_with_a_client_key_of_its_own(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        draw_line(window, cx, 1, 300.0);
+        window.click("nb-tool-highlighter", cx);
+        draw_line(window, cx, 1, 340.0);
+        let scene = nb(&app, cx).state().scene.as_ref().expect("a read");
+        let keys: Vec<&str> = scene
+            .nodes
+            .iter()
+            .filter(|n| n.kind == "InkStroke" && n.meta["color"] == BLUE)
+            .map(|n| n.meta["client_key"].as_str().unwrap_or("no client key"))
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1]);
+        for key in keys {
+            // A version 7 UUID: 8-4-4-4-12, the version first in the third group.
+            let groups: Vec<usize> = key.split('-').map(str::len).collect();
+            assert_eq!(groups, [8, 4, 4, 4, 12], "{key}");
+            assert_eq!(key.as_bytes()[14], b'7', "{key}");
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn the_notebook_sheet_is_white_in_both_themes(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_view::NotebooksView;
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        for mode in [AppThemeMode::AshDark, AppThemeMode::Light] {
+            assert_eq!(app.read(cx).theme_mode(), mode);
+            assert!(window.try_find("nb-page-5@1").is_some());
+            assert!(window.try_find("nb-page-open-6@1").is_some());
+            let sheet = NotebooksView::sheet_color_for_test(mode).to_rgb();
+            assert_eq!((sheet.r, sheet.g, sheet.b), (1.0, 1.0, 1.0), "{mode:?}");
+            window.click("theme-toggle-btn", cx);
+            window.render_frame(cx);
+        }
+    });
+}
+
+/// Chooses width dot `i` of the active tool, unless it is chosen already (a click on the chosen dot
+/// opens its popover).
+fn choose_dot(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    app: &Entity<CboardApp>,
+    i: usize,
+) {
+    if nb(app, cx).nib_choice().1 != i {
+        window.click(format!("nb-width-{i}"), cx);
+        window.render_frame(cx);
+    }
+    assert_eq!(nb(app, cx).nib_choice().1, i, "width dot {i} is chosen");
+}
+
+#[gpui_kit::test]
+fn a_larger_eraser_slot_erases_a_stroke_the_small_one_misses(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        draw_line(window, cx, 1, 300.0);
+        window.click("nb-tool-eraser", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            nb(&app, cx).nib_choice().1,
+            0,
+            "the eraser starts on its first slot"
+        );
+        // 15 screen px off the line is 16.7 page px at 90%: past 6 px, inside 24 px.
+        window.click_at("nb-ink-5@1", point(px(260.0), px(315.0)), cx);
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 1, "the 6 px eraser misses");
+        choose_dot(window, cx, &app, 2);
+        window.click_at("nb-ink-5@1", point(px(260.0), px(315.0)), cx);
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 0, "the 24 px eraser reaches it");
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 1, "and nothing else");
+    });
+}
+
+#[gpui_kit::test]
+fn eraser_and_highlighter_edge_hits_are_the_same_at_two_zoom_levels(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let mut zooms = Vec::new();
+        for _ in 0..2 {
+            let z = nb(&app, cx).zoom();
+            zooms.push(z);
+            // (tool, eraser slot, page px off the line that miss, and that hit). A 12 px highlighter
+            // paints 6 px each side, a 2 px pen at half pressure 0.625; the radii are 6 and 12.
+            for (tool, slot, miss, hit) in [("highlighter", 0, 13.0, 11.0), ("pen", 1, 13.5, 11.5)]
+            {
+                window.click(format!("nb-tool-{tool}"), cx);
+                window.render_frame(cx);
+                choose_dot(window, cx, &app, 0);
+                draw_line(window, cx, 1, 300.0 * z);
+                assert_eq!(count_of(&app, cx, BLUE), 1);
+                window.click("nb-tool-eraser", cx);
+                window.render_frame(cx);
+                choose_dot(window, cx, &app, slot);
+                for (off, left) in [(miss, 1), (hit, 0)] {
+                    let y = (300.0 + off) * z;
+                    window.click_at("nb-ink-5@1", point(px(260.0), px(y)), cx);
+                    window.render_frame(cx);
+                    assert_eq!(
+                        count_of(&app, cx, BLUE),
+                        left,
+                        "{tool}, {off} px off, zoom {z}"
+                    );
+                }
+            }
+            window.click("nb-zoom-in", cx);
+            window.render_frame(cx);
+        }
+        assert!(zooms[1] > zooms[0], "{zooms:?}");
+    });
+}
+
+fn popover_open(window: &gpui_kit::Window) -> bool {
+    window.try_find("nb-width-popover").is_some()
+}
+
+/// The painted diameter of width dot `i`.
+fn dot_px(window: &gpui_kit::Window, i: usize) -> f32 {
+    let dot = window.try_find(format!("nb-width-dot-{i}"));
+    let size = dot
+        .expect("each width dot has an id, nb-width-dot-N")
+        .bounds()
+        .size;
+    let (w, h): (f32, f32) = (size.width.into(), size.height.into());
+    assert!((w - h).abs() <= 1.0, "dot {i} is round: {w} x {h}");
+    w
+}
+
+#[gpui_kit::test]
+fn the_width_popover_opens_both_ways_and_steps_each_tool_on_its_own(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::Tool;
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        assert!(!popover_open(window));
+        // A click on the chosen dot opens it; - and + step by 1 px and stop at the range's ends.
+        window.click("nb-width-0", cx);
+        window.render_frame(cx);
+        assert!(
+            popover_open(window),
+            "a click on the chosen dot opens the popover"
+        );
+        window.click("nb-width-plus", cx);
+        assert_eq!(nb(&app, cx).ink_presets().pen, [3.0, 4.0, 8.0]);
+        for _ in 0..4 {
+            window.click("nb-width-minus", cx);
+        }
+        assert_eq!(
+            nb(&app, cx).ink_presets().pen,
+            [1.0, 4.0, 8.0],
+            "1 px is the thinnest"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!popover_open(window));
+
+        // A click on another dot only chooses it; a right-click chooses and opens.
+        window.click("nb-width-1", cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).nib_choice().1, 1);
+        assert!(!popover_open(window), "the first click only chooses");
+        window.right_click("nb-width-2", cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).nib_choice().1, 2);
+        assert!(popover_open(window), "a right-click opens it");
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Each tool has its own slot and its own sizes.
+        for (tool, start) in [(Tool::Highlighter, 12.0), (Tool::Eraser, 6.0)] {
+            window.click(format!("nb-tool-{}", tool.key()), cx);
+            window.render_frame(cx);
+            assert_eq!(nb(&app, cx).nib_choice().1, 0, "{tool:?} starts on slot 0");
+            window.click("nb-width-0", cx);
+            window.render_frame(cx);
+            window.click("nb-width-plus", cx);
+            assert_eq!(nb(&app, cx).ink_presets().get(tool, 0), start + 1.0);
+            window.press("escape", cx);
+            window.render_frame(cx);
+        }
+        window.click("nb-tool-pen", cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).nib_choice().1, 2, "the pen kept its slot");
+        assert_eq!(
+            nb(&app, cx).ink_presets().pen,
+            [1.0, 4.0, 8.0],
+            "and its sizes"
+        );
+        // The next stroke takes the size.
+        window.click("nb-width-0", cx);
+        draw_line(window, cx, 1, 300.0);
+        let drawn = strokes_of(&app, cx, "5@1")
+            .into_iter()
+            .find(|s| s.color == BLUE);
+        assert_eq!(drawn.map(|s| s.stroke_width), Some(1.0));
+    });
+}
+
+#[gpui_kit::test]
+fn a_size_is_written_on_release_not_while_the_slider_moves_and_survives_a_surface_switch(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::slider::{SliderEvent, SliderValue};
+    let temp = tempfile::tempdir().unwrap();
+    let prefs_path = temp.path().join(GPUI_PREFS_FILE);
+    let config = LaunchConfig {
+        prefs_path: Some(prefs_path.clone()),
+        ..LaunchConfig::default()
+    };
+    let (window, app) = mount_notebooks_with(cx, config);
+    let file = || std::fs::read_to_string(&prefs_path).ok();
+    let saved_pen = || load_prefs(&prefs_path).ink_presets.pen;
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        window.click("nb-width-0", cx);
+        window.render_frame(cx);
+        assert!(popover_open(window));
+    });
+    let before = file();
+    // An event reaches the view when its update ends, so each one gets its own step.
+    let slide = |cx: &mut TestAppContext, to: f32, release: bool| {
+        step(cx, window, |window, cx| {
+            let slider = nb(&app, cx)
+                .width_slider_for_test()
+                .expect("an open slider");
+            slider.update(cx, |s, cx| {
+                s.set_value(to, window, cx);
+                let v = SliderValue::Single(to);
+                cx.emit(if release {
+                    SliderEvent::Release(v)
+                } else {
+                    SliderEvent::Change(v)
+                });
+            });
+        });
+        // The frame between two events runs the shell's render, which must not reset the size.
+        step(cx, window, |window, cx| {
+            window.render_frame(cx);
+            assert_eq!(nb(&app, cx).ink_presets().pen[0], f64::from(to));
+            dot_px(window, 0)
+        })
+    };
+    // 4 + 14 * sqrt((value - 1) / 23) px.
+    for (to, dot) in [(5.0, 9.84), (9.0, 12.26)] {
+        let got = slide(cx, to, false);
+        assert!(
+            (got - dot).abs() <= 0.75,
+            "{to} px draws a {got} px dot, not {dot}"
+        );
+        assert_eq!(file(), before, "nothing is written while the slider moves");
+    }
+    slide(cx, 9.0, true);
+    assert_eq!(saved_pen(), [9.0, 4.0, 8.0], "written on release");
+
+    // The steppers write at once; a slide that never got its release is written on close.
+    step(cx, window, |window, cx| window.click("nb-width-plus", cx));
+    assert_eq!(saved_pen()[0], 10.0);
+    slide(cx, 7.0, false);
+    assert_eq!(saved_pen()[0], 10.0);
+    step(cx, window, |window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!popover_open(window));
+    });
+    assert_eq!(saved_pen()[0], 7.0, "written on close");
+
+    // The view is dropped with its surface and takes the saved sizes when it is made again.
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).notebooks_view().is_none());
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).ink_presets().pen, [7.0, 4.0, 8.0]);
+    });
+}
+
+#[gpui_kit::test]
+fn a_press_outside_or_escape_closes_the_width_popover_and_does_nothing_else(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::notebooks_model::Tool;
+    use gpui_kit::test::ClickOptions;
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        let open = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+            window.click("nb-width-0", cx);
+            window.render_frame(cx);
+            assert!(popover_open(window), "open");
+        };
+        // Escape right after the click that opened it.
+        open(window, cx);
+        window.press("escape", cx);
+        assert!(!popover_open(window), "Escape closes it");
+        // Closing reports whether anything was open, and closing twice is harmless.
+        open(window, cx);
+        assert!(view.update(cx, |v, cx| v.close_context_menu(cx)));
+        assert!(!view.update(cx, |v, cx| v.close_context_menu(cx)));
+        window.render_frame(cx);
+        assert!(!popover_open(window));
+
+        // A press on the page: the pen does not draw, the eraser does not erase, whatever the button.
+        for tool in [Tool::Pen, Tool::Eraser] {
+            window.click(format!("nb-tool-{}", tool.key()), cx);
+            window.render_frame(cx);
+            for button in [MouseButton::Left, MouseButton::Right] {
+                open(window, cx);
+                // On the seeded stroke, which the eraser would take.
+                let on_seed = point(px(108.0), px(184.5));
+                let press = ClickOptions::new().with_offset(on_seed).with_button(button);
+                window.click_with_options("nb-page-5@1", press, cx);
+                window.render_frame(cx);
+                assert!(!popover_open(window), "{tool:?} {button:?} closes it");
+                assert_eq!(strokes_of(&app, cx, "5@1").len(), 1, "{tool:?} {button:?}");
+            }
+            open(window, cx);
+            let card = window.find("nb-page-5@1").bounds().origin;
+            let at = |x: f32, y: f32| card + point(px(x), px(y));
+            window.drag(at(90.0, 184.0), at(300.0, 320.0), cx);
+            window.render_frame(cx);
+            assert!(!popover_open(window), "a drag closes it too");
+            assert_eq!(strokes_of(&app, cx, "5@1").len(), 1, "{tool:?} drag");
+        }
+
+        // A press on the shell's top bar closes it and still works there.
+        open(window, cx);
+        let theme = app.read(cx).theme_mode();
+        window.click("theme-toggle-btn", cx);
+        window.render_frame(cx);
+        assert!(!popover_open(window), "the top bar closes it");
+        assert_eq!(
+            app.read(cx).theme_mode(),
+            theme.toggle(),
+            "and the button acts"
+        );
+
+        // So do another tool and the loss of edit rights.
+        open(window, cx);
+        view.update(cx, |v, cx| v.set_tool(Tool::Highlighter, cx));
+        window.render_frame(cx);
+        assert!(!popover_open(window), "another tool closes it");
+        open(window, cx);
+        view.update(cx, |v, cx| v.set_editable(false, cx));
+        window.render_frame(cx);
+        assert!(!popover_open(window), "read only closes it");
+    });
+}
+
+/// Opens the popover of the first width dot, presses the middle of the slider's track with the mouse
+/// when `press_track` is set, closes the popover with `close`, then uses the keyboard. The pointer
+/// does not move after the close: moving it over a page can take focus back and hide a lost one.
+fn keys_after_the_width_popover(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    app: &Entity<CboardApp>,
+    press_track: bool,
+    close: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App),
+) {
+    let slider_id = |cx: &gpui_kit::App| {
+        let slider = nb(app, cx).width_slider_for_test();
+        ("slider", slider.expect("an open slider").entity_id())
+    };
+    step(cx, window, |window, cx| {
+        window.click("nb-width-0", cx);
+        window.render_frame(cx);
+        assert!(popover_open(window));
+        assert_eq!(nb(app, cx).ink_presets().pen[0], 2.0);
+        assert_eq!(window.find(slider_id(cx)).focused(), Some(false));
+        if press_track {
+            // The thumb is at the left end, so the middle is bare track.
+            window.click("slider-bar-container", cx);
+        }
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(popover_open(window));
+        let size = nb(app, cx).ink_presets().pen[0];
+        assert_eq!(size > 8.0, press_track, "the press set {size} px");
+        let focused = window.find(slider_id(cx)).focused();
+        assert_eq!(focused, Some(press_track), "the press moved the focus");
+        close(window, cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(!popover_open(window), "closed");
+        window.press("ctrl-k", cx);
+        assert!(
+            app.read(cx).is_palette_open(),
+            "Ctrl+K did nothing after the popover closed (slider pressed: {press_track})"
+        );
+        window.press("escape", cx);
+        assert!(!app.read(cx).is_palette_open(), "nor did Escape");
+    });
+}
+
+#[gpui_kit::test]
+fn the_keyboard_still_works_after_escape_closes_a_width_popover_whose_slider_was_pressed(
+    cx: &mut TestAppContext,
+) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, open_beta);
+    for press_track in [false, true] {
+        keys_after_the_width_popover(cx, window, &app, press_track, |window, cx| {
+            window.press("escape", cx)
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn the_keyboard_still_works_after_a_page_press_closes_a_width_popover_whose_slider_was_pressed(
+    cx: &mut TestAppContext,
+) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, open_beta);
+    for press_track in [false, true] {
+        keys_after_the_width_popover(cx, window, &app, press_track, |window, cx| {
+            window.click_at("nb-page-5@1", point(px(300.0), px(400.0)), cx)
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn the_ribbon_and_its_dots_stay_put_at_every_size_and_with_the_popover_open(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::notebooks_model::{InkPresets, Tool};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        let places = |window: &gpui_kit::Window| {
+            [
+                "nb-ribbon",
+                "nb-width-0",
+                "nb-width-1",
+                "nb-width-2",
+                "nb-undo",
+                "nb-page-5@1",
+            ]
+            .map(|id| window.find(id).bounds())
+        };
+        for (tool, min, max) in [
+            (Tool::Pen, 1.0, 24.0),
+            (Tool::Highlighter, 4.0, 64.0),
+            (Tool::Eraser, 2.0, 64.0),
+        ] {
+            window.click(format!("nb-tool-{}", tool.key()), cx);
+            window.render_frame(cx);
+            let still = places(window);
+            assert_eq!(still[1].size.width, px(28.0), "{tool:?}: a fixed button");
+            for (value, dot) in [(min, 4.0), (max, 18.0)] {
+                let mut presets = InkPresets::default();
+                for slot in 0..3 {
+                    presets.set(tool, slot, value);
+                }
+                view.update(cx, |v, cx| v.set_ink_presets(presets, cx));
+                window.render_frame(cx);
+                assert_eq!(places(window), still, "{tool:?} at {value} px");
+                for slot in 0..3 {
+                    let got = dot_px(window, slot);
+                    assert!((got - dot).abs() <= 0.75, "{tool:?} {value}: {got} px dot");
+                }
+                window.click("nb-width-0", cx);
+                window.render_frame(cx);
+                assert!(popover_open(window), "{tool:?}");
+                assert_eq!(places(window), still, "{tool:?} with the popover open");
+                window.press("escape", cx);
+                window.render_frame(cx);
+            }
+        }
+    });
+}
+
+/// A weak guard: the Layers rail is drawn by the canvas only, so this catches a shell that is told to
+/// render the canvas again, not extra work inside the Notebooks view.
+#[gpui_kit::test]
+fn strokes_and_size_changes_never_draw_the_layers_rail_again(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    let before = step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        app.read(cx).left_rail_render_count()
+    });
+    step(cx, window, |window, cx| {
+        let view = nb_view(&app, cx);
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        draw_line(window, cx, 1, 300.0);
+        draw_line(window, cx, 2, 340.0);
+        view.update(cx, |v, cx| {
+            v.answer_write_for_test(Ok(()), cx);
+            v.answer_write_for_test(Err("offline".into()), cx);
+        });
+        window.render_frame(cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).left_rail_render_count(),
+            before,
+            "commit and rollback"
+        );
+        window.click("nb-width-0", cx);
+        window.render_frame(cx);
+        assert!(popover_open(window));
+        window.click("nb-width-plus", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).ink_presets().pen[0], 3.0);
+        assert_eq!(
+            app.read(cx).left_rail_render_count(),
+            before,
+            "a size change"
+        );
     });
 }
 
@@ -3032,7 +3802,18 @@ fn open_spec_document(
     Entity<CboardApp>,
     Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>,
 ) {
-    let (window, app, project_id) = mount_test_app(cx);
+    open_spec_document_with(cx, LaunchConfig::default())
+}
+
+fn open_spec_document_with(
+    cx: &mut TestAppContext,
+    config: LaunchConfig,
+) -> (
+    WindowHandle<Root>,
+    Entity<CboardApp>,
+    Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>,
+) {
+    let (window, app, project_id) = mount_test_app_with_config(cx, config);
     seed_canvas(cx, window, &app, &project_id);
     cx.update_window(window.into(), |_, _, cx| {
         app.update(cx, |app, cx| {
@@ -3488,6 +4269,39 @@ fn annotate_inks_into_the_margin_and_off_restores_editing(cx: &mut TestAppContex
         window.render_frame(cx);
         assert!(view.read(cx).is_editing_block());
         assert!(window.try_find("doc-ink-pen").is_none());
+    });
+}
+
+/// Margin ink has no size dots of its own: it takes the first slot of the saved pen and eraser.
+#[gpui_kit::test]
+fn margin_ink_on_a_document_takes_the_saved_pen_and_eraser_sizes(cx: &mut TestAppContext) {
+    let mut config = LaunchConfig::default();
+    config.initial_prefs.ink_presets.pen[0] = 9.0;
+    config.initial_prefs.ink_presets.eraser[0] = 30.0;
+    let (window, _app, view) = open_spec_document_with(cx, config);
+    step(cx, window, |window, cx| {
+        window.click("doc-annotate", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let sheet = window.find("doc-sheet").bounds().origin;
+        let at = |x: f32, y: f32| sheet + point(px(x), px(y));
+        window.drag(at(20.0, 200.0), at(80.0, 200.0), cx);
+        window.render_frame(cx);
+        let strokes = view.read(cx).state().pages[0].strokes.clone();
+        assert_eq!(strokes.len(), 1, "one stroke");
+        assert!(strokes[0].anchor.is_some(), "in the margin of a block");
+        assert_eq!(strokes[0].stroke_width, 9.0, "the saved pen size");
+
+        // A 9 px pen at half pressure paints 2.8 px each side, so the 30 px eraser reaches 32.8 px
+        // from the line; the default 6 px one would stop at 8.8.
+        window.click("doc-ink-eraser", cx);
+        window.render_frame(cx);
+        for (off, left) in [(40.0, 1), (25.0, 0)] {
+            window.click_at("doc-sheet", point(px(50.0), px(200.0 + off)), cx);
+            window.render_frame(cx);
+            let strokes = &view.read(cx).state().pages[0].strokes;
+            assert_eq!(strokes.len(), left, "{off} px off the line");
+        }
     });
 }
 

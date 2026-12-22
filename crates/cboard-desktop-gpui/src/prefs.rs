@@ -1,4 +1,4 @@
-use crate::model::SidebarState;
+use crate::{model::SidebarState, notebooks_model::InkPresets};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -56,6 +56,9 @@ pub struct AppPrefs {
     pub window_width: Option<f32>,
     #[serde(default)]
     pub window_height: Option<f32>,
+    /// The width and eraser sizes of the Notebooks ribbon.
+    #[serde(default)]
+    pub ink_presets: InkPresets,
 }
 
 fn default_true() -> bool {
@@ -82,6 +85,7 @@ impl Default for AppPrefs {
             last_active_project: None,
             window_width: None,
             window_height: None,
+            ink_presets: InkPresets::default(),
         }
     }
 }
@@ -106,6 +110,7 @@ impl AppPrefs {
             .window_height
             .filter(|h| h.is_finite())
             .map(|h| h.clamp(480.0, 2160.0));
+        self.ink_presets = self.ink_presets.sanitized();
         self.last_active_project = self.last_active_project.filter(|id| !id.trim().is_empty());
         self
     }
@@ -200,6 +205,7 @@ mod tests {
             last_active_project: Some("019a4000-0000-7000-8000-000000000011".into()),
             window_width: Some(1440.0),
             window_height: Some(100.0),
+            ink_presets: InkPresets::default(),
         };
         save_prefs(&path, &prefs).unwrap();
         let loaded = load_prefs(&path);
@@ -225,5 +231,145 @@ mod tests {
         let corrupt = dir.path().join(GPUI_PREFS_FILE);
         std::fs::write(&corrupt, "{ broken json").unwrap();
         assert_eq!(load_prefs(&corrupt), AppPrefs::default());
+    }
+
+    const PEN: [f64; 3] = [2.0, 4.0, 8.0];
+    const HIGHLIGHTER: [f64; 3] = [12.0, 24.0, 48.0];
+    const ERASER: [f64; 3] = [6.0, 12.0, 24.0];
+
+    /// Loads a prefs file with a light theme, a 310 px sidebar and `ink_presets` as given.
+    fn load_with(ink_presets: &str) -> AppPrefs {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(GPUI_PREFS_FILE);
+        let text = format!(
+            r#"{{"theme": "light", "left_sidebar_width": 310.0{}{ink_presets}}}"#,
+            if ink_presets.is_empty() { "" } else { ", " }
+        );
+        std::fs::write(&path, text).unwrap();
+        load_prefs(&path)
+    }
+
+    fn others_kept(p: &AppPrefs, what: &str) {
+        assert_eq!(p.theme, ThemePreference::Light, "{what}");
+        assert_eq!(p.left_sidebar_width, 310.0, "{what}");
+    }
+
+    #[test]
+    fn ink_presets_round_trip_through_the_prefs_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(GPUI_PREFS_FILE);
+        let prefs = AppPrefs {
+            theme: ThemePreference::Light,
+            ink_presets: InkPresets {
+                pen: [1.0, 5.0, 24.0],
+                highlighter: [4.0, 30.0, 64.0],
+                eraser: [2.0, 17.0, 64.0],
+            },
+            ..AppPrefs::default()
+        };
+        save_prefs(&path, &prefs).unwrap();
+        assert_eq!(load_prefs(&path), prefs);
+    }
+
+    #[test]
+    fn a_prefs_file_from_before_the_ink_presets_loads_with_the_defaults() {
+        let p = load_with("");
+        others_kept(&p, "old file");
+        assert_eq!(p.ink_presets.pen, PEN);
+        assert_eq!(p.ink_presets.highlighter, HIGHLIGHTER);
+        assert_eq!(p.ink_presets.eraser, ERASER);
+    }
+
+    #[test]
+    fn a_malformed_ink_preset_falls_back_alone_and_keeps_the_other_prefs() {
+        for whole in [
+            "null",
+            "7",
+            "\"big\"",
+            "[]",
+            "[1, 2, 3]",
+            "{}",
+            r#"{"extra": 1}"#,
+        ] {
+            let p = load_with(&format!(r#""ink_presets": {whole}"#));
+            others_kept(&p, whole);
+            assert_eq!(
+                (
+                    p.ink_presets.pen,
+                    p.ink_presets.highlighter,
+                    p.ink_presets.eraser
+                ),
+                (PEN, HIGHLIGHTER, ERASER),
+                "{whole}"
+            );
+        }
+        // One bad slot or one bad list: the rest of the file's sizes still count.
+        for (pen, want) in [
+            ("null", PEN),
+            ("5", PEN),
+            (r#""wide""#, PEN),
+            ("[]", PEN),
+            (r#"[3, "wide", 9]"#, [3.0, 4.0, 9.0]),
+            // What serde_json writes for NaN and the infinities.
+            ("[null, 5, 9]", [2.0, 5.0, 9.0]),
+            ("[3, 5, [9]]", [3.0, 5.0, 8.0]),
+            ("[true, {}, 9]", [2.0, 4.0, 9.0]),
+        ] {
+            let p = load_with(&format!(
+                r#""ink_presets": {{"pen": {pen}, "highlighter": [16, 32, 40], "eraser": [3, 9, 30]}}"#
+            ));
+            others_kept(&p, pen);
+            assert_eq!(p.ink_presets.pen, want, "{pen}");
+            assert_eq!(p.ink_presets.highlighter, [16.0, 32.0, 40.0], "{pen}");
+            assert_eq!(p.ink_presets.eraser, [3.0, 9.0, 30.0], "{pen}");
+        }
+        // A list of the wrong length: each slot is the file's or its default, and a slot the file
+        // does not have is the default.
+        for (pen, slots) in [("[3, 5]", 2), ("[3, 5, 9, 11]", 3)] {
+            let p = load_with(&format!(
+                r#""ink_presets": {{"pen": {pen}, "eraser": [3, 9, 30]}}"#
+            ));
+            others_kept(&p, pen);
+            for (i, got) in p.ink_presets.pen.into_iter().enumerate() {
+                let from_file = i < slots && got == [3.0, 5.0, 9.0][i];
+                assert!(got == PEN[i] || from_file, "{pen} slot {i}: {got}");
+            }
+            assert_eq!(
+                p.ink_presets.highlighter, HIGHLIGHTER,
+                "{pen}: missing list"
+            );
+            assert_eq!(p.ink_presets.eraser, [3.0, 9.0, 30.0], "{pen}");
+        }
+    }
+
+    #[test]
+    fn ink_presets_out_of_range_are_clamped_on_load_and_on_save() {
+        let p = load_with(
+            r#""ink_presets": {"pen": [0, -3, 500], "highlighter": [1, 24, 65], "eraser": [1, 12, 1e300]}"#,
+        );
+        others_kept(&p, "out of range");
+        assert_eq!(p.ink_presets.pen, [1.0, 1.0, 24.0]);
+        assert_eq!(p.ink_presets.highlighter, [4.0, 24.0, 64.0]);
+        assert_eq!(p.ink_presets.eraser, [2.0, 12.0, 64.0]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(GPUI_PREFS_FILE);
+        let wild = InkPresets {
+            pen: [f64::NAN, 4.0, 99.0],
+            ..p.ink_presets
+        };
+        let prefs = AppPrefs {
+            theme: ThemePreference::Light,
+            ink_presets: wild,
+            ..AppPrefs::default()
+        };
+        save_prefs(&path, &prefs).unwrap();
+        let back = load_prefs(&path);
+        assert_eq!(back.theme, ThemePreference::Light);
+        assert_eq!(
+            back.ink_presets.pen,
+            [2.0, 4.0, 24.0],
+            "NaN is the slot's default"
+        );
     }
 }

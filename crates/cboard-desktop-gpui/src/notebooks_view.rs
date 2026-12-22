@@ -19,9 +19,9 @@ use crate::{
         create_notebook_ops, delete_ops, edit_block_ops, empty_scene, erase_at, erase_ops,
         finish_anchored_stroke_ops, font_ops, indent_ops, local_stroke, look_after, move_block_ops,
         near_view, new_text_box_ops, nib, number_label, page_layout, parse_ops, recolor_ops,
-        rename_ops, scroll_target, set_template_ops, size_ops, sweep, DocBlock, LoadState,
-        NotebookSelection, NotebookState, SceneView, Tool, HIGHLIGHT_ALPHA, INK_COLORS, INK_WIDTHS,
-        POINTER_PRESSURE, TEMPLATES,
+        rename_ops, scroll_target, set_template_ops, size_ops, sweep, sweep_step, DocBlock,
+        InkPresets, LoadState, NotebookSelection, NotebookState, PendingStrokes, SceneView, Tool,
+        HIGHLIGHT_ALPHA, INK_COLORS, POINTER_PRESSURE, TEMPLATES,
         {
             crisp_fit, dot_diameter_dev, fit_zoom, lasso_select, move_strokes_ops, selection_box,
             shift_strokes, step_zoom_crisp, stroke_at, template_lines_dev, text_box_top,
@@ -30,6 +30,8 @@ use crate::{
     },
     theme::{hex, palette, AppThemeMode, Palette},
 };
+#[cfg(test)]
+use cboard_canvas::ink::ERASER_TOL;
 use cboard_canvas::ink::{smooth, width_at, Sample, SMOOTH_STEPS};
 use cboard_core::{
     scene::PageTemplate,
@@ -49,6 +51,7 @@ use gpui_kit::{
     canvas,
     component::{
         input::{Input, InputEvent, InputState, MoveDown, MoveUp},
+        slider::{Slider, SliderEvent, SliderState},
         theme::Theme,
         Icon, Sizable as _,
     },
@@ -58,8 +61,8 @@ use gpui_kit::{
     FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
     KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, Task, TestSupportExt as _,
-    UnderlineStyle, Window,
+    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, Subscription, Task,
+    TestSupportExt as _, UnderlineStyle, Window,
 };
 use serde_json::Value;
 use std::{
@@ -148,6 +151,27 @@ impl EventEmitter<NotebookSelectionChanged> for NotebooksView {}
 pub struct StartNotebooksSidebarResize(pub f32);
 impl EventEmitter<StartNotebooksSidebarResize> for NotebooksView {}
 
+/// A width or eraser size was changed by hand: the sizes to save.
+pub struct InkPresetsChanged(pub InkPresets);
+impl EventEmitter<InkPresetsChanged> for NotebooksView {}
+
+/// The open popover of a width dot: the slot it sets and its slider.
+struct WidthPopover {
+    tool: Tool,
+    slot: usize,
+    slider: Entity<SliderState>,
+    _events: Subscription,
+}
+
+/// Where a tool's chosen slot is kept in `width_ix`.
+fn width_tool_ix(tool: Tool) -> usize {
+    match tool {
+        Tool::Highlighter => 1,
+        Tool::Eraser => 2,
+        Tool::Pen | Tool::Text | Tool::Select => 0,
+    }
+}
+
 const ZOOM_MIN: f32 = crate::notebooks_model::ZOOM_MIN as f32;
 const ZOOM_MAX: f32 = crate::notebooks_model::ZOOM_MAX as f32;
 /// Ruled pages keep a vertical margin line this far from the left edge (page px).
@@ -170,6 +194,16 @@ enum After {
     ShowNewPage,
     /// Strokes the eraser sent for deletion; they show again if the write fails.
     Erase(Vec<String>),
+    /// A new stroke, shown under this client key until a read holds it.
+    Stroke(String),
+}
+
+/// A local-mode write a test holds back, as a server that has not answered yet would.
+#[cfg(any(test, feature = "test-seams"))]
+struct HeldWrite {
+    ops: Value,
+    after: After,
+    pending: Option<(String, Vec<Pending>)>,
 }
 
 /// The pointer gesture in progress, from press to release.
@@ -309,6 +343,9 @@ pub struct NotebooksView {
     /// The scene held locally when there is no server (tests); None when connected.
     local: Option<SceneResponse>,
     local_seq: u64,
+    /// Local-mode writes waiting for a test to answer them, oldest first; None applies each at once.
+    #[cfg(any(test, feature = "test-seams"))]
+    held_writes: Option<std::collections::VecDeque<HeldWrite>>,
     sidebar_open: bool,
     sidebar_width: f32,
     editable: bool,
@@ -318,7 +355,20 @@ pub struct NotebooksView {
     error: Option<String>,
     tool: Tool,
     color_ix: usize,
-    width_ix: usize,
+    /// The chosen size slot of the pen, the highlighter and the eraser.
+    width_ix: [usize; 3],
+    presets: InkPresets,
+    /// The sizes last given to or taken from the shell.
+    emitted_presets: InkPresets,
+    width_popover: Option<WidthPopover>,
+    /// Tracked by the popover's panel, to tell whether its slider holds the focus.
+    popover_focus: FocusHandle,
+    /// The popover closed since the last render.
+    popover_closed: bool,
+    /// Where each width dot's button was last painted.
+    dot_rects: Rc<RefCell<[Bounds<Pixels>; 3]>>,
+    /// Strokes drawn here that no page read has shown yet.
+    pending: PendingStrokes,
     gesture: Option<Gesture>,
     /// The strokes picked in Select mode.
     selection: Option<Selection>,
@@ -341,7 +391,6 @@ pub struct NotebooksView {
     /// Whether the page thumbnail strip is open (the « toggle collapses it).
     strip_open: bool,
     eraser: Eraser,
-    stroke_seq: u64,
     /// Undo and redo per notebook, over the last read of its tree.
     histories: HashMap<String, UndoHistory>,
     writes_in_flight: usize,
@@ -574,6 +623,8 @@ impl NotebooksView {
             project,
             local,
             local_seq: 0,
+            #[cfg(any(test, feature = "test-seams"))]
+            held_writes: None,
             sidebar_open: true,
             sidebar_width: 240.0,
             editable: true,
@@ -583,7 +634,14 @@ impl NotebooksView {
             error: None,
             tool: Tool::Pen,
             color_ix: 0,
-            width_ix: 0,
+            width_ix: [0; 3],
+            presets: InkPresets::default(),
+            emitted_presets: InkPresets::default(),
+            width_popover: None,
+            popover_focus: cx.focus_handle(),
+            popover_closed: false,
+            dot_rects: Rc::default(),
+            pending: PendingStrokes::default(),
             gesture: None,
             selection: None,
             focus: cx.focus_handle(),
@@ -598,7 +656,6 @@ impl NotebooksView {
             thumb_cache: HashMap::new(),
             strip_open: true,
             eraser: Eraser::default(),
-            stroke_seq: 0,
             histories: HashMap::new(),
             writes_in_flight: 0,
             replaying: false,
@@ -674,12 +731,25 @@ impl NotebooksView {
 
     /// Index of the chosen colour swatch and width preset.
     pub fn nib_choice(&self) -> (usize, usize) {
-        (self.color_ix, self.width_ix)
+        (self.color_ix, self.chosen_width(self.active_tool()))
     }
 
     /// How far the page column is scrolled, in screen px.
     pub fn scroll_top(&self) -> f32 {
         self.scroll_y()
+    }
+
+    /// The sizes the width dots offer.
+    pub fn ink_presets(&self) -> InkPresets {
+        self.presets
+    }
+
+    /// Takes the saved sizes. For creating the view (and tests) only: a later call would overwrite a
+    /// slider being dragged.
+    pub fn set_ink_presets(&mut self, presets: InkPresets, cx: &mut Context<Self>) {
+        self.presets = presets;
+        self.emitted_presets = presets;
+        cx.notify();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -717,6 +787,7 @@ impl NotebooksView {
         if self.editable != editable {
             self.editable = editable;
             if !editable {
+                self.close_width_popover(cx);
                 self.editing = None;
                 self.draft = None;
                 self.gesture = None;
@@ -732,6 +803,7 @@ impl NotebooksView {
             return;
         }
         if self.tool != tool {
+            self.close_width_popover(cx);
             self.commit_edit(cx);
             self.gesture = None;
             self.selection = None;
@@ -749,8 +821,11 @@ impl NotebooksView {
         self.state.apply_list(local);
         if let Some(nb) = self.state.selection.notebook.clone() {
             // Edits not saved yet are the truth of an open document; the scene catches up.
-            if !(self.documents && self.ed.dirty && self.ed.notebook == nb) {
-                self.state.apply_pages(&nb, local);
+            if !(self.documents && self.ed.dirty && self.ed.notebook == nb)
+                && self.state.apply_pages(&nb, local)
+            {
+                self.pending
+                    .merge(&mut self.state.pages, local, self.pages_gen);
             }
         }
         self.after_pages_applied();
@@ -821,33 +896,47 @@ impl NotebooksView {
             let _abort = abort;
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |view, cx| {
-                if gen == view.pages_gen {
-                    view.pages_task = None;
-                    match result {
-                        Ok(resp) => {
-                            // A read that began before an edit would put the older text back.
-                            let stale = view.documents
-                                && (view.ed.busy() || view.ed.epoch != epoch)
-                                && view.ed.notebook == notebook
-                                && !view.ed.page.is_empty();
-                            view.ed.skipped_read |= stale;
-                            if stale && !view.ed.busy() {
-                                view.ed_settled(cx);
-                            }
-                            if !stale && view.state.apply_pages(&notebook, &resp) {
-                                view.after_pages_applied();
-                                view.emit_selection(cx);
-                            }
-                        }
-                        Err(e) => view.error = Some(format!("Could not load pages: {e}")),
-                    }
-                    if let Some(undo) = view.queued_replay.take() {
-                        view.replay(undo, cx);
-                    }
-                    cx.notify();
-                }
+                view.pages_arrived(gen, epoch, &notebook, result, cx);
             });
         }));
+    }
+
+    /// Takes the answer of page read `gen`; an answer that a newer read has overtaken is dropped.
+    fn pages_arrived(
+        &mut self,
+        gen: u64,
+        epoch: u64,
+        notebook: &str,
+        result: Result<SceneResponse, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if gen != self.pages_gen {
+            return;
+        }
+        self.pages_task = None;
+        match result {
+            Ok(resp) => {
+                // A read that began before an edit would put the older text back.
+                let stale = self.documents
+                    && (self.ed.busy() || self.ed.epoch != epoch)
+                    && self.ed.notebook == notebook
+                    && !self.ed.page.is_empty();
+                self.ed.skipped_read |= stale;
+                if stale && !self.ed.busy() {
+                    self.ed_settled(cx);
+                }
+                if !stale && self.state.apply_pages(notebook, &resp) {
+                    self.pending.merge(&mut self.state.pages, &resp, gen);
+                    self.after_pages_applied();
+                    self.emit_selection(cx);
+                }
+            }
+            Err(e) => self.error = Some(format!("Could not load pages: {e}")),
+        }
+        if let Some(undo) = self.queued_replay.take() {
+            self.replay(undo, cx);
+        }
+        cx.notify();
     }
 
     /// Follows up a write that created a page, once the read shows it.
@@ -940,6 +1029,7 @@ impl NotebooksView {
         cx: &mut Context<Self>,
     ) {
         if !self.editable {
+            self.fail_stroke(&after);
             self.error = Some("This project is read only.".to_owned());
             cx.notify();
             return;
@@ -957,6 +1047,17 @@ impl NotebooksView {
                     .collect(),
             ),
         };
+        #[cfg(any(test, feature = "test-seams"))]
+        if let Some(held) = self.held_writes.as_mut() {
+            held.push_back(HeldWrite {
+                ops,
+                after,
+                pending,
+            });
+            self.writes_in_flight += 1;
+            cx.notify();
+            return;
+        }
         if let Some(local) = self.local.as_mut() {
             match apply_local_ordered(local, &ops, &mut self.local_seq) {
                 Ok(created) => {
@@ -972,6 +1073,7 @@ impl NotebooksView {
                     if let After::Erase(ids) = &after {
                         self.eraser.forget(ids);
                     }
+                    self.fail_stroke(&after);
                     self.error = Some(e);
                 }
             }
@@ -979,6 +1081,7 @@ impl NotebooksView {
             return;
         }
         let Some(api) = self.api.clone() else {
+            self.fail_stroke(&after);
             return;
         };
         let project = self.project.clone();
@@ -986,6 +1089,7 @@ impl NotebooksView {
         let Some(job) =
             api.spawn_future(async move { api_call.write_scene_ops(&project, ops).await })
         else {
+            self.fail_stroke(&after);
             return;
         };
         self.writes_in_flight += 1;
@@ -995,41 +1099,58 @@ impl NotebooksView {
         cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |view, cx| {
-                view.writes_in_flight = view.writes_in_flight.saturating_sub(1);
-                match result {
-                    Ok(reply) => {
-                        let created = |client: &str| {
-                            reply
-                                .created
-                                .iter()
-                                .find(|c| c.client_id.as_deref() == Some(client))
-                                .map(|c| c.node_id.clone())
-                        };
-                        match &after {
-                            After::OpenNotebook => {
-                                if let Some(id) = created("nb") {
-                                    view.state.open_created(id);
-                                }
-                            }
-                            After::ShowNewPage => view.select_last_page = true,
-                            After::Nothing | After::Erase(_) => {}
-                        }
-                        view.record(pending, &crate::scene::created_nodes_from_reply(&reply));
-                        view.emit_selection(cx);
-                    }
-                    Err(e) => {
-                        if let After::Erase(ids) = &after {
-                            view.eraser.forget(ids);
-                        }
-                        view.error = Some(format!("Could not save: {e}"));
-                    }
-                }
-                // Read back either way: after a failure this replaces the optimistic edit.
-                view.refresh(cx);
-                cx.notify();
+                let created = result.map(|r| crate::scene::created_nodes_from_reply(&r));
+                view.write_answered(&after, pending, created, cx);
             });
         })
         .detach();
+    }
+
+    /// Takes the server's answer to one write: the nodes it created, or why it failed.
+    fn write_answered(
+        &mut self,
+        after: &After,
+        pending: Option<(String, Vec<Pending>)>,
+        result: Result<Vec<cboard_core::undo::CreatedNode>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.writes_in_flight = self.writes_in_flight.saturating_sub(1);
+        match result {
+            Ok(created) => {
+                match after {
+                    After::OpenNotebook => {
+                        let nb = created
+                            .iter()
+                            .find(|c| c.client_id.as_deref() == Some("nb"));
+                        if let Some(c) = nb {
+                            self.state.open_created(c.node_id.clone());
+                        }
+                    }
+                    After::ShowNewPage => self.select_last_page = true,
+                    After::Stroke(key) => self.pending.confirm(key, self.pages_gen),
+                    After::Nothing | After::Erase(_) => {}
+                }
+                self.record(pending, &created);
+                self.emit_selection(cx);
+            }
+            Err(e) => {
+                if let After::Erase(ids) = after {
+                    self.eraser.forget(ids);
+                }
+                self.fail_stroke(after);
+                self.error = Some(format!("Could not save: {e}"));
+            }
+        }
+        // Read back either way: after a failure this replaces the optimistic edit.
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Takes the shown stroke of a write that will not be saved off the page.
+    fn fail_stroke(&mut self, after: &After) {
+        if let After::Stroke(key) = after {
+            self.pending.fail(&mut self.state.pages, key);
+        }
     }
 
     fn reapply_local_after(&mut self, after: After, created: impl Fn(&str) -> Option<String>) {
@@ -1040,6 +1161,8 @@ impl NotebooksView {
                 }
             }
             After::ShowNewPage => self.select_last_page = true,
+            // Local reads have no newer number to tell them by: the reload that follows is the truth.
+            After::Stroke(key) => self.pending.forget(&key),
             After::Nothing | After::Erase(_) => {}
         }
         self.reapply_local();
@@ -1323,8 +1446,79 @@ impl NotebooksView {
     }
 
     pub fn pick_width(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.width_ix = ix.min(INK_WIDTHS.len() - 1);
+        self.width_ix[width_tool_ix(self.active_tool())] = ix.min(2);
         cx.notify();
+    }
+
+    fn chosen_width(&self, tool: Tool) -> usize {
+        self.width_ix[width_tool_ix(tool)]
+    }
+
+    fn open_width_popover(&mut self, slot: usize, cx: &mut Context<Self>) {
+        let tool = self.active_tool();
+        let Some((min, max)) = InkPresets::range(tool) else {
+            return;
+        };
+        self.close_width_popover(cx);
+        self.pick_width(slot, cx);
+        let value = self.presets.get(tool, slot) as f32;
+        let slider = cx.new(|_| {
+            SliderState::new()
+                .min(min as f32)
+                .max(max as f32)
+                .step(1.0)
+                .default_value(value)
+        });
+        let events = cx.subscribe(&slider, move |view, _, event: &SliderEvent, cx| {
+            let (value, released) = match event {
+                SliderEvent::Change(v) => (v, false),
+                SliderEvent::Release(v) => (v, true),
+            };
+            view.presets.set(tool, slot, f64::from(value.start()));
+            if released {
+                view.emit_presets(cx);
+            }
+            cx.notify();
+        });
+        self.width_popover = Some(WidthPopover {
+            tool,
+            slot,
+            slider,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn emit_presets(&mut self, cx: &mut Context<Self>) {
+        self.emitted_presets = self.presets;
+        cx.emit(InkPresetsChanged(self.presets));
+    }
+
+    /// The popover's - and + buttons.
+    fn step_width(&mut self, by: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.width_popover else {
+            return;
+        };
+        let (tool, slot, slider) = (open.tool, open.slot, open.slider.clone());
+        self.presets
+            .set(tool, slot, self.presets.get(tool, slot) + by);
+        let value = self.presets.get(tool, slot) as f32;
+        slider.update(cx, |s, cx| s.set_value(value, window, cx));
+        self.emit_presets(cx);
+        cx.notify();
+    }
+
+    /// False when it was not open. A size not yet saved (a drag with no release) is saved now.
+    fn close_width_popover(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.width_popover.take().is_none() {
+            return false;
+        }
+        if self.presets != self.emitted_presets {
+            self.emit_presets(cx);
+        }
+        self.popover_closed = true;
+        cx.notify();
+        true
     }
 
     // ---- Text boxes -------------------------------------------------------------------------
@@ -1492,13 +1686,14 @@ impl NotebooksView {
         self.close_context_menu(cx);
     }
 
-    /// Closes the row menu; false when none was open (so Escape can go on to other work).
+    /// Closes the row menu and the width popover; false when neither was open (so Escape can go on
+    /// to other work).
     pub fn close_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
         let was_open = self.context_menu.take().is_some();
         if was_open {
             cx.notify();
         }
-        was_open
+        self.close_width_popover(cx) || was_open
     }
 
     /// A press on a row or thumbnail: held for half a second it opens the menu.
@@ -1590,7 +1785,7 @@ impl NotebooksView {
             });
             self.erase_points(page, &[(x, y)]);
         } else {
-            let (color, width) = nib(tool, self.color_ix, self.width_ix);
+            let (color, width) = nib(tool, self.color_ix, self.chosen_width(tool), &self.presets);
             self.gesture = Some(Gesture::Draw {
                 page: page.to_owned(),
                 samples: vec![Sample::new(x, y, POINTER_PRESSURE)],
@@ -1604,13 +1799,14 @@ impl NotebooksView {
 
     /// Hides the strokes at pts at once; they are deleted on the server when the pointer lifts.
     fn erase_points(&mut self, page: &str, pts: &[(f64, f64)]) {
+        let radius = self.eraser_radius();
         let ids = self
             .page(page)
             .map(|p| {
                 if self.documents {
-                    erase_at(&self.anchored_page(p), &self.eraser.erased, pts)
+                    erase_at(&self.anchored_page(p), &self.eraser.erased, pts, radius)
                 } else {
-                    erase_at(p, &self.eraser.erased, pts)
+                    erase_at(p, &self.eraser.erased, pts, radius)
                 }
             })
             .unwrap_or_default();
@@ -1620,6 +1816,11 @@ impl NotebooksView {
                 self.eraser.hit(&id);
             }
         }
+    }
+
+    fn eraser_radius(&self) -> f64 {
+        self.presets
+            .get(Tool::Eraser, self.chosen_width(Tool::Eraser))
     }
 
     /// A click on paper in Text mode: next to a text box it puts the caret in that box (as on
@@ -1889,7 +2090,7 @@ impl NotebooksView {
             }
             Gesture::Erase { page, last } => {
                 if let Some(to) = self.page_point_clamped(page, ev.position) {
-                    let pts = sweep(*last, to, 4.0);
+                    let pts = sweep(*last, to, sweep_step(self.eraser_radius()));
                     let page = page.clone();
                     *last = to;
                     self.erase_points(&page, &pts);
@@ -1980,9 +2181,10 @@ impl NotebooksView {
                         anchor.as_ref().map(|(id, tl)| (id.as_str(), *tl)),
                     )
                 });
-                if let Some(ops) = ops {
-                    self.show_stroke_now(&page, &ops);
-                    self.write_recorded(ops, After::Nothing, cx);
+                if let Some(mut ops) = ops {
+                    let key = uuid::Uuid::now_v7().to_string();
+                    self.show_stroke_now(&page, &key, &mut ops);
+                    self.write_recorded(ops, After::Stroke(key), cx);
                 }
             }
             Gesture::Pan { .. } => {}
@@ -2052,17 +2254,14 @@ impl NotebooksView {
         cx.notify();
     }
 
-    /// Shows a stroke from its create ops until the read that holds the saved one arrives.
-    fn show_stroke_now(&mut self, page: &str, ops: &Value) {
-        let Some(meta) = ops.as_array().and_then(|l| l.last()).map(|op| &op["meta"]) else {
+    /// Writes the client key into the stroke's create op and shows the stroke until a read holds it.
+    fn show_stroke_now(&mut self, page: &str, key: &str, ops: &mut Value) {
+        let Some(op) = ops.as_array_mut().and_then(|l| l.last_mut()) else {
             return;
         };
-        self.stroke_seq += 1;
-        let id = format!("pending-{}", self.stroke_seq);
-        if let Some(stroke) = local_stroke(&id, meta) {
-            if let Some(p) = self.state.pages.iter_mut().find(|p| p.id == page) {
-                p.strokes.push(stroke);
-            }
+        op["meta"]["client_key"] = Value::String(key.to_owned());
+        if let Some(stroke) = local_stroke(key, &op["meta"]) {
+            self.pending.push(&mut self.state.pages, key, page, stroke);
         }
     }
 
@@ -2197,19 +2396,25 @@ struct Paper {
 }
 
 fn paper(mode: AppThemeMode) -> Paper {
-    // Paper stays light in both themes so saved dark ink reads; dark mode only takes the glare off.
-    if mode.is_dark() {
-        Paper {
-            sheet: hex(0xe9e6de),
-            rule: hex(0xb9c3d3),
-            dot: hex(0x9aa3b2),
-        }
+    // White paper in both themes so saved dark ink reads; each theme keeps its own ruling.
+    let (rule, dot) = if mode.is_dark() {
+        (0xb9c3d3, 0x9aa3b2)
     } else {
-        Paper {
-            sheet: hex(0xfffdf6),
-            rule: hex(0xd3dbe8),
-            dot: hex(0xb4bccb),
-        }
+        (0xd3dbe8, 0xb4bccb)
+    };
+    Paper {
+        sheet: hex(0xffffff),
+        rule: hex(rule),
+        dot: hex(dot),
+    }
+}
+
+/// The outline of a page thumbnail.
+fn thumb_border(p: &Palette, active: bool) -> Hsla {
+    if active {
+        p.accent
+    } else {
+        p.border_strong
     }
 }
 
@@ -2357,6 +2562,13 @@ impl Render for NotebooksView {
         let p = palette(mode);
         self.scale = window.scale_factor();
         self.ed.focused = self.documents && self.ed.focus.is_focused(window);
+        // A pressed slider holds the focus, which would go with it. The last frame still has the
+        // popover, so this tells that apart from a press that focused something else.
+        if std::mem::take(&mut self.popover_closed)
+            && self.popover_focus.contains_focused(window, cx)
+        {
+            self.view_focus.focus(window, cx);
+        }
         if let Some(text) = self.pending_edit_text.take() {
             self.input.update(cx, |input, cx| {
                 input.set_value(text, window, cx);
@@ -2411,6 +2623,7 @@ impl Render for NotebooksView {
         let main = self.render_main(p, mode, window, cx);
         let menu = self.render_menu(p, cx);
         let bar_menu = self.render_bar_menu(p, cx);
+        let width_popover = self.render_width_popover(p, cx);
         div()
             .id("notebooks-surface")
             .test_support()
@@ -2524,6 +2737,7 @@ impl Render for NotebooksView {
             .child(main)
             .when_some(menu, |this, menu| this.child(menu))
             .when_some(bar_menu, |this, menu| this.child(menu))
+            .when_some(width_popover, |this, popover| this.child(popover))
     }
 }
 
@@ -2638,7 +2852,7 @@ impl NotebooksView {
                             .bg(look.sheet)
                             .rounded(px(3.0))
                             .border_1()
-                            .border_color(if page_active { p.accent } else { p.border })
+                            .border_color(thumb_border(&p, page_active))
                             .overflow_hidden()
                             .cursor_pointer()
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -2930,15 +3144,33 @@ impl NotebooksView {
         }
         bar = bar.child(self.ribbon_separator(p));
         let widths_on = editable && tool.has_width();
-        for (i, w) in INK_WIDTHS.iter().enumerate() {
-            let chosen = self.width_ix == i;
+        // Text and Select have no sizes: the disabled dots show the pen's.
+        let sized = if tool.has_width() { tool } else { Tool::Pen };
+        let (min, max) = InkPresets::range(sized).unwrap_or((0.0, 1.0));
+        for i in 0..3 {
+            let chosen = self.chosen_width(sized) == i;
+            let share = ((self.presets.get(sized, i) - min) / (max - min)).clamp(0.0, 1.0);
+            let diameter = (4.0 + 14.0 * share.sqrt()) as f32;
+            let rects = Rc::clone(&self.dot_rects);
             let mut b = self
                 .ribbon_button(format!("nb-width-{i}"), p, chosen && widths_on, widths_on)
                 .w(px(28.0))
                 .px(px(0.0))
+                .relative()
+                .child(
+                    canvas(
+                        move |bounds, _, _| rects.borrow_mut()[i] = bounds,
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 .child(
                     div()
-                        .size(px((*w as f32 * 1.1).max(3.0)))
+                        .id(format!("nb-width-dot-{i}"))
+                        .test_support()
+                        .size(px(diameter))
+                        .flex_none()
                         .rounded_full()
                         .bg(if chosen && widths_on {
                             p.accent_text
@@ -2947,7 +3179,19 @@ impl NotebooksView {
                         }),
                 );
             if widths_on {
-                b = b.on_click(cx.listener(move |view, _, _, cx| view.pick_width(i, cx)));
+                // A click chooses a slot; on the chosen one, or with the right button, it opens.
+                b = b
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if view.chosen_width(view.active_tool()) == i {
+                            view.open_width_popover(i, cx);
+                        } else {
+                            view.pick_width(i, cx);
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |view, _, _, cx| view.open_width_popover(i, cx)),
+                    );
             }
             bar = bar.child(b);
         }
@@ -3002,6 +3246,80 @@ impl NotebooksView {
         }
         bar = bar.child(add);
         bar.into_any_element()
+    }
+
+    /// The slider of a width dot, over a backdrop that takes every press outside it, so that such a
+    /// press only closes the popover.
+    fn render_width_popover(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.width_popover.as_ref()?;
+        let at = self.dot_rects.borrow()[open.slot].bottom_left();
+        let value = self.presets.get(open.tool, open.slot);
+        let close =
+            |view: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                view.close_width_popover(cx);
+                cx.stop_propagation();
+            };
+        let step = |id: &str, label: &'static str, by: f64, cx: &mut Context<Self>| {
+            self.ribbon_button(id.into(), p, false, true)
+                .child(label)
+                .on_click(cx.listener(move |view, _, window, cx| view.step_width(by, window, cx)))
+        };
+        let panel = div()
+            .id("nb-width-popover")
+            .test_support()
+            .track_focus(&self.popover_focus)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            // Outside the view (the shell's top bar) the backdrop does not reach.
+            .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                view.close_width_popover(cx);
+            }))
+            .w(px(260.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .p(px(8.0))
+            .rounded(px(8.0))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border_strong)
+            .shadow_md()
+            .child(step("nb-width-minus", "-", -1.0, cx))
+            .child(
+                div().flex_1().child(
+                    Slider::new(&open.slider)
+                        .horizontal()
+                        .bg(p.accent)
+                        .accessibility_label("Size"),
+                ),
+            )
+            .child(step("nb-width-plus", "+", 1.0, cx))
+            .child(
+                div()
+                    .w(px(22.0))
+                    .text_size(px(11.5))
+                    .text_color(p.text_2)
+                    .child(format!("{value}")),
+            );
+        Some(
+            deferred(
+                div()
+                    .id("nb-width-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, cx.listener(close))
+                    .on_mouse_down(MouseButton::Right, cx.listener(close))
+                    .child(
+                        anchored()
+                            .position(at + point(px(0.0), px(4.0)))
+                            .snap_to_window()
+                            .child(panel),
+                    ),
+            )
+            .into_any_element(),
+        )
     }
 
     fn render_sidebar(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -6348,10 +6666,71 @@ impl NotebooksView {
     }
 }
 
+/// Steps of the connected path that a test drives one at a time on a view with no server. They run
+/// the handlers the connected path runs ([`NotebooksView::write_answered`],
+/// [`NotebooksView::pages_arrived`]); the local scene stands in for the server's.
+#[cfg(any(test, feature = "test-seams"))]
+#[doc(hidden)]
+impl NotebooksView {
+    /// From now on a write waits for [`Self::answer_write_for_test`] instead of being applied.
+    pub fn hold_writes_for_test(&mut self) {
+        self.held_writes.get_or_insert_default();
+    }
+
+    pub fn held_writes_for_test(&self) -> usize {
+        self.held_writes.as_ref().map_or(0, |h| h.len())
+    }
+
+    /// The scene as the server would answer a read right now: without the writes still held.
+    pub fn server_scene_for_test(&self) -> SceneResponse {
+        self.local.clone().expect("a view with no server")
+    }
+
+    /// Answers the oldest held write. `Ok` applies it to the server's scene first; no page read
+    /// follows by itself.
+    pub fn answer_write_for_test(&mut self, answer: Result<(), String>, cx: &mut Context<Self>) {
+        let Some(held) = self.held_writes.as_mut().and_then(|h| h.pop_front()) else {
+            panic!("no write is held");
+        };
+        let local = self.local.as_mut().expect("a view with no server");
+        let created =
+            answer.and_then(|()| apply_local_ordered(local, &held.ops, &mut self.local_seq));
+        self.write_answered(&held.after, held.pending, created, cx);
+    }
+
+    /// The colour of a page's sheet in `mode`.
+    pub fn sheet_color_for_test(mode: AppThemeMode) -> Hsla {
+        paper(mode).sheet
+    }
+
+    /// The slider of the open width popover.
+    pub fn width_slider_for_test(
+        &self,
+    ) -> Option<Entity<gpui_kit::component::slider::SliderState>> {
+        self.width_popover.as_ref().map(|p| p.slider.clone())
+    }
+
+    /// Begins a page read, as fetch_pages numbers it. Take [`Self::server_scene_for_test`] at the
+    /// moment the server is to answer it.
+    pub fn begin_read_for_test(&mut self) -> u64 {
+        self.pages_gen += 1;
+        self.pages_gen
+    }
+
+    /// Delivers the answer of page read `gen` for the open notebook.
+    pub fn deliver_read_for_test(&mut self, gen: u64, resp: SceneResponse, cx: &mut Context<Self>) {
+        let nb = self.state.selection.notebook.clone().unwrap_or_default();
+        self.pages_arrived(gen, self.ed.epoch, &nb, Ok(resp), cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{notebooks_model::LoadState, runtime::EmbeddedServer};
+    use crate::{
+        notebooks_model::{LoadState, PendingStrokes},
+        runtime::EmbeddedServer,
+    };
 
     use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
 
@@ -6422,6 +6801,301 @@ mod tests {
             window.click("nb-retry", cx);
             window.render_frame(cx);
             assert!(window.try_find("nb-loading").is_some());
+        })
+        .unwrap();
+    }
+
+    /// The WCAG contrast ratio of two opaque colours.
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let luminance = |c: Hsla| {
+            let c = c.to_rgb();
+            let lin = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn the_sheet_is_white_in_both_themes_and_the_ruling_keeps_its_colours() {
+        for (mode, rule, dot) in [
+            (AppThemeMode::AshDark, 0xb9c3d3, 0x9aa3b2),
+            (AppThemeMode::Light, 0xd3dbe8, 0xb4bccb),
+        ] {
+            let look = paper(mode);
+            assert_eq!(look.sheet, hex(0xffffff), "{mode:?}");
+            assert_eq!((look.rule, look.dot), (hex(rule), hex(dot)), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn ruling_and_thumbnail_borders_stand_out_from_the_sheet_in_both_themes() {
+        for mode in [AppThemeMode::AshDark, AppThemeMode::Light] {
+            let (look, p) = (paper(mode), palette(mode));
+            for (what, c, least) in [
+                ("rule", look.rule, 1.3),
+                ("dot", look.dot, 1.3),
+                ("inactive thumbnail", thumb_border(&p, false), 1.4),
+            ] {
+                let got = contrast(c, look.sheet);
+                assert!(got >= least, "{mode:?} {what}: {got}");
+            }
+            assert_eq!(
+                thumb_border(&p, true),
+                p.accent,
+                "the open page is outlined"
+            );
+        }
+    }
+
+    /// Sets the client key of the stroke an ink batch creates, as pen-up does.
+    fn with_key(mut ops: Value, key: &str) -> Value {
+        let stroke = ops.as_array_mut().and_then(|l| l.last_mut()).unwrap();
+        assert_eq!(stroke["kind"], "InkStroke");
+        stroke["meta"]["client_key"] = serde_json::json!(key);
+        ops
+    }
+
+    const STROKE_KEYS: [&str; 3] = [
+        "0193e4a0-0000-7000-8000-000000000001",
+        "0193e4a0-0000-7000-8000-000000000002",
+        "0193e4a0-0000-7000-8000-000000000003",
+    ];
+
+    /// A notebook on a real server, and the batches of a pen stroke that creates the ink layer, a
+    /// highlighter stroke and a stroke anchored to a text box. `each` gets one batch at a time,
+    /// built from the pages the server has by then.
+    fn write_three_strokes(
+        mut each: impl FnMut(
+            &tokio::runtime::Runtime,
+            &ApiClient,
+            &str,
+            &mut NotebookState,
+            &str,
+            Value,
+        ),
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let api = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut st = NotebookState::default();
+        let (project, block) = rt.block_on(async {
+            let project = api.create_project("Ink", "private").await.unwrap().id;
+            api.write_scene_ops(&project, create_notebook_ops("Ink"))
+                .await
+                .unwrap();
+            st.apply_list(&api.fetch_notes_scene(&project, None).await.unwrap());
+            let nb = st.selection.notebook.clone().unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            let ops = new_text_box_ops(&st.pages[0], (48.0, 48.0), None);
+            api.write_scene_ops(&project, ops).await.unwrap();
+            load_pages(&api, &project, &nb, &mut st).await;
+            let block = st.pages[0].blocks[0].id.clone();
+            (project, block)
+        });
+        assert!(
+            st.pages[0].layers.is_empty(),
+            "the first stroke makes the layer"
+        );
+        let anchor = Some((block.as_str(), (48.0, 48.0)));
+        for (i, key) in STROKE_KEYS.into_iter().enumerate() {
+            let y = 100.0 + 50.0 * i as f64;
+            let samples = [Sample::new(100.0, y, 0.5), Sample::new(160.0, y, 0.5)];
+            let (width, anchor) = [(2.0, None), (24.0, None), (2.0, anchor)][i];
+            let ops = finish_anchored_stroke_ops(
+                &st.pages[0],
+                &samples,
+                i == 1,
+                INK_COLORS[i],
+                width,
+                anchor,
+            );
+            each(
+                &rt,
+                &api,
+                &project,
+                &mut st,
+                key,
+                with_key(ops.unwrap(), key),
+            );
+        }
+        assert_eq!(st.pages[0].layers.len(), 1);
+        drop(api);
+        server.shutdown();
+    }
+
+    #[test]
+    fn a_strokes_client_key_comes_back_from_the_server_unchanged() {
+        let mut written = 0;
+        write_three_strokes(|rt, api, project, st, _, ops| {
+            let nb = st.selection.notebook.clone().unwrap();
+            rt.block_on(async {
+                api.write_scene_ops(project, ops).await.unwrap();
+                load_pages(api, project, &nb, st).await;
+            });
+            written += 1;
+            let nodes = &st.scene.as_ref().unwrap().nodes;
+            let mut keys: Vec<&str> = nodes
+                .iter()
+                .filter(|n| n.kind == "InkStroke")
+                .map(|n| n.meta["client_key"].as_str().expect("a client key"))
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(keys, STROKE_KEYS[..written]);
+            let last = st.pages[0].strokes.last().unwrap();
+            assert_eq!(
+                (last.highlighter, last.anchor.is_some()),
+                (written == 2, written == 3)
+            );
+        });
+        assert_eq!(written, 3);
+    }
+
+    #[test]
+    fn merging_the_servers_reads_leaves_one_copy_of_each_new_stroke() {
+        let mut pending = PendingStrokes::default();
+        let mut drawn = 0;
+        write_three_strokes(|rt, api, project, st, key, ops| {
+            let nb = st.selection.notebook.clone().unwrap();
+            let page = st.pages[0].id.clone();
+            let meta = &ops.as_array().unwrap().last().unwrap()["meta"];
+            let stroke = local_stroke("new", meta).unwrap();
+            pending.push(&mut st.pages, key, &page, stroke.clone());
+            drawn += 1;
+            assert_eq!(st.pages[0].strokes.len(), drawn, "shown before the write");
+            // A read from before the write, then the write, then a read before its reply is handled.
+            for wrote in [false, true] {
+                let read = rt.block_on(async {
+                    if wrote {
+                        api.write_scene_ops(project, ops.clone()).await.unwrap();
+                    }
+                    api.fetch_notes_scene(project, Some(&nb)).await.unwrap()
+                });
+                assert!(st.apply_pages(&nb, &read));
+                pending.merge(&mut st.pages, &read, 1);
+                let strokes = &st.pages[0].strokes;
+                assert_eq!(
+                    strokes.len(),
+                    drawn,
+                    "one copy each, server has it: {wrote}"
+                );
+                let last = strokes.last().unwrap();
+                assert_eq!(last.id.starts_with("pending-"), !wrote);
+                assert_eq!(
+                    (&last.color, &last.samples),
+                    (&stroke.color, &stroke.samples)
+                );
+                assert_eq!(pending.is_empty(), wrote);
+            }
+            pending.confirm(key, 1);
+        });
+        assert_eq!(drawn, 3);
+    }
+
+    /// The page a stroke goes on, and the batch that saves it: a line `y` px down the first page.
+    fn line_at(v: &NotebooksView, y: f64) -> (String, Value) {
+        let page = &v.state.pages[0];
+        let samples = [Sample::new(100.0, y, 0.5), Sample::new(160.0, y, 0.5)];
+        let ops = finish_anchored_stroke_ops(page, &samples, false, INK_COLORS[1], 2.0, None);
+        (page.id.clone(), ops.unwrap())
+    }
+
+    /// Ids of the strokes the first page shows.
+    fn shown(v: &NotebooksView) -> Vec<String> {
+        let strokes = &v.state.pages[0].strokes;
+        strokes.iter().map(|s| s.id.clone()).collect()
+    }
+
+    /// How many strokes with client key `key` the local scene holds.
+    fn saved(v: &NotebooksView, key: &str) -> usize {
+        let nodes = &v.local.as_ref().expect("a view with no server").nodes;
+        nodes.iter().filter(|n| n.meta["client_key"] == key).count()
+    }
+
+    #[gpui_kit::test]
+    fn a_stroke_whose_local_write_fails_goes_alone_and_leaves_no_undo_step(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, view) = mount(cx, None);
+        cx.update_window(window.into(), |_, _, cx| {
+            view.update(cx, |v, cx| {
+                v.create_notebook(cx);
+                let [first, waiting, failing] = STROKE_KEYS;
+                let (page, mut ops) = line_at(v, 100.0);
+                v.show_stroke_now(&page, first, &mut ops);
+                v.write_recorded(ops, After::Stroke(first.into()), cx);
+                let kept = shown(v);
+                assert_eq!((kept.len(), saved(v, first)), (1, 1));
+
+                // One stroke has no answer yet when the write of the next one fails.
+                let (_, mut later) = line_at(v, 140.0);
+                v.show_stroke_now(&page, waiting, &mut later);
+                let still = [kept[0].clone(), format!("pending-{waiting}")];
+                let (_, mut bad) = line_at(v, 180.0);
+                v.show_stroke_now(&page, failing, &mut bad);
+                assert_eq!(shown(v).len(), 3);
+                bad.as_array_mut().and_then(|l| l.last_mut()).unwrap()["op"] = "unknown".into();
+                v.write_recorded(bad, After::Stroke(failing.into()), cx);
+                assert!(v.error.is_some());
+                assert_eq!(shown(v), still, "only the failed stroke goes, at once");
+                assert_eq!(saved(v, failing), 0);
+                v.reapply_local();
+                assert_eq!(shown(v), still, "a reload does not bring it back");
+
+                v.write_recorded(later, After::Stroke(waiting.into()), cx);
+                assert_eq!((shown(v).len(), saved(v, waiting)), (2, 1));
+                // Two strokes were saved, so two undos clear the page.
+                v.undo(cx);
+                v.undo(cx);
+                assert_eq!(shown(v), [""; 0], "the failed write left an undo step");
+            });
+        })
+        .unwrap();
+    }
+
+    /// With text unsaved the reload after a local write is skipped, so no read shows the stroke's key
+    /// before undo deletes it. An entry still on the list would then put the stroke back for good.
+    #[gpui_kit::test]
+    fn undo_of_a_local_stroke_drawn_over_unsaved_text_leaves_no_ghost(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+            let nothing = NotebookSelection::default();
+            let v = cx.new(|cx| {
+                NotebooksView::new_documents(None, "p".into(), nothing, None, window, cx)
+            });
+            view = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view.expect("view built");
+        cx.update_window(window.into(), |_, window, cx| {
+            view.update(cx, |v, cx| v.create_notebook(cx));
+            window.render_frame(cx);
+            view.update(cx, |v, cx| {
+                let key = STROKE_KEYS[0];
+                let open = v.state.selection.notebook.clone();
+                assert_eq!(open.as_deref(), Some(v.ed.notebook.as_str()));
+                v.ed.dirty = true;
+                let (page, mut ops) = line_at(v, 100.0);
+                v.show_stroke_now(&page, key, &mut ops);
+                v.write_recorded(ops, After::Stroke(key.into()), cx);
+                assert!(v.ed.dirty, "the reload was skipped");
+                assert_eq!((shown(v).len(), saved(v, key)), (1, 1), "drawn");
+                v.undo(cx);
+                assert_eq!((shown(v).len(), saved(v, key)), (0, 0), "undone");
+                v.redo(cx);
+                assert_eq!((shown(v).len(), saved(v, key)), (1, 1), "redone");
+            });
         })
         .unwrap();
     }
@@ -6991,7 +7665,12 @@ mod tests {
             assert!(!page.strokes[0].highlighter && page.strokes[1].highlighter);
 
             // Eraser: the stroke under a point is deleted on the server.
-            let hit = crate::notebooks_model::erase_at(page, &Default::default(), &[(60.0, 100.0)]);
+            let hit = crate::notebooks_model::erase_at(
+                page,
+                &Default::default(),
+                &[(60.0, 100.0)],
+                ERASER_TOL,
+            );
             assert_eq!(hit, [page.strokes[0].id.clone()]);
             for batch in erase_ops(&hit) {
                 api.write_scene_ops(&project, batch).await.unwrap();

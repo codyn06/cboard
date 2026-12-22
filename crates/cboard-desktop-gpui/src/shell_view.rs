@@ -23,9 +23,9 @@ use crate::{
         DocSelectHome, DocSelectLeft, DocSelectPageDown, DocSelectPageUp, DocSelectRight,
         DocSelectTop, DocSelectUp, DocSelectWordLeft, DocSelectWordRight, DocShiftTab, DocTab,
         DocTop, DocUndo, DocUp, DocWordBackspace, DocWordDelete, DocWordLeft, DocWordRight,
-        FindInDoc, NotebookSelectionChanged, NotebooksView, OpenCiteTarget, ReplaceInDoc,
-        StartNotebooksSidebarResize, ToggleBold, ToggleCode, ToggleItalic, ToggleStats,
-        ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT, DOC_FIELD_CONTEXT,
+        FindInDoc, InkPresetsChanged, NotebookSelectionChanged, NotebooksView, OpenCiteTarget,
+        ReplaceInDoc, StartNotebooksSidebarResize, ToggleBold, ToggleCode, ToggleItalic,
+        ToggleStats, ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT, DOC_FIELD_CONTEXT,
     },
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
@@ -1004,6 +1004,17 @@ impl CboardApp {
 
     pub fn workspace_editing(&self) -> bool {
         self.workspace_editing
+    }
+
+    /// Gives a new notebooks view the saved ink sizes and saves the ones changed in it. Once per
+    /// view: on every render it would overwrite a slider being dragged.
+    fn give_ink_presets(&self, view: &Entity<NotebooksView>, cx: &mut Context<Self>) {
+        view.update(cx, |v, cx| v.set_ink_presets(self.prefs.ink_presets, cx));
+        cx.subscribe(view, |this, _, ev: &InkPresetsChanged, _| {
+            this.prefs.ink_presets = ev.0;
+            this.persist_prefs();
+        })
+        .detach();
     }
 
     fn persist_prefs(&self) {
@@ -3899,6 +3910,7 @@ impl Render for CboardApp {
                     let view = cx.new(|cx| {
                         NotebooksView::new_documents(api, project, selection, seed, window, cx)
                     });
+                    self.give_ink_presets(&view, cx);
                     cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {
                         this.user_doc_selection = ev.0.clone();
                     })
@@ -3946,6 +3958,7 @@ impl Render for CboardApp {
                 let seed = self.notebooks_seed.clone();
                 let view =
                     cx.new(|cx| NotebooksView::new(api, project, selection, seed, window, cx));
+                self.give_ink_presets(&view, cx);
                 // The view may have picked a notebook before this subscription existed.
                 self.notebook_selection = view.read(cx).state().selection.clone();
                 cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {
