@@ -966,7 +966,7 @@ pub struct CanvasViewportView {
     scene_loading: bool,
     scene_error: Option<String>,
     camera: Rc<Cell<Camera>>,
-    pending_fit: bool,
+    pending_fit: Rc<Cell<bool>>,
     tool: CanvasTool,
     editable: bool,
     can_undo: bool,
@@ -1029,7 +1029,7 @@ impl CanvasViewportView {
             scene_loading: false,
             scene_error: None,
             camera,
-            pending_fit: false,
+            pending_fit: Rc::new(Cell::new(false)),
             tool: CanvasTool::Select,
             editable: true,
             can_undo: false,
@@ -1268,7 +1268,7 @@ impl CanvasViewportView {
         self.scene = scene;
         self.scene_loading = false;
         self.scene_error = None;
-        self.pending_fit = pending_fit;
+        self.pending_fit.set(pending_fit);
         self.eyedropper_hover = None;
         if root_changed || self.scene.is_none() {
             self.active_guides.clear();
@@ -1290,13 +1290,26 @@ impl CanvasViewportView {
         }
         if let Some(scene_ref) = self.scene.as_ref() {
             self.selected_layers = scene_ref.keep_selection(&self.selected_layers);
-            if let Some(sess) = &self.editing_text {
-                if scene_ref.get(&sess.node_id).is_none() {
+            if let Some(sess) = &mut self.editing_text {
+                if let Some(layer) = scene_ref.get(&sess.node_id) {
+                    if let Some(wb) = layer.world {
+                        sess.world_bounds = wb;
+                    }
+                    if layer.node.text != sess.original_text {
+                        let cur_val = self.inline_text_input.read(cx).value().to_string();
+                        if cur_val == sess.original_text {
+                            sess.original_text = layer.node.text.clone();
+                            self.pending_inline_focus = true;
+                        } else {
+                            sess.original_text = layer.node.text.clone();
+                        }
+                    }
+                } else {
                     self.editing_text = None;
                     self.pending_inline_focus = false;
                 }
             }
-            if self.pending_fit {
+            if self.pending_fit.get() {
                 if let Some(b) = self.viewport_bounds.get() {
                     let vw = f64::from(f32::from(b.size.width));
                     let vh = f64::from(f32::from(b.size.height));
@@ -1304,7 +1317,7 @@ impl CanvasViewportView {
                         self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
                         self.camera
                             .set(fit_camera(scene_ref.bounds(), vw, vh, FIT_PAD));
-                        self.pending_fit = false;
+                        self.pending_fit.set(false);
                     }
                 }
             }
@@ -1318,7 +1331,7 @@ impl CanvasViewportView {
             }
         } else {
             self.selected_layers.clear();
-            self.pending_fit = false;
+            self.pending_fit.set(false);
             self.editing_text = None;
             self.pending_inline_node = None;
         }
@@ -1332,7 +1345,7 @@ impl CanvasViewportView {
         self.selected_layers.clear();
         self.scene_error = None;
         self.scene_loading = loading;
-        self.pending_fit = pending_fit;
+        self.pending_fit.set(pending_fit);
         self.drag = CanvasDrag::None;
         self.active_guides.clear();
         self.preview_boxes.clear();
@@ -2038,9 +2051,11 @@ impl CanvasViewportView {
     }
 
     fn on_bounds_updated(&mut self, cx: &mut Context<Self>) {
-        if self.pending_fit && self.scene.is_some() {
-            self.pending_fit = false;
+        if self.pending_fit.get() && self.scene.is_some() {
+            self.pending_fit.set(false);
             self.zoom_fit(cx);
+        } else if self.scene.is_some() {
+            cx.notify();
         }
     }
 
@@ -2048,7 +2063,7 @@ impl CanvasViewportView {
         let Some(b_rc) = self.bench.clone() else {
             return;
         };
-        if self.pending_fit || self.scene.is_none() {
+        if self.pending_fit.get() || self.scene.is_none() {
             return;
         }
         let mut b = b_rc.borrow_mut();
@@ -2134,6 +2149,8 @@ impl Render for CanvasViewportView {
         };
         let entity_weak = cx.entity().downgrade();
         let bounds_cell = Rc::clone(&self.viewport_bounds);
+        let camera_cell = Rc::clone(&self.camera);
+        let pending_fit_cell = Rc::clone(&self.pending_fit);
         let text_cache = Rc::clone(&self.text_cache);
         let bench_paint = self.bench.clone();
         let editable = self.editable;
@@ -2175,7 +2192,7 @@ impl Render for CanvasViewportView {
             .test_support()
             .relative()
             .flex_1()
-            .min_w(px(280.0))
+            .min_w(px(160.0))
             .size_full()
             .overflow_hidden()
             .bg(p.bg_app)
@@ -2258,6 +2275,19 @@ impl Render for CanvasViewportView {
                     move |bounds, _, window, cx| {
                         let prev = bounds_cell.get();
                         bounds_cell.set(Some(bounds));
+                        let mut paint_camera = camera_cell.get();
+                        if pending_fit_cell.get()
+                            && f32::from(bounds.size.width) > 0.0
+                            && f32::from(bounds.size.height) > 0.0
+                        {
+                            if let Some(scene_ref) = paint_scene.as_deref() {
+                                let vw = f64::from(f32::from(bounds.size.width));
+                                let vh = f64::from(f32::from(bounds.size.height));
+                                paint_camera = fit_camera(scene_ref.bounds(), vw, vh, FIT_PAD);
+                                camera_cell.set(paint_camera);
+                                pending_fit_cell.set(false);
+                            }
+                        }
                         if prev != Some(bounds) && f32::from(bounds.size.width) > 0.0 {
                             let weak = entity_weak.clone();
                             cx.defer(move |cx| {
@@ -2282,7 +2312,7 @@ impl Render for CanvasViewportView {
                                 &paint_guides,
                                 editing_node_id.as_deref(),
                                 drag_overlay,
-                                camera,
+                                paint_camera,
                                 &mut cache,
                                 &mut shape_calls,
                                 window,
@@ -2302,7 +2332,7 @@ impl Render for CanvasViewportView {
                                         b.e2e_ms.push(t_disp.elapsed().as_secs_f64() * 1000.0);
                                     }
                                     b.total_shape_line_calls += shape_calls;
-                                    b.peak_zoom = b.peak_zoom.max(camera.zoom());
+                                    b.peak_zoom = b.peak_zoom.max(paint_camera.zoom());
                                     b.end_zoom = camera.zoom();
                                 }
                                 paint_scene.is_some()
@@ -2346,7 +2376,7 @@ impl Render for CanvasViewportView {
                                 .rounded(px(9.0))
                                 .bg(swatch)
                                 .border_2()
-                                .border_color(rgba(0xffff_ffff))
+                                .border_color(p.border_strong)
                                 .shadow_sm(),
                         )
                         .child(
@@ -2359,10 +2389,12 @@ impl Render for CanvasViewportView {
             })
             // Floating interactive tool strip + Undo/Redo
             .when(self.scene.is_some(), |this| {
+                let (vw, _) = self.viewport_size();
+                let stack_toolbar = vw > 0.0 && vw < 720.0;
                 this.child(
                     div()
                         .absolute()
-                        .bottom(px(14.0))
+                        .bottom(px(if stack_toolbar { 58.0 } else { 14.0 }))
                         .left_0()
                         .right_0()
                         .flex()
@@ -2793,6 +2825,7 @@ impl CanvasViewportView {
             .bg(if active { p.accent_soft } else { p.surface })
             .border_1()
             .border_color(if active { p.accent } else { p.surface })
+            .when(!enabled, |this| this.opacity(0.45))
             .when(enabled, |this| {
                 this.cursor_pointer()
                     .hover(|st| if active { st } else { st.bg(p.surface_2) })
@@ -2819,19 +2852,42 @@ impl CanvasViewportView {
 pub fn render_canvas_surface(
     palette: Palette,
     sidebar: SidebarState,
+    viewport_w: f32,
     left_rail: &Entity<LeftRailView>,
     viewport: &Entity<CanvasViewportView>,
     inspector: &Entity<InspectorView>,
     color_picker: Option<&Entity<ColorPickerView>>,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
+    let handles_w =
+        (if sidebar.left_open { 5.0 } else { 0.0 }) + (if sidebar.right_open { 5.0 } else { 0.0 });
+    let mut eff_left_w = if sidebar.left_open {
+        sidebar.left_width
+    } else {
+        0.0
+    };
+    let mut eff_right_w = if sidebar.right_open {
+        sidebar.right_width
+    } else {
+        0.0
+    };
+    if viewport_w > 0.0 && (eff_left_w + eff_right_w) > 0.0 {
+        let budget = (viewport_w - handles_w - 160.0).max(0.0);
+        let sum = eff_left_w + eff_right_w;
+        if sum > budget {
+            let scale = budget / sum;
+            eff_left_w = (eff_left_w * scale).floor();
+            eff_right_w = (eff_right_w * scale).floor();
+        }
+    }
+
     let mut left_style = StyleRefinement::default();
-    left_style.size.width = Some(px(sidebar.left_width).into());
+    left_style.size.width = Some(px(eff_left_w).into());
     left_style.size.height = Some(relative(1.0).into());
     left_style.flex_shrink = Some(0.0);
 
     let mut right_style = StyleRefinement::default();
-    right_style.size.width = Some(px(sidebar.right_width).into());
+    right_style.size.width = Some(px(eff_right_w).into());
     right_style.size.height = Some(relative(1.0).into());
     right_style.flex_shrink = Some(0.0);
 
@@ -2855,7 +2911,7 @@ pub fn render_canvas_surface(
         })
         .when_some(color_picker, |this, picker| {
             let right_offset = if sidebar.right_open {
-                sidebar.right_width + 14.0
+                eff_right_w + 14.0
             } else {
                 14.0
             };
@@ -3111,23 +3167,40 @@ fn paint_scene_canvas(
         let origin_y: f64 = f32::from(vp.origin.y).into();
 
         let has_previews = !preview_boxes.is_empty();
+        let mut to_paint: Vec<(i64, String, Aabb)> = Vec::new();
+        let mut seen_paint: std::collections::HashSet<String> = std::collections::HashSet::new();
         for item in scene.index.visible(&view_world) {
-            let Some(layer) = scene.get(&item.id) else {
+            if seen_paint.insert(item.id.clone()) {
+                let world_box = if has_previews {
+                    preview_boxes.get(&item.id).copied().unwrap_or(item.bounds)
+                } else {
+                    item.bounds
+                };
+                to_paint.push((item.z, item.id.clone(), world_box));
+            }
+        }
+        if has_previews {
+            for (id, &pb) in preview_boxes {
+                if pb.intersects(&view_world) && seen_paint.insert(id.clone()) {
+                    if let Some(z) = scene.layer_index(id) {
+                        to_paint.push((z as i64, id.clone(), pb));
+                    }
+                }
+            }
+            to_paint.sort_unstable_by_key(|(z, _, _)| *z);
+        }
+        for (z, id, world_box) in to_paint {
+            let Some(layer) = scene.get(&id) else {
                 continue;
             };
-            let world_box = if has_previews {
-                preview_boxes.get(&item.id).unwrap_or(&item.bounds)
-            } else {
-                &item.bounds
-            };
             let color_override = preview_color
-                .filter(|(nid, _, _)| nid == &item.id)
+                .filter(|(nid, _, _)| nid == &id)
                 .map(|(_, target, paint)| (*target, *paint));
-            let skip_text = editing_node_id == Some(item.id.as_str());
+            let skip_text = editing_node_id == Some(id.as_str());
             paint_layer(
                 layer,
-                item.z as u32,
-                world_box,
+                z as u32,
+                &world_box,
                 color_override,
                 origin_x,
                 origin_y,
@@ -3345,26 +3418,34 @@ pub fn sample_visible_color(
     }
 }
 
+fn dot_grid_params(camera: Camera, view_w: f64, view_h: f64) -> Option<(f64, i64, i64, i64, i64)> {
+    let mut step_world = dot_grid_world_step(camera.zoom())?;
+    let world_box = camera.viewport(view_w, view_h);
+    loop {
+        let x0 = (world_box.min.x / step_world).floor() as i64;
+        let x1 = (world_box.max.x / step_world).ceil() as i64;
+        let y0 = (world_box.min.y / step_world).floor() as i64;
+        let y1 = (world_box.max.y / step_world).ceil() as i64;
+        let count = x1
+            .saturating_sub(x0)
+            .saturating_add(1)
+            .saturating_mul(y1.saturating_sub(y0).saturating_add(1));
+        if count <= MAX_DOT_GRID_COUNT {
+            return Some((step_world, x0, x1, y0, y1));
+        }
+        if step_world >= 8192.0 {
+            return None;
+        }
+        step_world *= 2.0;
+    }
+}
+
 fn paint_dot_grid(vp: Bounds<Pixels>, camera: Camera, palette: Palette, window: &mut Window) {
-    let z = camera.zoom();
-    let Some(step_world) = dot_grid_world_step(z) else {
-        return;
-    };
     let view_w: f64 = f32::from(vp.size.width).into();
     let view_h: f64 = f32::from(vp.size.height).into();
-    let world_box = camera.viewport(view_w, view_h);
-
-    let x0 = (world_box.min.x / step_world).floor() as i64;
-    let x1 = (world_box.max.x / step_world).ceil() as i64;
-    let y0 = (world_box.min.y / step_world).floor() as i64;
-    let y1 = (world_box.max.y / step_world).ceil() as i64;
-    let count = x1
-        .saturating_sub(x0)
-        .saturating_add(1)
-        .saturating_mul(y1.saturating_sub(y0).saturating_add(1));
-    if count > MAX_DOT_GRID_COUNT {
+    let Some((step_world, x0, x1, y0, y1)) = dot_grid_params(camera, view_w, view_h) else {
         return;
-    }
+    };
 
     let ox: f64 = f32::from(vp.origin.x).into();
     let oy: f64 = f32::from(vp.origin.y).into();
@@ -4129,5 +4210,11 @@ mod tests {
         let step_low = dot_grid_world_step(0.25).unwrap();
         assert!(step_low * 0.25 >= 28.0);
         assert_eq!(dot_grid_world_step(1.0), Some(40.0));
+        // On a 1920x1080 viewport at 0.25 zoom, dot grid coarsens cleanly rather than disappearing.
+        let cam = Camera::new(Point::new(0.0, 0.0), 0.25);
+        let (step, x0, x1, y0, y1) = dot_grid_params(cam, 1920.0, 1080.0).unwrap();
+        let count = (x1 - x0 + 1) * (y1 - y0 + 1);
+        assert!(step >= 160.0);
+        assert!(count > 0 && count <= MAX_DOT_GRID_COUNT);
     }
 }

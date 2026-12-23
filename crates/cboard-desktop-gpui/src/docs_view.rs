@@ -297,17 +297,9 @@ fn linked_node<'a>(text: &'a str, project: &str) -> Option<&'a str> {
     })
 }
 
-/// The "Live" badge colour, darkened on a light background so it reads at 4.5:1 (the palette's
-/// green is 2.6:1 on the light surface).
+/// The "Live" badge colour, darkened on a light background so it reads at 4.5:1.
 fn live_on(live: gpui_kit::Hsla, background: gpui_kit::Hsla) -> gpui_kit::Hsla {
-    if background.l > 0.5 {
-        gpui_kit::Hsla {
-            l: live.l * 0.7,
-            ..live
-        }
-    } else {
-        live
-    }
+    crate::theme::live_on(live, background)
 }
 
 /// What a file's text parses to for the reader. The text changes only when the file is read again,
@@ -533,6 +525,14 @@ impl DocsView {
                         || matches!(view.body, Some(Err(_)))
                     {
                         view.open(entry.path.clone(), cx);
+                    }
+                } else if view.selected.is_some() {
+                    // Keep a directly-opened path (e.g., from a Graph provenance link) alive so its
+                    // direct file read or missing-file error renders instead of wiping to empty.
+                    if previous.is_some() {
+                        view.selected = None;
+                        view.reading = None;
+                        view.body = None;
                     }
                 } else {
                     view.selected = None;
@@ -1914,5 +1914,36 @@ mod tests {
             jumped.borrow().as_str(),
             "019a4000-0000-7000-8000-000000000013"
         );
+    }
+
+    #[gpui_kit::test]
+    fn open_path_missing_from_listing_keeps_selected_target(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut view_entity = None;
+        let window = cx.open_window(size(px(800.), px(600.)), |window, cx| {
+            let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+            let view = cx.new(|cx| {
+                let mut v = DocsView::new_unloaded(api, "proj".into());
+                v.open_path("docs/missing.md".into(), cx);
+                v
+            });
+            view_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view_entity = view_entity.unwrap();
+        cx.update_window(window.into(), |_, _, cx| {
+            view_entity.update(cx, |v, _| {
+                // Simulate listing finishing without docs/missing.md while selected is directly opened.
+                let previous = v.current().map(|e| (e.mtime_ms, e.size));
+                v.list = Some(Ok(Listing {
+                    entries: vec![],
+                    truncated: false,
+                }));
+                assert!(previous.is_none());
+                assert!(v.current().is_none());
+                assert_eq!(v.selected.as_deref(), Some("docs/missing.md"));
+            });
+        })
+        .unwrap();
     }
 }

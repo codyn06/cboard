@@ -9,7 +9,7 @@ use gpui_kit::{
         Icon, IconName, Sizable as _,
     },
     div, px, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    MouseButton, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
 };
 
@@ -26,6 +26,7 @@ pub fn render_palette(
     has_active_project: bool,
     is_dark: bool,
     input: &Entity<InputState>,
+    scroll: &ScrollHandle,
     query: &str,
     selected_idx: usize,
     cx: &mut Context<CboardApp>,
@@ -40,6 +41,7 @@ pub fn render_palette(
 
     div()
         .id("palette-backdrop")
+        .key_context("CommandPalette")
         .test_support()
         .absolute()
         .inset_0()
@@ -90,8 +92,10 @@ pub fn render_palette(
                 .child(
                     div()
                         .id("palette-list")
+                        .test_support()
                         .flex_1()
                         .overflow_y_scroll()
+                        .track_scroll(scroll)
                         .p(px(6.0))
                         .flex()
                         .flex_col()
@@ -135,6 +139,7 @@ pub fn render_palette(
                                     };
                                     div()
                                         .id(format!("pal-cmd-{}", cmd.id))
+                                        .test_support()
                                         .px(px(10.0))
                                         .py(px(8.0))
                                         .rounded(px(6.0))
@@ -144,7 +149,15 @@ pub fn render_palette(
                                         } else {
                                             palette.surface
                                         })
-                                        .hover(|st| st.bg(palette.surface_2))
+                                        .hover(
+                                            move |st| {
+                                                if active {
+                                                    st
+                                                } else {
+                                                    st.bg(palette.surface_2)
+                                                }
+                                            },
+                                        )
                                         .flex()
                                         .items_center()
                                         .justify_between()

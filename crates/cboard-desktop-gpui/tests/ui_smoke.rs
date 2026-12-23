@@ -7285,3 +7285,358 @@ fn redo_is_not_offered_once_the_block_that_was_undone_in_is_left(cx: &mut TestAp
         assert!(!view.read(cx).can_doc_redo(), "an edit drops it");
     });
 }
+
+#[gpui_kit::test]
+fn shell_narrow_window_keeps_canvas_inspector_unclipped_and_topbar_clean(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("layer-row-rect-card", cx);
+    });
+
+    cx.simulate_window_resize(window.into(), size(px(640.0), px(640.0)));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let vp_w = window.viewport_size().width;
+        let rail_right = window.find("resize-right-rail").bounds().right();
+        let insp_right = window.find("inspector-w").bounds().right();
+        assert!(
+            rail_right <= vp_w && insp_right <= vp_w,
+            "canvas right inspector clipped past narrow window ({insp_right:?} > {vp_w:?})"
+        );
+        let theme_right = window.find("theme-toggle-btn").bounds().right();
+        assert!(
+            theme_right <= vp_w,
+            "topbar overflowed narrow window ({theme_right:?} > {vp_w:?})"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn shell_sidebar_collapse_restores_focus_and_share_blocks_shortcuts(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("layer-row-rect-card", cx);
+    });
+
+    // Focus inspector input, collapse right sidebar via topbar button -> Ctrl+\ must still work.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.click("toggle-right-sidebar-btn", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).sidebar_state().right_open);
+        window.press("ctrl-\\", cx);
+        window.render_frame(cx);
+        assert!(
+            !app.read(cx).sidebar_state().left_open && !app.read(cx).sidebar_state().right_open,
+            "Ctrl+\\ must still work after collapsing right sidebar from focused inspector"
+        );
+        window.press("ctrl-\\", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).sidebar_state().left_open && app.read(cx).sidebar_state().right_open);
+    });
+
+    // Share modal blocks Ctrl+K and Ctrl+\ until closed with Escape.
+    step(cx, window, |window, cx| {
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("share-dialog").is_some());
+        window.press("ctrl-k", cx);
+        assert!(
+            !app.read(cx).is_palette_open(),
+            "Ctrl+K must be blocked while Share dialog is open"
+        );
+        let left_before = app.read(cx).sidebar_state().left_open;
+        window.press("ctrl-\\", cx);
+        assert_eq!(
+            app.read(cx).sidebar_state().left_open,
+            left_before,
+            "Ctrl+\\ must be blocked while Share dialog is open"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("share-dialog").is_none());
+        window.press("ctrl-k", cx);
+        assert!(
+            app.read(cx).is_palette_open(),
+            "Ctrl+K must work immediately after closing Share dialog"
+        );
+        window.press("escape", cx);
+    });
+}
+
+#[gpui_kit::test]
+fn palette_keyboard_tab_trap_and_overflow_navigation(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).is_palette_open());
+        // Down arrow past the visible viewport scrolls the active command into view.
+        let list_bounds = window.find("palette-list").bounds();
+        for _ in 0..14 {
+            window.press("down", cx);
+        }
+        window.render_frame(cx);
+        let active_row = window.find("pal-cmd-edit:undo").bounds();
+        assert!(
+            active_row.bottom() <= list_bounds.bottom() + px(2.0),
+            "overflowed palette item ({:?}) must scroll into palette-list ({:?})",
+            active_row,
+            list_bounds
+        );
+
+        // Tab must keep focus inside the palette input (not escape behind backdrop).
+        window.press("ctrl-a", cx);
+        window.press("tab", cx);
+        window.input("Graph", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("palette-input").value(),
+            Some("Graph"),
+            "Tab inside command palette must not steal focus from palette input"
+        );
+        window.press("escape", cx);
+        assert!(
+            !app.read(cx).is_palette_open(),
+            "Escape after Tab must still close palette"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_inline_text_and_inspector_edits_persist_across_page_layer_and_escape(
+    cx: &mut TestAppContext,
+) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    // 1. Double-click text-title, edit inline text, then switch page WITHOUT pressing Enter.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("layer-row-text-title", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let tb = app
+            .read(cx)
+            .scene()
+            .unwrap()
+            .get("text-title")
+            .unwrap()
+            .world
+            .unwrap();
+        let center = Point::new((tb.min.x + tb.max.x) * 0.5, (tb.min.y + tb.max.y) * 0.5);
+        let t_hit = world_to_window_pt(window, &app, cx, center);
+        let vp_origin = window.find("canvas-viewport").bounds().origin;
+        gpui_kit::test::TestWindowExt::click_with_options(
+            window,
+            "canvas-viewport",
+            gpui_kit::test::ClickOptions::new()
+                .with_offset(point(t_hit.x - vp_origin.x, t_hit.y - vp_origin.y))
+                .with_count(2),
+            cx,
+        );
+        window.render_frame(cx);
+    });
+    step(cx, window, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("Saved On Switch", cx);
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+    });
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .scene()
+                .unwrap()
+                .get("text-title")
+                .unwrap()
+                .node
+                .text,
+            "Saved On Switch",
+            "uncommitted inline text edit must persist on surface switch"
+        );
+    });
+
+    // 2. Dirty inspector numeric edit persists when switching layers via rail, and Escape reverts without deselecting.
+    step(cx, window, |window, cx| {
+        window.click("layer-row-rect-card", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("333", cx);
+        window.click("layer-row-ellipse-badge", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .scene()
+                .unwrap()
+                .get("rect-card")
+                .unwrap()
+                .local
+                .unwrap()
+                .width(),
+            333.0,
+            "dirty inspector width must commit when clicking another layer"
+        );
+        window.click("layer-row-rect-card", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("999", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).selected_layer_id(),
+            Some("rect-card"),
+            "Escape in inspector input must keep layer selected"
+        );
+        assert_eq!(
+            window.find("inspector-w").value(),
+            Some("333"),
+            "Escape in inspector input must revert to committed width"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_narrow_viewport_toolbar_does_not_overlap_zoom_controls(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    cx.simulate_window_resize(window.into(), size(px(960.0), px(640.0)));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let tb = window.find("canvas-toolbar").bounds();
+        let zoom_left = window.find("zoom-out").bounds().left() - px(4.0);
+        let zoom_top = window.find("zoom-out").bounds().top() - px(4.0);
+        assert!(
+            tb.right() <= zoom_left || tb.bottom() <= zoom_top,
+            "canvas-toolbar ({:?}) overlaps zoom-controls ({:?})",
+            tb,
+            zoom_left
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_marquee_select_and_undo_cancels_mid_drag(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let hero_b = app
+            .read(cx)
+            .scene()
+            .unwrap()
+            .get("frame-hero")
+            .unwrap()
+            .world
+            .unwrap();
+        let p0 = world_to_window_pt(
+            window,
+            &app,
+            cx,
+            Point::new(hero_b.min.x - 20.0, hero_b.min.y - 20.0),
+        );
+        let p1 = world_to_window_pt(
+            window,
+            &app,
+            cx,
+            Point::new(hero_b.max.x + 20.0, hero_b.max.y + 20.0),
+        );
+        window.drag(p0, p1, cx);
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let sel = app.read(cx).selected_layer_ids();
+        assert!(
+            sel.contains(&"frame-hero".to_string())
+                && sel.contains(&"rect-card".to_string())
+                && sel.contains(&"ellipse-badge".to_string()),
+            "marquee drag must select frame-hero, rect-card, and ellipse-badge, got {sel:?}"
+        );
+
+        // Nudge right once so Undo has an entry, then start a drag on rect-card and trigger Ctrl+Z mid-drag.
+        window.press("right", cx);
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let rect_b = app
+            .read(cx)
+            .scene()
+            .unwrap()
+            .get("rect-card")
+            .unwrap()
+            .world
+            .unwrap();
+        let start = world_to_window_pt(
+            window,
+            &app,
+            cx,
+            Point::new(
+                (rect_b.min.x + rect_b.max.x) * 0.5,
+                (rect_b.min.y + rect_b.max.y) * 0.5,
+            ),
+        );
+        let moved = point(start.x + px(40.0), start.y + px(25.0));
+        let vp = app.read(cx).viewport().clone();
+        vp.update(cx, |v, cx| {
+            v.on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                start,
+                gpui_kit::Modifiers::default(),
+                1,
+                window,
+                cx,
+            );
+            v.handle_mouse_move(
+                &gpui_kit::MouseMoveEvent {
+                    position: moved,
+                    pressed_button: Some(gpui_kit::MouseButton::Left),
+                    modifiers: gpui_kit::Modifiers::default(),
+                },
+                cx,
+            );
+        });
+        assert!(vp.read(cx).is_dragging());
+        window.press("ctrl-z", cx);
+        assert!(
+            !vp.read(cx).is_dragging(),
+            "Undo mid-drag must cancel active canvas drag so mouse-up does not commit stale delta"
+        );
+    });
+}

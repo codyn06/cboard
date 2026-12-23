@@ -157,6 +157,18 @@ pub fn selection_color(p: &Palette) -> Hsla {
     p.accent.alpha(0.35)
 }
 
+/// Darkens `live` green on light surfaces so small badge text meets 4.5:1 contrast.
+pub fn live_on(live: Hsla, background: Hsla) -> Hsla {
+    if background.l > 0.5 {
+        Hsla {
+            l: live.l * 0.7,
+            ..live
+        }
+    } else {
+        live
+    }
+}
+
 /// Synchronize `gpui-component`'s global `Theme` with our Ash Dark or Neutral Light palette.
 pub fn apply_theme(mode: AppThemeMode, window: Option<&mut Window>, cx: &mut App) {
     let gpui_mode = match mode {
@@ -336,5 +348,14 @@ mod tests {
                 rgba.b
             );
         }
+    }
+
+    #[test]
+    fn live_on_light_surface_darkens_for_contrast() {
+        let light = palette(AppThemeMode::Light);
+        let dark = palette(AppThemeMode::AshDark);
+        let on_light = live_on(light.live, light.surface_2);
+        assert!(on_light.l < light.live.l);
+        assert_eq!(live_on(dark.live, dark.surface_2), dark.live);
     }
 }

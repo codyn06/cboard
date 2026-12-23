@@ -2,7 +2,7 @@ use crate::{
     model::SettingsSection,
     prefs::ThemePreference,
     shell_view::CboardApp,
-    theme::{AppThemeMode, Palette},
+    theme::{live_on, AppThemeMode, Palette},
 };
 use gpui_kit::{
     assets::IconName as AssetIcon,
@@ -320,7 +320,7 @@ fn render_general_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement 
                             } else {
                                 "Network"
                             },
-                            p.live,
+                            live_on(p.live, p.surface_2),
                         )),
                 ),
         )
@@ -424,7 +424,9 @@ fn render_workspace_card(
                             .text_color(p.text_2)
                             .child(format!("Project: {project_name}")),
                     )
-                    .when(is_bound, |this| this.child(badge(p, "Bound", p.live))),
+                    .when(is_bound, |this| {
+                        this.child(badge(p, "Bound", live_on(p.live, p.surface_2)))
+                    }),
             )
             .child(
                 div()
@@ -789,7 +791,7 @@ fn render_server_mcp_card(
 ) -> AnyElement {
     let mcp_url = format!("{}/mcp", props.server_url.trim_end_matches('/'));
     let (health_label, health_color) = match props.server_healthy {
-        Some(true) => ("Healthy", p.live),
+        Some(true) => ("Healthy", live_on(p.live, p.surface_2)),
         Some(false) => ("Offline", p.danger),
         None => ("Checking…", p.warn),
     };
