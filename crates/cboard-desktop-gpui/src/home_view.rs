@@ -1,7 +1,7 @@
 use crate::{
     model::{filter_projects, ProjectEntry, ProjectScope, REFRESH_SPIN_PERIOD},
     shell_view::CboardApp,
-    theme::Palette,
+    theme::{live_on, Palette},
 };
 use gpui_kit::{
     assets::IconName as AssetIcon,
@@ -502,7 +502,7 @@ fn visibility_badge(palette: Palette, is_public: bool, archived: bool) -> AnyEle
     let (label, color) = if archived {
         ("Archived", palette.warn)
     } else if is_public {
-        ("Public", palette.live)
+        ("Public", live_on(palette.live, palette.surface_2))
     } else {
         ("Private", palette.text_3)
     };

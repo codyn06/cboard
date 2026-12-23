@@ -4736,7 +4736,7 @@ impl NotebooksView {
             .test_support()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_scroll()
             .track_scroll(&self.scroll)
             .bg(p.bg_app)
             .child(

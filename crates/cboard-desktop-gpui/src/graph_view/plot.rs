@@ -39,10 +39,10 @@ struct Drag {
 
 pub(super) struct Plot {
     pub layout: ForceLayout,
-    nodes: Vec<GraphSkeletonNode>,
-    camera: Camera,
+    pub(super) nodes: Vec<GraphSkeletonNode>,
+    pub(super) camera: Camera,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    auto_fit: bool,
+    pub(super) auto_fit: bool,
     drag: Option<Drag>,
     hovered: Option<usize>,
     dashed_edges: Vec<bool>,
@@ -98,6 +98,8 @@ impl Plot {
             .drag
             .and_then(|drag| drag.node)
             .map(|i| self.layout.ids[i].clone());
+        let hovered_id = self.hovered.and_then(|i| self.layout.ids.get(i).cloned());
+        let prev_ids = self.layout.ids.clone();
         let was_empty = self.layout.is_empty();
         // Live snapshots must never resume camera tracking after an explicit jump.
         if !was_empty {
@@ -114,9 +116,13 @@ impl Plot {
             self.layout
                 .warm_start(if nodes.len() > 250 { 130 } else { 180 });
             self.layout.resolve_collisions(None, 4, 1.0);
+        } else if self.node_size_scale > 1.0 && !nodes.is_empty() && prev_ids != self.layout.ids {
+            // Re-showing nodes at >1x scale can reintroduce overlaps when all nodes were cached.
+            let pinned = drag_id.as_deref().and_then(|id| self.layout.index_of(id));
+            self.layout.resolve_collisions(pinned, 4, 1.0);
         }
         self.focus = None;
-        self.hovered = None;
+        self.hovered = hovered_id.and_then(|id| self.layout.index_of(&id));
         let ids: HashSet<_> = nodes.iter().map(|node| node.id.as_str()).collect();
         self.dashed_edges = edges
             .iter()
@@ -178,6 +184,9 @@ impl Plot {
     }
     pub fn viewport_height(&self) -> f32 {
         f32::from(self.bounds.get().size.height)
+    }
+    pub fn viewport_width(&self) -> f32 {
+        f32::from(self.bounds.get().size.width)
     }
     pub fn rerun_layout(&mut self) {
         self.layout.set_node_scale(self.effective_node_scale());
@@ -359,19 +368,52 @@ impl Plot {
             .collect();
 
         let edge_view = bounds.dilate(px(80.));
+        // Group parallel / opposing edges on the same unordered pair so they curve apart cleanly.
+        let mut pair_totals: std::collections::HashMap<(usize, usize), usize> =
+            std::collections::HashMap::new();
+        for &(a, b) in &self.layout.edges {
+            let key = (a.min(b), a.max(b));
+            *pair_totals.entry(key).or_insert(0) += 1;
+        }
+        let mut pair_seen: std::collections::HashMap<(usize, usize), usize> =
+            std::collections::HashMap::new();
+        let edge_slots: Vec<f32> = self
+            .layout
+            .edges
+            .iter()
+            .map(|&(a, b)| {
+                let key = (a.min(b), a.max(b));
+                let total = pair_totals[&key];
+                let idx = *pair_seen.entry(key).and_modify(|c| *c += 1).or_insert(0);
+                if total <= 1 {
+                    0.0
+                } else {
+                    let centered = idx as f32 - (total as f32 - 1.0) * 0.5;
+                    let dir_sign = if a <= b { 1.0 } else { -1.0 };
+                    centered * 16.0 * dir_sign
+                }
+            })
+            .collect();
+
         for active in [false, true] {
             let alpha = if active {
                 0.88
             } else if focus.is_some() {
-                0.06
+                if dark {
+                    0.08
+                } else {
+                    0.14
+                }
+            } else if dark {
+                0.50
             } else {
-                0.45
+                0.60
             };
             let color = hex(match (dark, active) {
                 (true, true) => 0x60a5fa,
                 (false, true) => 0x2563eb,
-                (true, false) => 0x484852,
-                (false, false) => 0xcbd5e1,
+                (true, false) => 0x52525e,
+                (false, false) => 0x94a3b8,
             })
             .opacity(alpha);
             let mut lines = PathBuilder::stroke(px(if active { 1.6 } else { 1. }));
@@ -390,26 +432,60 @@ impl Plot {
                     continue;
                 }
                 let direction = delta / length;
+                let perp = point(-direction.y, direction.x);
+                let curve_offset = edge_slots[index];
+                let ctrl = if curve_offset.abs() > 0.1 {
+                    Some((start + end) * 0.5 + perp * curve_offset)
+                } else {
+                    None
+                };
+
                 if self.dashed_edges[index] {
-                    // Cap tessellation work for very long, mostly offscreen edges.
-                    if length <= 1600. {
-                        for offset in (0..length.ceil() as usize).step_by(7) {
-                            lines.move_to(start + direction * offset as f32);
-                            lines.line_to(start + direction * (offset as f32 + 4.).min(length));
+                    if let Some(ctrl_pt) = ctrl {
+                        let steps = ((length / 7.0).ceil() as usize).clamp(4, 240);
+                        for s in (0..steps).step_by(2) {
+                            let t0 = s as f32 / steps as f32;
+                            let t1 = ((s + 1) as f32 / steps as f32).min(1.0);
+                            let p0 = quad_bezier(start, ctrl_pt, end, t0);
+                            let p1 = quad_bezier(start, ctrl_pt, end, t1);
+                            lines.move_to(p0);
+                            lines.line_to(p1);
                         }
-                    } else {
-                        lines.move_to(start);
-                        lines.line_to(end);
+                    } else if let Some((t_lo, t_hi)) = clip_segment_t(start, end, edge_view) {
+                        let seg_start = start + delta * t_lo;
+                        let vis_len = (t_hi - t_lo) * length;
+                        let dash_step = (vis_len / 240.0).max(7.0);
+                        let dash_on = (dash_step * 0.57).max(4.0);
+                        let mut offset = 0.0_f32;
+                        while offset < vis_len {
+                            lines.move_to(seg_start + direction * offset);
+                            lines.line_to(seg_start + direction * (offset + dash_on).min(vis_len));
+                            offset += dash_step;
+                        }
                     }
+                } else if let Some(ctrl_pt) = ctrl {
+                    lines.move_to(start);
+                    lines.curve_to(end, ctrl_pt);
                 } else {
                     lines.move_to(start);
                     lines.line_to(end);
                 }
                 let radius = f32::from(radii[b]);
                 if self.arrows && length > radius + 8. {
-                    let tip = end - direction * (radius + 2.);
-                    let back = tip - direction * if active { 7.5 } else { 5.5 };
-                    let side = point(-direction.y, direction.x) * if active { 3.2 } else { 2.4 };
+                    let arrive_dir = if let Some(ctrl_pt) = ctrl {
+                        let d = end - ctrl_pt;
+                        let dl = f32::from(d.x).hypot(f32::from(d.y));
+                        if dl > f32::EPSILON {
+                            d / dl
+                        } else {
+                            direction
+                        }
+                    } else {
+                        direction
+                    };
+                    let tip = end - arrive_dir * (radius + 2.);
+                    let back = tip - arrive_dir * if active { 7.5 } else { 5.5 };
+                    let side = point(-arrive_dir.y, arrive_dir.x) * if active { 3.2 } else { 2.4 };
                     arrows.move_to(tip);
                     arrows.line_to(back + side);
                     arrows.line_to(back - side);
@@ -429,8 +505,9 @@ impl Plot {
             if !bounds.dilate(radius + px(20.)).contains(&at) {
                 continue;
             }
-            let focused = focus == Some(i);
+            let hovered = self.hovered == Some(i);
             let selected = self.selected == Some(i);
+            let focused = focus == Some(i);
             let near = neighbors.contains(&i);
             let matched = self.search_matches.contains(&self.nodes[i].id);
             let alpha = if focused || selected || near {
@@ -442,15 +519,25 @@ impl Plot {
             };
             let group = self.layout.groups[i];
             let color = kind_color(group, dark);
-            if focused || selected {
-                let halo_radius = radius + px(5.);
+            if selected {
+                let halo_radius = radius + px(6.);
                 window.paint_quad(quad(
                     bounds_at(at, halo_radius),
                     halo_radius,
                     ring.opacity(0.),
-                    px(1.8),
-                    ring.opacity(if focused { 0.28 } else { 0.18 }),
+                    px(2.0),
+                    ring.opacity(0.36),
                     BorderStyle::Solid,
+                ));
+            } else if hovered {
+                let halo_radius = radius + px(4.5);
+                window.paint_quad(quad(
+                    bounds_at(at, halo_radius),
+                    halo_radius,
+                    ring.opacity(0.),
+                    px(1.5),
+                    ring.opacity(0.45),
+                    BorderStyle::Dashed,
                 ));
             } else if is_superseded_node(&self.nodes[i]) || is_archived_node(&self.nodes[i]) {
                 let inactive_radius = radius + px(3.);
@@ -467,9 +554,17 @@ impl Plot {
                 bounds_at(at, radius),
                 radius,
                 color.opacity(alpha),
-                px(if focused || selected { 2.2 } else { 1. }),
-                (if focused || selected {
+                px(if selected {
+                    2.4
+                } else if hovered {
+                    1.6
+                } else {
+                    1.
+                }),
+                (if selected {
                     ring
+                } else if hovered {
+                    ring.opacity(0.85)
                 } else if matched {
                     match_ring
                 } else {
@@ -501,13 +596,19 @@ impl Plot {
             }
         }
         labels.sort_unstable();
+        let node_boxes: Vec<Bounds<Pixels>> = coords
+            .iter()
+            .zip(&radii)
+            .map(|(&at, &r)| bounds_at(at, r + px(2.)))
+            .collect();
         let mut placed: Vec<Bounds<Pixels>> = Vec::new();
         for (priority, _, i) in labels {
             if placed.len() >= 80 {
                 break;
             }
             let at = coords[i];
-            let title = truncate_label(self.nodes[i].display_title());
+            let max_chars = if priority == 0 || zoom >= 1.5 { 56 } else { 26 };
+            let title = truncate_label_to(self.nodes[i].display_title(), max_chars);
             let font_size = px(if priority == 0 { 12. } else { 11. });
             let opacity = if priority < 3 {
                 1.
@@ -525,21 +626,88 @@ impl Plot {
             let line = window
                 .text_system()
                 .shape_line(title.into(), font_size, &[run], None);
-            let origin = point(at.x - line.width() * 0.5, at.y + radii[i] + px(4.));
-            let panel = gpui_kit::bounds(
-                origin - point(px(4.), px(1.)),
-                size(line.width() + px(8.), px(17.)),
-            );
-            if !bounds.intersects(&panel)
-                || (priority > 0 && placed.iter().any(|prior| prior.intersects(&panel)))
-            {
-                continue;
+            let lw = line.width();
+            let candidates = [
+                point(at.x - lw * 0.5, at.y + radii[i] + px(4.)),
+                point(at.x - lw * 0.5, at.y - radii[i] - px(21.)),
+                point(at.x + radii[i] + px(6.), at.y - px(7.5)),
+            ];
+            let overlaps_other_node = |panel: &Bounds<Pixels>| {
+                node_boxes
+                    .iter()
+                    .enumerate()
+                    .any(|(j, nb)| j != i && nb.intersects(panel))
+            };
+            let mut chosen = None;
+            for origin in candidates {
+                let panel =
+                    gpui_kit::bounds(origin - point(px(4.), px(1.)), size(lw + px(8.), px(17.)));
+                if !bounds.intersects(&panel) {
+                    continue;
+                }
+                if overlaps_other_node(&panel) {
+                    continue;
+                }
+                if priority > 0 && placed.iter().any(|prior| prior.intersects(&panel)) {
+                    continue;
+                }
+                chosen = Some((origin, panel));
+                break;
             }
+            if chosen.is_none() && priority == 0 {
+                let origin = candidates[0];
+                let panel =
+                    gpui_kit::bounds(origin - point(px(4.), px(1.)), size(lw + px(8.), px(17.)));
+                if bounds.intersects(&panel) {
+                    chosen = Some((origin, panel));
+                }
+            }
+            let Some((origin, panel)) = chosen else {
+                continue;
+            };
             placed.push(panel);
             window.paint_quad(fill(panel, background.opacity(0.90)).corner_radii(px(3.)));
             let _ = line.paint(origin, px(15.), TextAlign::Left, None, window, cx);
         }
     }
+}
+
+fn quad_bezier(p0: Point<Pixels>, p1: Point<Pixels>, p2: Point<Pixels>, t: f32) -> Point<Pixels> {
+    let u = 1.0 - t;
+    p0 * (u * u) + p1 * (2.0 * u * t) + p2 * (t * t)
+}
+
+fn clip_segment_t(a: Point<Pixels>, b: Point<Pixels>, rect: Bounds<Pixels>) -> Option<(f32, f32)> {
+    let dx = f32::from(b.x - a.x);
+    let dy = f32::from(b.y - a.y);
+    let mut t0 = 0.0_f32;
+    let mut t1 = 1.0_f32;
+    for (p, q) in [
+        (-dx, f32::from(a.x - rect.left())),
+        (dx, f32::from(rect.right() - a.x)),
+        (-dy, f32::from(a.y - rect.top())),
+        (dy, f32::from(rect.bottom() - a.y)),
+    ] {
+        if p.abs() <= f32::EPSILON {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
 }
 
 fn graph_background(dark: bool) -> Hsla {
@@ -554,9 +722,14 @@ fn bounds_at(at: Point<Pixels>, radius: Pixels) -> Bounds<Pixels> {
     bounds(at - point(radius, radius), size(radius * 2., radius * 2.))
 }
 
+#[cfg(test)]
 fn truncate_label(title: &str) -> String {
+    truncate_label_to(title, 26)
+}
+
+fn truncate_label_to(title: &str, max_chars: usize) -> String {
     let mut chars = title.chars();
-    let head: String = chars.by_ref().take(26).collect();
+    let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
         format!("{head}…")
     } else {
@@ -923,5 +1096,50 @@ mod tests {
             plot.pinch(&pinch(-0.5));
         }
         assert!(plot.zoom_percent() >= 1);
+    }
+
+    #[test]
+    fn reshowing_hidden_nodes_at_2x_scale_resolves_overlap() {
+        let mut plot = Plot::new(AppThemeMode::Light);
+        plot.bounds
+            .set(bounds(point(px(0.), px(0.)), size(px(800.), px(600.))));
+        let a: GraphSkeletonNode =
+            serde_json::from_value(json!({"id":"a","type":"decision","title":"A"})).unwrap();
+        let b: GraphSkeletonNode =
+            serde_json::from_value(json!({"id":"b","type":"task","title":"B"})).unwrap();
+        plot.sync(vec![a.clone(), b.clone()], &[], None);
+        // Place nodes closer than 2x scale min_dist, then hide b, scale up to 2.0, and reshow b.
+        plot.layout.set_position(0, World::new(0., 0.));
+        plot.layout.set_position(1, World::new(26., 0.));
+        plot.sync(vec![a.clone()], &[], None);
+        plot.set_node_size_scale(2.0);
+        plot.sync(vec![a, b], &[], None);
+        let min_dist = node_radius(plot.layout.degrees[0], plot.effective_node_scale())
+            + node_radius(plot.layout.degrees[1], plot.effective_node_scale());
+        let dist = (plot.layout.pos[1].x - plot.layout.pos[0].x)
+            .hypot(plot.layout.pos[1].y - plot.layout.pos[0].y);
+        assert!(
+            dist >= min_dist - 0.5,
+            "reshown node overlapped at 2.0x scale: dist={dist} < min_dist={min_dist}"
+        );
+    }
+
+    #[test]
+    fn sync_preserves_hover_for_surviving_node_and_clears_when_removed() {
+        let mut plot = Plot::new(AppThemeMode::Light);
+        plot.bounds
+            .set(bounds(point(px(0.), px(0.)), size(px(800.), px(600.))));
+        let a: GraphSkeletonNode =
+            serde_json::from_value(json!({"id":"a","type":"decision","title":"A"})).unwrap();
+        let b: GraphSkeletonNode =
+            serde_json::from_value(json!({"id":"b","type":"task","title":"B"})).unwrap();
+        plot.sync(vec![a.clone(), b.clone()], &[], None);
+        plot.hovered = Some(1);
+        // Re-sync with b moved to index 0 preserves hover on "b".
+        plot.sync(vec![b, a.clone()], &[], None);
+        assert_eq!(plot.hovered, Some(0));
+        // Re-sync without "b" clears hover cleanly.
+        plot.sync(vec![a], &[], None);
+        assert_eq!(plot.hovered, None);
     }
 }

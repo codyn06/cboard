@@ -436,10 +436,11 @@ impl StatusBucket {
         match self {
             StatusBucket::All => true,
             StatusBucket::OpenActive => {
-                matches!(
-                    s,
-                    "open" | "todo" | "doing" | "planned" | "active" | "proposed"
-                )
+                s.is_empty()
+                    || matches!(
+                        s,
+                        "open" | "todo" | "doing" | "planned" | "active" | "proposed"
+                    )
             }
             StatusBucket::DecidedDone => {
                 matches!(
@@ -1538,5 +1539,12 @@ mod tests {
         isolated.resolve_collisions(None, 4, 1.0);
         assert_eq!(isolated.pos[0], Point::new(0.0, 0.0));
         assert_eq!(isolated.pos[1], Point::new(300.0, 0.0));
+    }
+
+    #[test]
+    fn open_active_status_bucket_matches_none_status() {
+        assert!(StatusBucket::OpenActive.matches(None));
+        assert!(StatusBucket::OpenActive.matches(Some("open")));
+        assert!(!StatusBucket::OpenActive.matches(Some("done")));
     }
 }

@@ -110,6 +110,7 @@ pub struct InspectorView {
 
     dirty_fields: HashSet<InspectorField>,
     force_sync_field: Option<InspectorField>,
+    force_sync_all: bool,
     syncing_inputs: bool,
     pending_input_sync: bool,
     last_synced_node: Option<String>,
@@ -181,6 +182,7 @@ impl InspectorView {
             text_input,
             dirty_fields: HashSet::new(),
             force_sync_field: None,
+            force_sync_all: false,
             syncing_inputs: false,
             pending_input_sync: false,
             last_synced_node: None,
@@ -248,6 +250,49 @@ impl InspectorView {
         }
     }
 
+    pub fn take_dirty_fields(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, InspectorField, String)> {
+        if self.dirty_fields.is_empty() {
+            return Vec::new();
+        }
+        let Some(node_id) = self.primary_selected_id().map(str::to_owned) else {
+            self.dirty_fields.clear();
+            return Vec::new();
+        };
+        let dirty = std::mem::take(&mut self.dirty_fields);
+        let mut out = Vec::new();
+        for (field, input) in self.input_entries() {
+            if dirty.contains(&field) {
+                let raw = input.read(cx).value().to_string();
+                out.push((node_id.clone(), field, raw));
+            }
+        }
+        if !out.is_empty() {
+            self.pending_input_sync = true;
+            cx.notify();
+        }
+        out
+    }
+
+    pub fn revert_dirty_and_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dirty_fields.clear();
+        self.force_sync_field = None;
+        self.force_sync_all = true;
+        self.pending_input_sync = true;
+        self.sync_inputs_if_needed(window, cx);
+        cx.notify();
+    }
+
+    pub fn force_sync_all(&mut self, cx: &mut Context<Self>) {
+        self.dirty_fields.clear();
+        self.force_sync_field = None;
+        self.force_sync_all = true;
+        self.pending_input_sync = true;
+        cx.notify();
+    }
+
     pub fn set_state(
         &mut self,
         scene: Option<Arc<DesignScene>>,
@@ -290,12 +335,14 @@ impl InspectorView {
         };
 
         let forced = self.force_sync_field.take();
+        let force_all = std::mem::take(&mut self.force_sync_all);
         self.syncing_inputs = true;
         let updates: Vec<(Entity<InputState>, String)> = self
             .input_entries()
             .into_iter()
             .filter_map(|(field, entity)| {
                 let skip = !node_changed
+                    && !force_all
                     && forced != Some(field)
                     && (self.dirty_fields.contains(&field)
                         || entity.focus_handle(cx).is_focused(window));
