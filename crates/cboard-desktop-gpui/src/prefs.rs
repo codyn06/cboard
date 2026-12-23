@@ -52,6 +52,8 @@ pub struct AppPrefs {
     pub right_sidebar_width: f32,
     #[serde(default)]
     pub last_active_project: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_relay_url")]
+    pub default_relay_url: Option<String>,
     #[serde(default)]
     pub window_width: Option<f32>,
     #[serde(default)]
@@ -76,6 +78,26 @@ fn default_right_width() -> f32 {
     SidebarState::default().right_width
 }
 
+fn sanitize_relay_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn deserialize_optional_relay_url<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    Ok(match val {
+        serde_json::Value::String(s) => sanitize_relay_url(&s),
+        _ => None,
+    })
+}
+
 impl Default for AppPrefs {
     fn default() -> Self {
         let s = SidebarState::default();
@@ -86,6 +108,7 @@ impl Default for AppPrefs {
             left_sidebar_width: s.left_width,
             right_sidebar_width: s.right_width,
             last_active_project: None,
+            default_relay_url: None,
             window_width: None,
             window_height: None,
             ink_presets: InkPresets::default(),
@@ -117,6 +140,10 @@ impl AppPrefs {
         self.ink_presets = self.ink_presets.sanitized();
         self.annotate_ink_presets = self.annotate_ink_presets.sanitized();
         self.last_active_project = self.last_active_project.filter(|id| !id.trim().is_empty());
+        self.default_relay_url = self
+            .default_relay_url
+            .as_deref()
+            .and_then(sanitize_relay_url);
         self
     }
 
@@ -208,6 +235,7 @@ mod tests {
             left_sidebar_width: 310.0,
             right_sidebar_width: 999.0,
             last_active_project: Some("019a4000-0000-7000-8000-000000000011".into()),
+            default_relay_url: None,
             window_width: Some(1440.0),
             window_height: Some(100.0),
             ink_presets: InkPresets::default(),
@@ -495,5 +523,39 @@ mod tests {
         let path = dir.path().join(GPUI_PREFS_FILE);
         save_prefs(&path, &wild).unwrap();
         assert_eq!(load_prefs(&path).annotate_ink_presets, want);
+    }
+
+    #[test]
+    fn default_relay_url_round_trips_trims_and_sanitizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(GPUI_PREFS_FILE);
+
+        let prefs = AppPrefs {
+            default_relay_url: Some("  https://relay.example.com  ".into()),
+            ..AppPrefs::default()
+        };
+        save_prefs(&path, &prefs).unwrap();
+        assert_eq!(
+            load_prefs(&path).default_relay_url.as_deref(),
+            Some("https://relay.example.com")
+        );
+
+        for empty in ["", "   ", "\t\n"] {
+            let p = AppPrefs {
+                default_relay_url: Some(empty.into()),
+                ..AppPrefs::default()
+            };
+            save_prefs(&path, &p).unwrap();
+            assert_eq!(load_prefs(&path).default_relay_url, None, "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_default_relay_url_falls_back_to_none_keeping_other_prefs() {
+        for raw in ["null", "123", "true", "[]", "{}", r#""""#, r#""   ""#] {
+            let p = load_with(&format!(r#""default_relay_url": {raw}"#));
+            others_kept(&p, raw);
+            assert_eq!(p.default_relay_url, None, "{raw}");
+        }
     }
 }

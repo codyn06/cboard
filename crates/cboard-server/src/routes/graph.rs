@@ -197,12 +197,26 @@ async fn handle(st: &Arc<AppState>, parts: &Parts, body: Body) -> ApiResult<Out>
                 .await
             }
             "projects" => {
+                let include_metrics =
+                    form_urlencoded::parse(parts.uri.query().unwrap_or("").as_bytes())
+                        .any(|(k, v)| k == "include_metrics" && v == "true");
                 return read_json(st, move |st, conn| {
                     let list = access::list_projects(conn, st.now(), &principal)
                         .map_err(rest_access_error)?;
-                    Ok(json!({"projects": list.iter().map(|p| p.to_json()).collect::<Vec<_>>()}))
+                    if !include_metrics {
+                        return Ok(
+                            json!({"projects": list.iter().map(|p| p.to_json()).collect::<Vec<_>>()}),
+                        );
+                    }
+                    let mut out = Vec::with_capacity(list.len());
+                    for p in &list {
+                        let metrics = access::project_metrics(conn, &p.id, p.read_context)
+                            .map_err(rest_access_error)?;
+                        out.push(p.to_json_with_metrics(&metrics, p.read_context));
+                    }
+                    Ok(json!({ "projects": out }))
                 })
-                .await
+                .await;
             }
             _ => {}
         }

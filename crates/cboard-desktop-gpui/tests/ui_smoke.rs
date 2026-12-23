@@ -38,6 +38,7 @@ fn mount_test_app_with_config(
         visibility: "private".into(),
         owner_id: "u-local".into(),
         archived: false,
+        ..ProjectEntry::default()
     }];
 
     cx.update_window(window.into(), |_, _, cx| {
@@ -66,6 +67,7 @@ fn seed_canvas(
         visibility: "private".into(),
         owner_id: "u-local".into(),
         archived: false,
+        ..ProjectEntry::default()
     }];
     let scene = SceneResponse {
         nodes: vec![
@@ -336,7 +338,7 @@ fn canvas_sidebars_palette_zoom_and_layer_selection(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn typing_exclamation_in_home_search_and_navigating_preserves_shortcuts(cx: &mut TestAppContext) {
-    let (window, app, project_id) = mount_test_app(cx);
+    let (window, app, _project_id) = mount_test_app(cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Home);
@@ -344,8 +346,9 @@ fn typing_exclamation_in_home_search_and_navigating_preserves_shortcuts(cx: &mut
         window.input("Native!", cx);
         assert_eq!(window.find("home-search").value(), Some("Native!"));
 
-        // Navigating to Canvas unmounts home-search and restores root focus so shortcuts still fire.
-        window.click(format!("project-card-{project_id}"), cx);
+        // Navigating to Canvas while home-search is focused unmounts home-search and restores root
+        // focus so shortcuts still fire.
+        window.click("nav-tab-Canvas", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
         window.press("ctrl-\\", cx);
         assert!(!app.read(cx).sidebar_state().left_open);
@@ -7639,4 +7642,1051 @@ fn canvas_marquee_select_and_undo_cancels_mid_drag(cx: &mut TestAppContext) {
             "Undo mid-drag must cancel active canvas drag so mouse-up does not commit stale delta"
         );
     });
+}
+
+fn project_from_json(v: serde_json::Value) -> ProjectEntry {
+    serde_json::from_value(v).expect("ProjectEntry json")
+}
+
+fn wait_for_ui<F>(cx: &mut TestAppContext, what: &str, timeout: std::time::Duration, mut pred: F)
+where
+    F: FnMut(&gpui_kit::App) -> bool,
+{
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        cx.run_until_parked();
+        if cx.update(|cx| pred(cx)) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for: {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
+struct EphemeralRelay {
+    url: String,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    _thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl EphemeralRelay {
+    fn start(dir: &std::path::Path) -> Self {
+        let db_path = dir.join("relay.db");
+        let app = cboard_relay::build_router(cboard_relay::RelayConfig {
+            db_path,
+            admin_key: None,
+        })
+        .unwrap();
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let _ = addr_tx.send(format!("http://{addr}"));
+                let _ = cboard_relay::serve(listener, app, async move {
+                    let _ = stop_rx.await;
+                })
+                .await;
+            });
+        });
+        let url = addr_rx.recv().unwrap();
+        Self {
+            url,
+            stop: Some(stop_tx),
+            _thread: Some(thread),
+        }
+    }
+
+    /// Probes the relay over HTTP without touching SQLite: `verify_room_token` returns
+    /// 401 when the room exists (wrong bearer token) and 404 when it has been deleted.
+    fn room_exists(&self, rt: &tokio::runtime::Runtime, room_id: &str) -> bool {
+        let url = format!("{}/rooms/{room_id}/blobs/{}", self.url, "0".repeat(64));
+        let status = rt
+            .block_on(async move {
+                reqwest::Client::new()
+                    .get(url)
+                    .header("Authorization", "Bearer existence-probe")
+                    .send()
+                    .await
+            })
+            .expect("probe relay")
+            .status()
+            .as_u16();
+        match status {
+            401 => true,
+            404 => false,
+            other => panic!("unexpected relay probe status {other} for room {room_id}"),
+        }
+    }
+}
+
+impl Drop for EphemeralRelay {
+    fn drop(&mut self) {
+        if let Some(tx) = self.stop.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self._thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn home_hub_lifecycle_badges_reset_and_zero_topbar_shift(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::model::ConnState;
+
+    let temp = tempfile::tempdir().unwrap();
+    let prefs_path = temp.path().join(GPUI_PREFS_FILE);
+    let cfg = LaunchConfig {
+        prefs_path: Some(prefs_path.clone()),
+        ..LaunchConfig::default()
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+    });
+
+    let mut app_entity = None;
+    let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| CboardApp::new(cfg, false, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app_entity.unwrap();
+
+    let p_priv = "019a4000-0000-7000-8000-000000000101".to_owned();
+    let p_pub = "019a4000-0000-7000-8000-000000000102".to_owned();
+    let p_shared = "019a4000-0000-7000-8000-000000000103".to_owned();
+    let p_arch = "019a4000-0000-7000-8000-000000000104".to_owned();
+
+    let projects = vec![
+        project_from_json(json!({
+            "id": p_priv,
+            "title": "Design Alpha",
+            "visibility": "private",
+            "owner_id": "u-local",
+            "archived": false,
+            "updated_at": "2026-04-15T09:30:45.123Z",
+            "page_count": 2,
+            "note_count": 1,
+            "graph_node_count": 4,
+            "synced": true
+        })),
+        project_from_json(json!({
+            "id": p_pub,
+            "title": "Public Spec",
+            "visibility": "public",
+            "owner_id": "u-local",
+            "archived": false,
+            "updated_at": null,
+            "page_count": 0,
+            "note_count": 0,
+            "graph_node_count": 0,
+            "synced": false
+        })),
+        project_from_json(json!({
+            "id": p_shared,
+            "title": "Team Shared",
+            "visibility": "private",
+            "owner_id": "u-other",
+            "archived": false,
+            "page_count": 1,
+            "note_count": 0,
+            "graph_node_count": 2,
+            "synced": true
+        })),
+        project_from_json(json!({
+            "id": p_arch,
+            "title": "Archived Old",
+            "visibility": "private",
+            "owner_id": "u-local",
+            "archived": true
+        })),
+    ];
+
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |a, cx| {
+            a.set_session_principal_for_test("u-local");
+            a.seed_for_test(projects, None, None, cx);
+        });
+    })
+    .unwrap();
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        // Scope count badges & card metrics/badges
+        for label in ["All", "Owned", "Shared", "Public", "Archived"] {
+            assert!(
+                window.try_find(format!("scope-count-{label}")).is_some(),
+                "missing scope-count-{label}"
+            );
+        }
+        assert!(window
+            .try_find(format!("project-counts-{p_priv}"))
+            .is_some());
+        assert!(window
+            .try_find(format!("project-activity-{p_priv}"))
+            .is_some());
+        assert!(window
+            .try_find(format!("project-synced-{p_priv}"))
+            .is_some());
+        assert!(
+            window.try_find(format!("project-synced-{p_pub}")).is_none(),
+            "unsynced project must not show Synced badge"
+        );
+        assert!(window.try_find("join-project-btn").is_some());
+
+        // Capture Home top-bar X origins first to enforce zero horizontal shift across ALL surfaces.
+        let home_xs = top_bar_xs(window);
+
+        // Search filter
+        window.click("home-search", cx);
+        window.input("Public", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(format!("project-card-{p_pub}")).is_some());
+        assert!(window.try_find(format!("project-card-{p_priv}")).is_none());
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+        window.render_frame(cx);
+
+        // Open p_priv -> persists last_active_project
+        window.click(format!("project-card-{p_priv}"), cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
+        assert_eq!(app.read(cx).active_project_id(), Some(p_priv.as_str()));
+        assert_eq!(
+            load_prefs(&prefs_path).last_active_project.as_deref(),
+            Some(p_priv.as_str())
+        );
+        assert_top_bar_at(window, &home_xs, "Home -> Canvas");
+
+        for (tab, surface) in [
+            ("nav-tab-Notebooks", Surface::Notebooks),
+            ("nav-tab-Documents", Surface::Documents),
+            ("nav-tab-Graph", Surface::Graph),
+            ("settings-btn", Surface::Settings),
+        ] {
+            window.click(tab, cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).current_surface(), surface);
+            assert_top_bar_at(window, &home_xs, tab);
+        }
+
+        // Open Share on Canvas, then navigate to Home -> clears active_project_id, share, panes,
+        // reconciles conn, and preserves prefs.last_active_project.
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_some());
+        window.click("brand-home-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Home);
+        assert_eq!(app.read(cx).active_project_id(), None);
+        assert!(app.read(cx).share_state().is_none());
+        assert_eq!(app.read(cx).active_page_id(), None);
+        assert!(app.read(cx).scene().is_none());
+        assert_eq!(app.read(cx).conn_state(), ConnState::Offline);
+        assert_top_bar_at(window, &home_xs, "return to Home");
+        assert_eq!(
+            load_prefs(&prefs_path).last_active_project.as_deref(),
+            Some(p_priv.as_str()),
+            "navigating to Home must preserve prefs.last_active_project"
+        );
+        assert!(
+            window
+                .try_find(format!("project-last-opened-{p_priv}"))
+                .is_some(),
+            "Last opened badge must show on Home for prefs.last_active_project"
+        );
+
+        // Archiving last_active_project from Home (while active_project_id is None) MUST clear it in prefs.
+        window.click(format!("project-settings-{p_priv}"), cx);
+        window.click("project-settings-archive-btn", cx);
+        window.click("modal-confirm-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            load_prefs(&prefs_path).last_active_project,
+            None,
+            "archiving last_active_project from Home must clear gpui-prefs.json"
+        );
+
+        // Restore -> open -> return Home -> archive -> delete from Home clears last_active_project too.
+        window.click("scope-Archived", cx);
+        window.click(format!("project-settings-{p_priv}"), cx);
+        window.click("project-settings-restore-btn", cx);
+        window.click("scope-All", cx);
+        window.click(format!("project-card-{p_priv}"), cx);
+        window.click("brand-home-btn", cx);
+        assert_eq!(
+            load_prefs(&prefs_path).last_active_project.as_deref(),
+            Some(p_priv.as_str())
+        );
+        window.click(format!("project-settings-{p_priv}"), cx);
+        window.click("project-settings-archive-btn", cx);
+        window.click("modal-confirm-btn", cx);
+        window.click("scope-Archived", cx);
+        window.click(format!("project-settings-{p_priv}"), cx);
+        window.click("project-settings-delete-btn", cx);
+        window.click("modal-input", cx);
+        window.input("Design Alpha", cx);
+        window.click("modal-confirm-btn", cx);
+        assert_eq!(load_prefs(&prefs_path).last_active_project, None);
+
+        // Create and rename lifecycle still works alongside the hub controls.
+        window.click("new-project-btn", cx);
+        window.click("modal-input", cx);
+        window.input("Hub Created", cx);
+        window.click("modal-confirm-btn", cx);
+        let new_id = app
+            .read(cx)
+            .projects()
+            .iter()
+            .find(|p| p.title == "Hub Created")
+            .unwrap()
+            .id
+            .clone();
+        window.click("brand-home-btn", cx);
+        window.click(format!("project-settings-{new_id}"), cx);
+        window.click("modal-input", cx);
+        window.press("ctrl-a", cx);
+        window.input("Hub Renamed", cx);
+        window.click("project-settings-rename-btn", cx);
+        assert!(app
+            .read(cx)
+            .projects()
+            .iter()
+            .any(|p| p.id == new_id && p.title == "Hub Renamed"));
+    });
+}
+
+#[gpui_kit::test]
+fn relay_share_modal_lifecycle_and_shortcut_isolation(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    app.update(cx, |a, _| a.set_session_principal_for_test("u-local"));
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("layer-row-rect-card", cx);
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_layer_id(), Some("rect-card"));
+        let before_bounds = app
+            .read(cx)
+            .scene()
+            .unwrap()
+            .get("rect-card")
+            .unwrap()
+            .world
+            .unwrap();
+        let left_open_before = app.read(cx).sidebar_state().left_open;
+
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("share-dialog").is_some());
+        assert!(window.try_find("share-planned").is_some());
+        assert!(window.try_find("share-relay-url").is_some());
+        assert!(window.try_find("share-relay-create").is_some());
+
+        // HTTP visibility read-only toggle works inside the same modal.
+        let pub_before = app.read(cx).share_state().unwrap().public;
+        window.click("share-visibility-toggle", cx);
+        window.render_frame(cx);
+        assert_ne!(app.read(cx).share_state().unwrap().public, pub_before);
+
+        // Local link copy flips only `local_copied`, leaving `invite_copied` false.
+        window.click("share-copy-link", cx);
+        window.render_frame(cx);
+        let st = app.read(cx).share_state().unwrap();
+        assert!(st.local_copied);
+        assert!(!st.invite_copied);
+
+        // Empty relay URL validation -> error state while keeping modal open.
+        window.click("share-relay-url", cx);
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+        window.click("share-relay-create", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().unwrap().relay_error.is_some());
+        assert!(window.try_find("share-relay-error").is_some());
+        assert!(window.try_find("share-dialog").is_some());
+
+        // Invalid URL scheme validation.
+        window.click("share-relay-url", cx);
+        window.input("ftp://not-a-relay", cx);
+        window.click("share-relay-create", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().unwrap().relay_error.is_some());
+
+        // Typing Backspace, arrows, Ctrl+Z, Ctrl+\ inside `share-relay-url` must leave Canvas untouched.
+        window.click("share-relay-url", cx);
+        window.press("ctrl-a", cx);
+        window.input("http://127.0.0.1:19999", cx);
+        window.press("left", cx);
+        window.press("right", cx);
+        window.press("backspace", cx);
+        window.press("ctrl-z", cx);
+        window.press("ctrl-\\", cx);
+        window.render_frame(cx);
+
+        assert_eq!(app.read(cx).selected_layer_id(), Some("rect-card"));
+        assert_eq!(
+            app.read(cx)
+                .scene()
+                .unwrap()
+                .get("rect-card")
+                .unwrap()
+                .world
+                .unwrap(),
+            before_bounds,
+            "editing share-relay-url must not move/delete selected Canvas layer"
+        );
+        assert_eq!(
+            app.read(cx).sidebar_state().left_open,
+            left_open_before,
+            "Ctrl+\\ inside share-relay-url must not toggle sidebars"
+        );
+
+        // Escape closes modal.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_none());
+
+        // Backdrop click outside dialog also closes modal.
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("share-dialog").is_some());
+        gpui_kit::test::TestWindowExt::click_with_options(
+            window,
+            "share-backdrop",
+            gpui_kit::test::ClickOptions::new().with_offset(point(px(8.0), px(8.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn relay_share_live_roundtrip_with_embedded_server_and_relay(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::{api::ApiClient, runtime::EmbeddedServer};
+
+    let relay_dir = tempfile::tempdir().unwrap();
+    let server_dir = tempfile::tempdir().unwrap();
+    let prefs_dir = tempfile::tempdir().unwrap();
+    let prefs_path = prefs_dir.path().join(GPUI_PREFS_FILE);
+
+    let relay = EphemeralRelay::start(relay_dir.path());
+    let mut server = EmbeddedServer::start(server_dir.path(), Some(0)).unwrap();
+    assert_ne!(server.port, 3847, "must use an ephemeral port");
+    cx.executor().allow_parking();
+
+    let api = ApiClient::new(server.base_url.clone()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let project_id = rt
+        .block_on(api.create_project("Relay Live Roundtrip", "private"))
+        .unwrap()
+        .id;
+
+    let cfg = LaunchConfig {
+        server_url: server.base_url.clone(),
+        prefs_path: Some(prefs_path.clone()),
+        ..LaunchConfig::default()
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+    });
+
+    let mut app_entity = None;
+    let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| CboardApp::new(cfg, true, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app_entity.unwrap();
+
+    // Wait for project list to load from EmbeddedServer.
+    wait_for_ui(
+        cx,
+        "projects loaded",
+        std::time::Duration::from_secs(5),
+        |cx| app.read(cx).projects().iter().any(|p| p.id == project_id),
+    );
+
+    // Open project on Canvas.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(format!("project-card-{project_id}"), cx);
+    });
+    wait_for_ui(
+        cx,
+        "project connected",
+        std::time::Duration::from_secs(5),
+        |cx| {
+            app.read(cx).active_project_id() == Some(project_id.as_str())
+                && app.read(cx).conn_state() == cboard_desktop_gpui::model::ConnState::Live
+        },
+    );
+
+    // Open Share modal and wait for initial sync status (`synced == false`).
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-btn", cx);
+    });
+    wait_for_ui(
+        cx,
+        "initial sync status loaded",
+        std::time::Duration::from_secs(5),
+        |cx| {
+            app.read(cx)
+                .share_state()
+                .and_then(|s| s.sync.as_ref())
+                .is_some_and(|sync| !sync.synced)
+        },
+    );
+
+    // Create relay share link against the ephemeral in-process relay.
+    let relay_url = relay.url.clone();
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-relay-url", cx);
+        window.press("ctrl-a", cx);
+        window.input(&relay_url, cx);
+        window.click("share-relay-create", cx);
+    });
+    wait_for_ui(
+        cx,
+        "relay share created",
+        std::time::Duration::from_secs(10),
+        |cx| {
+            app.read(cx).share_state().is_some_and(|s| {
+                !s.relay_busy
+                    && s.sync
+                        .as_ref()
+                        .is_some_and(|sync| sync.synced && sync.invite_uri.is_some())
+            })
+        },
+    );
+
+    let (room_1, invite_1) = cx.update(|cx| {
+        let sync = app.read(cx).share_state().unwrap().sync.as_ref().unwrap();
+        assert!(sync.updated_at.as_deref().is_some_and(|s| !s.is_empty()));
+        let room = sync.room_id.clone().expect("room_id returned");
+        let inv = sync.invite_uri.clone().expect("invite_uri returned");
+        assert!(inv.starts_with("cboard://join?"));
+        (room, inv)
+    });
+    assert!(relay.room_exists(&rt, &room_1));
+
+    // Verify independent copy flags for local vs invite links.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-copy-link", cx);
+        window.render_frame(cx);
+        let s = app.read(cx).share_state().unwrap();
+        assert!(s.local_copied && !s.invite_copied);
+        window.click("share-copy-invite", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().unwrap().invite_copied);
+    });
+
+    // Regenerate -> mints a new room id and removes old room_1 on relay.
+    step(cx, window, |window, cx| {
+        window.click("share-relay-regenerate", cx);
+    });
+    wait_for_ui(
+        cx,
+        "relay share regenerated",
+        std::time::Duration::from_secs(10),
+        |cx| {
+            app.read(cx).share_state().is_some_and(|s| {
+                !s.relay_busy
+                    && s.sync.as_ref().is_some_and(|sync| {
+                        sync.synced
+                            && sync.room_id.as_deref().is_some_and(|r| r != room_1)
+                            && sync.invite_uri.as_deref().is_some_and(|i| i != invite_1)
+                    })
+            })
+        },
+    );
+    let room_2 = cx.update(|cx| {
+        app.read(cx)
+            .share_state()
+            .unwrap()
+            .sync
+            .as_ref()
+            .unwrap()
+            .room_id
+            .clone()
+            .unwrap()
+    });
+    assert!(!relay.room_exists(&rt, &room_1));
+    assert!(relay.room_exists(&rt, &room_2));
+
+    // Revoke -> clears sync status and removes room_2 on relay.
+    step(cx, window, |window, cx| {
+        window.click("share-relay-revoke", cx);
+    });
+    wait_for_ui(
+        cx,
+        "relay share revoked",
+        std::time::Duration::from_secs(10),
+        |cx| {
+            app.read(cx).share_state().is_some_and(|s| {
+                !s.relay_busy
+                    && s.sync
+                        .as_ref()
+                        .is_some_and(|sync| !sync.synced && sync.invite_uri.is_none())
+            })
+        },
+    );
+    assert!(!relay.room_exists(&rt, &room_2));
+
+    // Returning to Home disconnects/clears active state and share while keeping last_active_project.
+    step(cx, window, |window, cx| {
+        window.click("brand-home-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).active_project_id(), None);
+        assert!(app.read(cx).share_state().is_none());
+        assert_eq!(
+            app.read(cx).conn_state(),
+            cboard_desktop_gpui::model::ConnState::Live
+        );
+        assert_eq!(
+            load_prefs(&prefs_path).last_active_project.as_deref(),
+            Some(project_id.as_str())
+        );
+    });
+
+    server.shutdown();
+}
+
+#[gpui_kit::test]
+fn join_project_modal_validation_and_offline_error(cx: &mut TestAppContext) {
+    let (window, app, _project_id) = mount_test_app(cx);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("join-project-btn", cx);
+        window.render_frame(cx);
+        assert!(matches!(
+            app.read(cx).active_modal(),
+            Some(AppModal::JoinProject)
+        ));
+        assert!(window.try_find("modal-dialog").is_some());
+        assert!(window.try_find("modal-input").is_some());
+        assert_eq!(window.find("modal-confirm-btn").disabled(), Some(true));
+
+        // Clicking confirm while input is empty must keep the modal open.
+        window.click("modal-confirm-btn", cx);
+        window.render_frame(cx);
+        assert!(matches!(
+            app.read(cx).active_modal(),
+            Some(AppModal::JoinProject)
+        ));
+
+        // Submitting an invite while offline surfaces an error without closing the modal.
+        window.click("modal-input", cx);
+        window.input(
+            "cboard://join?relay=http://127.0.0.1:1&room=r1&token=t1",
+            cx,
+        );
+        window.render_frame(cx);
+        assert_ne!(window.find("modal-confirm-btn").disabled(), Some(true));
+        window.click("modal-confirm-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("modal-error").is_some());
+        assert!(matches!(
+            app.read(cx).active_modal(),
+            Some(AppModal::JoinProject)
+        ));
+
+        window.click("modal-cancel-btn", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).active_modal().is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn live_join_project_via_invite_and_partial_revoke_warning(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::{api::ApiClient, runtime::EmbeddedServer};
+
+    let relay_dir = tempfile::tempdir().unwrap();
+    let server_a_dir = tempfile::tempdir().unwrap();
+    let server_b_dir = tempfile::tempdir().unwrap();
+    let prefs_dir = tempfile::tempdir().unwrap();
+    let prefs_path = prefs_dir.path().join(GPUI_PREFS_FILE);
+
+    let mut relay = Some(EphemeralRelay::start(relay_dir.path()));
+    let mut server_a = EmbeddedServer::start(server_a_dir.path(), Some(0)).unwrap();
+    let mut server_b = EmbeddedServer::start(server_b_dir.path(), Some(0)).unwrap();
+    assert_ne!(server_a.port, 3847, "must use an ephemeral port");
+    assert_ne!(server_b.port, 3847, "must use an ephemeral port");
+    cx.executor().allow_parking();
+
+    let api_a = ApiClient::new(server_a.base_url.clone()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let relay_url = relay.as_ref().unwrap().url.clone();
+    let (project_id, invite_uri) = rt.block_on(async {
+        let proj = api_a
+            .create_project("Shared Via Invite", "private")
+            .await
+            .unwrap();
+        let sync = api_a
+            .share_project_relay(&proj.id, &relay_url, None)
+            .await
+            .unwrap();
+        (proj.id, sync.invite_uri.expect("invite_uri from share"))
+    });
+
+    let cfg = LaunchConfig {
+        server_url: server_b.base_url.clone(),
+        prefs_path: Some(prefs_path),
+        ..LaunchConfig::default()
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+    });
+
+    let mut app_entity = None;
+    let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| CboardApp::new(cfg, true, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app_entity.unwrap();
+
+    // Wait for initial empty project list load from server_b.
+    wait_for_ui(
+        cx,
+        "server_b ready",
+        std::time::Duration::from_secs(5),
+        |cx| app.read(cx).conn_state() == cboard_desktop_gpui::model::ConnState::Live,
+    );
+
+    // Join via invite modal on server_b.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("join-project-btn", cx);
+        window.render_frame(cx);
+        window.click("modal-input", cx);
+        window.input(&invite_uri, cx);
+        window.render_frame(cx);
+        window.click("modal-confirm-btn", cx);
+    });
+    wait_for_ui(
+        cx,
+        "joined project opened",
+        std::time::Duration::from_secs(10),
+        |cx| {
+            app.read(cx).active_modal().is_none()
+                && app.read(cx).active_project_id() == Some(project_id.as_str())
+                && app.read(cx).projects().iter().any(|p| p.id == project_id)
+        },
+    );
+
+    // Open Share dialog and wait for synced status.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-btn", cx);
+    });
+    wait_for_ui(
+        cx,
+        "joined sync status loaded",
+        std::time::Duration::from_secs(5),
+        |cx| {
+            app.read(cx)
+                .share_state()
+                .and_then(|s| s.sync.as_ref())
+                .is_some_and(|sync| sync.synced)
+        },
+    );
+
+    // Stop the relay so revoke completes locally with `remote_revoked: false, warning: Some(...)`.
+    drop(relay.take());
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-relay-revoke", cx);
+    });
+    wait_for_ui(
+        cx,
+        "partial revoke warning shown",
+        std::time::Duration::from_secs(10),
+        |cx| {
+            app.read(cx).share_state().is_some_and(|s| {
+                !s.relay_busy
+                    && s.relay_warning.is_some()
+                    && s.sync.as_ref().is_some_and(|sync| !sync.synced)
+            })
+        },
+    );
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("share-relay-warning").is_some(),
+            "share-relay-warning banner must render on partial revoke"
+        );
+    });
+
+    server_b.shutdown();
+    server_a.shutdown();
+}
+
+#[gpui_kit::test]
+fn share_prefills_project_relay_b_over_default_relay_a_and_ignores_stale_sync(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::{
+        api::{ApiClient, SyncInfo},
+        prefs::{save_prefs, AppPrefs},
+        runtime::EmbeddedServer,
+    };
+
+    let relay_b_dir = tempfile::tempdir().unwrap();
+    let server_dir = tempfile::tempdir().unwrap();
+    let prefs_dir = tempfile::tempdir().unwrap();
+    let prefs_path = prefs_dir.path().join(GPUI_PREFS_FILE);
+
+    let relay_b = EphemeralRelay::start(relay_b_dir.path());
+    let mut server = EmbeddedServer::start(server_dir.path(), Some(0)).unwrap();
+    assert_ne!(server.port, 3847, "must use an ephemeral port");
+    cx.executor().allow_parking();
+
+    // Seed prefs with relay-A as default_relay_url while project is actually shared on relay-B.
+    save_prefs(
+        &prefs_path,
+        &AppPrefs {
+            default_relay_url: Some("http://relay-a.invalid:9999".to_owned()),
+            ..AppPrefs::default()
+        },
+    )
+    .unwrap();
+
+    let api = ApiClient::new(server.base_url.clone()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let project_id = rt
+        .block_on(async {
+            let proj = api.create_project("Relay B Project", "private").await?;
+            api.share_project_relay(&proj.id, &relay_b.url, None)
+                .await?;
+            Ok::<_, String>(proj.id)
+        })
+        .unwrap();
+
+    let cfg = LaunchConfig {
+        server_url: server.base_url.clone(),
+        prefs_path: Some(prefs_path),
+        ..LaunchConfig::default()
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+    });
+
+    let mut app_entity = None;
+    let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| CboardApp::new(cfg, true, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app_entity.unwrap();
+
+    wait_for_ui(
+        cx,
+        "projects loaded",
+        std::time::Duration::from_secs(5),
+        |cx| app.read(cx).projects().iter().any(|p| p.id == project_id),
+    );
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(format!("project-card-{project_id}"), cx);
+    });
+    wait_for_ui(
+        cx,
+        "project connected",
+        std::time::Duration::from_secs(5),
+        |cx| app.read(cx).active_project_id() == Some(project_id.as_str()),
+    );
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-btn", cx);
+    });
+    wait_for_ui(
+        cx,
+        "sync status loaded with relay-B",
+        std::time::Duration::from_secs(5),
+        |cx| {
+            app.read(cx)
+                .share_state()
+                .and_then(|s| s.sync.as_ref())
+                .is_some_and(|sync| sync.synced)
+        },
+    );
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).share_relay_url_value_for_test(cx),
+            relay_b.url,
+            "Share dialog must prefill project's actual relay-B URL instead of default relay-A"
+        );
+    });
+
+    // Inject a stale ShareSync from an older relay generation and confirm it cannot clobber st.sync or p.synced.
+    let stale_gen = cx.update(|cx| app.read(cx).share_relay_gen_for_test().wrapping_sub(1));
+    cx.update(|cx| {
+        app.read(cx).send_share_sync_for_test(
+            project_id.clone(),
+            stale_gen,
+            Ok(SyncInfo {
+                synced: false,
+                relay_url: Some("http://stale-relay.invalid:1234".to_owned()),
+                ..SyncInfo::default()
+            }),
+        );
+    });
+    // Give the event loop a tick to drain the injected event.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+    });
+    cx.executor().run_until_parked();
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let st = app.read(cx).share_state().unwrap();
+        assert!(
+            st.sync.as_ref().is_some_and(|s| s.synced),
+            "stale ShareSync must not overwrite st.sync"
+        );
+        assert_eq!(
+            app.read(cx).share_relay_url_value_for_test(cx),
+            relay_b.url,
+            "stale ShareSync must not overwrite relay URL input"
+        );
+        assert!(
+            app.read(cx)
+                .projects()
+                .iter()
+                .find(|p| p.id == project_id)
+                .unwrap()
+                .synced,
+            "stale ShareSync must not overwrite p.synced"
+        );
+    });
+
+    // Confirm a relay mutation bumps share_relay_gen WITHOUT dropping in-flight
+    // ShareMembers or ShareVisibility replies keyed on share_gen.
+    let (dialog_gen_before, relay_gen_before) = cx.update(|cx| {
+        let a = app.read(cx);
+        (a.share_gen_for_test(), a.share_relay_gen_for_test())
+    });
+    step(cx, window, |window, cx| {
+        window.click("share-relay-regenerate", cx);
+    });
+    let (dialog_gen_after, relay_gen_after) = cx.update(|cx| {
+        let a = app.read(cx);
+        (a.share_gen_for_test(), a.share_relay_gen_for_test())
+    });
+    assert_eq!(
+        dialog_gen_after, dialog_gen_before,
+        "relay mutation must not bump dialog share_gen"
+    );
+    assert_ne!(
+        relay_gen_after, relay_gen_before,
+        "relay mutation must bump share_relay_gen"
+    );
+    cx.update(|cx| {
+        let a = app.read(cx);
+        a.send_share_members_for_test(
+            project_id.clone(),
+            dialog_gen_before,
+            Ok((
+                Some("owner".to_owned()),
+                vec![cboard_desktop_gpui::api::Member {
+                    user_id: "u-inflight".to_owned(),
+                    role: "editor".to_owned(),
+                    email: Some("inflight@example.com".to_owned()),
+                    display_name: Some("In-Flight Member".to_owned()),
+                }],
+            )),
+        );
+        a.send_share_visibility_for_test(
+            project_id.clone(),
+            dialog_gen_before,
+            Ok("public".to_owned()),
+        );
+    });
+    wait_for_ui(
+        cx,
+        "in-flight members and visibility applied across relay mutation",
+        std::time::Duration::from_secs(5),
+        |cx| {
+            app.read(cx).share_state().is_some_and(|st| {
+                !st.relay_busy
+                    && st.public
+                    && st
+                        .members
+                        .as_ref()
+                        .is_some_and(|ms| ms.iter().any(|m| m.user_id == "u-inflight"))
+            })
+        },
+    );
+
+    // A failed ShareSync refresh on the CURRENT relay generation must NOT wipe an already-known
+    // synced state.
+    let current_relay_gen = cx.update(|cx| app.read(cx).share_relay_gen_for_test());
+    cx.update(|cx| {
+        app.read(cx).send_share_sync_for_test(
+            project_id.clone(),
+            current_relay_gen,
+            Err("transient refresh timeout".to_owned()),
+        );
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+    });
+    cx.executor().run_until_parked();
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let st = app.read(cx).share_state().unwrap();
+        assert!(
+            st.sync
+                .as_ref()
+                .is_some_and(|s| s.synced && s.invite_uri.is_some()),
+            "ShareSync(Err) must preserve already-known synced state and invite_uri"
+        );
+    });
+
+    server.shutdown();
 }

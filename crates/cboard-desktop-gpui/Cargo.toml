@@ -36,5 +36,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 cboard-desktop-gpui = { path = ".", features = ["test-seams"] }
+cboard-relay = { path = "../cboard-relay" }
 gpui-kit = { version = "1", features = ["test-support"] }
 tempfile.workspace = true

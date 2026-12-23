@@ -11,7 +11,7 @@ use cboard_core::seams::{Clock, SystemClock};
 use cboard_storage::Db;
 use futures_util::{SinkExt, StreamExt};
 use loro::{ExportMode, VersionVector};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, future::Future, pin::Pin, sync::Arc, time::Duration};
@@ -53,6 +53,53 @@ pub struct SceneRoomInvite {
     pub share_token: String,
 }
 
+/// Validates a relay base URL (`http://` or `https://`, non-empty host, no whitespace,
+/// no query string or fragment) and returns it trimmed with trailing slashes removed.
+pub fn validate_relay_url(raw: &str) -> Result<String, SyncError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(SyncError::InvalidInvite("relay_url is required".into()));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(SyncError::InvalidInvite(
+            "relay_url must not contain whitespace".into(),
+        ));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| SyncError::InvalidInvite("invalid relay_url".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(SyncError::InvalidInvite(
+            "relay_url must use http:// or https://".into(),
+        ));
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(SyncError::InvalidInvite(
+            "relay_url must include a host".into(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(SyncError::InvalidInvite(
+            "relay_url must not include a query string or fragment".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_room_id(room_id: &str) -> Result<(), SyncError> {
+    if room_id.is_empty()
+        || room_id == "."
+        || room_id == ".."
+        || !room_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(SyncError::InvalidInvite(format!(
+            "invalid room id: {room_id:?}"
+        )));
+    }
+    Ok(())
+}
+
 impl InviteUri {
     pub fn format(&self) -> String {
         let mut qs = form_urlencoded::Serializer::new(String::new());
@@ -86,19 +133,28 @@ impl InviteUri {
                 _ => {}
             }
         }
-        Ok(Self {
-            relay_url: relay_url
-                .ok_or_else(|| SyncError::InvalidInvite("missing `relay` parameter".into()))?,
-            room_id: room_id
-                .ok_or_else(|| SyncError::InvalidInvite("missing `room` parameter".into()))?,
-            share_token: share_token
-                .ok_or_else(|| SyncError::InvalidInvite("missing `token` parameter".into()))?,
-            scene_room: scene_room_id
-                .zip(scene_token)
-                .map(|(room_id, share_token)| SceneRoomInvite {
+        let relay_url = relay_url
+            .ok_or_else(|| SyncError::InvalidInvite("missing `relay` parameter".into()))?;
+        let relay_url = validate_relay_url(&relay_url)?;
+        let room_id =
+            room_id.ok_or_else(|| SyncError::InvalidInvite("missing `room` parameter".into()))?;
+        validate_room_id(&room_id)?;
+        let scene_room = scene_room_id
+            .zip(scene_token)
+            .map(|(room_id, share_token)| {
+                validate_room_id(&room_id)?;
+                Ok::<_, SyncError>(SceneRoomInvite {
                     room_id,
                     share_token,
-                }),
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            relay_url,
+            room_id,
+            share_token: share_token
+                .ok_or_else(|| SyncError::InvalidInvite("missing `token` parameter".into()))?,
+            scene_room,
         })
     }
 }
@@ -125,7 +181,7 @@ pub async fn create_room(
     admin_key: Option<&str>,
 ) -> Result<(String, String), SyncError> {
     let url = format!("{}/rooms", relay_url.trim_end_matches('/'));
-    let mut req = http.post(&url);
+    let mut req = http.post(&url).timeout(Duration::from_secs(10));
     if let Some(key) = admin_key.filter(|k| !k.is_empty()) {
         req = req.header("Authorization", format!("Bearer {key}"));
     }
@@ -147,11 +203,37 @@ pub async fn create_room(
         .as_str()
         .ok_or_else(|| SyncError::Protocol("missing room_id".into()))?
         .to_owned();
+    validate_room_id(&room_id)?;
     let share_token = body["share_token"]
         .as_str()
         .ok_or_else(|| SyncError::Protocol("missing share_token".into()))?
         .to_owned();
     Ok((room_id, share_token))
+}
+
+pub async fn delete_room(
+    http: &reqwest::Client,
+    relay_url: &str,
+    room_id: &str,
+    share_token: &str,
+) -> Result<(), SyncError> {
+    validate_room_id(room_id)?;
+    let url = format!("{}/rooms/{room_id}", relay_url.trim_end_matches('/'));
+    let res = http
+        .delete(&url)
+        .header("Authorization", format!("Bearer {share_token}"))
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+        .map_err(|e| SyncError::Http(e.to_string()))?;
+    if res.status().is_success() || res.status() == reqwest::StatusCode::NOT_FOUND {
+        Ok(())
+    } else {
+        Err(SyncError::Http(format!(
+            "DELETE /rooms/{room_id} failed with HTTP {}",
+            res.status()
+        )))
+    }
 }
 
 pub async fn upload_blob(
@@ -169,6 +251,7 @@ pub async fn upload_blob(
     );
     let res = http
         .put(&url)
+        .timeout(Duration::from_secs(10))
         .header("Authorization", format!("Bearer {share_token}"))
         .header("Content-Type", mime)
         .body(data)
@@ -327,43 +410,47 @@ pub async fn push_update_once(
     expected_vv: &VersionVector,
 ) -> Result<(), SyncError> {
     let req = build_ws_request(relay_url, room_id, share_token)?;
-    let (mut ws, _) = connect_async(req)
-        .await
-        .map_err(|e| SyncError::Ws(e.to_string()))?;
-    ws.send(encode_frame(TAG_UPDATE, &update_bytes))
-        .await
-        .map_err(|e| SyncError::Ws(e.to_string()))?;
-    // Send VV and require a relay VV ack covering `expected_vv` so we know the relay committed it.
-    ws.send(encode_frame(TAG_VV, &VersionVector::new().encode()))
-        .await
-        .map_err(|e| SyncError::Ws(e.to_string()))?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let mut acked = false;
-    while tokio::time::Instant::now() < deadline {
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(rem, ws.next()).await {
-            Ok(Some(Ok(Message::Binary(data)))) if data.first() == Some(&TAG_VV) => {
-                if let Ok(relay_vv) = VersionVector::decode(&data[1..]) {
-                    if relay_vv.includes_vv(expected_vv) {
-                        acked = true;
-                        break;
+    tokio::time::timeout(Duration::from_secs(10), async move {
+        let (mut ws, _) = connect_async(req)
+            .await
+            .map_err(|e| SyncError::Ws(e.to_string()))?;
+        ws.send(encode_frame(TAG_UPDATE, &update_bytes))
+            .await
+            .map_err(|e| SyncError::Ws(e.to_string()))?;
+        // Send VV and require a relay VV ack covering `expected_vv` so we know the relay committed it.
+        ws.send(encode_frame(TAG_VV, &VersionVector::new().encode()))
+            .await
+            .map_err(|e| SyncError::Ws(e.to_string()))?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut acked = false;
+        while tokio::time::Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(rem, ws.next()).await {
+                Ok(Some(Ok(Message::Binary(data)))) if data.first() == Some(&TAG_VV) => {
+                    if let Ok(relay_vv) = VersionVector::decode(&data[1..]) {
+                        if relay_vv.includes_vv(expected_vv) {
+                            acked = true;
+                            break;
+                        }
                     }
                 }
+                Ok(Some(Ok(Message::Ping(p)))) => {
+                    let _ = ws.send(Message::Pong(p)).await;
+                }
+                Ok(Some(Ok(Message::Text(_)))) | Ok(Some(Ok(Message::Pong(_)))) => {}
+                _ => break,
             }
-            Ok(Some(Ok(Message::Ping(p)))) => {
-                let _ = ws.send(Message::Pong(p)).await;
-            }
-            Ok(Some(Ok(Message::Text(_)))) | Ok(Some(Ok(Message::Pong(_)))) => {}
-            _ => break,
         }
-    }
-    let _ = ws.close(None).await;
-    if !acked {
-        return Err(SyncError::Ws(
-            "relay did not acknowledge initial snapshot with covering version vector".into(),
-        ));
-    }
-    Ok(())
+        let _ = ws.close(None).await;
+        if !acked {
+            return Err(SyncError::Ws(
+                "relay did not acknowledge initial snapshot with covering version vector".into(),
+            ));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| SyncError::Ws("relay websocket push timed out".into()))?
 }
 
 /// One-shot pull of the current room state from the relay (used during `join_project`).
@@ -375,59 +462,68 @@ pub async fn pull_initial_snapshot(
     share_token: &str,
 ) -> Result<Vec<u8>, SyncError> {
     let req = build_ws_request(relay_url, room_id, share_token)?;
-    let (mut ws, _) = connect_async(req)
-        .await
-        .map_err(|e| SyncError::Ws(e.to_string()))?;
-    let empty_vv = VersionVector::new().encode();
-    ws.send(encode_frame(TAG_VV, &empty_vv))
-        .await
-        .map_err(|e| SyncError::Ws(e.to_string()))?;
+    tokio::time::timeout(Duration::from_secs(10), async move {
+        let (mut ws, _) = connect_async(req)
+            .await
+            .map_err(|e| SyncError::Ws(e.to_string()))?;
+        let empty_vv = VersionVector::new().encode();
+        ws.send(encode_frame(TAG_VV, &empty_vv))
+            .await
+            .map_err(|e| SyncError::Ws(e.to_string()))?;
 
-    let doc = loro::LoroDoc::new();
-    let mut relay_vv: Option<VersionVector> = None;
-    let mut saw_any_update = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        if let Some(target_vv) = &relay_vv {
-            if doc.oplog_vv().includes_vv(target_vv) {
-                break;
+        let doc = loro::LoroDoc::new();
+        let mut relay_vv: Option<VersionVector> = None;
+        let mut saw_any_update = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if let Some(target_vv) = &relay_vv {
+                if doc.oplog_vv().includes_vv(target_vv) {
+                    break;
+                }
+            }
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(rem, ws.next()).await {
+                Ok(Some(Ok(Message::Binary(data)))) if !data.is_empty() => match data[0] {
+                    TAG_VV => {
+                        relay_vv = Some(VersionVector::decode(&data[1..]).unwrap_or_default());
+                    }
+                    TAG_UPDATE if !data[1..].is_empty() && doc.import(&data[1..]).is_ok() => {
+                        saw_any_update = true;
+                    }
+                    _ => {}
+                },
+                Ok(Some(Ok(Message::Ping(p)))) => {
+                    let _ = ws.send(Message::Pong(p)).await;
+                }
+                Ok(Some(Ok(Message::Text(_)))) | Ok(Some(Ok(Message::Pong(_)))) => {}
+                _ => break,
             }
         }
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(rem, ws.next()).await {
-            Ok(Some(Ok(Message::Binary(data)))) if !data.is_empty() => match data[0] {
-                TAG_VV => {
-                    relay_vv = Some(VersionVector::decode(&data[1..]).unwrap_or_default());
-                }
-                TAG_UPDATE if !data[1..].is_empty() && doc.import(&data[1..]).is_ok() => {
-                    saw_any_update = true;
-                }
-                _ => {}
-            },
-            Ok(Some(Ok(Message::Ping(p)))) => {
-                let _ = ws.send(Message::Pong(p)).await;
-            }
-            Ok(Some(Ok(Message::Text(_)))) | Ok(Some(Ok(Message::Pong(_)))) => {}
-            _ => break,
+        let _ = ws.close(None).await;
+        let covered = relay_vv
+            .as_ref()
+            .is_some_and(|target| doc.oplog_vv().includes_vv(target));
+        if !covered {
+            return Err(SyncError::Ws(
+                "relay disconnected or timed out before covering initial snapshot".into(),
+            ));
         }
-    }
-    let _ = ws.close(None).await;
-    let covered = relay_vv
-        .as_ref()
-        .is_some_and(|target| doc.oplog_vv().includes_vv(target));
-    if !covered {
-        return Err(SyncError::Ws(
-            "relay disconnected or timed out before covering initial snapshot".into(),
-        ));
-    }
-    if !saw_any_update {
-        return Ok(Vec::new());
-    }
-    doc.export(ExportMode::Snapshot)
-        .map_err(|e| SyncError::Loro(format!("{e:?}")))
+        if !saw_any_update {
+            return Ok(Vec::new());
+        }
+        doc.export(ExportMode::Snapshot)
+            .map_err(|e| SyncError::Loro(format!("{e:?}")))
+    })
+    .await
+    .map_err(|_| SyncError::Ws("relay snapshot pull timed out".into()))?
 }
 
-fn persist_room_doc(db: &Db, project_id: &str, doc: &loro::LoroDoc) -> Result<(), SyncError> {
+fn persist_room_doc(
+    db: &Db,
+    project_id: &str,
+    room_id: &str,
+    doc: &loro::LoroDoc,
+) -> Result<(), SyncError> {
     let snapshot = doc
         .export(ExportMode::Snapshot)
         .map_err(|e| SyncError::Loro(format!("{e:?}")))?;
@@ -437,8 +533,8 @@ fn persist_room_doc(db: &Db, project_id: &str, doc: &loro::LoroDoc) -> Result<()
         conn.execute(
             "UPDATE project_sync_rooms
                 SET loro_snapshot = ?2, last_synced_vv = ?3, updated_at = ?4
-              WHERE project_id = ?1",
-            params![project_id, snapshot, vv, now],
+              WHERE project_id = ?1 AND room_id = ?5",
+            params![project_id, snapshot, vv, now, room_id],
         )?;
         Ok(())
     })
@@ -491,14 +587,22 @@ pub async fn run_room_loop(
 
         // Load latest persisted doc and capture any offline local SQLite changes before handshake.
         let doc = {
-            let snap: Vec<u8> = db
+            let snap: Option<Vec<u8>> = match db
                 .writer()
                 .query_row(
-                    "SELECT loro_snapshot FROM project_sync_rooms WHERE project_id = ?1",
-                    [&room.project_id],
+                    "SELECT loro_snapshot FROM project_sync_rooms WHERE project_id = ?1 AND room_id = ?2",
+                    params![&room.project_id, &room.room_id],
                     |r| r.get(0),
                 )
-                .unwrap_or_default();
+                .optional()
+            {
+                Ok(s) => s,
+                Err(_) => break,
+            };
+            let Some(snap) = snap else {
+                // Room was rotated or revoked; exit cleanly instead of touching the replacement row.
+                break;
+            };
             match load_doc(&snap, room.peer_id as u64) {
                 Ok(d) => d,
                 Err(_) => break,
@@ -508,7 +612,7 @@ pub async fn run_room_loop(
             let conn = db.writer();
             let _ = capture_project_into_doc(&conn, &room.project_id, &doc);
         }
-        let _ = persist_room_doc(&db, &room.project_id, &doc);
+        let _ = persist_room_doc(&db, &room.project_id, &room.room_id, &doc);
 
         // Send our VersionVector to initiate bidirectional catch-up.
         let our_vv = doc.oplog_vv().encode();
@@ -546,7 +650,7 @@ pub async fn run_room_loop(
                     if changed {
                         // Persist snapshot and upload any newly added blobs BEFORE broadcasting
                         // TAG_UPDATE so connected peers never race a 404 on blob download.
-                        let _ = persist_room_doc(&db, &room.project_id, &doc);
+                        let _ = persist_room_doc(&db, &room.project_id, &room.room_id, &doc);
                         let _ = upload_project_blobs(
                             Arc::clone(&db),
                             &http,
@@ -604,7 +708,7 @@ pub async fn run_room_loop(
                                         }
                                     }
                                     last_sent_vv = doc.oplog_vv();
-                                    let _ = persist_room_doc(&db, &room.project_id, &doc);
+                                    let _ = persist_room_doc(&db, &room.project_id, &room.room_id, &doc);
                                 }
                                 _ => {}
                             }
@@ -617,6 +721,173 @@ pub async fn run_room_loop(
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cboard_core::seams::{IdGen, SystemIdGen};
+    use cboard_storage::{projects, users};
+
+    #[test]
+    fn persist_room_doc_ignores_stale_room_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Db::open(tmp.path().join("sync.db")).unwrap();
+        crate::scene_store::migrate_all(&db).unwrap();
+        let now = SystemClock.now();
+        let user_id = SystemIdGen.new_id().to_string();
+        db.write(|conn| users::create(conn, now, &user_id, None, Some("You")))
+            .unwrap();
+        let proj =
+            projects::create(&db, &SystemIdGen, now, &user_id, "Room Guard", "private").unwrap();
+        let proj_id = proj["id"].as_str().unwrap().to_owned();
+        let active_snap = vec![1u8, 2, 3];
+        let active_vv = vec![4u8, 5];
+        let active_ts = "2026-04-15T00:00:00.000Z";
+        db.write(|conn| {
+            conn.execute(
+                "INSERT INTO project_sync_rooms
+                   (project_id, room_id, relay_url, share_token, peer_id, loro_snapshot, last_synced_vv, updated_at)
+                 VALUES (?1, 'room-new', 'http://127.0.0.1:9', 'tok', 1, ?2, ?3, ?4)",
+                params![&proj_id, &active_snap, &active_vv, active_ts],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+
+        let doc = load_doc(&[], 7).unwrap();
+        doc.get_map("project")
+            .insert("id", proj_id.as_str())
+            .unwrap();
+        persist_room_doc(&db, &proj_id, "room-stale", &doc).unwrap();
+
+        let (got_room, got_snap, got_vv, got_ts): (String, Vec<u8>, Vec<u8>, String) = db
+            .writer()
+            .query_row(
+                "SELECT room_id, loro_snapshot, last_synced_vv, updated_at FROM project_sync_rooms WHERE project_id = ?1",
+                [&proj_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(got_room, "room-new");
+        assert_eq!(got_snap, active_snap);
+        assert_eq!(got_vv, active_vv);
+        assert_eq!(got_ts, active_ts);
+    }
+
+    #[tokio::test]
+    async fn validate_room_id_rejects_traversal_and_special_chars() {
+        let http = reqwest::Client::new();
+        for bad in [
+            "", ".", "..", "../other", "a/b", "a\\b", "a?x=1", "a#frag", "a%2fb", "room 1",
+            "room\t1",
+        ] {
+            let err = delete_room(&http, "http://127.0.0.1:1", bad, "tok")
+                .await
+                .expect_err("delete_room must reject invalid room id");
+            assert!(
+                matches!(err, SyncError::InvalidInvite(_)),
+                "delete_room({bad:?}) -> {err:?}"
+            );
+
+            if !bad.is_empty() {
+                let uri = InviteUri {
+                    relay_url: "http://127.0.0.1:1".into(),
+                    room_id: bad.into(),
+                    share_token: "tok".into(),
+                    scene_room: None,
+                }
+                .format();
+                assert!(
+                    matches!(InviteUri::parse(&uri), Err(SyncError::InvalidInvite(_))),
+                    "InviteUri::parse must reject room={bad:?}"
+                );
+
+                let scene_uri = InviteUri {
+                    relay_url: "http://127.0.0.1:1".into(),
+                    room_id: "room-1".into(),
+                    share_token: "tok".into(),
+                    scene_room: Some(SceneRoomInvite {
+                        room_id: bad.into(),
+                        share_token: "stok".into(),
+                    }),
+                }
+                .format();
+                assert!(
+                    matches!(
+                        InviteUri::parse(&scene_uri),
+                        Err(SyncError::InvalidInvite(_))
+                    ),
+                    "InviteUri::parse must reject scene_room={bad:?}"
+                );
+            }
+        }
+
+        for good in [
+            "0123456789abcdef0123456789abcdef",
+            "019a4000-0000-7000-8000-0000000000aa",
+            "room-1",
+            "room_1.v2",
+        ] {
+            let uri = InviteUri {
+                relay_url: "https://relay.example".into(),
+                room_id: good.into(),
+                share_token: "tok".into(),
+                scene_room: Some(SceneRoomInvite {
+                    room_id: good.into(),
+                    share_token: "stok".into(),
+                }),
+            }
+            .format();
+            let parsed = InviteUri::parse(&uri).expect("valid room id must parse");
+            assert_eq!(parsed.room_id, good);
+            assert_eq!(parsed.scene_room.unwrap().room_id, good);
+        }
+    }
+
+    #[test]
+    fn validate_relay_url_enforces_clean_http_origin() {
+        for bad in [
+            "",
+            "   ",
+            "https://relay.example?x=1",
+            "https://relay.example#frag",
+            "ftp://relay.example",
+            "https://relay.example with space",
+            "https://",
+        ] {
+            assert!(
+                matches!(validate_relay_url(bad), Err(SyncError::InvalidInvite(_))),
+                "validate_relay_url({bad:?}) must reject"
+            );
+        }
+        assert_eq!(
+            validate_relay_url("  https://relay.example/  ").unwrap(),
+            "https://relay.example"
+        );
+        assert_eq!(
+            validate_relay_url("http://127.0.0.1:8080/").unwrap(),
+            "http://127.0.0.1:8080"
+        );
+        for bad_relay in [
+            "http://evil.example?x=1",
+            "https://evil.example#frag",
+            "ftp://evil.example",
+            "https://evil.example with space",
+        ] {
+            let uri = InviteUri {
+                relay_url: bad_relay.into(),
+                room_id: "room-1".into(),
+                share_token: "tok".into(),
+                scene_room: None,
+            }
+            .format();
+            assert!(
+                matches!(InviteUri::parse(&uri), Err(SyncError::InvalidInvite(_))),
+                "InviteUri::parse must reject relay={bad_relay:?}"
+            );
         }
     }
 }

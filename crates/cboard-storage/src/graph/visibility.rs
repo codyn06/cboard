@@ -23,6 +23,28 @@ pub(crate) fn hand_written(alias: &str, layer: &str) -> String {
     )
 }
 
+/// SQL: all cited non-document nodes in `alias.body` exist as visible active non-document nodes.
+fn cited_visible(alias: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM json_each(cite_ids({alias}.body)) m WHERE NOT EXISTS (
+           SELECT 1 FROM graph_nodes c JOIN graph_node_heads ch ON ch.project_id=c.project_id AND ch.id=c.id AND ch.revision=c.revision
+           JOIN graph_node_types ct ON ct.type=c.type
+           WHERE c.project_id={alias}.project_id AND c.id=m.value AND c.lifecycle='active'
+             AND ct.layer<>'documents' AND {} AND {}))",
+        hand_written("c", "ct.layer"),
+        marked("c")
+    )
+}
+
+/// SQL boolean predicate for a node row (`alias`, joined with `graph_node_types` as `type_alias`)
+/// visible to callers without project context (`:ctx = 0`).
+pub(crate) fn public_visible(alias: &str, type_alias: &str) -> String {
+    let hw = hand_written(alias, &format!("{type_alias}.layer"));
+    let mk = marked(alias);
+    let cited = cited_visible(alias);
+    format!("({hw} AND {mk} AND ({type_alias}.layer<>'documents' OR {cited}))")
+}
+
 fn node_provenance() -> &'static str {
     "(SELECT json_group_array(json(x.locator)) FROM (SELECT p.locator FROM graph_node_provenance p WHERE p.project_id=g.project_id AND p.id=g.id AND p.revision=g.revision ORDER BY p.ordinal) x)"
 }
@@ -43,15 +65,7 @@ pub(crate) fn graph_visibility(
     };
     let hw = hand_written("g", "t.layer");
     let mk = marked("g");
-    let cited = format!(
-        "NOT EXISTS (SELECT 1 FROM json_each(cite_ids(g.body)) m WHERE NOT EXISTS (
-           SELECT 1 FROM graph_nodes c JOIN graph_node_heads ch ON ch.project_id=c.project_id AND ch.id=c.id AND ch.revision=c.revision
-           JOIN graph_node_types ct ON ct.type=c.type
-           WHERE c.project_id=g.project_id AND c.id=m.value AND c.lifecycle='active'
-             AND ct.layer<>'documents' AND {} AND {}))",
-        hand_written("c", "ct.layer"),
-        marked("c")
-    );
+    let cited = cited_visible("g");
     format!(
         "WITH {rec}{candidate_ctes}n AS MATERIALIZED (
  SELECT g.*, t.layer AS layer, {prov} AS provenance, {mk} AS is_public

@@ -608,7 +608,8 @@ fn method_allowed(method: &Method, segs: &[&str]) -> bool {
         }
         Method::DELETE => {
             (projects
-                && (segs.len() == 3 || (segs.len() == 4 && segs.get(3) == Some(&"workspace"))))
+                && (segs.len() == 3
+                    || (segs.len() == 4 && matches!(segs.get(3), Some(&"workspace" | &"sync")))))
                 || (journal && segs.len() == 5)
         }
         Method::PATCH => journal && segs.len() == 5,

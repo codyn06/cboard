@@ -38,7 +38,10 @@ use crate::{
         CanvasTool, DesignPage, DesignScene, SceneOpsReply, SceneResponse,
     },
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
-    share_view::{render_share, ShareState},
+    share_view::{
+        new_share_relay_admin_input, new_share_relay_url_input, render_share, validate_relay_url,
+        ShareState,
+    },
     theme::{apply_theme, hex, palette, AppThemeMode},
 };
 use cboard_canvas::design::to_local;
@@ -314,16 +317,30 @@ enum AppEvent {
     },
     ShareMembers {
         project_id: String,
+        gen: u64,
         result: Result<(Option<String>, Vec<crate::api::Member>), String>,
     },
     ShareVisibility {
         project_id: String,
+        gen: u64,
         result: Result<String, String>,
     },
     ShareSync {
         project_id: String,
+        gen: u64,
         result: Result<crate::api::SyncInfo, String>,
     },
+    ShareRelayUpdated {
+        project_id: String,
+        gen: u64,
+        result: Result<crate::api::SyncInfo, String>,
+    },
+    ShareRelayRevoked {
+        project_id: String,
+        gen: u64,
+        result: Result<crate::api::RevokeReply, String>,
+    },
+    ProjectJoined(Result<String, String>),
     ProjectArchived {
         id: String,
         archived: bool,
@@ -415,7 +432,6 @@ pub struct CboardApp {
     jump: Option<String>,
     open_doc_path: Option<String>,
     search_input: Entity<InputState>,
-    search_query: String,
     pending_restore_project: Option<String>,
 
     active_project_id: Option<String>,
@@ -474,6 +490,13 @@ pub struct CboardApp {
     mcp_copied: bool,
     toasts: Vec<Toast>,
     share: Option<ShareState>,
+    share_gen: u64,
+    share_relay_gen: u64,
+    share_auto_relay_url: Option<String>,
+    share_relay_url_input: Entity<InputState>,
+    share_relay_admin_input: Entity<InputState>,
+    pending_share_relay_url_init: Option<String>,
+    pending_share_relay_admin_clear: bool,
     next_toast_id: u64,
     /// The session's principal id; Home's Owned and Shared filters compare it with project owners.
     session_principal: String,
@@ -507,10 +530,11 @@ impl CboardApp {
         let palette_input = new_palette_input(window, cx);
         let modal_input = new_modal_input(window, cx);
         let workspace_input = new_workspace_input(window, cx);
+        let share_relay_url_input = new_share_relay_url_input(window, cx);
+        let share_relay_admin_input = new_share_relay_admin_input(window, cx);
 
-        let sub_search = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
+        let sub_search = cx.subscribe(&search_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.search_query = input.read(cx).value().to_string();
                 cx.notify();
             }
         });
@@ -553,6 +577,28 @@ impl CboardApp {
                 this.submit_workspace_edit(None, cx);
             }
         });
+        let sub_share_url =
+            cx.subscribe(&share_relay_url_input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(st) = this.share.as_mut() {
+                        if st.relay_error.take().is_some() {
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        let sub_share_admin = cx.subscribe(
+            &share_relay_admin_input,
+            |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(st) = this.share.as_mut() {
+                        if st.relay_error.take().is_some() {
+                            cx.notify();
+                        }
+                    }
+                }
+            },
+        );
 
         let sub_appearance = cx.observe_window_appearance(window, |this, window, cx| {
             if this.theme_pref == ThemePreference::System {
@@ -709,7 +755,6 @@ impl CboardApp {
             jump: None,
             open_doc_path: None,
             search_input,
-            search_query: String::new(),
             pending_restore_project,
             active_project_id: initial_project.clone(),
             active_page_id: None,
@@ -767,6 +812,13 @@ impl CboardApp {
             mcp_copied: false,
             toasts: Vec::new(),
             share: None,
+            share_gen: 0,
+            share_relay_gen: 0,
+            share_auto_relay_url: None,
+            share_relay_url_input,
+            share_relay_admin_input,
+            pending_share_relay_url_init: None,
+            pending_share_relay_admin_clear: false,
             next_toast_id: 0,
             session_principal: String::new(),
             edit_refused: false,
@@ -776,6 +828,8 @@ impl CboardApp {
                 sub_palette,
                 sub_modal,
                 sub_ws,
+                sub_share_url,
+                sub_share_admin,
                 sub_appearance,
                 sub_bounds,
                 sub_rail,
@@ -1275,7 +1329,29 @@ impl CboardApp {
                     }
                 }
             }
-            AppEvent::ShareMembers { project_id, result } => {
+            AppEvent::ProjectJoined(res) => {
+                self.modal_busy = false;
+                match res {
+                    Ok(pid) => {
+                        self.modal = None;
+                        self.modal_error = None;
+                        self.pending_root_focus = true;
+                        self.refresh_projects(cx);
+                        self.open_project(pid, None, cx);
+                    }
+                    Err(e) => {
+                        self.modal_error = Some(e);
+                    }
+                }
+            }
+            AppEvent::ShareMembers {
+                project_id,
+                gen,
+                result,
+            } => {
+                if gen != self.share_gen {
+                    return;
+                }
                 if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
                     match result {
                         Ok((role, members)) => {
@@ -1290,27 +1366,187 @@ impl CboardApp {
                     cx.notify();
                 }
             }
-            AppEvent::ShareSync { project_id, result } => {
-                if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
-                    // A failed read says nothing is shared rather than leaving "Checking…".
-                    st.sync = Some(result.unwrap_or_default());
-                    cx.notify();
+            AppEvent::ShareSync {
+                project_id,
+                gen,
+                result,
+            } => {
+                if gen != self.share_relay_gen {
+                    return;
+                }
+                match result {
+                    Ok(sync_info) => {
+                        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
+                            p.synced = sync_info.synced;
+                        }
+                        let current_input = self.share_relay_url_input.read(cx).value().to_string();
+                        let untouched = self.pending_share_relay_url_init.is_some()
+                            || self.share_auto_relay_url.as_deref() == Some(current_input.as_str());
+                        if let Some(st) =
+                            self.share.as_mut().filter(|st| st.project_id == project_id)
+                        {
+                            if sync_info.synced {
+                                if let Some(url) = sync_info
+                                    .relay_url
+                                    .as_ref()
+                                    .filter(|u| !u.trim().is_empty())
+                                {
+                                    if untouched {
+                                        self.share_auto_relay_url = Some(url.clone());
+                                        self.pending_share_relay_url_init = Some(url.clone());
+                                    }
+                                }
+                            }
+                            st.sync = Some(sync_info);
+                            cx.notify();
+                        }
+                    }
+                    Err(_) => {
+                        if let Some(st) =
+                            self.share.as_mut().filter(|st| st.project_id == project_id)
+                        {
+                            // A failed initial read says nothing is shared rather than leaving
+                            // "Checking…", but a failed refresh must not clear an already-known
+                            // synced state.
+                            if st.sync.is_none() {
+                                st.sync = Some(crate::api::SyncInfo::default());
+                                cx.notify();
+                            }
+                        }
+                    }
                 }
             }
-            AppEvent::ShareVisibility { project_id, result } => {
+            AppEvent::ShareRelayUpdated {
+                project_id,
+                gen,
+                result,
+            } => {
+                match result {
+                    Ok(sync_info) => {
+                        let relay_url = sync_info
+                            .relay_url
+                            .as_ref()
+                            .filter(|u| !u.trim().is_empty())
+                            .cloned();
+                        if let Some(url) = &relay_url {
+                            self.prefs.default_relay_url = Some(url.clone());
+                            self.persist_prefs();
+                        }
+                        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
+                            p.synced = sync_info.synced;
+                        }
+                        if gen == self.share_relay_gen {
+                            if let Some(st) =
+                                self.share.as_mut().filter(|st| st.project_id == project_id)
+                            {
+                                if st.relay_busy {
+                                    if let Some(url) = relay_url {
+                                        self.share_auto_relay_url = Some(url.clone());
+                                        self.pending_share_relay_url_init = Some(url);
+                                    }
+                                }
+                                st.relay_busy = false;
+                                st.relay_error = None;
+                                st.relay_warning = sync_info.warning.clone();
+                                st.invite_copied = false;
+                                st.sync = Some(sync_info);
+                            }
+                        }
+                        self.refresh_projects(cx);
+                    }
+                    Err(e) => {
+                        if gen == self.share_relay_gen {
+                            if let Some(st) =
+                                self.share.as_mut().filter(|st| st.project_id == project_id)
+                            {
+                                st.relay_busy = false;
+                                st.relay_error = Some(e);
+                            }
+                            if let Some(api) = self.api.clone() {
+                                let tx = self.event_tx.clone();
+                                let refresh_gen = self.share_relay_gen;
+                                api.clone().spawn_future(async move {
+                                    let result = api.fetch_sync_status(&project_id).await;
+                                    let _ = tx.send(AppEvent::ShareSync {
+                                        project_id,
+                                        gen: refresh_gen,
+                                        result,
+                                    });
+                                });
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            AppEvent::ShareRelayRevoked {
+                project_id,
+                gen,
+                result,
+            } => {
+                match result {
+                    Ok(reply) => {
+                        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
+                            p.synced = false;
+                        }
+                        if gen == self.share_relay_gen {
+                            if let Some(st) =
+                                self.share.as_mut().filter(|st| st.project_id == project_id)
+                            {
+                                st.relay_busy = false;
+                                st.relay_error = None;
+                                st.relay_warning = reply.warning;
+                                st.invite_copied = false;
+                                st.sync = Some(crate::api::SyncInfo::default());
+                            }
+                        }
+                        self.refresh_projects(cx);
+                    }
+                    Err(e) => {
+                        if gen == self.share_relay_gen {
+                            if let Some(st) =
+                                self.share.as_mut().filter(|st| st.project_id == project_id)
+                            {
+                                st.relay_busy = false;
+                                st.relay_error = Some(e);
+                            }
+                            if let Some(api) = self.api.clone() {
+                                let tx = self.event_tx.clone();
+                                let refresh_gen = self.share_relay_gen;
+                                api.clone().spawn_future(async move {
+                                    let result = api.fetch_sync_status(&project_id).await;
+                                    let _ = tx.send(AppEvent::ShareSync {
+                                        project_id,
+                                        gen: refresh_gen,
+                                        result,
+                                    });
+                                });
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            AppEvent::ShareVisibility {
+                project_id,
+                gen,
+                result,
+            } => {
                 if let Ok(v) = &result {
                     if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
                         p.visibility = v.clone();
                     }
                 }
-                if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
-                    st.busy = false;
-                    match result {
-                        Ok(v) => {
-                            st.public = v == "public";
-                            st.error = None;
+                if gen == self.share_gen {
+                    if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
+                        st.busy = false;
+                        match result {
+                            Ok(v) => {
+                                st.public = v == "public";
+                                st.error = None;
+                            }
+                            Err(e) => st.error = Some(e),
                         }
-                        Err(e) => st.error = Some(e),
                     }
                 }
                 cx.notify();
@@ -1359,8 +1595,14 @@ impl CboardApp {
                             self.modal_error = None;
                             self.pending_root_focus = true;
                         }
-                        if archived && self.active_project_id.as_deref() == Some(id.as_str()) {
-                            self.clear_active_project_state(cx);
+                        if archived {
+                            if self.prefs.last_active_project.as_deref() == Some(id.as_str()) {
+                                self.prefs.last_active_project = None;
+                                self.persist_prefs();
+                            }
+                            if self.active_project_id.as_deref() == Some(id.as_str()) {
+                                self.clear_active_project_state(cx);
+                            }
                         }
                         self.toast(
                             ToastKind::Success,
@@ -1391,6 +1633,10 @@ impl CboardApp {
                         self.modal = None;
                         self.modal_error = None;
                         self.pending_root_focus = true;
+                        if self.prefs.last_active_project.as_deref() == Some(id.as_str()) {
+                            self.prefs.last_active_project = None;
+                            self.persist_prefs();
+                        }
                         if self.active_project_id.as_deref() == Some(id.as_str()) {
                             self.clear_active_project_state(cx);
                         }
@@ -1548,9 +1794,12 @@ impl CboardApp {
         self.workspace_root = None;
         self.workspace_error = None;
         self.workspace_editing = false;
+        self.share_gen = self.share_gen.wrapping_add(1);
+        self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+        self.share_auto_relay_url = None;
     }
 
-    fn clear_active_project_state(&mut self, cx: &mut Context<Self>) {
+    fn leave_active_project(&mut self, clear_last_active: bool, cx: &mut Context<Self>) {
         if let Some(api) = &self.api {
             api.stop_scene_ws();
             let api_call = Arc::clone(api);
@@ -1559,15 +1808,32 @@ impl CboardApp {
             });
         }
         self.reset_project_workspace_state(cx);
+        self.share = None;
+        self.pending_share_relay_url_init = None;
+        self.pending_share_relay_admin_clear = false;
         self.ws_generation = self.ws_generation.wrapping_add(1);
         self.scene_generation = self.scene_generation.wrapping_add(1);
         self.active_project_id = None;
-        self.prefs.last_active_project = None;
-        self.persist_prefs();
+        if clear_last_active {
+            self.prefs.last_active_project = None;
+            self.persist_prefs();
+        }
         self.clear_workspace_panes(true, false, false, None, None, cx);
+        self.conn = if self.api.is_none()
+            || self.projects_error.is_some()
+            || self.server_healthy == Some(false)
+        {
+            ConnState::Offline
+        } else {
+            ConnState::Live
+        };
         if self.surface != Surface::Settings {
             self.surface = Surface::Home;
         }
+    }
+
+    fn clear_active_project_state(&mut self, cx: &mut Context<Self>) {
+        self.leave_active_project(true, cx);
     }
 
     fn apply_scene_response(
@@ -1677,8 +1943,63 @@ impl CboardApp {
         self.session_principal = principal.to_owned();
     }
 
+    pub fn conn_state(&self) -> ConnState {
+        self.conn
+    }
+
     pub fn share_state(&self) -> Option<&ShareState> {
         self.share.as_ref()
+    }
+
+    pub fn share_gen_for_test(&self) -> u64 {
+        self.share_gen
+    }
+
+    pub fn share_relay_gen_for_test(&self) -> u64 {
+        self.share_relay_gen
+    }
+
+    pub fn share_relay_url_value_for_test(&self, cx: &gpui_kit::App) -> String {
+        self.share_relay_url_input.read(cx).value().to_string()
+    }
+
+    pub fn send_share_sync_for_test(
+        &self,
+        project_id: String,
+        gen: u64,
+        result: Result<crate::api::SyncInfo, String>,
+    ) {
+        let _ = self.event_tx.send(AppEvent::ShareSync {
+            project_id,
+            gen,
+            result,
+        });
+    }
+
+    pub fn send_share_members_for_test(
+        &self,
+        project_id: String,
+        gen: u64,
+        result: Result<(Option<String>, Vec<crate::api::Member>), String>,
+    ) {
+        let _ = self.event_tx.send(AppEvent::ShareMembers {
+            project_id,
+            gen,
+            result,
+        });
+    }
+
+    pub fn send_share_visibility_for_test(
+        &self,
+        project_id: String,
+        gen: u64,
+        result: Result<String, String>,
+    ) {
+        let _ = self.event_tx.send(AppEvent::ShareVisibility {
+            project_id,
+            gen,
+            result,
+        });
     }
 
     /// Opens the Share dialog for the open project and loads who has access.
@@ -1686,6 +2007,10 @@ impl CboardApp {
         let Some(pid) = self.active_project_id.clone() else {
             return;
         };
+        self.share_gen = self.share_gen.wrapping_add(1);
+        self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+        let open_gen = self.share_gen;
+        let open_relay_gen = self.share_relay_gen;
         let (title, public) = self
             .projects
             .iter()
@@ -1706,21 +2031,31 @@ impl CboardApp {
             can_change: owner,
             busy: false,
             error: None,
-            copied: false,
+            local_copied: false,
+            invite_copied: false,
+            relay_busy: false,
+            relay_error: None,
+            relay_warning: None,
             sync: None,
         });
+        let init = self.prefs.default_relay_url.clone().unwrap_or_default();
+        self.share_auto_relay_url = Some(init.clone());
+        self.pending_share_relay_url_init = Some(init);
+        self.pending_share_relay_admin_clear = true;
         if let Some(api) = self.api.clone() {
             let tx = self.event_tx.clone();
             api.clone().spawn_future(async move {
-                let result = api.fetch_members(&pid).await;
+                let (members_res, sync_res) =
+                    tokio::join!(api.fetch_members(&pid), api.fetch_sync_status(&pid));
                 let _ = tx.send(AppEvent::ShareMembers {
                     project_id: pid.clone(),
-                    result,
+                    gen: open_gen,
+                    result: members_res,
                 });
-                let result = api.fetch_sync_status(&pid).await;
                 let _ = tx.send(AppEvent::ShareSync {
                     project_id: pid,
-                    result,
+                    gen: open_relay_gen,
+                    result: sync_res,
                 });
             });
         } else if let Some(st) = self.share.as_mut() {
@@ -1731,6 +2066,11 @@ impl CboardApp {
 
     pub fn close_share(&mut self, cx: &mut Context<Self>) {
         if self.share.take().is_some() {
+            self.share_gen = self.share_gen.wrapping_add(1);
+            self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+            self.share_auto_relay_url = None;
+            self.pending_share_relay_url_init = None;
+            self.pending_share_relay_admin_clear = false;
             self.pending_root_focus = true;
             cx.notify();
         }
@@ -1741,6 +2081,7 @@ impl CboardApp {
             return;
         };
         let pid = st.project_id.clone();
+        let vis_gen = self.share_gen;
         if let Some(api) = self.api.clone() {
             st.busy = true;
             st.error = None;
@@ -1749,6 +2090,7 @@ impl CboardApp {
                 let result = api.set_project_visibility(&pid, visibility).await;
                 let _ = tx.send(AppEvent::ShareVisibility {
                     project_id: pid,
+                    gen: vis_gen,
                     result,
                 });
             });
@@ -1764,7 +2106,135 @@ impl CboardApp {
     pub fn copy_share_link(&mut self, link: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link));
         if let Some(st) = self.share.as_mut() {
-            st.copied = true;
+            st.local_copied = true;
+        }
+        cx.notify();
+    }
+
+    pub fn copy_share_invite(&mut self, invite: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(invite));
+        if let Some(st) = self.share.as_mut() {
+            st.invite_copied = true;
+        }
+        cx.notify();
+    }
+
+    pub fn create_share_relay(&mut self, cx: &mut Context<Self>) {
+        let raw_url = self.share_relay_url_input.read(cx).value().to_string();
+        let raw_admin = self.share_relay_admin_input.read(cx).value().to_string();
+        let Some(st) = self
+            .share
+            .as_mut()
+            .filter(|st| st.can_change && !st.relay_busy)
+        else {
+            return;
+        };
+        let clean_url = match validate_relay_url(&raw_url) {
+            Ok(u) => u,
+            Err(err) => {
+                st.relay_error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        let pid = st.project_id.clone();
+        st.relay_error = None;
+        st.relay_warning = None;
+        if let Some(api) = self.api.clone() {
+            st.relay_busy = true;
+            self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+            let op_gen = self.share_relay_gen;
+            let tx = self.event_tx.clone();
+            let admin_opt = (!raw_admin.trim().is_empty()).then(|| raw_admin.trim().to_owned());
+            api.clone().spawn_future(async move {
+                let result = api
+                    .share_project_relay(&pid, &clean_url, admin_opt.as_deref())
+                    .await;
+                let _ = tx.send(AppEvent::ShareRelayUpdated {
+                    project_id: pid,
+                    gen: op_gen,
+                    result,
+                });
+            });
+        } else {
+            st.relay_error = Some("Relay sharing requires a live server connection.".to_owned());
+        }
+        cx.notify();
+    }
+
+    pub fn regenerate_share_relay(&mut self, cx: &mut Context<Self>) {
+        let raw_url = self.share_relay_url_input.read(cx).value().to_string();
+        let raw_admin = self.share_relay_admin_input.read(cx).value().to_string();
+        let Some(st) = self
+            .share
+            .as_mut()
+            .filter(|st| st.can_change && !st.relay_busy)
+        else {
+            return;
+        };
+        let url_opt = if raw_url.trim().is_empty() {
+            None
+        } else {
+            match validate_relay_url(&raw_url) {
+                Ok(u) => Some(u),
+                Err(err) => {
+                    st.relay_error = Some(err);
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        let pid = st.project_id.clone();
+        st.relay_error = None;
+        st.relay_warning = None;
+        if let Some(api) = self.api.clone() {
+            st.relay_busy = true;
+            self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+            let op_gen = self.share_relay_gen;
+            let tx = self.event_tx.clone();
+            let admin_opt = (!raw_admin.trim().is_empty()).then(|| raw_admin.trim().to_owned());
+            api.clone().spawn_future(async move {
+                let result = api
+                    .regenerate_project_relay(&pid, url_opt.as_deref(), admin_opt.as_deref())
+                    .await;
+                let _ = tx.send(AppEvent::ShareRelayUpdated {
+                    project_id: pid,
+                    gen: op_gen,
+                    result,
+                });
+            });
+        } else {
+            st.relay_error = Some("Relay sharing requires a live server connection.".to_owned());
+        }
+        cx.notify();
+    }
+
+    pub fn revoke_share_relay(&mut self, cx: &mut Context<Self>) {
+        let Some(st) = self
+            .share
+            .as_mut()
+            .filter(|st| st.can_change && !st.relay_busy)
+        else {
+            return;
+        };
+        let pid = st.project_id.clone();
+        st.relay_error = None;
+        st.relay_warning = None;
+        if let Some(api) = self.api.clone() {
+            st.relay_busy = true;
+            self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+            let op_gen = self.share_relay_gen;
+            let tx = self.event_tx.clone();
+            api.clone().spawn_future(async move {
+                let result = api.revoke_project_relay(&pid).await;
+                let _ = tx.send(AppEvent::ShareRelayRevoked {
+                    project_id: pid,
+                    gen: op_gen,
+                    result,
+                });
+            });
+        } else {
+            st.relay_error = Some("Relay sharing requires a live server connection.".to_owned());
         }
         cx.notify();
     }
@@ -1881,6 +2351,7 @@ impl CboardApp {
         }
         self.reset_project_workspace_state(cx);
         self.pending_restore_project = None;
+        self.project_scope = ProjectScope::All;
         self.active_project_id = Some(project_id.clone());
         self.prefs.last_active_project = Some(project_id.clone());
         self.persist_prefs();
@@ -2034,7 +2505,21 @@ impl CboardApp {
         if self.surface == Surface::Canvas && surface != Surface::Canvas {
             self.flush_pending_canvas_edits(cx);
         }
-        if !matches!(surface, Surface::Home | Surface::Settings) && self.active_project_id.is_none()
+        if surface == Surface::Home {
+            if self.active_project_id.is_some() || self.share.is_some() {
+                self.leave_active_project(false, cx);
+            } else {
+                self.conn = if self.api.is_none()
+                    || self.projects_error.is_some()
+                    || self.server_healthy == Some(false)
+                {
+                    ConnState::Offline
+                } else {
+                    ConnState::Live
+                };
+            }
+        } else if !matches!(surface, Surface::Home | Surface::Settings)
+            && self.active_project_id.is_none()
         {
             if let Some(first) = self.projects.iter().find(|p| !p.archived) {
                 let id = first.id.clone();
@@ -2998,6 +3483,7 @@ impl CboardApp {
 
     fn is_text_input_focused(&self, window: &Window, cx: &App) -> bool {
         self.modal.is_some()
+            || self.share.is_some()
             || self.palette_open
             || self.workspace_editing
             || self.viewport.read(cx).is_editing_text()
@@ -3202,6 +3688,10 @@ impl CboardApp {
             window,
             cx,
         );
+    }
+
+    pub fn open_join_project_modal(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.open_modal_with_value(AppModal::JoinProject, String::new(), window, cx);
     }
 
     pub fn toggle_new_project_visibility(&mut self, cx: &mut Context<Self>) {
@@ -3438,10 +3928,32 @@ impl CboardApp {
                         visibility: vis.to_owned(),
                         owner_id: "u-local".to_owned(),
                         archived: false,
+                        ..ProjectEntry::default()
                     };
                     self.projects.insert(0, entry);
                     self.modal = None;
                     self.open_project(id, window, cx);
+                    return;
+                }
+            }
+            AppModal::JoinProject => {
+                let invite = typed.trim().to_owned();
+                if invite.is_empty() {
+                    self.modal_error = Some("Enter a cboard://join?... invite link.".to_owned());
+                    cx.notify();
+                    return;
+                }
+                if let Some(api) = self.api.clone() {
+                    self.modal_busy = true;
+                    let tx = self.event_tx.clone();
+                    let api_call = Arc::clone(&api);
+                    api.spawn_future(async move {
+                        let res = api_call.join_project_relay(&invite).await;
+                        let _ = tx.send(AppEvent::ProjectJoined(res));
+                    });
+                } else {
+                    self.modal_error = Some("Cannot join an invite while offline.".to_owned());
+                    cx.notify();
                     return;
                 }
             }
@@ -3480,6 +3992,10 @@ impl CboardApp {
                         p.archived = true;
                     }
                     self.modal = None;
+                    if self.prefs.last_active_project.as_deref() == Some(id.as_str()) {
+                        self.prefs.last_active_project = None;
+                        self.persist_prefs();
+                    }
                     if self.active_project_id.as_deref() == Some(id.as_str()) {
                         self.clear_active_project_state(cx);
                     }
@@ -3497,6 +4013,10 @@ impl CboardApp {
                 } else {
                     self.projects.retain(|p| p.id != id);
                     self.modal = None;
+                    if self.prefs.last_active_project.as_deref() == Some(id.as_str()) {
+                        self.prefs.last_active_project = None;
+                        self.persist_prefs();
+                    }
                     if self.active_project_id.as_deref() == Some(id.as_str()) {
                         self.clear_active_project_state(cx);
                     }
@@ -4040,6 +4560,17 @@ impl Render for CboardApp {
             self.pending_root_focus = false;
             self.focus_handle.focus(window, cx);
         }
+        if let Some(initial_url) = self.pending_share_relay_url_init.take() {
+            self.share_relay_url_input.update(cx, |input, cx| {
+                input.set_value(initial_url, window, cx);
+            });
+        }
+        if self.pending_share_relay_admin_clear {
+            self.pending_share_relay_admin_clear = false;
+            self.share_relay_admin_input.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+            });
+        }
         let modal_input_value = self.modal_input.read(cx).value().to_string();
         let p = palette(self.theme_mode);
         let active_title = self.active_project_title();
@@ -4246,8 +4777,8 @@ impl Render for CboardApp {
                 &self.server_url,
                 self.project_scope,
                 &self.session_principal,
+                self.prefs.last_active_project.as_deref(),
                 &self.search_input,
-                &self.search_query,
                 cx,
             ),
             Surface::Canvas => render_canvas_surface(
@@ -4331,7 +4862,7 @@ impl Render for CboardApp {
             None => "cboard".to_owned(),
         };
 
-        let modal_open = self.modal.is_some();
+        let modal_open = self.modal.is_some() || self.share.is_some();
 
         div()
             .id("cboard-root")
@@ -4377,7 +4908,11 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &ToggleSidebars, window, cx| {
                 // Ctrl+\ is Clear formatting while a document block is open (this binding has no
                 // context, so it outranks the Documents view's own).
-                if this.surface == Surface::Documents && !this.palette_open && this.modal.is_none() {
+                if this.surface == Surface::Documents
+                    && !this.palette_open
+                    && this.modal.is_none()
+                    && this.share.is_none()
+                {
                     if let Some(docs) = this.user_docs.clone() {
                         if docs.read(cx).is_editing_block() {
                             docs.update(cx, |n, cx| n.clear_formatting(window, cx));
@@ -4723,7 +5258,14 @@ impl Render for CboardApp {
             .child(body)
             .when_some(self.share.clone(), |this, st| {
                 let link = format!("{}/next/?project={}", self.server_url, st.project_id);
-                this.child(render_share(p, &st, &link, cx))
+                this.child(render_share(
+                    p,
+                    &st,
+                    &link,
+                    &self.share_relay_url_input,
+                    &self.share_relay_admin_input,
+                    cx,
+                ))
             })
             .when(!self.toasts.is_empty(), |this| this.child(self.render_toasts(p, cx)))
             .when(self.palette_open, |this| {
@@ -5181,6 +5723,7 @@ impl CboardApp {
                             .id("live-status-pill")
                             .test_support()
                             .flex_none()
+                            .when(!narrow, |this| this.w(px(128.0)).justify_center())
                             .px(px(if narrow { 7.0 } else { 9.0 }))
                             .py(px(4.0))
                             .rounded(px(999.0))
@@ -5190,10 +5733,18 @@ impl CboardApp {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().size(px(7.0)).rounded(px(999.0)).bg(conn_dot))
+                            .child(
+                                div()
+                                    .size(px(7.0))
+                                    .flex_none()
+                                    .rounded(px(999.0))
+                                    .bg(conn_dot),
+                            )
                             .when(!narrow, |this| {
                                 this.child(
                                     div()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(px(11.5))
                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                                         .text_color(p.text_2)
@@ -5338,6 +5889,7 @@ mod tests {
                         owner_id: String::new(),
                         visibility: "private".into(),
                         archived: false,
+                        ..ProjectEntry::default()
                     }],
                     Some("p1".into()),
                     None,

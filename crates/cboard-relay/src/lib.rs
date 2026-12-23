@@ -9,7 +9,7 @@ use axum::{
     },
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Router,
 };
 use cboard_core::presence::AssetNotify;
@@ -27,7 +27,7 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 pub const MAX_BLOB_BYTES: usize = 50 * 1024 * 1024;
 pub const ROOM_BLOB_QUOTA_BYTES: i64 = 500 * 1024 * 1024;
@@ -53,6 +53,14 @@ struct RoomState {
     doc: LoroDoc,
     next_seq: i64,
     peers: HashMap<u64, mpsc::UnboundedSender<Message>>,
+    revoked: bool,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl RoomState {
+    fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
 }
 
 struct AppState {
@@ -159,6 +167,7 @@ pub fn build_router_with_quota(cfg: RelayConfig, blob_quota: i64) -> Result<Rout
     Ok(Router::new()
         .route("/healthz", get(healthz))
         .route("/rooms", post(create_room))
+        .route("/rooms/{room_id}", delete(delete_room))
         .route("/ws/rooms/{room_id}", get(ws_room))
         .route(
             "/rooms/{room_id}/blobs/{sha256}",
@@ -227,16 +236,30 @@ fn get_or_load_room(st: &AppState, room_id: &str) -> Result<Arc<Mutex<RoomState>
         (doc, max_seq)
     };
     let mut rooms = st.rooms.lock().unwrap_or_else(|p| p.into_inner());
-    let room = rooms
-        .entry(room_id.to_owned())
-        .or_insert_with(|| {
-            Arc::new(Mutex::new(RoomState {
-                doc,
-                next_seq: max_seq + 1,
-                peers: HashMap::new(),
-            }))
-        })
-        .clone();
+    if let Some(r) = rooms.get(room_id) {
+        return Ok(Arc::clone(r));
+    }
+    let exists: bool = {
+        let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM rooms WHERE room_id = ?1)",
+            [room_id],
+            |r| r.get(0),
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    };
+    if !exists {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let (shutdown_tx, _) = watch::channel(false);
+    let room = Arc::new(Mutex::new(RoomState {
+        doc,
+        next_seq: max_seq + 1,
+        peers: HashMap::new(),
+        revoked: false,
+        shutdown_tx,
+    }));
+    rooms.insert(room_id.to_owned(), Arc::clone(&room));
     Ok(room)
 }
 
@@ -293,6 +316,38 @@ async fn create_room(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Res
     )
 }
 
+async fn delete_room(
+    State(st): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = verify_room_token(&st, &room_id, &headers) {
+        return code.into_response();
+    }
+    let deleted = {
+        let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
+        conn.execute("DELETE FROM rooms WHERE room_id = ?1", [&room_id])
+    };
+    match deleted {
+        Ok(0) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => {}
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+    let removed = {
+        let mut rooms = st.rooms.lock().unwrap_or_else(|p| p.into_inner());
+        rooms.remove(&room_id)
+    };
+    if let Some(room) = removed {
+        let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
+        r.revoked = true;
+        for (_, peer) in r.peers.drain() {
+            let _ = peer.send(Message::Close(None));
+        }
+        let _ = r.shutdown_tx.send(true);
+    }
+    json_res(StatusCode::OK, json!({ "ok": true }))
+}
+
 async fn ws_room(
     State(st): State<Arc<AppState>>,
     Path(room_id): Path<String>,
@@ -320,21 +375,52 @@ async fn handle_socket(
 ) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
-    {
+    let shutdown_rx = {
         let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
-        r.peers.insert(conn_id, tx.clone());
-    }
+        if r.revoked {
+            None
+        } else {
+            r.peers.insert(conn_id, tx.clone());
+            Some(r.subscribe_shutdown())
+        }
+    };
+    let Some(mut shutdown_rx) = shutdown_rx else {
+        let _ = sink.send(Message::Close(None)).await;
+        let _ = sink.close().await;
+        return;
+    };
 
-    let writer = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if sink.send(msg).await.is_err() {
-                break;
+    let mut writer_shutdown = shutdown_rx.clone();
+    let mut writer = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                msg = rx.recv() => {
+                    let Some(msg) = msg else { break; };
+                    let is_close = matches!(msg, Message::Close(_));
+                    if sink.send(msg).await.is_err() || is_close {
+                        break;
+                    }
+                }
+                res = writer_shutdown.changed() => {
+                    if res.is_err() || *writer_shutdown.borrow() {
+                        let _ = sink.send(Message::Close(None)).await;
+                        break;
+                    }
+                }
             }
         }
     });
 
-    while let Some(Ok(msg)) = stream.next().await {
-        match msg {
+    loop {
+        tokio::select! {
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            next = stream.next() => {
+                let Some(Ok(msg)) = next else { break; };
+                match msg {
             Message::Binary(data) => {
                 if data.is_empty() {
                     continue;
@@ -376,6 +462,9 @@ async fn handle_socket(
                         }
                         let recipients = {
                             let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
+                            if r.revoked {
+                                break;
+                            }
                             let seq = r.next_seq;
                             let persisted = {
                                 let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
@@ -450,6 +539,8 @@ async fn handle_socket(
             }
             Message::Close(_) => break,
             Message::Ping(_) | Message::Pong(_) => {}
+                }
+            }
         }
     }
 
@@ -457,7 +548,13 @@ async fn handle_socket(
         let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
         r.peers.remove(&conn_id);
     }
-    writer.abort();
+    drop(tx);
+    if tokio::time::timeout(std::time::Duration::from_millis(200), &mut writer)
+        .await
+        .is_err()
+    {
+        writer.abort();
+    }
 }
 
 /// Sends `frame` to every peer of the room except `from`. Never touches persisted state.

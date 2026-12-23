@@ -1473,6 +1473,7 @@ dependencies = [
  "cboard-core",
  "cboard-desktop-gpui",
  "cboard-graph-layout",
+ "cboard-relay",
  "cboard-server",
  "cboard-storage",
  "cboard-web",

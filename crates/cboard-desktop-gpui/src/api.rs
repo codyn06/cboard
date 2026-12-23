@@ -66,6 +66,26 @@ pub struct SyncInfo {
     pub relay_url: Option<String>,
     #[serde(default)]
     pub invite_uri: Option<String>,
+    #[serde(default)]
+    pub room_id: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RevokeReply {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub remote_revoked: bool,
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 /// One person with access to a project (`GET /v1/projects/{id}/members`).
@@ -244,6 +264,17 @@ impl ApiClient {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, String> {
+        self.send_mutating_json_with_timeout(method, path, body, None)
+            .await
+    }
+
+    async fn send_mutating_json_with_timeout(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Value, String> {
         for attempt in 0..2 {
             let sess = self.fetch_session().await?;
             let url = format!("{}{path}", self.base_url);
@@ -251,6 +282,9 @@ impl ApiClient {
                 .http
                 .request(method.clone(), &url)
                 .header(ORIGIN, &self.base_url);
+            if let Some(t) = timeout {
+                req = req.timeout(t);
+            }
             if !sess.cookie_pair.is_empty() {
                 req = req.header(COOKIE, &sess.cookie_pair);
             }
@@ -288,7 +322,9 @@ impl ApiClient {
     }
 
     pub async fn fetch_projects(&self) -> Result<Vec<ProjectEntry>, String> {
-        let env: ProjectsEnvelope = self.send_get("/v1/graph/projects").await?;
+        let env: ProjectsEnvelope = self
+            .send_get("/v1/graph/projects?include_metrics=true")
+            .await?;
         Ok(env.projects)
     }
 
@@ -316,6 +352,83 @@ impl ApiClient {
     pub async fn fetch_sync_status(&self, project_id: &str) -> Result<SyncInfo, String> {
         let pid = percent_encode_component(project_id);
         self.send_get(&format!("/v1/projects/{pid}/sync")).await
+    }
+
+    pub async fn share_project_relay(
+        &self,
+        project_id: &str,
+        relay_url: &str,
+        admin_key: Option<&str>,
+    ) -> Result<SyncInfo, String> {
+        let pid = percent_encode_component(project_id);
+        let mut body = serde_json::Map::new();
+        body.insert("relay_url".into(), json!(relay_url.trim()));
+        if let Some(key) = admin_key.map(str::trim).filter(|s| !s.is_empty()) {
+            body.insert("admin_key".into(), json!(key));
+        }
+        let reply = self
+            .send_mutating_json_with_timeout(
+                Method::POST,
+                &format!("/v1/projects/{pid}/sync/share"),
+                Some(Value::Object(body)),
+                Some(std::time::Duration::from_secs(60)),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|e| format!("invalid sync share reply: {e}"))
+    }
+
+    pub async fn revoke_project_relay(&self, project_id: &str) -> Result<RevokeReply, String> {
+        let pid = percent_encode_component(project_id);
+        let reply = self
+            .send_mutating_json_with_timeout(
+                Method::DELETE,
+                &format!("/v1/projects/{pid}/sync"),
+                None,
+                Some(std::time::Duration::from_secs(15)),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|e| format!("invalid sync revoke reply: {e}"))
+    }
+
+    pub async fn regenerate_project_relay(
+        &self,
+        project_id: &str,
+        relay_url: Option<&str>,
+        admin_key: Option<&str>,
+    ) -> Result<SyncInfo, String> {
+        let pid = percent_encode_component(project_id);
+        let mut body = serde_json::Map::new();
+        if let Some(url) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
+            body.insert("relay_url".into(), json!(url));
+        }
+        if let Some(key) = admin_key.map(str::trim).filter(|s| !s.is_empty()) {
+            body.insert("admin_key".into(), json!(key));
+        }
+        let reply = self
+            .send_mutating_json_with_timeout(
+                Method::POST,
+                &format!("/v1/projects/{pid}/sync/regenerate"),
+                Some(Value::Object(body)),
+                Some(std::time::Duration::from_secs(60)),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|e| format!("invalid sync regenerate reply: {e}"))
+    }
+
+    pub async fn join_project_relay(&self, invite_uri: &str) -> Result<String, String> {
+        let reply = self
+            .send_mutating_json_with_timeout(
+                Method::POST,
+                "/v1/sync/join",
+                Some(json!({ "invite_uri": invite_uri.trim() })),
+                Some(std::time::Duration::from_secs(60)),
+            )
+            .await?;
+        reply
+            .get("project_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "missing project_id in sync join reply".to_owned())
     }
 
     /// `POST /v1/projects/{id}/visibility`; returns the stored visibility.
@@ -370,6 +483,7 @@ impl ApiClient {
             visibility: created.visibility,
             owner_id,
             archived: false,
+            ..ProjectEntry::default()
         })
     }
 
