@@ -181,6 +181,7 @@ pub fn resolve_project(db: &Db, user: &str, query: &str) -> Result<String, Strin
 
 /// CLI entrypoint for `cboard serve`.
 pub async fn run(cfg: ServeConfig) -> Result<(), String> {
+    let host = crate::config::normalize_loopback_host(&cfg.host)?;
     let started = Instant::now();
 
     std::fs::create_dir_all(&cfg.data_dir)
@@ -195,16 +196,22 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
     };
     let key = session_key(&cfg.data_dir)?;
 
-    let listener = tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port))
+    let listener = tokio::net::TcpListener::bind((host.as_str(), cfg.port))
         .await
-        .map_err(|e| bind_error(&cfg.host, cfg.port, &e))?;
-    let actual_port = listener
+        .map_err(|e| bind_error(&host, cfg.port, &e))?;
+    let local_addr = listener
         .local_addr()
-        .map_err(|e| format!("cannot read bound address: {e}"))?
-        .port();
+        .map_err(|e| format!("cannot read bound address: {e}"))?;
+    if !local_addr.ip().is_loopback() {
+        return Err(format!(
+            "refusing to bind non-loopback address {}: local cboard has no network authentication",
+            local_addr.ip()
+        ));
+    }
+    let actual_port = local_addr.port();
 
     let mut server_cfg = ServerConfig::new(Arc::new(db), key, user);
-    server_cfg.allowed_origins = allowed_origins(&cfg.host, actual_port);
+    server_cfg.allowed_origins = allowed_origins(&host, actual_port);
     server_cfg.web_dist = cfg.web_dir;
     server_cfg.embed_web = true;
     server_cfg.initial_active_project = initial_active_project;
@@ -215,7 +222,7 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
     };
     let app = build_app(server_cfg).map_err(|e| e.to_string())?;
 
-    let url = format_url(&cfg.host, actual_port);
+    let url = format_url(&host, actual_port);
     let elapsed_ms = started.elapsed().as_millis();
     println!("cboard listening on {url} (ready in {elapsed_ms}ms)");
     let _ = std::io::stdout().flush();

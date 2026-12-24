@@ -142,6 +142,7 @@ fn rpc_error(id: &Value, code: i64, message: impl Into<String>) -> Value {
 
 struct Session {
     data_dir: PathBuf,
+    explicit_data_dir: bool,
     health_cooldown: Duration,
     last_health_check: Option<Instant>,
     client_has_roots: bool,
@@ -163,10 +164,11 @@ fn note(message: &str) {
 
 impl Session {
     fn target(&mut self) -> &Target {
+        let explicit = self.explicit_data_dir;
         self.target.get_or_insert_with(|| {
             let cwd = std::env::current_dir().unwrap_or_default();
             let target = resolve_target(bound_root(&[], &cwd).as_deref());
-            note_target(&target);
+            note_target(&target, explicit);
             target
         })
     }
@@ -205,9 +207,9 @@ impl Session {
                 self.state = None;
                 self.last_health_check = None;
                 note("workspace roots changed; rebinding");
-                note_target(&target);
+                note_target(&target, self.explicit_data_dir);
             }
-            None => note_target(&target),
+            None => note_target(&target, self.explicit_data_dir),
             Some(_) => {}
         }
         self.target = Some(target);
@@ -241,6 +243,13 @@ impl Session {
             return Some(rpc_error(&id, SERVER_ERROR, error.clone()));
         }
         if target.hosted {
+            if self.explicit_data_dir {
+                return Some(rpc_error(
+                    &id,
+                    SERVER_ERROR,
+                    "cboard: --data-dir cannot be used with a hosted project",
+                ));
+            }
             // A hosted token is project-scoped; never fall back to a local database.
             let answer = post_rpc(
                 &target.api,
@@ -263,8 +272,10 @@ impl Session {
             };
         }
 
-        // Local target: check whether to proxy over HTTP or dispatch offline in-process.
-        let try_http = if self.state.is_some() {
+        // Explicit --data-dir enforces strict isolation: never probe or proxy to a running server.
+        let try_http = if self.explicit_data_dir {
+            false
+        } else if self.state.is_some() {
             let due = self
                 .last_health_check
                 .is_none_or(|t| t.elapsed() >= self.health_cooldown);
@@ -399,9 +410,15 @@ impl Session {
     }
 }
 
-fn note_target(target: &Target) {
+fn note_target(target: &Target, explicit_data_dir: bool) {
     match (&target.error, &target.project) {
         (Some(e), _) => note(e),
+        (None, Some(p)) if explicit_data_dir && !target.hosted => note(&format!(
+            "project {p} (in-process --data-dir; proxy disabled)"
+        )),
+        (None, None) if explicit_data_dir => {
+            note("no .cboard.json found (in-process --data-dir; proxy disabled)")
+        }
         (None, Some(p)) => note(&format!(
             "project {p} on {} ({})",
             target.api,
@@ -428,6 +445,7 @@ pub async fn run(cfg: McpConfig) -> Result<(), String> {
     });
     let mut session = Session {
         data_dir: cfg.data_dir,
+        explicit_data_dir: cfg.explicit_data_dir,
         health_cooldown: cfg.health_cooldown.unwrap_or(DEFAULT_HEALTH_COOLDOWN),
         last_health_check: None,
         client_has_roots: false,

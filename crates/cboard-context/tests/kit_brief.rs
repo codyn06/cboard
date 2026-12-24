@@ -500,6 +500,102 @@ fn release_lag_never_fails_in_a_directory_that_is_not_a_repo() {
     assert_eq!(release_lag(dir.path(), None), ReleaseLag::default());
 }
 
+#[test]
+fn release_lag_rejects_refspecs_and_git_flags_in_release_branch() {
+    use std::process::Command;
+
+    let git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let origin = tmp.path().join("origin.git");
+    let seed = tmp.path().join("seed");
+    let clone = tmp.path().join("clone");
+    std::fs::create_dir_all(&origin).unwrap();
+    std::fs::create_dir_all(&seed).unwrap();
+
+    git(&origin, &["init", "--bare", "-q", "-b", "main"]);
+    git(&seed, &["init", "-q", "-b", "main"]);
+    std::fs::write(seed.join("f.txt"), "v1\n").unwrap();
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-q", "-m", "base"]);
+    git(&seed, &["branch", "production"]);
+    std::fs::write(seed.join("f.txt"), "v2\n").unwrap();
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-q", "-m", "ahead on main"]);
+    git(
+        &seed,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&seed, &["push", "-q", "origin", "main", "production"]);
+
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    // Point local `victim` at `production` (base commit).
+    let base_sha = git(&clone, &["rev-parse", "origin/production"]);
+    git(&clone, &["branch", "victim", &base_sha]);
+
+    // Malicious refspec attempting to force-move local branch `victim` to `main`.
+    assert_eq!(
+        release_lag(&clone, Some("+refs/heads/main:refs/heads/victim")),
+        ReleaseLag::default()
+    );
+    assert_eq!(
+        git(&clone, &["rev-parse", "refs/heads/victim"]),
+        base_sha,
+        "release_lag must never move local branches via a refspec"
+    );
+
+    // Other invalid branch names and git flags are rejected.
+    for bad in [
+        "",
+        "-q",
+        "--upload-pack=evil",
+        "+production",
+        "main:victim",
+        "bad..branch",
+        "bad branch",
+        "@{-1}",
+    ] {
+        assert_eq!(
+            release_lag(&clone, Some(bad)),
+            ReleaseLag::default(),
+            "expected rejection for {bad:?}"
+        );
+    }
+
+    // Valid release branch still measures lag normally.
+    let ok = release_lag(&clone, Some("production"));
+    assert_eq!(ok.count, Some(1), "{ok:?}");
+    assert_eq!(ok.production_sha.as_deref(), Some(base_sha.as_str()));
+}
+
 // ---- run_brief_with
 
 #[tokio::test]

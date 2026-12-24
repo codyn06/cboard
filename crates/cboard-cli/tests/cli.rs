@@ -295,6 +295,39 @@ fn serve_fails_clearly_when_web_dir_missing() {
 }
 
 #[test]
+fn serve_refuses_non_loopback_host() {
+    for host in ["0.0.0.0", "::", "192.168.1.10", "example.com"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let out = Command::new(bin())
+            .args([
+                "serve",
+                "--host",
+                host,
+                "--port",
+                "0",
+                "--data-dir",
+                data_dir.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "host {host} should have been refused"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.to_ascii_lowercase().contains("loopback"),
+            "stderr for {host}: {stderr}"
+        );
+        assert!(
+            !data_dir.join("cboard.db").exists(),
+            "refused host {host} must not open or create cboard.db"
+        );
+    }
+}
+
+#[test]
 fn context_binary_prints_its_version() {
     for flag in ["--version", "-V"] {
         let out = Command::new(env!("CARGO_BIN_EXE_cboard-context"))

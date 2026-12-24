@@ -19,6 +19,7 @@ pub const USAGE: &str = "usage:
   cboard connect [--project UUID] [--server URL] [--goal TEXT] ...   (cboard connect --help)
   cboard init [--name TITLE] [--project UUID] [--data-dir PATH] [--sync-hook]
                         bind this repository to a local project (writes .cboard.json only;
+                        explicit --data-dir uses that database directly without contacting a server;
                         --sync-hook also installs a background git post-commit sync hook)
   cboard setup [--dry-run]
                         once per machine: global `cboard mcp` server and cboard-graph skill for
@@ -28,7 +29,8 @@ pub const USAGE: &str = "usage:
                         query_graph when .cboard.json is present)
   cboard mcp [--data-dir PATH]
                         stdio MCP server for the repository's project (proxies to the running
-                        server; a local project falls back to the database when none runs)
+                        server; a local project falls back to the database when none runs;
+                        explicit --data-dir stays strictly in-process and never proxies)
   cboard check | headers [--reference NAME]
   cboard brief [--format claude|plain] [--wait]
   cboard pack <target> [--budget N] [--format markdown|json]
@@ -42,7 +44,7 @@ pub const USAGE: &str = "usage:
 options:
   --data-dir PATH       database and session key directory (env CBOARD_DATA_DIR, else OS default)
   --port N              listen port (default 3847, as the desktop app)
-  --host HOST           bind host (default 127.0.0.1)
+  --host HOST           loopback bind host (default 127.0.0.1; non-loopback refused)
   --web-dir PATH        override embedded web bundle with a directory (env CBOARD_WEB_DIST)
   --project ID_OR_NAME  pin the active open project for MCP clients at startup
   --workspace PATH      bind that project's Workspace Docs to this git checkout (needs --project)
@@ -92,8 +94,10 @@ pub enum ContextCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpConfig {
-    /// Where `cboard.db` lives, for the offline fallback of a local project.
+    /// Where `cboard.db` lives, for the offline fallback (or isolated in-process mode).
     pub data_dir: PathBuf,
+    /// True when `--data-dir` was passed explicitly on the CLI (never proxy over HTTP).
+    pub explicit_data_dir: bool,
     /// Optional override for the offline-to-online `/healthz` probe cooldown (tests/internal).
     pub health_cooldown: Option<std::time::Duration>,
 }
@@ -103,6 +107,8 @@ pub struct InitConfig {
     pub name: Option<String>,
     pub project: Option<String>,
     pub data_dir: PathBuf,
+    /// True when `--data-dir` was passed explicitly on the CLI (never contact a running server).
+    pub explicit_data_dir: bool,
     pub sync_hook: bool,
 }
 
@@ -170,12 +176,13 @@ pub fn parse_args_with_env(
         }
         "-h" | "--help" => Ok(Command::Help),
         "serve" => parse_serve(&args[1..], &env),
-        "mcp" => parse_data_dir_only(&args[1..], &env).map(|data_dir| {
+        "mcp" => parse_data_dir_only(&args[1..], &env).map(|(data_dir, explicit_data_dir)| {
             let health_cooldown = env("CBOARD_MCP_HEALTH_COOLDOWN_MS")
                 .and_then(|v| v.parse::<u64>().ok())
                 .map(std::time::Duration::from_millis);
             Command::Mcp(McpConfig {
                 data_dir,
+                explicit_data_dir,
                 health_cooldown,
             })
         }),
@@ -279,6 +286,7 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
     if workspace.is_some() && project.is_none() {
         return Err("--workspace requires --project".into());
     }
+    let host = normalize_loopback_host(&host)?;
 
     Ok(Command::Serve(ServeConfig {
         data_dir: resolve_data_dir(data_dir_flag, env),
@@ -291,11 +299,32 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
     }))
 }
 
-/// `cboard mcp` takes only `--data-dir`.
+/// Validates and normalizes a loopback bind host (`localhost`, `127.0.0.0/8`, or `::1`/`[::1]`)
+/// into a form accepted by `TcpListener::bind` (trimmed, without IPv6 brackets).
+pub fn normalize_loopback_host(host: &str) -> Result<String, String> {
+    let h = host.trim();
+    if h.eq_ignore_ascii_case("localhost") {
+        return Ok("localhost".to_owned());
+    }
+    let bare = h
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(h);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        if ip.is_loopback() {
+            return Ok(ip.to_string());
+        }
+    }
+    Err(format!(
+        "refusing to bind non-loopback host {host}: local cboard has no network authentication; use a loopback host (127.0.0.1, localhost, or ::1)"
+    ))
+}
+
+/// `cboard mcp` takes only `--data-dir`. Returns `(resolved_dir, explicit_flag)`.
 fn parse_data_dir_only(
     args: &[String],
     env: &impl Fn(&str) -> Option<String>,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, bool), String> {
     let mut data_dir_flag: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
@@ -308,7 +337,8 @@ fn parse_data_dir_only(
         }
         i += 1;
     }
-    Ok(resolve_data_dir(data_dir_flag, env))
+    let explicit = data_dir_flag.is_some();
+    Ok((resolve_data_dir(data_dir_flag, env), explicit))
 }
 
 fn flag_value(
@@ -348,10 +378,12 @@ fn parse_init(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<
         }
         i += 1;
     }
+    let explicit_data_dir = data_dir_flag.is_some();
     Ok(Command::Init(InitConfig {
         name,
         project,
         data_dir: resolve_data_dir(data_dir_flag, env),
+        explicit_data_dir,
         sync_hook,
     }))
 }
@@ -692,7 +724,7 @@ mod tests {
                 "/flag/data",
                 "--port=8080",
                 "--host",
-                "0.0.0.0",
+                "::1",
                 "--web-dir",
                 "/flag/web",
                 "--open",
@@ -704,7 +736,7 @@ mod tests {
             cmd,
             Command::Serve(ServeConfig {
                 data_dir: PathBuf::from("/flag/data"),
-                host: "0.0.0.0".into(),
+                host: "::1".into(),
                 port: 8080,
                 web_dir: Some(PathBuf::from("/flag/web")),
                 project: None,
@@ -712,6 +744,33 @@ mod tests {
                 open_browser: true,
             })
         );
+    }
+
+    #[test]
+    fn serve_refuses_non_loopback_hosts_and_accepts_loopback() {
+        let none = |_: &str| None;
+        for (raw, want) in [
+            ("127.0.0.1", "127.0.0.1"),
+            (" 127.0.0.2 ", "127.0.0.2"),
+            ("localhost", "localhost"),
+            ("LOCALHOST", "localhost"),
+            ("::1", "::1"),
+            ("[::1]", "::1"),
+        ] {
+            let Command::Serve(cfg) = parse_args_with_env(&vec_s(&["serve", "--host", raw]), none)
+                .unwrap_or_else(|e| panic!("expected loopback host {raw:?} to be accepted: {e}"))
+            else {
+                panic!("expected serve");
+            };
+            assert_eq!(cfg.host, want, "normalized host for {raw:?}");
+        }
+        for bad in ["0.0.0.0", "::", "[::]", "192.168.1.5", "example.com", ""] {
+            let err = parse_args_with_env(&vec_s(&["serve", "--host", bad]), none).unwrap_err();
+            assert!(
+                err.to_ascii_lowercase().contains("loopback") || err.contains("needs a value"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
     }
 
     #[test]

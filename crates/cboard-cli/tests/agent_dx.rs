@@ -78,6 +78,20 @@ impl Mcp {
         let mut c = command(cwd);
         c.args(["mcp", "--data-dir"]).arg(data_dir);
         c.envs(envs.iter().copied());
+        Self::spawn(c)
+    }
+
+    /// Starts `cboard mcp` using `CBOARD_DATA_DIR` (not `--data-dir`), so proxying stays active
+    /// while any offline fallback still stays confined to the temp directory.
+    fn start_proxy(cwd: &Path, data_dir: &Path, envs: &[(&str, &str)]) -> Self {
+        let mut c = command(cwd);
+        c.arg("mcp");
+        c.env("CBOARD_DATA_DIR", data_dir);
+        c.envs(envs.iter().copied());
+        Self::spawn(c)
+    }
+
+    fn spawn(mut c: Command) -> Self {
         let mut child = c
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -216,7 +230,7 @@ async fn mcp_proxies_to_a_running_server_instead_of_opening_the_database() {
     let empty_path: PathBuf = empty.path().to_path_buf();
     let repo_path = repo.path().to_path_buf();
     let seen = tokio::task::spawn_blocking(move || {
-        let mut mcp = Mcp::start(&repo_path, &empty_path, &[]);
+        let mut mcp = Mcp::start_proxy(&repo_path, &empty_path, &[]);
         mcp.initialize();
         mcp.whoami()
     })
@@ -236,7 +250,7 @@ fn mcp_never_falls_back_to_the_database_for_a_hosted_project() {
         "https://cboard.invalid",
         Some("019a4000-0000-7000-8000-000000000011"),
     );
-    let mut mcp = Mcp::start(
+    let mut mcp = Mcp::start_proxy(
         repo.path(),
         data.path(),
         &[
@@ -267,7 +281,7 @@ fn mcp_hosted_without_a_token_is_an_error_not_a_fallback() {
         "https://cboard.invalid",
         Some("019a4000-0000-7000-8000-000000000011"),
     );
-    let mut mcp = Mcp::start(
+    let mut mcp = Mcp::start_proxy(
         repo.path(),
         data.path(),
         &[("CBOARD_TRUSTED_SERVERS", "https://cboard.invalid")],
@@ -430,7 +444,7 @@ async fn mcp_offline_to_online_handoff_and_online_to_offline_fallback() {
 
     tokio::task::spawn_blocking(move || {
         // Use a 150ms cooldown so rapid calls stay within cooldown while a 200ms sleep expires it.
-        let mut mcp = Mcp::start(
+        let mut mcp = Mcp::start_proxy(
             &repo_path,
             &data_path,
             &[("CBOARD_MCP_HEALTH_COOLDOWN_MS", "150")],
@@ -683,6 +697,176 @@ fn init_sync_hook_is_opt_in_and_installs_post_commit() {
     let hook = std::fs::read_to_string(&hook_path).unwrap();
     assert!(hook.contains("# cboard:begin sync-hook"), "{hook}");
     assert!(hook.contains("# cboard:end sync-hook"), "{hook}");
+}
+
+#[tokio::test]
+async fn mcp_explicit_data_dir_never_proxies_to_running_server() {
+    // Server A holds project A; isolated data dir B holds project B. Even though .cboard.json
+    // points at Server A, passing `--data-dir B` must answer strictly in-process from B and never
+    // touch Server A.
+    let (server_dir, server_project) = database("Server A");
+    let (isolated_dir, isolated_project) = database("Isolated B");
+
+    let db = Db::open(server_dir.path().join("cboard.db")).unwrap();
+    let user = ensure_local_user(&db, &SystemIdGen, SystemClock.now()).unwrap();
+    let mut cfg = ServerConfig::new(Arc::new(db), vec![7u8; 32], user);
+    cfg.initial_active_project = Some(server_project.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    cfg.allowed_origins = ServerConfig::loopback_origins(port);
+    let app = build_app(cfg).unwrap();
+    tokio::spawn(cboard_server::serve(
+        listener,
+        app,
+        std::future::pending::<()>(),
+    ));
+
+    let repo = repo(&format!("http://127.0.0.1:{port}"), Some(&isolated_project));
+    let repo_path = repo.path().to_path_buf();
+    let iso_path = isolated_dir.path().to_path_buf();
+
+    let (me, added) = tokio::task::spawn_blocking(move || {
+        let mut mcp = Mcp::start(&repo_path, &iso_path, &[]);
+        mcp.initialize();
+        let me = mcp.whoami();
+        let added = mcp.request(
+            "tools/call",
+            json!({
+                "name": "add_journal_entry",
+                "arguments": {
+                    "title": "Isolated note",
+                    "body_md": "Must land in B only",
+                    "kind": "note"
+                }
+            }),
+        );
+        (me, added)
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(me["data"]["project"]["id"], isolated_project.as_str());
+    assert!(added.get("error").is_none(), "{added}");
+    assert_ne!(
+        added["result"]["isError"],
+        json!(true),
+        "tool call failed: {added}"
+    );
+
+    let count_journal = |dir: &Path| -> i64 {
+        let db = Db::open(dir.join("cboard.db")).unwrap();
+        let conn = db.reader().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM journal_entries", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count_journal(isolated_dir.path()), 1);
+    assert_eq!(
+        count_journal(server_dir.path()),
+        0,
+        "server A must remain untouched when --data-dir B is passed"
+    );
+}
+
+#[tokio::test]
+async fn init_explicit_data_dir_never_creates_project_on_running_server() {
+    let (server_dir, _) = database("Server Existing");
+    let db = Db::open(server_dir.path().join("cboard.db")).unwrap();
+    let user = ensure_local_user(&db, &SystemIdGen, SystemClock.now()).unwrap();
+    let mut cfg = ServerConfig::new(Arc::new(db), vec![7u8; 32], user);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    cfg.allowed_origins = ServerConfig::loopback_origins(port);
+    let app = build_app(cfg).unwrap();
+    tokio::spawn(cboard_server::serve(
+        listener,
+        app,
+        std::future::pending::<()>(),
+    ));
+
+    let isolated_dir = tempfile::tempdir().unwrap();
+    let repo = repo(&format!("http://127.0.0.1:{port}"), None);
+    let repo_path = repo.path().to_path_buf();
+    let iso_path = isolated_dir.path().to_path_buf();
+    let (code, _out, err) =
+        tokio::task::spawn_blocking(move || init(&repo_path, &iso_path, &["--name", "Isolated"]))
+            .await
+            .unwrap();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(titles(isolated_dir.path()), ["Isolated"]);
+    assert_eq!(
+        titles(server_dir.path()),
+        ["Server Existing"],
+        "init --data-dir must not create a project on the running server"
+    );
+}
+
+#[tokio::test]
+async fn init_without_explicit_data_dir_uses_running_server_for_lookup_and_create() {
+    let (server_dir, existing_id) = database("Server App");
+    let db = Db::open(server_dir.path().join("cboard.db")).unwrap();
+    let user = ensure_local_user(&db, &SystemIdGen, SystemClock.now()).unwrap();
+    let mut cfg = ServerConfig::new(Arc::new(db), vec![7u8; 32], user);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    cfg.allowed_origins = ServerConfig::loopback_origins(port);
+    let app = build_app(cfg).unwrap();
+    tokio::spawn(cboard_server::serve(
+        listener,
+        app,
+        std::future::pending::<()>(),
+    ));
+
+    let server_url = format!("http://127.0.0.1:{port}");
+    let fallback_dir = tempfile::tempdir().unwrap();
+    let fallback_path = fallback_dir.path().to_path_buf();
+
+    // 1. Existing title lookup goes through the running server without touching fallback_dir.
+    let repo_a = repo(&server_url, None);
+    let repo_a_path = repo_a.path().to_path_buf();
+    let fb_a = fallback_path.clone();
+    let out_a = tokio::task::spawn_blocking(move || {
+        command(&repo_a_path)
+            .env("CBOARD_DATA_DIR", &fb_a)
+            .args(["init", "--name", "server app"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        out_a.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    let cfg_a: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo_a.path().join(".cboard.json")).unwrap())
+            .unwrap();
+    assert_eq!(cfg_a["projectId"], existing_id.as_str());
+    assert!(
+        !fallback_dir.path().join("cboard.db").exists(),
+        "online init must not open or create local DB"
+    );
+
+    // 2. New title creation goes through the running server without touching fallback_dir.
+    let repo_b = repo(&server_url, None);
+    let repo_b_path = repo_b.path().to_path_buf();
+    let fb_b = fallback_path.clone();
+    let out_b = tokio::task::spawn_blocking(move || {
+        command(&repo_b_path)
+            .env("CBOARD_DATA_DIR", &fb_b)
+            .args(["init", "--name", "Created Online"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        out_b.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_b.stderr)
+    );
+    assert_eq!(titles(server_dir.path()), ["Created Online", "Server App"]);
+    assert!(!fallback_dir.path().join("cboard.db").exists());
 }
 
 // --- setup ---

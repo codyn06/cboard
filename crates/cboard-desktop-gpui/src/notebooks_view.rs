@@ -2448,6 +2448,8 @@ pub struct PaintedInk {
 
 #[cfg(any(test, feature = "test-seams"))]
 thread_local! {
+    // Clippy 1.100 false-positives on `const { RefCell::new(Vec::new()) }` inside `thread_local!`.
+    #[allow(clippy::missing_const_for_thread_local)]
     static PAINTED_INK: RefCell<Vec<PaintedInk>> = const { RefCell::new(Vec::new()) };
 }
 

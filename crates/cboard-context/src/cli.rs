@@ -3,7 +3,7 @@
 use crate::api::{sync_snapshot, ContextApi, ContextApiOptions, SyncInfo};
 use crate::cache::FileHeadStore;
 use crate::config::{options, resolve_sync, sync_deadline, with_timeout_hint};
-use crate::extract::{code_config, extract};
+use crate::extract::{code_config, extract, git_toplevel};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,12 +25,13 @@ pub async fn sync(
     err: &mut dyn Write,
 ) -> Result<(), String> {
     let args = options(argv).map_err(|e| e.to_string())?;
-    let root = std::path::absolute(
+    let requested = std::path::absolute(
         args.get("repo")
             .map(PathBuf::from)
             .unwrap_or_else(|| cwd.to_path_buf()),
     )
     .map_err(|e| e.to_string())?;
+    let root = git_toplevel(&requested, Path::new("git"));
     let resolved = resolve_sync(&args, &root, env).map_err(|e| e.to_string())?;
     let deadline = sync_deadline(&args, resolved.local).map_err(|e| e.to_string())?;
     let heads = Arc::new(FileHeadStore::new(FileHeadStore::default_dir(env)));

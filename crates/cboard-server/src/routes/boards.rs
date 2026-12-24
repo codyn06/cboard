@@ -71,8 +71,11 @@ pub(crate) async fn respond(
         Ok(r) => r,
         Err(e) => e.into_response(),
     };
-    // Spec 8.1 item 1: any GET under /v1 starts the session.
-    if parts.method == Method::GET && st.claims_from(&parts.headers).is_none() {
+    // Spec 8.1 item 1: any GET under /v1 starts the session, unless refused by cross-site checks.
+    if parts.method == Method::GET
+        && same_site(&parts.headers, false, &st.allowed_origins)
+        && st.claims_from(&parts.headers).is_none()
+    {
         match st.mint() {
             Ok((_, cookie)) => add_cookie(&mut res, &cookie),
             Err(e) => return e.into_response(),

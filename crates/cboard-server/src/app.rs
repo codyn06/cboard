@@ -522,12 +522,12 @@ fn under(path: &str, prefix: &str) -> bool {
             .is_some_and(|r| r.starts_with('/'))
 }
 
-/// Top-level split: health, the API, reserved prefixes of later tickets, then the web bundle.
+/// Top-level split: Host guard, then health, the API, WebSockets, MCP, reserved prefixes, and web.
 pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<Body> {
-    let path = parts.uri.path().to_owned();
-    if path == "/healthz" {
-        return healthz(&parts.method);
+    if let Some(refusal) = routes::graph::guard_host(&parts.headers, &st.allowed_origins) {
+        return refusal;
     }
+    let path = parts.uri.path().to_owned();
     if under(&path, "/v1") {
         return api(st, parts, body).await;
     }
@@ -539,6 +539,12 @@ pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<B
     }
     if crate::mcp::route(&path) {
         return crate::mcp::respond(st, &parts, body).await;
+    }
+    if let Some(refusal) = routes::graph::guard_origin(&parts.headers, &st.allowed_origins) {
+        return refusal;
+    }
+    if path == "/healthz" {
+        return healthz(&parts.method);
     }
     // The rest of /mcp and /ws is reserved so the SPA fallback never answers it.
     if is_reserved(&path) {
