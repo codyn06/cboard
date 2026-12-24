@@ -1,17 +1,18 @@
 //! HTTP + WebSocket sync client for `cboard-relay`.
 
 use crate::{
+    chunk::{export_chunked_updates, MAX_UPDATE_PAYLOAD_BYTES},
     doc::{
-        apply_pending_archive, capture_project_into_doc, load_doc, project_doc_to_sqlite,
-        MissingBlob,
+        apply_pending_archive, capture_project_into_doc, load_doc, project_doc_in_conn,
+        MissingBlob, ProjectionOutcome,
     },
     RoomRecord, SyncError,
 };
 use cboard_core::seams::{Clock, SystemClock};
 use cboard_storage::Db;
 use futures_util::{SinkExt, StreamExt};
-use loro::{ExportMode, VersionVector};
-use rusqlite::{params, OptionalExtension};
+use loro::{ExportMode, LoroDoc, VersionVector};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, future::Future, pin::Pin, sync::Arc, time::Duration};
@@ -36,6 +37,15 @@ pub enum RoomCmd {
 
 pub type BoardChangedFn =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// Callback reporting the current room sync error (`Some(msg)` on error, `None` once healthy).
+pub type RoomErrorFn = Arc<dyn Fn(Option<String>) + Send + Sync>;
+
+fn report_error(on_error: &Option<RoomErrorFn>, err: Option<String>) {
+    if let Some(cb) = on_error {
+        cb(err);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InviteUri {
@@ -348,6 +358,39 @@ pub async fn fetch_missing_blobs(
     share_token: &str,
     missing: &[MissingBlob],
 ) {
+    fetch_missing_blobs_scoped(db, http, None, relay_url, room_id, share_token, missing).await;
+}
+
+pub(crate) async fn fetch_missing_blobs_for_project(
+    db: &Db,
+    http: &reqwest::Client,
+    project_id: &str,
+    relay_url: &str,
+    room_id: &str,
+    share_token: &str,
+    missing: &[MissingBlob],
+) {
+    fetch_missing_blobs_scoped(
+        db,
+        http,
+        Some(project_id),
+        relay_url,
+        room_id,
+        share_token,
+        missing,
+    )
+    .await;
+}
+
+async fn fetch_missing_blobs_scoped(
+    db: &Db,
+    http: &reqwest::Client,
+    project_id: Option<&str>,
+    relay_url: &str,
+    room_id: &str,
+    share_token: &str,
+    missing: &[MissingBlob],
+) {
     for blob in missing {
         let Ok(bytes) = download_blob(http, relay_url, room_id, share_token, &blob.sha256).await
         else {
@@ -359,21 +402,41 @@ pub async fn fetch_missing_blobs(
         }
         let byte_size = bytes.len() as i64;
         let _ = db.write(|conn| -> Result<(), crate::SyncError> {
-            conn.execute(
-                "INSERT OR IGNORE INTO whiteboard_files
-                   (board_id, sha256, mime, byte_size, data, created_by, author_kind, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    blob.board_id,
-                    blob.sha256,
-                    blob.mime,
-                    byte_size,
-                    bytes,
-                    blob.created_by,
-                    blob.author_kind,
-                    blob.created_at
-                ],
-            )?;
+            if let Some(pid) = project_id {
+                conn.execute(
+                    "INSERT OR IGNORE INTO whiteboard_files
+                       (board_id, sha256, mime, byte_size, data, created_by, author_kind, created_at)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+                      WHERE EXISTS (SELECT 1 FROM whiteboards WHERE id = ?1 AND project_id = ?9)",
+                    params![
+                        blob.board_id,
+                        blob.sha256,
+                        blob.mime,
+                        byte_size,
+                        bytes,
+                        blob.created_by,
+                        blob.author_kind,
+                        blob.created_at,
+                        pid
+                    ],
+                )?;
+            } else {
+                conn.execute(
+                    "INSERT OR IGNORE INTO whiteboard_files
+                       (board_id, sha256, mime, byte_size, data, created_by, author_kind, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        blob.board_id,
+                        blob.sha256,
+                        blob.mime,
+                        byte_size,
+                        bytes,
+                        blob.created_by,
+                        blob.author_kind,
+                        blob.created_at
+                    ],
+                )?;
+            }
             Ok(())
         });
     }
@@ -401,7 +464,7 @@ pub(crate) fn encode_frame(tag: u8, payload: &[u8]) -> Message {
     Message::Binary(buf.into())
 }
 
-/// One-shot push of a Loro snapshot/update to the relay (used during `share_project`).
+/// One-shot push of a single Loro snapshot/update to the relay.
 pub async fn push_update_once(
     relay_url: &str,
     room_id: &str,
@@ -409,19 +472,53 @@ pub async fn push_update_once(
     update_bytes: Vec<u8>,
     expected_vv: &VersionVector,
 ) -> Result<(), SyncError> {
+    push_updates_once(
+        relay_url,
+        room_id,
+        share_token,
+        vec![update_bytes],
+        expected_vv,
+    )
+    .await
+}
+
+/// One-shot push of one or more causally ordered Loro update chunks to the relay (used during
+/// `share_project` and `regenerate`). Rejects any chunk exceeding `MAX_UPDATE_PAYLOAD_BYTES`.
+pub async fn push_updates_once(
+    relay_url: &str,
+    room_id: &str,
+    share_token: &str,
+    updates: Vec<Vec<u8>>,
+    expected_vv: &VersionVector,
+) -> Result<(), SyncError> {
+    for chunk in &updates {
+        if chunk.len() > MAX_UPDATE_PAYLOAD_BYTES {
+            return Err(SyncError::PayloadTooLarge(format!(
+                "update chunk of {} bytes exceeds frame payload limit of {} bytes",
+                chunk.len(),
+                MAX_UPDATE_PAYLOAD_BYTES
+            )));
+        }
+    }
     let req = build_ws_request(relay_url, room_id, share_token)?;
-    tokio::time::timeout(Duration::from_secs(10), async move {
+    tokio::time::timeout(Duration::from_secs(30), async move {
         let (mut ws, _) = connect_async(req)
             .await
             .map_err(|e| SyncError::Ws(e.to_string()))?;
-        ws.send(encode_frame(TAG_UPDATE, &update_bytes))
+        for chunk in updates {
+            if chunk.is_empty() {
+                continue;
+            }
+            ws.send(encode_frame(TAG_UPDATE, &chunk))
+                .await
+                .map_err(|e| SyncError::Ws(e.to_string()))?;
+        }
+        // Send our `expected_vv` so the relay skips re-exporting the entire snapshot back to us,
+        // and require a relay TAG_VV ack covering `expected_vv` to confirm commit.
+        ws.send(encode_frame(TAG_VV, &expected_vv.encode()))
             .await
             .map_err(|e| SyncError::Ws(e.to_string()))?;
-        // Send VV and require a relay VV ack covering `expected_vv` so we know the relay committed it.
-        ws.send(encode_frame(TAG_VV, &VersionVector::new().encode()))
-            .await
-            .map_err(|e| SyncError::Ws(e.to_string()))?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let mut acked = false;
         while tokio::time::Instant::now() < deadline {
             let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -434,6 +531,7 @@ pub async fn push_update_once(
                         }
                     }
                 }
+                Ok(Some(Ok(Message::Binary(_)))) => {}
                 Ok(Some(Ok(Message::Ping(p)))) => {
                     let _ = ws.send(Message::Pong(p)).await;
                 }
@@ -462,7 +560,7 @@ pub async fn pull_initial_snapshot(
     share_token: &str,
 ) -> Result<Vec<u8>, SyncError> {
     let req = build_ws_request(relay_url, room_id, share_token)?;
-    tokio::time::timeout(Duration::from_secs(10), async move {
+    tokio::time::timeout(Duration::from_secs(30), async move {
         let (mut ws, _) = connect_async(req)
             .await
             .map_err(|e| SyncError::Ws(e.to_string()))?;
@@ -474,7 +572,7 @@ pub async fn pull_initial_snapshot(
         let doc = loro::LoroDoc::new();
         let mut relay_vv: Option<VersionVector> = None;
         let mut saw_any_update = false;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         while tokio::time::Instant::now() < deadline {
             if let Some(target_vv) = &relay_vv {
                 if doc.oplog_vv().includes_vv(target_vv) {
@@ -518,8 +616,8 @@ pub async fn pull_initial_snapshot(
     .map_err(|_| SyncError::Ws("relay snapshot pull timed out".into()))?
 }
 
-fn persist_room_doc(
-    db: &Db,
+fn persist_room_doc_in_conn(
+    conn: &Connection,
     project_id: &str,
     room_id: &str,
     doc: &loro::LoroDoc,
@@ -529,15 +627,39 @@ fn persist_room_doc(
         .map_err(|e| SyncError::Loro(format!("{e:?}")))?;
     let vv = doc.oplog_vv().encode();
     let now = SystemClock.now().to_string();
-    db.write(|conn| -> Result<(), SyncError> {
-        conn.execute(
-            "UPDATE project_sync_rooms
-                SET loro_snapshot = ?2, last_synced_vv = ?3, updated_at = ?4
-              WHERE project_id = ?1 AND room_id = ?5",
-            params![project_id, snapshot, vv, now, room_id],
-        )?;
-        Ok(())
-    })
+    conn.execute(
+        "UPDATE project_sync_rooms
+            SET loro_snapshot = ?2, last_synced_vv = ?3, updated_at = ?4
+          WHERE project_id = ?1 AND room_id = ?5",
+        params![project_id, snapshot, vv, now, room_id],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+fn persist_room_doc(
+    db: &Db,
+    project_id: &str,
+    room_id: &str,
+    doc: &loro::LoroDoc,
+) -> Result<(), SyncError> {
+    db.write(|conn| persist_room_doc_in_conn(conn, project_id, room_id, doc))
+}
+
+enum UpdateApplyError {
+    Malformed(String),
+    Sync(SyncError),
+}
+
+impl From<rusqlite::Error> for UpdateApplyError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sync(SyncError::Sql(e))
+    }
+}
+
+pub(crate) struct RoomLoopHooks {
+    pub on_board_changed: Option<BoardChangedFn>,
+    pub on_error: Option<RoomErrorFn>,
 }
 
 /// Persistent background WebSocket sync loop for one linked project.
@@ -549,12 +671,48 @@ pub async fn run_room_loop(
     http: reqwest::Client,
     local_user_id: String,
     room: RoomRecord,
-    mut cmd_rx: mpsc::UnboundedReceiver<RoomCmd>,
-    mut shutdown_rx: watch::Receiver<bool>,
+    cmd_rx: mpsc::UnboundedReceiver<RoomCmd>,
+    shutdown_rx: watch::Receiver<bool>,
     on_board_changed: Option<BoardChangedFn>,
 ) {
+    run_room_loop_with_hooks(
+        db,
+        http,
+        local_user_id,
+        room,
+        cmd_rx,
+        shutdown_rx,
+        RoomLoopHooks {
+            on_board_changed,
+            on_error: None,
+        },
+    )
+    .await;
+}
+
+pub(crate) async fn run_room_loop_with_hooks(
+    db: Arc<Db>,
+    http: reqwest::Client,
+    local_user_id: String,
+    room: RoomRecord,
+    mut cmd_rx: mpsc::UnboundedReceiver<RoomCmd>,
+    mut shutdown_rx: watch::Receiver<bool>,
+    hooks: RoomLoopHooks,
+) {
+    let RoomLoopHooks {
+        on_board_changed,
+        on_error,
+    } = hooks;
     let mut backoff = Duration::from_millis(250);
     let max_backoff = Duration::from_secs(30);
+    // Once a remote update fails projection, block all local captures until a subsequent update
+    // projects cleanly so stale SQLite rows are never pushed over peer work.
+    let mut projection_blocked = false;
+    let mut projection_error: Option<String> = None;
+    let mut send_error: Option<String> = None;
+    let publish_error = |proj: &Option<String>, send: &Option<String>| {
+        report_error(&on_error, proj.clone().or_else(|| send.clone()));
+    };
 
     loop {
         if *shutdown_rx.borrow() {
@@ -571,10 +729,9 @@ pub async fn run_room_loop(
         };
 
         let (mut ws, _) = match conn_res {
-            Ok(pair) => {
-                backoff = Duration::from_millis(250);
-                pair
-            }
+            // Backoff resets only once the relay answers (TAG_VV): a relay that accepts and then
+            // drops the socket must not turn this into a hot reconnect loop.
+            Ok(pair) => pair,
             Err(_) => {
                 tokio::select! {
                     _ = shutdown_rx.changed() => break,
@@ -585,8 +742,12 @@ pub async fn run_room_loop(
             }
         };
 
-        // Load latest persisted doc and capture any offline local SQLite changes before handshake.
-        let doc = {
+        // Load latest persisted doc and capture any offline local SQLite changes before handshake
+        // (unless a prior projection failed). `failed_doc` starts fresh per connection so catch-up
+        // starts cleanly from the persisted snapshot while keeping `projection_blocked` until a
+        // projection succeeds.
+        let mut failed_doc: Option<LoroDoc> = None;
+        let mut doc = {
             let snap: Option<Vec<u8>> = match db
                 .writer()
                 .query_row(
@@ -608,31 +769,49 @@ pub async fn run_room_loop(
                 Err(_) => break,
             }
         };
-        {
-            let conn = db.writer();
-            let _ = capture_project_into_doc(&conn, &room.project_id, &doc);
+        if !projection_blocked {
+            let candidate = doc.fork();
+            if candidate.set_peer_id(room.peer_id as u64).is_ok() {
+                match db.write(|conn| -> Result<bool, SyncError> {
+                    let changed = capture_project_into_doc(conn, &room.project_id, &candidate)?;
+                    if changed {
+                        persist_room_doc_in_conn(
+                            conn,
+                            &room.project_id,
+                            &room.room_id,
+                            &candidate,
+                        )?;
+                    }
+                    Ok(changed)
+                }) {
+                    Ok(true) => {
+                        doc = candidate;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!(
+                            "cboard-sync: capture failed on connect for project {}: {e}",
+                            room.project_id
+                        );
+                        send_error = Some(e.to_string());
+                        publish_error(&projection_error, &send_error);
+                    }
+                }
+            }
         }
-        let _ = persist_room_doc(&db, &room.project_id, &room.room_id, &doc);
 
         // Send our VersionVector to initiate bidirectional catch-up.
         let our_vv = doc.oplog_vv().encode();
         if ws.send(encode_frame(TAG_VV, &our_vv)).await.is_err() {
+            tokio::select! {
+                _ = shutdown_rx.changed() => break,
+                _ = tokio::time::sleep(backoff) => {}
+            }
+            backoff = (backoff * 2).min(max_backoff);
             continue;
         }
 
-        // Upload any local blobs not yet sent in this session before exchanging deltas.
         let mut uploaded_shas: HashSet<String> = HashSet::new();
-        let _ = upload_project_blobs(
-            Arc::clone(&db),
-            &http,
-            &room.project_id,
-            &room.relay_url,
-            &room.room_id,
-            &room.share_token,
-            &mut uploaded_shas,
-        )
-        .await;
-
         let mut last_sent_vv = doc.oplog_vv();
 
         loop {
@@ -643,14 +822,38 @@ pub async fn run_room_loop(
                 }
                 Some(_) = cmd_rx.recv() => {
                     while cmd_rx.try_recv().is_ok() {}
-                    let changed = {
-                        let conn = db.writer();
-                        capture_project_into_doc(&conn, &room.project_id, &doc).unwrap_or(false)
+                    if projection_blocked {
+                        continue;
+                    }
+                    let candidate = doc.fork();
+                    if candidate.set_peer_id(room.peer_id as u64).is_err() {
+                        continue;
+                    }
+                    let changed = match db.write(|conn| -> Result<bool, SyncError> {
+                        let changed = capture_project_into_doc(conn, &room.project_id, &candidate)?;
+                        if changed {
+                            persist_room_doc_in_conn(conn, &room.project_id, &room.room_id, &candidate)?;
+                        }
+                        Ok(changed)
+                    }) {
+                        Ok(true) => {
+                            doc = candidate;
+                            true
+                        }
+                        Ok(false) => false,
+                        Err(e) => {
+                            eprintln!(
+                                "cboard-sync: capture failed for project {}: {e}",
+                                room.project_id
+                            );
+                            send_error = Some(e.to_string());
+                            publish_error(&projection_error, &send_error);
+                            false
+                        }
                     };
                     if changed {
-                        // Persist snapshot and upload any newly added blobs BEFORE broadcasting
-                        // TAG_UPDATE so connected peers never race a 404 on blob download.
-                        let _ = persist_room_doc(&db, &room.project_id, &room.room_id, &doc);
+                        // Upload newly added blobs BEFORE broadcasting TAG_UPDATE so connected
+                        // peers never race a 404 on blob download.
                         let _ = upload_project_blobs(
                             Arc::clone(&db),
                             &http,
@@ -660,11 +863,38 @@ pub async fn run_room_loop(
                             &room.share_token,
                             &mut uploaded_shas,
                         ).await;
-                        if let Ok(delta) = doc.export(ExportMode::updates(&last_sent_vv)) {
-                            if !delta.is_empty() && ws.send(encode_frame(TAG_UPDATE, &delta)).await.is_err() {
-                                break;
+                        match export_chunked_updates(&doc, &last_sent_vv, MAX_UPDATE_PAYLOAD_BYTES) {
+                            Ok(chunks) => {
+                                let mut send_failed = false;
+                                for chunk in chunks {
+                                    if ws.send(encode_frame(TAG_UPDATE, &chunk)).await.is_err() {
+                                        send_failed = true;
+                                        break;
+                                    }
+                                }
+                                if send_failed {
+                                    break;
+                                }
+                                last_sent_vv = doc.oplog_vv();
+                                send_error = None;
+                                publish_error(&projection_error, &send_error);
                             }
-                            last_sent_vv = doc.oplog_vv();
+                            Err(SyncError::PayloadTooLarge(msg)) => {
+                                eprintln!(
+                                    "cboard-sync: project {} update too large to sync: {msg}",
+                                    room.project_id
+                                );
+                                send_error = Some(msg);
+                                publish_error(&projection_error, &send_error);
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "cboard-sync: export failed for project {}: {e}",
+                                    room.project_id
+                                );
+                                send_error = Some(e.to_string());
+                                publish_error(&projection_error, &send_error);
+                            }
                         }
                     }
                 }
@@ -675,40 +905,192 @@ pub async fn run_room_loop(
                             let payload = &data[1..];
                             match tag {
                                 TAG_VV => {
-                                    // Relay told us its VV: send everything we have that relay lacks.
+                                    backoff = Duration::from_millis(250);
                                     let relay_vv = VersionVector::decode(payload).unwrap_or_default();
-                                    if let Ok(missing_for_relay) = doc.export(ExportMode::updates(&relay_vv)) {
-                                        if !missing_for_relay.is_empty()
-                                            && ws.send(encode_frame(TAG_UPDATE, &missing_for_relay)).await.is_err()
-                                        {
-                                            break;
-                                        }
-                                    }
-                                    last_sent_vv = doc.oplog_vv();
-                                }
-                                TAG_UPDATE
-                                    if !payload.is_empty() && doc.import(payload).is_ok() =>
-                                {
-                                    if let Ok(outcome) = project_doc_to_sqlite(&db, &doc, &local_user_id) {
-                                        if !outcome.missing_blobs.is_empty() {
-                                            fetch_missing_blobs(
-                                                &db,
-                                                &http,
-                                                &room.relay_url,
-                                                &room.room_id,
-                                                &room.share_token,
-                                                &outcome.missing_blobs,
-                                            ).await;
-                                        }
-                                        let _ = apply_pending_archive(&db, &outcome);
-                                        if let Some(cb) = &on_board_changed {
-                                            for bid in outcome.changed_boards {
-                                                cb(bid).await;
+                                    if !projection_blocked {
+                                        let _ = upload_project_blobs(
+                                            Arc::clone(&db),
+                                            &http,
+                                            &room.project_id,
+                                            &room.relay_url,
+                                            &room.room_id,
+                                            &room.share_token,
+                                            &mut uploaded_shas,
+                                        )
+                                        .await;
+                                        match export_chunked_updates(&doc, &relay_vv, MAX_UPDATE_PAYLOAD_BYTES) {
+                                            Ok(chunks) => {
+                                                let mut send_failed = false;
+                                                for chunk in chunks {
+                                                    if ws.send(encode_frame(TAG_UPDATE, &chunk)).await.is_err() {
+                                                        send_failed = true;
+                                                        break;
+                                                    }
+                                                }
+                                                if send_failed {
+                                                    break;
+                                                }
+                                                last_sent_vv = doc.oplog_vv();
+                                                send_error = None;
+                                                publish_error(&projection_error, &send_error);
+                                            }
+                                            Err(SyncError::PayloadTooLarge(msg)) => {
+                                                eprintln!(
+                                                    "cboard-sync: project {} backlog too large to sync: {msg}",
+                                                    room.project_id
+                                                );
+                                                send_error = Some(msg);
+                                                publish_error(&projection_error, &send_error);
+                                            }
+                                            Err(e) => {
+                                                eprintln!(
+                                                    "cboard-sync: export failed for project {}: {e}",
+                                                    room.project_id
+                                                );
+                                                send_error = Some(e.to_string());
+                                                publish_error(&projection_error, &send_error);
                                             }
                                         }
                                     }
-                                    last_sent_vv = doc.oplog_vv();
-                                    let _ = persist_room_doc(&db, &room.project_id, &room.room_id, &doc);
+                                }
+                                TAG_UPDATE if !payload.is_empty() => {
+                                    let base = failed_doc.as_ref().unwrap_or(&doc);
+                                    let candidate = base.fork();
+                                    if candidate.set_peer_id(room.peer_id as u64).is_err() {
+                                        continue;
+                                    }
+                                    let remote_meta =
+                                        LoroDoc::decode_import_blob_meta(payload, false).ok();
+                                    let tx_res = db.write(|conn| -> Result<(bool, ProjectionOutcome), UpdateApplyError> {
+                                        let captured_local = if projection_blocked {
+                                            false
+                                        } else {
+                                            capture_project_into_doc(conn, &room.project_id, &candidate)
+                                                .map_err(UpdateApplyError::Sync)?
+                                        };
+                                        candidate
+                                            .import(payload)
+                                            .map_err(|e| UpdateApplyError::Malformed(format!("{e:?}")))?;
+                                        let outcome = project_doc_in_conn(
+                                            conn,
+                                            &candidate,
+                                            Some(&room.project_id),
+                                            &local_user_id,
+                                        )
+                                        .map_err(UpdateApplyError::Sync)?;
+                                        persist_room_doc_in_conn(
+                                            conn,
+                                            &room.project_id,
+                                            &room.room_id,
+                                            &candidate,
+                                        )
+                                        .map_err(UpdateApplyError::Sync)?;
+                                        Ok((captured_local, outcome))
+                                    });
+                                    match tx_res {
+                                        Ok((captured_local, outcome)) => {
+                                            doc = candidate;
+                                            projection_blocked = false;
+                                            failed_doc = None;
+                                            projection_error = None;
+                                            if !outcome.missing_blobs.is_empty() {
+                                                fetch_missing_blobs_for_project(
+                                                    &db,
+                                                    &http,
+                                                    &room.project_id,
+                                                    &room.relay_url,
+                                                    &room.room_id,
+                                                    &room.share_token,
+                                                    &outcome.missing_blobs,
+                                                )
+                                                .await;
+                                            }
+                                            let _ = apply_pending_archive(&db, &outcome);
+                                            if let Some(cb) = &on_board_changed {
+                                                for bid in outcome.changed_boards {
+                                                    cb(bid).await;
+                                                }
+                                            }
+                                            // Advance `last_sent_vv` ONLY by what the relay already
+                                            // sent us so unsent local ops (e.g. a prior PayloadTooLarge)
+                                            // are never skipped.
+                                            if let Some(meta) = remote_meta {
+                                                last_sent_vv.merge(&meta.partial_end_vv);
+                                            }
+                                            if captured_local {
+                                                let _ = upload_project_blobs(
+                                                    Arc::clone(&db),
+                                                    &http,
+                                                    &room.project_id,
+                                                    &room.relay_url,
+                                                    &room.room_id,
+                                                    &room.share_token,
+                                                    &mut uploaded_shas,
+                                                )
+                                                .await;
+                                                match export_chunked_updates(
+                                                    &doc,
+                                                    &last_sent_vv,
+                                                    MAX_UPDATE_PAYLOAD_BYTES,
+                                                ) {
+                                                    Ok(chunks) => {
+                                                        let mut send_failed = false;
+                                                        for chunk in chunks {
+                                                            if ws
+                                                                .send(encode_frame(TAG_UPDATE, &chunk))
+                                                                .await
+                                                                .is_err()
+                                                            {
+                                                                send_failed = true;
+                                                                break;
+                                                            }
+                                                        }
+                                                        if send_failed {
+                                                            break;
+                                                        }
+                                                        last_sent_vv = doc.oplog_vv();
+                                                        send_error = None;
+                                                    }
+                                                    Err(SyncError::PayloadTooLarge(msg)) => {
+                                                        eprintln!(
+                                                            "cboard-sync: project {} update too large to sync: {msg}",
+                                                            room.project_id
+                                                        );
+                                                        send_error = Some(msg);
+                                                    }
+                                                    Err(e) => {
+                                                        eprintln!(
+                                                            "cboard-sync: export failed for project {}: {e}",
+                                                            room.project_id
+                                                        );
+                                                        send_error = Some(e.to_string());
+                                                    }
+                                                }
+                                            }
+                                            publish_error(&projection_error, &send_error);
+                                        }
+                                        Err(UpdateApplyError::Malformed(msg)) => {
+                                            eprintln!(
+                                                "cboard-sync: ignored malformed update for project {}: {msg}",
+                                                room.project_id
+                                            );
+                                        }
+                                        Err(UpdateApplyError::Sync(err)) => {
+                                            eprintln!(
+                                                "cboard-sync: projection failed for project {}: {err}",
+                                                room.project_id
+                                            );
+                                            projection_error = Some(err.to_string());
+                                            publish_error(&projection_error, &send_error);
+                                            projection_blocked = true;
+                                            let next_failed = base.fork();
+                                            if next_failed.set_peer_id(room.peer_id as u64).is_ok()
+                                                && next_failed.import(payload).is_ok()
+                                            {
+                                                failed_doc = Some(next_failed);
+                                            }
+                                        }
+                                    }
                                 }
                                 _ => {}
                             }
@@ -722,6 +1104,11 @@ pub async fn run_room_loop(
                 }
             }
         }
+        tokio::select! {
+            _ = shutdown_rx.changed() => break,
+            _ = tokio::time::sleep(backoff) => {}
+        }
+        backoff = (backoff * 2).min(max_backoff);
     }
 }
 

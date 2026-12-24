@@ -1,21 +1,22 @@
 //! High-level `SyncManager` orchestrating background sync rooms, share, and join flows.
 
 use crate::{
+    chunk::{export_chunked_updates, MAX_UPDATE_PAYLOAD_BYTES},
     client::{
-        create_room, delete_room, fetch_missing_blobs, pull_initial_snapshot, push_update_once,
-        run_room_loop, upload_project_blobs, validate_relay_url, BoardChangedFn, InviteUri,
-        RoomCmd, SceneRoomInvite,
+        create_room, delete_room, fetch_missing_blobs_for_project, pull_initial_snapshot,
+        push_updates_once, run_room_loop_with_hooks, upload_project_blobs, validate_relay_url,
+        BoardChangedFn, InviteUri, RoomCmd, RoomErrorFn, RoomLoopHooks, SceneRoomInvite,
     },
     delete_project_sync,
     doc::{
         apply_pending_archive, capture_project_into_doc, doc_project_id, load_doc,
-        project_doc_to_sqlite,
+        project_doc_in_conn, ProjectionOutcome,
     },
     get_project_sync,
     hub::{SceneHub, SceneHubs},
     list_sync_rooms,
     scene_room::{
-        create_scene_room, get_scene_room, list_scene_rooms, run_scene_room_loop, store_scene_room,
+        create_scene_room, get_scene_room, list_scene_rooms, run_scene_room_loop_with_errors,
         SceneChangedFn, SceneRoomRecord,
     },
     scene_store::SceneStore,
@@ -23,8 +24,8 @@ use crate::{
 };
 use cboard_core::seams::{Clock, SystemClock};
 use cboard_storage::Db;
-use loro::ExportMode;
-use rusqlite::params;
+use loro::{ExportMode, VersionVector};
+use rusqlite::{params, OptionalExtension};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -51,6 +52,18 @@ struct RoomHandle {
     shutdown_tx: watch::Sender<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoomErrorSlot {
+    Legacy,
+    Scene,
+}
+
+#[derive(Debug, Default)]
+struct ProjectRoomErrors {
+    legacy: Option<String>,
+    scene: Option<String>,
+}
+
 pub struct SyncManager {
     db: Arc<Db>,
     http: reqwest::Client,
@@ -62,6 +75,7 @@ pub struct SyncManager {
     scene_rooms: Mutex<HashMap<String, RoomHandle>>,
     hubs: SceneHubs,
     on_scene_changed: Option<SceneChangedFn>,
+    room_errors: Arc<Mutex<HashMap<String, ProjectRoomErrors>>>,
     project_locks: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 
@@ -120,8 +134,25 @@ impl SyncManager {
             scene_rooms: Mutex::new(HashMap::new()),
             hubs: SceneHubs::default(),
             on_scene_changed: None,
+            room_errors: Arc::new(Mutex::new(HashMap::new())),
             project_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn error_callback(&self, project_id: &str, slot: RoomErrorSlot) -> RoomErrorFn {
+        let key = project_id.to_ascii_lowercase();
+        let errors = Arc::clone(&self.room_errors);
+        Arc::new(move |err: Option<String>| {
+            let mut map = errors.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = map.entry(key.clone()).or_default();
+            match slot {
+                RoomErrorSlot::Legacy => entry.legacy = err,
+                RoomErrorSlot::Scene => entry.scene = err,
+            }
+            if entry.legacy.is_none() && entry.scene.is_none() {
+                map.remove(&key);
+            }
+        })
     }
 
     fn project_lock(&self, project_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -162,13 +193,15 @@ impl SyncManager {
         let (cmd_rx, shutdown_rx) = replace_handle(&self.scene_rooms, &room.project_id);
         let hub = self.hubs.get(&room.project_id);
         let on_changed = self.on_scene_changed.clone();
-        tokio::spawn(run_scene_room_loop(
+        let on_error = Some(self.error_callback(&room.project_id, RoomErrorSlot::Scene));
+        tokio::spawn(run_scene_room_loop_with_errors(
             scene,
             hub,
             room,
             cmd_rx,
             shutdown_rx,
             on_changed,
+            on_error,
         ));
     }
 
@@ -220,10 +253,23 @@ impl SyncManager {
         let db = Arc::clone(&self.db);
         let http = self.http.clone();
         let user_id = self.local_user_id.clone();
-        let cb = self.on_board_changed.clone();
+        let hooks = RoomLoopHooks {
+            on_board_changed: self.on_board_changed.clone(),
+            on_error: Some(self.error_callback(&room.project_id, RoomErrorSlot::Legacy)),
+        };
         tokio::spawn(async move {
-            run_room_loop(db, http, user_id, room, cmd_rx, shutdown_rx, cb).await;
+            run_room_loop_with_hooks(db, http, user_id, room, cmd_rx, shutdown_rx, hooks).await;
         });
+    }
+
+    /// Returns the most recent sync error recorded for `project_id`, if any.
+    pub fn last_error(&self, project_id: &str) -> Option<String> {
+        let key = project_id.to_ascii_lowercase();
+        self.room_errors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+            .and_then(|e| e.legacy.clone().or_else(|| e.scene.clone()))
     }
 
     /// Signals the background sync task for `project_id` to capture local SQLite changes and push.
@@ -244,6 +290,10 @@ impl SyncManager {
                 let _ = handle.shutdown_tx.send(true);
             }
         }
+        self.room_errors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
     }
 
     /// Stops all active background room loops cleanly.
@@ -419,6 +469,7 @@ impl SyncManager {
             let conn = self.db.writer();
             capture_project_into_doc(&conn, &project_id, &doc)?;
         }
+        let chunks = export_chunked_updates(&doc, &VersionVector::new(), MAX_UPDATE_PAYLOAD_BYTES)?;
 
         let (room_id, share_token) = create_room(&self.http, &target_relay, admin_key).await?;
         struct CommittedRoom {
@@ -434,11 +485,11 @@ impl SyncManager {
             let expected_vv = doc.oplog_vv();
             let vv = expected_vv.encode();
 
-            push_update_once(
+            push_updates_once(
                 &target_relay,
                 &room_id,
                 &share_token,
-                snapshot.clone(),
+                chunks,
                 &expected_vv,
             )
             .await?;
@@ -644,6 +695,7 @@ pub async fn share_project(
         let conn = db.writer();
         capture_project_into_doc(&conn, &project_id, &doc)?;
     }
+    let chunks = export_chunked_updates(&doc, &VersionVector::new(), MAX_UPDATE_PAYLOAD_BYTES)?;
 
     let (room_id, share_token) = create_room(&http, &relay_url, admin_key).await?;
     let snapshot = doc
@@ -652,14 +704,7 @@ pub async fn share_project(
     let expected_vv = doc.oplog_vv();
     let vv = expected_vv.encode();
 
-    push_update_once(
-        &relay_url,
-        &room_id,
-        &share_token,
-        snapshot.clone(),
-        &expected_vv,
-    )
-    .await?;
+    push_updates_once(&relay_url, &room_id, &share_token, chunks, &expected_vv).await?;
     let mut uploaded = std::collections::HashSet::new();
     upload_project_blobs(
         Arc::clone(db),
@@ -709,31 +754,52 @@ async fn finish_join_project(
     doc: &loro::LoroDoc,
     local_user_id: &str,
 ) -> Result<String, SyncError> {
-    let outcome = project_doc_to_sqlite(db, doc, local_user_id)?;
-    if !outcome.missing_blobs.is_empty() {
-        fetch_missing_blobs(
-            db,
-            http,
-            &invite.relay_url,
-            &invite.room_id,
-            &invite.share_token,
-            &outcome.missing_blobs,
-        )
-        .await;
-    }
-    apply_pending_archive(db, &outcome)?;
-
+    let project_id = doc_project_id(doc)?.to_ascii_lowercase();
     let snapshot = doc
         .export(ExportMode::Snapshot)
         .map_err(|e| SyncError::Loro(format!("{e:?}")))?;
     let vv = doc.oplog_vv().encode();
     let now = SystemClock.now().to_string();
 
-    db.write(|conn| -> Result<(), SyncError> {
+    // Atomically refuse taking over an existing project not already linked to this exact room,
+    // project the doc confined to `project_id`, and persist the room link in one transaction.
+    let outcome = db.write(|conn| -> Result<ProjectionOutcome, SyncError> {
+        let project_exists: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)",
+            [&project_id],
+            |r| r.get(0),
+        )?;
+        if project_exists {
+            let linked: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT relay_url, room_id FROM project_sync_rooms WHERE project_id = ?1",
+                    [&project_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match linked {
+                Some((ref relay, ref room))
+                    if relay == &invite.relay_url && room == &invite.room_id => {}
+                _ => {
+                    return Err(SyncError::Conflict(format!(
+                        "project {project_id} already exists locally and is not linked to this room"
+                    )));
+                }
+            }
+        }
+        let outcome = project_doc_in_conn(conn, doc, Some(&project_id), local_user_id)?;
         conn.execute(
-            "INSERT OR REPLACE INTO project_sync_rooms
+            "INSERT INTO project_sync_rooms
                (project_id, room_id, relay_url, share_token, peer_id, loro_snapshot, last_synced_vv, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(project_id) DO UPDATE SET
+               share_token = excluded.share_token,
+               peer_id = excluded.peer_id,
+               loro_snapshot = excluded.loro_snapshot,
+               last_synced_vv = excluded.last_synced_vv,
+               updated_at = excluded.updated_at
+             WHERE project_sync_rooms.room_id = excluded.room_id
+               AND project_sync_rooms.relay_url = excluded.relay_url",
             params![
                 outcome.project_id,
                 invite.room_id,
@@ -745,11 +811,32 @@ async fn finish_join_project(
                 now
             ],
         )?;
-        Ok(())
+        if let Some(scene_room) = &invite.scene_room {
+            conn.execute(
+                "INSERT INTO project_scene_rooms(project_id, room_id, share_token, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(project_id) DO UPDATE SET
+                   room_id = excluded.room_id, share_token = excluded.share_token,
+                   updated_at = excluded.updated_at",
+                params![outcome.project_id, scene_room.room_id, scene_room.share_token, now],
+            )?;
+        }
+        Ok(outcome)
     })?;
-    if let Some(scene_room) = &invite.scene_room {
-        store_scene_room(db, &outcome.project_id, scene_room)?;
+
+    if !outcome.missing_blobs.is_empty() {
+        fetch_missing_blobs_for_project(
+            db,
+            http,
+            &outcome.project_id,
+            &invite.relay_url,
+            &invite.room_id,
+            &invite.share_token,
+            &outcome.missing_blobs,
+        )
+        .await;
     }
+    apply_pending_archive(db, &outcome)?;
 
     Ok(outcome.project_id)
 }

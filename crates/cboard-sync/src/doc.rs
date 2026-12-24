@@ -44,12 +44,14 @@ pub struct ProjectionOutcome {
 }
 
 /// Applies a deferred project archive after blob downloads complete.
+/// Preserves the local project's `visibility` as `archived_visibility`; visibility is never taken
+/// from remote sync.
 pub fn apply_pending_archive(db: &Db, outcome: &ProjectionOutcome) -> Result<(), SyncError> {
-    if let Some((at, vis)) = &outcome.pending_archive {
+    if let Some((at, _)) = &outcome.pending_archive {
         db.write(|conn| -> Result<(), SyncError> {
             conn.execute(
-                "UPDATE projects SET archived_at = ?2, archived_visibility = ?3 WHERE id = ?1 AND archived_at IS NULL",
-                params![outcome.project_id, at, vis],
+                "UPDATE projects SET archived_at = ?2, archived_visibility = visibility WHERE id = ?1 AND archived_at IS NULL",
+                params![outcome.project_id, at],
             )?;
             Ok(())
         })?;
@@ -96,6 +98,30 @@ fn map_entries(map: &LoroMap) -> Vec<(String, Value)> {
     out
 }
 
+/// When every human board in `boards` is marked archived (e.g. concurrent offline archives on two
+/// peers), returns the lexicographically lowest human board id so every peer deterministically
+/// keeps that board active and satisfies SQLite's `whiteboards_keep_human` trigger.
+fn kept_human_board_id(boards: &[(String, Value)]) -> Option<String> {
+    let mut human_boards: Vec<(&str, bool)> = boards
+        .iter()
+        .filter_map(|(_, v)| {
+            let id = v["id"].as_str()?;
+            let surface = v["surface"].as_str().unwrap_or("human");
+            if surface == "human" {
+                Some((id, v["archived"].as_bool().unwrap_or(false)))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if !human_boards.is_empty() && human_boards.iter().all(|(_, arch)| *arch) {
+        human_boards.sort_by_key(|(id, _)| *id);
+        Some(human_boards[0].0.to_owned())
+    } else {
+        None
+    }
+}
+
 /// Captures the current SQLite state of `project_id` into `doc`. Only writes keys whose serialized
 /// values changed, so repeated calls produce zero duplicate Loro operations.
 pub fn capture_project_into_doc(
@@ -105,34 +131,29 @@ pub fn capture_project_into_doc(
 ) -> Result<bool, SyncError> {
     let mut dirty = false;
 
-    // 1. Project metadata
-    let proj: Option<(String, String, Option<String>, Option<String>)> = conn
+    // 1. Project metadata (visibility is local-only and never synced)
+    let proj: Option<(String, Option<String>)> = conn
         .query_row(
-            "SELECT title, visibility, archived_at, archived_visibility FROM projects WHERE id = ?1",
+            "SELECT title, archived_at FROM projects WHERE id = ?1",
             [project_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some((title, visibility, archived_at, archived_visibility)) = proj else {
+    let Some((title, archived_at)) = proj else {
         return Err(SyncError::NotFound(format!("project {project_id}")));
     };
     let proj_map = doc.get_map("project");
     dirty |= map_set_if_changed(&proj_map, "id", project_id)?;
     dirty |= map_set_if_changed(&proj_map, "title", &title)?;
-    dirty |= map_set_if_changed(&proj_map, "visibility", &visibility)?;
     dirty |= map_set_if_changed(
         &proj_map,
         "archived_at",
         archived_at.as_deref().unwrap_or(""),
     )?;
-    dirty |= map_set_if_changed(
-        &proj_map,
-        "archived_visibility",
-        archived_visibility.as_deref().unwrap_or(""),
-    )?;
 
     // 2. Whiteboards
     let boards_map = doc.get_map("boards");
+    let kept_human = kept_human_board_id(&map_entries(&boards_map));
     {
         let mut stmt = conn.prepare(
             "SELECT id, surface, name, archived, created_by, created_by_kind, source_board_ids, created_at
@@ -157,17 +178,29 @@ pub fn capture_project_into_doc(
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
                 .unwrap_or(Value::Null);
-            let encoded = json!({
-                "id": id,
-                "surface": surface,
-                "name": name,
-                "archived": archived,
-                "created_by": created_by,
-                "created_by_kind": created_by_kind,
-                "source_board_ids": src_val,
-                "created_at": created_at,
-            })
-            .to_string();
+            let make_encoded = |arch: bool| {
+                json!({
+                    "id": id,
+                    "surface": surface,
+                    "name": name,
+                    "archived": arch,
+                    "created_by": created_by,
+                    "created_by_kind": created_by_kind,
+                    "source_board_ids": src_val,
+                    "created_at": created_at,
+                })
+                .to_string()
+            };
+            let encoded = make_encoded(archived);
+            // If `id` is the deterministically kept human board (archived=true in the merged doc
+            // but kept active in SQLite to satisfy `whiteboards_keep_human`) and no other field
+            // changed locally, do not emit a spurious LWW write that could overwrite a peer's edit.
+            if !archived
+                && kept_human.as_deref() == Some(id.as_str())
+                && map_get_str(&boards_map, &id).as_deref() == Some(make_encoded(true).as_str())
+            {
+                continue;
+            }
             dirty |= map_set_if_changed(&boards_map, &id, &encoded)?;
         }
     }
@@ -691,22 +724,64 @@ pub fn project_doc_to_sqlite(
     doc: &LoroDoc,
     local_user_id: &str,
 ) -> Result<ProjectionOutcome, SyncError> {
+    db.write(|conn| project_doc_in_conn(conn, doc, None, local_user_id))
+}
+
+/// Projects `doc` into SQLite while enforcing that the document and every projected row belong to
+/// `expected_project_id`.
+pub fn project_doc_to_sqlite_for_project(
+    db: &Db,
+    doc: &LoroDoc,
+    expected_project_id: &str,
+    local_user_id: &str,
+) -> Result<ProjectionOutcome, SyncError> {
+    db.write(|conn| project_doc_in_conn(conn, doc, Some(expected_project_id), local_user_id))
+}
+
+/// Projects `doc` into an already-open writer transaction, confining every row to
+/// `expected_project_id` (when provided) and ignoring any remote `visibility` values.
+pub(crate) fn project_doc_in_conn(
+    conn: &Connection,
+    doc: &LoroDoc,
+    expected_project_id: Option<&str>,
+    local_user_id: &str,
+) -> Result<ProjectionOutcome, SyncError> {
     let proj_map = doc.get_map("project");
-    let project_id = doc_project_id(doc)?;
+    let project_id = doc_project_id(doc)?.to_ascii_lowercase();
+    if let Some(expected) = expected_project_id {
+        if project_id != expected.to_ascii_lowercase() {
+            return Err(SyncError::Protocol(format!(
+                "sync doc project.id {project_id} does not match linked project {expected}"
+            )));
+        }
+    }
     let title = map_get_str(&proj_map, "title").unwrap_or_else(|| "Synced Project".into());
-    let visibility = map_get_str(&proj_map, "visibility").unwrap_or_else(|| "private".into());
     let archived_at = map_get_str(&proj_map, "archived_at").filter(|s| !s.is_empty());
-    let archived_visibility =
-        map_get_str(&proj_map, "archived_visibility").filter(|s| !s.is_empty());
 
     let mut boards = map_entries(&doc.get_map("boards"));
+    let kept_human = kept_human_board_id(&boards);
+    let effective_archived = |v: &Value| -> bool {
+        let raw = v["archived"].as_bool().unwrap_or(false);
+        if raw && v["id"].as_str() == kept_human.as_deref() {
+            false
+        } else {
+            raw
+        }
+    };
     // Human boards before AI boards, and active (non-archived) boards before archived ones so
     // `whiteboards_keep_human` never aborts when replacing an archived human board.
-    boards.sort_by_key(|(_, v)| {
-        (
-            usize::from(v["surface"].as_str() == Some("ai")),
-            usize::from(v["archived"].as_bool().unwrap_or(false)),
-        )
+    boards.sort_by(|(_, a), (_, b)| {
+        let ka = (
+            usize::from(a["surface"].as_str() == Some("ai")),
+            usize::from(effective_archived(a)),
+            a["id"].as_str().unwrap_or(""),
+        );
+        let kb = (
+            usize::from(b["surface"].as_str() == Some("ai")),
+            usize::from(effective_archived(b)),
+            b["id"].as_str().unwrap_or(""),
+        );
+        ka.cmp(&kb)
     });
     let elements = map_entries(&doc.get_map("board_elements"));
     let files = map_entries(&doc.get_map("board_files"));
@@ -766,72 +841,86 @@ pub fn project_doc_to_sqlite(
 
     let mut changed_boards = BTreeSet::new();
     let mut missing_blobs = Vec::new();
+    let mut verified_project_boards = BTreeSet::new();
 
-    db.write(|conn| -> Result<(), SyncError> {
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)",
-            [&project_id],
-            |r| r.get(0),
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)",
+        [&project_id],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        conn.execute(
+            "INSERT INTO projects(id, title, visibility, owner_id, archived_at, archived_visibility)
+             VALUES (?1, ?2, 'private', ?3, NULL, NULL)",
+            params![project_id, title, local_user_id],
         )?;
-        if !exists {
+        conn.execute(
+            "INSERT OR IGNORE INTO project_members(project_id, user_id, role, removed_at)
+             VALUES (?1, ?2, 'owner', NULL)",
+            params![project_id, local_user_id],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE projects SET title = ?2 WHERE id = ?1",
+            params![project_id, title],
+        )?;
+    }
+
+    // Propagate remote project restore (archived -> unarchived) before checking archived guard.
+    let locally_archived: bool = conn.query_row(
+        "SELECT archived_at IS NOT NULL FROM projects WHERE id = ?1",
+        [&project_id],
+        |r| r.get(0),
+    )?;
+    if locally_archived {
+        if archived_at.is_none() {
             conn.execute(
-                "INSERT INTO projects(id, title, visibility, owner_id, archived_at, archived_visibility)
-                 VALUES (?1, ?2, ?3, ?4, NULL, NULL)",
-                params![project_id, title, visibility, local_user_id],
-            )?;
-            conn.execute(
-                "INSERT OR IGNORE INTO project_members(project_id, user_id, role, removed_at)
-                 VALUES (?1, ?2, 'owner', NULL)",
-                params![project_id, local_user_id],
+                "UPDATE projects SET archived_at = NULL, archived_visibility = NULL WHERE id = ?1",
+                [&project_id],
             )?;
         } else {
-            conn.execute(
-                "UPDATE projects SET title = ?2, visibility = ?3 WHERE id = ?1",
-                params![project_id, title, visibility],
-            )?;
+            let pending_archive = archived_at.map(|at| (at, "private".to_owned()));
+            return Ok(ProjectionOutcome {
+                project_id,
+                changed_boards: Vec::new(),
+                missing_blobs: Vec::new(),
+                pending_archive,
+            });
         }
+    }
 
-        // Propagate remote project restore (archived -> unarchived) before checking archived guard.
-        let locally_archived: bool = conn.query_row(
-            "SELECT archived_at IS NOT NULL FROM projects WHERE id = ?1",
-            [&project_id],
-            |r| r.get(0),
-        )?;
-        if locally_archived {
-            if archived_at.is_none() {
-                conn.execute(
-                    "UPDATE projects SET archived_at = NULL, archived_visibility = NULL WHERE id = ?1",
-                    [&project_id],
-                )?;
-            } else {
-                return Ok(());
-            }
-        }
+    // 1. Whiteboards (human before AI, active before archived)
+    for (_, row) in &boards {
+        let Some(id) = row["id"].as_str() else {
+            continue;
+        };
+        let surface = row["surface"].as_str().unwrap_or("human");
+        let name = row["name"].as_str().unwrap_or("Board");
+        let archived = i64::from(effective_archived(row));
+        let created_by = row["created_by"].as_str().unwrap_or(local_user_id);
+        let created_by_kind = row["created_by_kind"].as_str().unwrap_or("system");
+        let src_ids = match &row["source_board_ids"] {
+            Value::Array(_) => Some(row["source_board_ids"].to_string()),
+            _ => None,
+        };
+        let created_at = row["created_at"]
+            .as_str()
+            .unwrap_or("2026-01-01T00:00:00.000Z");
 
-        // 1. Whiteboards (human before AI)
-        for (_, row) in &boards {
-            let Some(id) = row["id"].as_str() else {
-                continue;
-            };
-            let surface = row["surface"].as_str().unwrap_or("human");
-            let name = row["name"].as_str().unwrap_or("Board");
-            let archived = i64::from(row["archived"].as_bool().unwrap_or(false));
-            let created_by = row["created_by"].as_str().unwrap_or(local_user_id);
-            let created_by_kind = row["created_by_kind"].as_str().unwrap_or("system");
-            let src_ids = match &row["source_board_ids"] {
-                Value::Array(_) => Some(row["source_board_ids"].to_string()),
-                _ => None,
-            };
-            let created_at = row["created_at"]
-                .as_str()
-                .unwrap_or("2026-01-01T00:00:00.000Z");
-
-            let board_exists: bool = conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM whiteboards WHERE id = ?1)",
+        let owner_project: Option<String> = conn
+            .query_row(
+                "SELECT project_id FROM whiteboards WHERE id = ?1",
                 [id],
                 |r| r.get(0),
-            )?;
-            if !board_exists {
+            )
+            .optional()?;
+        match owner_project {
+            Some(ref owner) if owner != &project_id => {
+                return Err(SyncError::Protocol(format!(
+                    "board {id} belongs to another project"
+                )));
+            }
+            None => {
                 conn.execute(
                     "INSERT INTO whiteboards
                        (id, project_id, surface, name, archived, created_by, created_by_kind,
@@ -850,158 +939,191 @@ pub fn project_doc_to_sqlite(
                     ],
                 )?;
                 changed_boards.insert(id.to_owned());
-            } else {
+            }
+            Some(_) => {
                 let updated = conn.execute(
                     "UPDATE whiteboards SET name = ?2, archived = ?3, source_board_ids = ?4
-                      WHERE id = ?1 AND (name <> ?2 OR archived <> ?3 OR coalesce(source_board_ids, '') <> coalesce(?4, ''))",
-                    params![id, name, archived, src_ids],
+                      WHERE id = ?1 AND project_id = ?5
+                        AND (name <> ?2 OR archived <> ?3 OR coalesce(source_board_ids, '') <> coalesce(?4, ''))",
+                    params![id, name, archived, src_ids, project_id],
                 )?;
                 if updated > 0 {
                     changed_boards.insert(id.to_owned());
                 }
             }
         }
+        verified_project_boards.insert(id.to_owned());
+    }
 
-        // 2. Whiteboard elements (use remote_ver.max(local_ver + 1) to avoid version ping-pong)
-        for (_, row) in &elements {
-            let (Some(board_id), Some(element_id)) =
-                (row["board_id"].as_str(), row["element_id"].as_str())
-            else {
-                continue;
-            };
-            let remote_ver = row["version"].as_i64().unwrap_or(1).max(1);
-            let version_nonce = row["version_nonce"].as_i64().unwrap_or(0);
-            let index = row["index"].as_str();
-            let is_deleted = i64::from(row["is_deleted"].as_bool().unwrap_or(false));
-            let data = row["data"].to_string();
-            let author_kind = row["author_kind"].as_str().unwrap_or("human");
-            let author_id = row["author_id"].as_str().unwrap_or(local_user_id);
-            let last_editor_kind = row["last_editor_kind"].as_str().unwrap_or(author_kind);
-            let last_editor_id = row["last_editor_id"].as_str().unwrap_or(author_id);
-            let last_human_edit_at = row["last_human_edit_at"].as_str();
-            let derived_from = match &row["derived_from"] {
-                Value::Null => None,
-                v => Some(v.to_string()),
-            };
+    let ensure_board_in_project = |conn: &Connection,
+                                   verified: &mut BTreeSet<String>,
+                                   board_id: &str|
+     -> Result<(), SyncError> {
+        if verified.contains(board_id) {
+            return Ok(());
+        }
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT project_id FROM whiteboards WHERE id = ?1",
+                [board_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match owner {
+            Some(ref p) if p == &project_id => {
+                verified.insert(board_id.to_owned());
+                Ok(())
+            }
+            Some(_) => Err(SyncError::Protocol(format!(
+                "board {board_id} belongs to another project"
+            ))),
+            None => Err(SyncError::Protocol(format!(
+                "board {board_id} does not exist in project {project_id}"
+            ))),
+        }
+    };
 
-            let existing: Option<(i64, i64, Option<String>, i64, String, String)> = conn
-                .query_row(
-                    "SELECT version, version_nonce, \"index\", is_deleted, data, author_kind
+    // 2. Whiteboard elements (use remote_ver.max(local_ver + 1) to avoid version ping-pong)
+    for (_, row) in &elements {
+        let (Some(board_id), Some(element_id)) =
+            (row["board_id"].as_str(), row["element_id"].as_str())
+        else {
+            continue;
+        };
+        ensure_board_in_project(conn, &mut verified_project_boards, board_id)?;
+        let remote_ver = row["version"].as_i64().unwrap_or(1).max(1);
+        let version_nonce = row["version_nonce"].as_i64().unwrap_or(0);
+        let index = row["index"].as_str();
+        let is_deleted = i64::from(row["is_deleted"].as_bool().unwrap_or(false));
+        let data = row["data"].to_string();
+        let author_kind = row["author_kind"].as_str().unwrap_or("human");
+        let author_id = row["author_id"].as_str().unwrap_or(local_user_id);
+        let last_editor_kind = row["last_editor_kind"].as_str().unwrap_or(author_kind);
+        let last_editor_id = row["last_editor_id"].as_str().unwrap_or(author_id);
+        let last_human_edit_at = row["last_human_edit_at"].as_str();
+        let derived_from = match &row["derived_from"] {
+            Value::Null => None,
+            v => Some(v.to_string()),
+        };
+
+        let existing: Option<(i64, i64, Option<String>, i64, String, String)> = conn
+            .query_row(
+                "SELECT version, version_nonce, \"index\", is_deleted, data, author_kind
                        FROM whiteboard_elements
                       WHERE board_id = ?1 AND element_id = ?2",
-                    params![board_id, element_id],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                        ))
-                    },
-                )
-                .optional()?;
+                params![board_id, element_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
 
-            match existing {
-                None => {
-                    if author_kind == last_editor_kind && author_id == last_editor_id {
-                        let seq = advance_board_seq(conn, board_id)?;
-                        conn.execute(
-                            "INSERT INTO whiteboard_elements
+        match existing {
+            None => {
+                if author_kind == last_editor_kind && author_id == last_editor_id {
+                    let seq = advance_board_seq(conn, board_id)?;
+                    conn.execute(
+                        "INSERT INTO whiteboard_elements
                                (board_id, element_id, version, version_nonce, \"index\", is_deleted,
                                 data, author_kind, author_id, last_editor_kind, last_editor_id,
                                 last_human_edit_at, derived_from, seq)
                              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                            params![
-                                board_id,
-                                element_id,
-                                remote_ver,
-                                version_nonce,
-                                index,
-                                is_deleted,
-                                data,
-                                author_kind,
-                                author_id,
-                                last_editor_kind,
-                                last_editor_id,
-                                last_human_edit_at,
-                                derived_from,
-                                seq
-                            ],
-                        )?;
+                        params![
+                            board_id,
+                            element_id,
+                            remote_ver,
+                            version_nonce,
+                            index,
+                            is_deleted,
+                            data,
+                            author_kind,
+                            author_id,
+                            last_editor_kind,
+                            last_editor_id,
+                            last_human_edit_at,
+                            derived_from,
+                            seq
+                        ],
+                    )?;
+                } else {
+                    let (init_ver, final_ver) = if remote_ver == 1 {
+                        (1, 2)
                     } else {
-                        let (init_ver, final_ver) = if remote_ver == 1 {
-                            (1, 2)
-                        } else {
-                            (remote_ver - 1, remote_ver)
-                        };
-                        let seq1 = advance_board_seq(conn, board_id)?;
-                        conn.execute(
-                            "INSERT INTO whiteboard_elements
+                        (remote_ver - 1, remote_ver)
+                    };
+                    let seq1 = advance_board_seq(conn, board_id)?;
+                    conn.execute(
+                        "INSERT INTO whiteboard_elements
                                (board_id, element_id, version, version_nonce, \"index\", is_deleted,
                                 data, author_kind, author_id, last_editor_kind, last_editor_id,
                                 last_human_edit_at, derived_from, seq)
                              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?7, ?8, ?9, ?10, ?11)",
-                            params![
-                                board_id,
-                                element_id,
-                                init_ver,
-                                version_nonce,
-                                index,
-                                data,
-                                author_kind,
-                                author_id,
-                                if author_kind == "human" {
-                                    last_human_edit_at
-                                } else {
-                                    None
-                                },
-                                derived_from,
-                                seq1
-                            ],
-                        )?;
-                        let seq2 = advance_board_seq(conn, board_id)?;
-                        conn.execute(
-                            "UPDATE whiteboard_elements
+                        params![
+                            board_id,
+                            element_id,
+                            init_ver,
+                            version_nonce,
+                            index,
+                            data,
+                            author_kind,
+                            author_id,
+                            if author_kind == "human" {
+                                last_human_edit_at
+                            } else {
+                                None
+                            },
+                            derived_from,
+                            seq1
+                        ],
+                    )?;
+                    let seq2 = advance_board_seq(conn, board_id)?;
+                    conn.execute(
+                        "UPDATE whiteboard_elements
                                 SET version = ?3, version_nonce = ?4, \"index\" = ?5,
                                     is_deleted = ?6, data = ?7, last_editor_kind = ?8,
                                     last_editor_id = ?9, last_human_edit_at = ?10,
                                     derived_from = ?11, seq = ?12
                               WHERE board_id = ?1 AND element_id = ?2",
-                            params![
-                                board_id,
-                                element_id,
-                                final_ver,
-                                version_nonce,
-                                index,
-                                is_deleted,
-                                data,
-                                last_editor_kind,
-                                last_editor_id,
-                                last_human_edit_at,
-                                derived_from,
-                                seq2
-                            ],
-                        )?;
-                    }
-                    changed_boards.insert(board_id.to_owned());
+                        params![
+                            board_id,
+                            element_id,
+                            final_ver,
+                            version_nonce,
+                            index,
+                            is_deleted,
+                            data,
+                            last_editor_kind,
+                            last_editor_id,
+                            last_human_edit_at,
+                            derived_from,
+                            seq2
+                        ],
+                    )?;
                 }
-                Some((local_ver, local_nonce, local_idx, local_del, local_data, local_author_kind)) => {
-                    let same = local_data == data
-                        && local_del == is_deleted
-                        && local_idx.as_deref() == index
-                        && local_nonce == version_nonce;
-                    if same {
-                        continue;
-                    }
-                    if last_editor_kind == "agent" && local_author_kind == "human" {
-                        continue;
-                    }
-                    let next_ver = remote_ver.max(local_ver + 1);
-                    let seq = advance_board_seq(conn, board_id)?;
-                    conn.execute(
-                        "UPDATE whiteboard_elements
+                changed_boards.insert(board_id.to_owned());
+            }
+            Some((local_ver, local_nonce, local_idx, local_del, local_data, local_author_kind)) => {
+                let same = local_data == data
+                    && local_del == is_deleted
+                    && local_idx.as_deref() == index
+                    && local_nonce == version_nonce;
+                if same {
+                    continue;
+                }
+                if last_editor_kind == "agent" && local_author_kind == "human" {
+                    continue;
+                }
+                let next_ver = remote_ver.max(local_ver + 1);
+                let seq = advance_board_seq(conn, board_id)?;
+                conn.execute(
+                    "UPDATE whiteboard_elements
                             SET version = ?3,
                                 version_nonce = ?4,
                                 \"index\" = ?5,
@@ -1013,79 +1135,79 @@ pub fn project_doc_to_sqlite(
                                 derived_from = ?11,
                                 seq = ?12
                           WHERE board_id = ?1 AND element_id = ?2",
-                        params![
-                            board_id,
-                            element_id,
-                            next_ver,
-                            version_nonce,
-                            index,
-                            is_deleted,
-                            data,
-                            last_editor_kind,
-                            last_editor_id,
-                            last_human_edit_at,
-                            derived_from,
-                            seq
-                        ],
-                    )?;
-                    changed_boards.insert(board_id.to_owned());
-                }
+                    params![
+                        board_id,
+                        element_id,
+                        next_ver,
+                        version_nonce,
+                        index,
+                        is_deleted,
+                        data,
+                        last_editor_kind,
+                        last_editor_id,
+                        last_human_edit_at,
+                        derived_from,
+                        seq
+                    ],
+                )?;
+                changed_boards.insert(board_id.to_owned());
             }
         }
+    }
 
-        // 3. Identify missing whiteboard_files blobs to fetch via HTTP
-        for (_, row) in &files {
-            let (Some(board_id), Some(sha256)) =
-                (row["board_id"].as_str(), row["sha256"].as_str())
-            else {
-                continue;
-            };
-            let has_blob: bool = conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM whiteboard_files WHERE board_id = ?1 AND sha256 = ?2)",
-                params![board_id, sha256],
+    // 3. Identify missing whiteboard_files blobs to fetch via HTTP
+    for (_, row) in &files {
+        let (Some(board_id), Some(sha256)) = (row["board_id"].as_str(), row["sha256"].as_str())
+        else {
+            continue;
+        };
+        ensure_board_in_project(conn, &mut verified_project_boards, board_id)?;
+        let has_blob: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM whiteboard_files WHERE board_id = ?1 AND sha256 = ?2)",
+            params![board_id, sha256],
+            |r| r.get(0),
+        )?;
+        if !has_blob {
+            missing_blobs.push(MissingBlob {
+                board_id: board_id.to_owned(),
+                sha256: sha256.to_owned(),
+                mime: row["mime"].as_str().unwrap_or("image/png").to_owned(),
+                author_kind: row["author_kind"].as_str().unwrap_or("human").to_owned(),
+                created_by: row["created_by"]
+                    .as_str()
+                    .unwrap_or(local_user_id)
+                    .to_owned(),
+                created_at: row["created_at"]
+                    .as_str()
+                    .unwrap_or("2026-01-01T00:00:00.000Z")
+                    .to_owned(),
+            });
+        }
+    }
+
+    // 4. Graph contributions (allocate local monotonic graph_revision per unseen contribution)
+    let mut contrib_graph_rev: HashMap<String, i64> = HashMap::new();
+    for (cid, row) in &contributions {
+        let existing_rev: Option<i64> = conn
+            .query_row(
+                "SELECT graph_revision FROM graph_contributions WHERE project_id = ?1 AND id = ?2",
+                params![project_id, cid],
                 |r| r.get(0),
-            )?;
-            if !has_blob {
-                missing_blobs.push(MissingBlob {
-                    board_id: board_id.to_owned(),
-                    sha256: sha256.to_owned(),
-                    mime: row["mime"].as_str().unwrap_or("image/png").to_owned(),
-                    author_kind: row["author_kind"].as_str().unwrap_or("human").to_owned(),
-                    created_by: row["created_by"]
-                        .as_str()
-                        .unwrap_or(local_user_id)
-                        .to_owned(),
-                    created_at: row["created_at"]
-                        .as_str()
-                        .unwrap_or("2026-01-01T00:00:00.000Z")
-                        .to_owned(),
-                });
-            }
+            )
+            .optional()?;
+        if let Some(rev) = existing_rev {
+            contrib_graph_rev.insert(cid.clone(), rev);
+            continue;
         }
-
-        // 4. Graph contributions (allocate local monotonic graph_revision per unseen contribution)
-        let mut contrib_graph_rev: HashMap<String, i64> = HashMap::new();
-        for (cid, row) in &contributions {
-            let existing_rev: Option<i64> = conn
-                .query_row(
-                    "SELECT graph_revision FROM graph_contributions WHERE project_id = ?1 AND id = ?2",
-                    params![project_id, cid],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(rev) = existing_rev {
-                contrib_graph_rev.insert(cid.clone(), rev);
-                continue;
-            }
-            let local_rev = advance_graph_seq(conn, &project_id)?;
-            let actor_id = row["actor_id"].as_str().unwrap_or(local_user_id);
-            let digest = row["digest"].as_str().unwrap_or("");
-            let receipt = row["receipt"].to_string();
-            let applied_by = row["applied_by"].as_str().unwrap_or("Reviewer");
-            let created_at = row["created_at"]
-                .as_str()
-                .unwrap_or("2026-01-01T00:00:00.000Z");
-            conn.execute(
+        let local_rev = advance_graph_seq(conn, &project_id)?;
+        let actor_id = row["actor_id"].as_str().unwrap_or(local_user_id);
+        let digest = row["digest"].as_str().unwrap_or("");
+        let receipt = row["receipt"].to_string();
+        let applied_by = row["applied_by"].as_str().unwrap_or("Reviewer");
+        let created_at = row["created_at"]
+            .as_str()
+            .unwrap_or("2026-01-01T00:00:00.000Z");
+        conn.execute(
                 "INSERT INTO graph_contributions
                    (project_id, id, actor_id, digest, receipt, graph_revision, applied_by, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1100,66 +1222,66 @@ pub fn project_doc_to_sqlite(
                     created_at
                 ],
             )?;
-            contrib_graph_rev.insert(cid.clone(), local_rev);
-        }
+        contrib_graph_rev.insert(cid.clone(), local_rev);
+    }
 
-        // 5. Graph nodes (exact UUIDs preserved; assign local monotonic `head + 1` revision;
-        //    enforce deterministic canonical head by `(created_at, contribution_id)` when offline
-        //    revisions arrive out of order).
-        let insert_node_rev = |conn: &Connection,
-                               id: &str,
-                               cid: &str,
-                               row: &Value,
-                               local_graph_rev: i64|
-         -> Result<(), SyncError> {
-            let cur_rev: Option<i64> = conn
-                .query_row(
-                    "SELECT revision FROM graph_node_heads WHERE project_id = ?1 AND id = ?2",
+    // 5. Graph nodes (exact UUIDs preserved; assign local monotonic `head + 1` revision;
+    //    enforce deterministic canonical head by `(created_at, contribution_id)` when offline
+    //    revisions arrive out of order).
+    let insert_node_rev = |conn: &Connection,
+                           id: &str,
+                           cid: &str,
+                           row: &Value,
+                           local_graph_rev: i64|
+     -> Result<(), SyncError> {
+        let cur_rev: Option<i64> = conn
+            .query_row(
+                "SELECT revision FROM graph_node_heads WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let next_rev = match cur_rev {
+            None => {
+                conn.execute(
+                    "INSERT INTO graph_node_heads(project_id, id, revision) VALUES (?1, ?2, 1)",
                     params![project_id, id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let next_rev = match cur_rev {
-                None => {
-                    conn.execute(
-                        "INSERT INTO graph_node_heads(project_id, id, revision) VALUES (?1, ?2, 1)",
-                        params![project_id, id],
-                    )?;
-                    1
-                }
-                Some(r) => {
-                    let nr = r + 1;
-                    conn.execute(
-                        "UPDATE graph_node_heads SET revision = ?3 WHERE project_id = ?1 AND id = ?2",
-                        params![project_id, id, nr],
-                    )?;
-                    nr
-                }
-            };
-            let ty = row["type"].as_str().unwrap_or("claim");
-            let title = row["title"].as_str().unwrap_or("");
-            let body = row["body"].as_str().unwrap_or("");
-            let aliases = match &row["aliases"] {
-                Value::Array(_) => row["aliases"].to_string(),
-                _ => "[]".to_owned(),
-            };
-            let status = row["status"].as_str();
-            let namespace = row["namespace"].as_str().unwrap_or("default");
-            let client_key = row["client_key"].as_str();
-            let properties = match &row["properties"] {
-                Value::Object(_) => row["properties"].to_string(),
-                _ => "{}".to_owned(),
-            };
-            let derivation = row["derivation"].as_str().unwrap_or("extracted");
-            let lifecycle = row["lifecycle"].as_str().unwrap_or("active");
-            let reason = row["reason"].as_str();
-            let merged_into = row["merged_into"].as_str();
-            let created_by = row["created_by"].as_str().unwrap_or(local_user_id);
-            let created_at = row["created_at"]
-                .as_str()
-                .unwrap_or("2026-01-01T00:00:00.000Z");
+                )?;
+                1
+            }
+            Some(r) => {
+                let nr = r + 1;
+                conn.execute(
+                    "UPDATE graph_node_heads SET revision = ?3 WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, id, nr],
+                )?;
+                nr
+            }
+        };
+        let ty = row["type"].as_str().unwrap_or("claim");
+        let title = row["title"].as_str().unwrap_or("");
+        let body = row["body"].as_str().unwrap_or("");
+        let aliases = match &row["aliases"] {
+            Value::Array(_) => row["aliases"].to_string(),
+            _ => "[]".to_owned(),
+        };
+        let status = row["status"].as_str();
+        let namespace = row["namespace"].as_str().unwrap_or("default");
+        let client_key = row["client_key"].as_str();
+        let properties = match &row["properties"] {
+            Value::Object(_) => row["properties"].to_string(),
+            _ => "{}".to_owned(),
+        };
+        let derivation = row["derivation"].as_str().unwrap_or("extracted");
+        let lifecycle = row["lifecycle"].as_str().unwrap_or("active");
+        let reason = row["reason"].as_str();
+        let merged_into = row["merged_into"].as_str();
+        let created_by = row["created_by"].as_str().unwrap_or(local_user_id);
+        let created_at = row["created_at"]
+            .as_str()
+            .unwrap_or("2026-01-01T00:00:00.000Z");
 
-            conn.execute(
+        conn.execute(
                 "INSERT INTO graph_nodes
                    (project_id, id, revision, type, title, body, aliases, status, namespace,
                     client_key, properties, derivation, lifecycle, reason, merged_into,
@@ -1187,312 +1309,320 @@ pub fn project_doc_to_sqlite(
                     created_at
                 ],
             )?;
-            if let Some(provs) = node_provs_by_key.get(&(id.to_owned(), cid.to_owned())) {
-                for (ord, locator) in provs {
-                    conn.execute(
-                        "INSERT OR IGNORE INTO graph_node_provenance
+        if let Some(provs) = node_provs_by_key.get(&(id.to_owned(), cid.to_owned())) {
+            for (ord, locator) in provs {
+                conn.execute(
+                    "INSERT OR IGNORE INTO graph_node_provenance
                            (project_id, id, revision, ordinal, locator)
                          VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![project_id, id, next_rev, ord, locator],
-                    )?;
-                }
+                    params![project_id, id, next_rev, ord, locator],
+                )?;
             }
-            Ok(())
-        };
+        }
+        Ok(())
+    };
 
-        let mut canonical_node: HashMap<&str, (&str, &Value)> = HashMap::new();
-        for (_, row) in &graph_nodes {
-            let (Some(id), Some(cid)) = (row["id"].as_str(), row["contribution_id"].as_str())
-            else {
-                continue;
-            };
-            // `graph_nodes` is sorted ascending by `(created_at, contribution_id, key)`, so the
-            // last entry per `id` is the deterministic canonical winner across all peers.
-            canonical_node.insert(id, (cid, row));
-            let already: bool = conn.query_row(
+    let mut canonical_node: HashMap<&str, (&str, &Value)> = HashMap::new();
+    for (_, row) in &graph_nodes {
+        let (Some(id), Some(cid)) = (row["id"].as_str(), row["contribution_id"].as_str()) else {
+            continue;
+        };
+        // `graph_nodes` is sorted ascending by `(created_at, contribution_id, key)`, so the
+        // last entry per `id` is the deterministic canonical winner across all peers.
+        canonical_node.insert(id, (cid, row));
+        let already: bool = conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM graph_nodes WHERE project_id = ?1 AND id = ?2 AND contribution_id = ?3)",
                 params![project_id, id, cid],
                 |r| r.get(0),
             )?;
-            if already {
-                continue;
-            }
-            let Some(&local_graph_rev) = contrib_graph_rev.get(cid) else {
-                continue;
-            };
-            insert_node_rev(conn, id, cid, row, local_graph_rev)?;
+        if already {
+            continue;
         }
-        for (id, (winner_cid, winner_row)) in canonical_node {
-            let head_cid: Option<String> = conn
-                .query_row(
-                    "SELECT n.contribution_id
+        let Some(&local_graph_rev) = contrib_graph_rev.get(cid) else {
+            continue;
+        };
+        insert_node_rev(conn, id, cid, row, local_graph_rev)?;
+    }
+    for (id, (winner_cid, winner_row)) in canonical_node {
+        let head_cid: Option<String> = conn
+            .query_row(
+                "SELECT n.contribution_id
                        FROM graph_node_heads h
                        JOIN graph_nodes n
                          ON n.project_id = h.project_id AND n.id = h.id AND n.revision = h.revision
                       WHERE h.project_id = ?1 AND h.id = ?2",
-                    params![project_id, id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if head_cid.as_deref() != Some(winner_cid) {
-                if let Some(&local_graph_rev) = contrib_graph_rev.get(winner_cid) {
-                    insert_node_rev(conn, id, winner_cid, winner_row, local_graph_rev)?;
-                }
+                params![project_id, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if head_cid.as_deref() != Some(winner_cid) {
+            if let Some(&local_graph_rev) = contrib_graph_rev.get(winner_cid) {
+                insert_node_rev(conn, id, winner_cid, winner_row, local_graph_rev)?;
             }
         }
+    }
 
-        // 6. Graph edges (exact UUIDs preserved; deterministic canonical head by `(created_at, contribution_id)`)
-        let insert_edge_rev = |conn: &Connection,
-                               id: &str,
-                               cid: &str,
-                               from_id: &str,
-                               to_id: &str,
-                               row: &Value,
-                               local_graph_rev: i64|
-         -> Result<(), SyncError> {
-            let cur_rev: Option<i64> = conn
-                .query_row(
-                    "SELECT revision FROM graph_edge_heads WHERE project_id = ?1 AND id = ?2",
+    // 6. Graph edges (exact UUIDs preserved; deterministic canonical head by `(created_at, contribution_id)`)
+    let insert_edge_rev = |conn: &Connection,
+                           id: &str,
+                           cid: &str,
+                           from_id: &str,
+                           to_id: &str,
+                           row: &Value,
+                           local_graph_rev: i64|
+     -> Result<(), SyncError> {
+        let cur_rev: Option<i64> = conn
+            .query_row(
+                "SELECT revision FROM graph_edge_heads WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let next_rev = match cur_rev {
+            None => {
+                conn.execute(
+                    "INSERT INTO graph_edge_heads(project_id, id, revision) VALUES (?1, ?2, 1)",
                     params![project_id, id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let next_rev = match cur_rev {
-                None => {
-                    conn.execute(
-                        "INSERT INTO graph_edge_heads(project_id, id, revision) VALUES (?1, ?2, 1)",
-                        params![project_id, id],
-                    )?;
-                    1
-                }
-                Some(r) => {
-                    let nr = r + 1;
-                    conn.execute(
-                        "UPDATE graph_edge_heads SET revision = ?3 WHERE project_id = ?1 AND id = ?2",
-                        params![project_id, id, nr],
-                    )?;
-                    nr
-                }
-            };
-            let ty = row["type"].as_str().unwrap_or("mentions");
-            let properties = match &row["properties"] {
-                Value::Object(_) => row["properties"].to_string(),
-                _ => "{}".to_owned(),
-            };
-            let derivation = row["derivation"].as_str().unwrap_or("extracted");
-            let lifecycle = row["lifecycle"].as_str().unwrap_or("active");
-            let reason = row["reason"].as_str();
-            let created_by = row["created_by"].as_str().unwrap_or(local_user_id);
-            let created_at = row["created_at"]
-                .as_str()
-                .unwrap_or("2026-01-01T00:00:00.000Z");
+                )?;
+                1
+            }
+            Some(r) => {
+                let nr = r + 1;
+                conn.execute(
+                    "UPDATE graph_edge_heads SET revision = ?3 WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, id, nr],
+                )?;
+                nr
+            }
+        };
+        let ty = row["type"].as_str().unwrap_or("mentions");
+        let properties = match &row["properties"] {
+            Value::Object(_) => row["properties"].to_string(),
+            _ => "{}".to_owned(),
+        };
+        let derivation = row["derivation"].as_str().unwrap_or("extracted");
+        let lifecycle = row["lifecycle"].as_str().unwrap_or("active");
+        let reason = row["reason"].as_str();
+        let created_by = row["created_by"].as_str().unwrap_or(local_user_id);
+        let created_at = row["created_at"]
+            .as_str()
+            .unwrap_or("2026-01-01T00:00:00.000Z");
 
-            conn.execute(
-                "INSERT INTO graph_edges
+        conn.execute(
+            "INSERT INTO graph_edges
                    (project_id, id, revision, type, from_id, to_id, properties, derivation,
                     lifecycle, reason, created_by, contribution_id, graph_revision, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                params![
-                    project_id,
-                    id,
-                    next_rev,
-                    ty,
-                    from_id,
-                    to_id,
-                    properties,
-                    derivation,
-                    lifecycle,
-                    reason,
-                    created_by,
-                    cid,
-                    local_graph_rev,
-                    created_at
-                ],
-            )?;
-            if let Some(provs) = edge_provs_by_key.get(&(id.to_owned(), cid.to_owned())) {
-                for (ord, locator) in provs {
-                    conn.execute(
-                        "INSERT OR IGNORE INTO graph_edge_provenance
+            params![
+                project_id,
+                id,
+                next_rev,
+                ty,
+                from_id,
+                to_id,
+                properties,
+                derivation,
+                lifecycle,
+                reason,
+                created_by,
+                cid,
+                local_graph_rev,
+                created_at
+            ],
+        )?;
+        if let Some(provs) = edge_provs_by_key.get(&(id.to_owned(), cid.to_owned())) {
+            for (ord, locator) in provs {
+                conn.execute(
+                    "INSERT OR IGNORE INTO graph_edge_provenance
                            (project_id, id, revision, ordinal, locator)
                          VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![project_id, id, next_rev, ord, locator],
-                    )?;
-                }
+                    params![project_id, id, next_rev, ord, locator],
+                )?;
             }
-            Ok(())
-        };
+        }
+        Ok(())
+    };
 
-        let mut canonical_edge: HashMap<&str, (&str, &str, &str, &Value)> = HashMap::new();
-        for (_, row) in &graph_edges {
-            let (Some(id), Some(cid), Some(from_id), Some(to_id)) = (
-                row["id"].as_str(),
-                row["contribution_id"].as_str(),
-                row["from_id"].as_str(),
-                row["to_id"].as_str(),
-            ) else {
-                continue;
-            };
-            canonical_edge.insert(id, (cid, from_id, to_id, row));
-            let already: bool = conn.query_row(
+    let mut canonical_edge: HashMap<&str, (&str, &str, &str, &Value)> = HashMap::new();
+    for (_, row) in &graph_edges {
+        let (Some(id), Some(cid), Some(from_id), Some(to_id)) = (
+            row["id"].as_str(),
+            row["contribution_id"].as_str(),
+            row["from_id"].as_str(),
+            row["to_id"].as_str(),
+        ) else {
+            continue;
+        };
+        canonical_edge.insert(id, (cid, from_id, to_id, row));
+        let already: bool = conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM graph_edges WHERE project_id = ?1 AND id = ?2 AND contribution_id = ?3)",
                 params![project_id, id, cid],
                 |r| r.get(0),
             )?;
-            if already {
-                continue;
-            }
-            let Some(&local_graph_rev) = contrib_graph_rev.get(cid) else {
-                continue;
-            };
-            insert_edge_rev(conn, id, cid, from_id, to_id, row, local_graph_rev)?;
+        if already {
+            continue;
         }
-        for (id, (winner_cid, from_id, to_id, winner_row)) in canonical_edge {
-            let head_cid: Option<String> = conn
-                .query_row(
-                    "SELECT e.contribution_id
+        let Some(&local_graph_rev) = contrib_graph_rev.get(cid) else {
+            continue;
+        };
+        insert_edge_rev(conn, id, cid, from_id, to_id, row, local_graph_rev)?;
+    }
+    for (id, (winner_cid, from_id, to_id, winner_row)) in canonical_edge {
+        let head_cid: Option<String> = conn
+            .query_row(
+                "SELECT e.contribution_id
                        FROM graph_edge_heads h
                        JOIN graph_edges e
                          ON e.project_id = h.project_id AND e.id = h.id AND e.revision = h.revision
                       WHERE h.project_id = ?1 AND h.id = ?2",
-                    params![project_id, id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if head_cid.as_deref() != Some(winner_cid) {
-                if let Some(&local_graph_rev) = contrib_graph_rev.get(winner_cid) {
-                    insert_edge_rev(
-                        conn,
-                        id,
-                        winner_cid,
-                        from_id,
-                        to_id,
-                        winner_row,
-                        local_graph_rev,
-                    )?;
-                }
-            }
-        }
-
-        // 7. Graph identities
-        for (_, row) in &identities {
-            if let (Some(id), Some(ns), Some(ck)) = (
-                row["id"].as_str(),
-                row["namespace"].as_str(),
-                row["client_key"].as_str(),
-            ) {
-                conn.execute(
-                    "INSERT OR IGNORE INTO graph_identities(project_id, id, namespace, client_key)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![project_id, id, ns, ck],
+                params![project_id, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if head_cid.as_deref() != Some(winner_cid) {
+            if let Some(&local_graph_rev) = contrib_graph_rev.get(winner_cid) {
+                insert_edge_rev(
+                    conn,
+                    id,
+                    winner_cid,
+                    from_id,
+                    to_id,
+                    winner_row,
+                    local_graph_rev,
                 )?;
             }
         }
+    }
 
-        // 8. Graph public marks (advance graph_sequences on new marks so graph_changed_since sees them)
-        for (node_id, row) in &public_marks {
-            let is_public = row["is_public"].as_bool().unwrap_or(false);
-            if is_public {
-                let exists: bool = conn.query_row(
+    // 7. Graph identities
+    for (_, row) in &identities {
+        if let (Some(id), Some(ns), Some(ck)) = (
+            row["id"].as_str(),
+            row["namespace"].as_str(),
+            row["client_key"].as_str(),
+        ) {
+            conn.execute(
+                "INSERT OR IGNORE INTO graph_identities(project_id, id, namespace, client_key)
+                     VALUES (?1, ?2, ?3, ?4)",
+                params![project_id, id, ns, ck],
+            )?;
+        }
+    }
+
+    // 8. Graph public marks (advance graph_sequences on new marks so graph_changed_since sees them)
+    for (node_id, row) in &public_marks {
+        let is_public = row["is_public"].as_bool().unwrap_or(false);
+        if is_public {
+            let exists: bool = conn.query_row(
                     "SELECT EXISTS (SELECT 1 FROM graph_node_public WHERE project_id = ?1 AND node_id = ?2)",
                     params![project_id, node_id],
                     |r| r.get(0),
                 )?;
-                if !exists {
-                    let rev = advance_graph_seq(conn, &project_id)?;
-                    let set_by_kind = row["set_by_kind"].as_str().unwrap_or("human");
-                    let set_by = row["set_by"].as_str().unwrap_or(local_user_id);
-                    let set_at = row["set_at"]
-                        .as_str()
-                        .unwrap_or("2026-01-01T00:00:00.000Z");
-                    conn.execute(
-                        "INSERT INTO graph_node_public
+            if !exists {
+                let rev = advance_graph_seq(conn, &project_id)?;
+                let set_by_kind = row["set_by_kind"].as_str().unwrap_or("human");
+                let set_by = row["set_by"].as_str().unwrap_or(local_user_id);
+                let set_at = row["set_at"].as_str().unwrap_or("2026-01-01T00:00:00.000Z");
+                conn.execute(
+                    "INSERT INTO graph_node_public
                            (project_id, node_id, set_by_kind, set_by, set_at, graph_revision)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![project_id, node_id, set_by_kind, set_by, set_at, rev],
-                    )?;
-                }
-            } else {
-                conn.execute(
-                    "DELETE FROM graph_node_public WHERE project_id = ?1 AND node_id = ?2",
-                    params![project_id, node_id],
+                    params![project_id, node_id, set_by_kind, set_by, set_at, rev],
                 )?;
             }
+        } else {
+            conn.execute(
+                "DELETE FROM graph_node_public WHERE project_id = ?1 AND node_id = ?2",
+                params![project_id, node_id],
+            )?;
         }
+    }
 
-        // 9. Journal entries (skip updates to locally archived entries)
-        for (_, row) in &journal_rows {
-            let Some(id) = row["id"].as_str() else {
-                continue;
-            };
-            let journal = row["journal"].as_str().unwrap_or("human");
-            let author_kind = row["author_kind"].as_str().unwrap_or("human");
-            let author_id = row["author_id"].as_str().unwrap_or(local_user_id);
-            let kind = row["kind"].as_str().unwrap_or("note");
-            let title = row["title"].as_str().unwrap_or("Untitled");
-            let body_md = row["body_md"].as_str().unwrap_or("");
-            let tags = match &row["tags"] {
-                Value::Array(_) => row["tags"].to_string(),
-                _ => "[]".to_owned(),
-            };
-            let done_at = row["done_at"].as_str();
-            let j_archived_at = row["archived_at"].as_str();
-            let created_at = row["created_at"]
-                .as_str()
-                .unwrap_or("2026-01-01T00:00:00.000Z");
-            let updated_at = row["updated_at"].as_str().unwrap_or(created_at);
+    // 9. Journal entries (skip updates to locally archived entries)
+    for (_, row) in &journal_rows {
+        let Some(id) = row["id"].as_str() else {
+            continue;
+        };
+        let journal = row["journal"].as_str().unwrap_or("human");
+        let author_kind = row["author_kind"].as_str().unwrap_or("human");
+        let author_id = row["author_id"].as_str().unwrap_or(local_user_id);
+        let kind = row["kind"].as_str().unwrap_or("note");
+        let title = row["title"].as_str().unwrap_or("Untitled");
+        let body_md = row["body_md"].as_str().unwrap_or("");
+        let tags = match &row["tags"] {
+            Value::Array(_) => row["tags"].to_string(),
+            _ => "[]".to_owned(),
+        };
+        let done_at = row["done_at"].as_str();
+        let j_archived_at = row["archived_at"].as_str();
+        let created_at = row["created_at"]
+            .as_str()
+            .unwrap_or("2026-01-01T00:00:00.000Z");
+        let updated_at = row["updated_at"].as_str().unwrap_or(created_at);
 
-            let existing_archived: Option<Option<String>> = conn
-                .query_row(
-                    "SELECT archived_at FROM journal_entries WHERE id = ?1",
-                    [id],
-                    |r| r.get(0),
-                )
-                .optional()?;
+        let existing_entry: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT project_id, archived_at FROM journal_entries WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
 
-            match existing_archived {
-                None => {
-                    conn.execute(
-                        "INSERT INTO journal_entries
+        match existing_entry {
+            Some((ref owner, _)) if owner != &project_id => {
+                return Err(SyncError::Protocol(format!(
+                    "journal entry {id} belongs to another project"
+                )));
+            }
+            None => {
+                conn.execute(
+                    "INSERT INTO journal_entries
                            (id, project_id, journal, author_kind, author_id, kind, title, body_md,
                             tags, done_at, archived_at, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                        params![
-                            id,
-                            project_id,
-                            journal,
-                            author_kind,
-                            author_id,
-                            kind,
-                            title,
-                            body_md,
-                            tags,
-                            done_at,
-                            j_archived_at,
-                            created_at,
-                            updated_at
-                        ],
-                    )?;
-                }
-                Some(Some(_)) => {
-                    // Locally archived: journal_entries_guard_update forbids any mutation.
-                    continue;
-                }
-                Some(None) => {
-                    conn.execute(
-                        "UPDATE journal_entries
+                    params![
+                        id,
+                        project_id,
+                        journal,
+                        author_kind,
+                        author_id,
+                        kind,
+                        title,
+                        body_md,
+                        tags,
+                        done_at,
+                        j_archived_at,
+                        created_at,
+                        updated_at
+                    ],
+                )?;
+            }
+            Some((_, Some(_))) => {
+                // Locally archived: journal_entries_guard_update forbids any mutation.
+                continue;
+            }
+            Some((_, None)) => {
+                conn.execute(
+                    "UPDATE journal_entries
                             SET title = ?2, body_md = ?3, tags = ?4, done_at = ?5,
                                 archived_at = ?6, updated_at = ?7
-                          WHERE id = ?1",
-                        params![id, title, body_md, tags, done_at, j_archived_at, updated_at],
-                    )?;
-                }
+                          WHERE id = ?1 AND project_id = ?8",
+                    params![
+                        id,
+                        title,
+                        body_md,
+                        tags,
+                        done_at,
+                        j_archived_at,
+                        updated_at,
+                        project_id
+                    ],
+                )?;
             }
         }
+    }
 
-        Ok(())
-    })?;
-
-    let pending_archive = archived_at.zip(archived_visibility);
+    let pending_archive = archived_at.map(|at| (at, "private".to_owned()));
 
     Ok(ProjectionOutcome {
         project_id,

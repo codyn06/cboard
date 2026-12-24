@@ -1,5 +1,6 @@
 //! Local-first Loro CRDT sync engine for cboard projects.
 
+pub mod chunk;
 pub mod client;
 pub mod doc;
 pub mod hub;
@@ -34,6 +35,10 @@ pub enum SyncError {
     NotFound(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error("payload too large: {0}")]
+    PayloadTooLarge(String),
 }
 
 #[derive(Debug, Clone)]

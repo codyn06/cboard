@@ -15,6 +15,8 @@ fn map_sync_error(e: SyncError) -> ApiError {
     match e {
         SyncError::NotFound(msg) => ApiError::not_found(msg),
         SyncError::InvalidInvite(msg) => ApiError::bad_request(msg),
+        SyncError::Conflict(msg) => ApiError::new(409, "CONFLICT", msg),
+        SyncError::PayloadTooLarge(msg) => ApiError::new(413, "PAYLOAD_TOO_LARGE", msg),
         other => ApiError::new(502, "SYNC_ERROR", other.to_string()),
     }
 }
@@ -43,14 +45,20 @@ pub async fn status(call: &mut Call, project: &str) -> ApiResult<Reply> {
         return Err(ApiError::not_found("project not found"));
     }
     match record {
-        Some(r) => Ok(Reply::ok(json!({
-            "synced": true,
-            "project_id": r.project_id,
-            "room_id": r.room_id,
-            "relay_url": r.relay_url,
-            "invite_uri": r.invite_uri(),
-            "updated_at": r.updated_at,
-        }))),
+        Some(r) => {
+            let mut payload = json!({
+                "synced": true,
+                "project_id": r.project_id,
+                "room_id": r.room_id,
+                "relay_url": r.relay_url,
+                "invite_uri": r.invite_uri(),
+                "updated_at": r.updated_at,
+            });
+            if let Some(err) = call.st.sync.last_error(&project_id) {
+                payload["sync_error"] = json!(err);
+            }
+            Ok(Reply::ok(payload))
+        }
         None => Ok(Reply::ok(json!({
             "synced": false,
             "project_id": project_id,
