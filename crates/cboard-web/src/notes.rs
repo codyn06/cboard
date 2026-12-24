@@ -7,9 +7,11 @@ use crate::model::{SceneNode, SceneResponse};
 use cboard_canvas::ink::{stroke_box, Sample, MAX_STROKE_POINTS, PEN_WIDTH};
 use cboard_canvas::{Aabb, Point};
 use cboard_core::notes::{merge_block_ops, spans_from_delta, spans_len, split_block_ops, Span};
-use cboard_core::scene::{PageTemplate, RichBlockKind, SceneOp, PAGE_DEFAULT_H, PAGE_DEFAULT_W};
+use cboard_core::scene::{
+    PageTemplate, RichBlockKind, SceneOp, MAX_OPS_PER_CALL, PAGE_DEFAULT_H, PAGE_DEFAULT_W,
+};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Width of a free-placed text box created by a click, in world px.
 pub const BOX_W: f64 = 300.0;
@@ -383,6 +385,22 @@ pub fn stroke_from_meta(id: &str, meta: &Value) -> Option<Stroke> {
             .map(|c| Sample::new(c[0], c[1], c[2] as f32))
             .collect(),
     })
+}
+
+/// Whether `a` and `b` are the same drawn stroke, whatever their ids (a stroke has none until the
+/// server's reply): tells if a save with no answer was written.
+pub fn same_stroke(a: &Stroke, b: &Stroke) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() < 0.005;
+    a.color == b.color
+        && a.highlighter == b.highlighter
+        && near(a.stroke_width, b.stroke_width)
+        && near(a.x, b.x)
+        && near(a.y, b.y)
+        && a.samples.len() == b.samples.len()
+        && a.samples
+            .iter()
+            .zip(&b.samples)
+            .all(|(p, q)| near(p.x, q.x) && near(p.y, q.y) && near(f64::from(p.p), f64::from(q.p)))
 }
 
 fn r2(v: f64) -> f64 {
@@ -1007,14 +1025,185 @@ pub fn diff_edit(old: &str, new: &str) -> Option<(usize, usize, String)> {
     ))
 }
 
+/// Where a block's unsent ops start from: its notebook, and its text before the first of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Base {
+    pub notebook: String,
+    pub text: String,
+}
+
+/// The text ops of one POST. They are positional and the server has no idempotency key, so the
+/// bases are kept to tell whether a POST that got no answer was written (see [`landed`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Outgoing {
+    pub ops: Vec<SceneOp>,
+    pub bases: BTreeMap<String, Base>,
+}
+
+impl Outgoing {
+    pub fn blocks(&self) -> HashSet<String> {
+        self.ops
+            .iter()
+            .filter_map(op_block)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `block`'s text once these ops are applied to its base.
+    fn text_after(&self, block: &str, base: &Base) -> String {
+        text_of(&apply_local(&plain(&base.text), block, &self.ops))
+    }
+}
+
+fn plain(text: &str) -> Vec<Span> {
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![Span::plain(text)]
+    }
+}
+
+/// Whether a POST with no usable answer was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landed {
+    Yes,
+    /// Not written, or resending changes nothing (marks only).
+    No,
+    /// Someone else changed the same text meanwhile.
+    Unclear,
+}
+
+/// Compares the server's block `texts` with those before and after `out`. A batch is atomic, so
+/// one block decides for all. Where a peer changed the text too, the edit still counts as written
+/// when it is there in its context.
+pub fn landed(out: &Outgoing, texts: &HashMap<String, String>) -> Landed {
+    let mut verdict = Landed::No;
+    for (block, base) in &out.bases {
+        let after = out.text_after(block, base);
+        if after == base.text {
+            continue;
+        }
+        match texts.get(block) {
+            Some(t) if *t == after => return Landed::Yes,
+            Some(t) if *t == base.text => return Landed::No,
+            Some(t) if edit_shows(&base.text, &after, t) => return Landed::Yes,
+            _ => verdict = Landed::Unclear,
+        }
+    }
+    verdict
+}
+
+/// Whether `text` holds the edit turning `base` into `after`: the new characters with up to 8 of
+/// the old ones around them, or beside them on one side, more often than `base` does. Matches
+/// under 4 characters prove nothing.
+fn edit_shows(base: &str, after: &str, text: &str) -> bool {
+    const AROUND: usize = 8;
+    const MIN: usize = 4;
+    let Some((pos, _, insert)) = diff_edit(base, after) else {
+        return false;
+    };
+    let chars: Vec<char> = after.chars().collect();
+    let end = pos + insert.chars().count();
+    let left = pos.saturating_sub(AROUND);
+    let right = (end + AROUND).min(chars.len());
+    let shows = |from: usize, to: usize| {
+        let part: String = chars[from..to].iter().collect();
+        to - from >= MIN && text.matches(&part).count() > base.matches(&part).count()
+    };
+    shows(left, right)
+        || (pos - left >= MIN && shows(left, end))
+        || (right - end >= MIN && shows(pos, right))
+}
+
+/// `out` and the ops `queued` after it, for the server's `texts`. Ops on blocks no one else changed
+/// stay as they are; on the others the typing is placed as [`replay_plan`] does. For a notebook no
+/// longer open; blocks the server lost are left out.
+pub fn rebase(out: &Outgoing, queued: &[SceneOp], texts: &HashMap<String, String>) -> Outgoing {
+    let mut new = Outgoing::default();
+    for (block, base) in &out.bases {
+        if let Some(text) = texts.get(block) {
+            let (notebook, text) = (base.notebook.clone(), text.clone());
+            new.bases.insert(block.clone(), Base { notebook, text });
+        }
+    }
+    let same = |op: &&SceneOp| {
+        op_block(op).is_some_and(|b| {
+            out.bases
+                .get(b)
+                .is_some_and(|o| new.bases.get(b) == Some(o))
+        })
+    };
+    let (mut kept, moved): (Vec<SceneOp>, Vec<SceneOp>) =
+        out.ops.iter().cloned().partition(|op| same(&op));
+    let (kept_queued, moved_queued): (Vec<SceneOp>, Vec<SceneOp>) =
+        queued.iter().cloned().partition(|op| same(&op));
+    kept.extend(kept_queued);
+    let plan = replay_plan(&moved, &moved_queued);
+    new.ops = kept;
+    for (block, at, insert) in plan {
+        if let Some(base) = new.bases.get(&block) {
+            let at = at.min(base.text.chars().count());
+            new.ops.push(edit(&block, at, 0, &insert));
+        }
+    }
+    let used = new.blocks();
+    new.bases.retain(|b, _| used.contains(b));
+    new
+}
+
+/// Every block's text on `pages`.
+pub fn block_texts(pages: &[Page]) -> HashMap<String, String> {
+    pages
+        .iter()
+        .flat_map(|p| &p.blocks)
+        .map(|b| (b.id.clone(), text_of(&b.spans)))
+        .collect()
+}
+
+/// A block's server `spans` with its unsent ops applied again, for a notebook reopened before
+/// they were saved. `None` when there are none, or when the server's text is not their base.
+pub fn with_unsent(
+    spans: &[Span],
+    block: &str,
+    sending: Option<&Outgoing>,
+    batch: &Batch,
+) -> Option<Vec<Span>> {
+    let mut out: Option<Vec<Span>> = None;
+    let sent = sending.map(|o| (&o.bases, &o.ops));
+    for (bases, ops) in sent.into_iter().chain([(&batch.bases, &batch.ops)]) {
+        let now = out.as_deref().unwrap_or(spans);
+        if bases.get(block).is_some_and(|b| b.text == text_of(now)) {
+            out = Some(apply_local(now, block, ops));
+        }
+    }
+    out
+}
+
+/// Inserted text per POST, well inside the server's 2 MiB body limit.
+const MAX_SEND_BYTES: usize = 1024 * 1024;
+
 /// Text ops waiting for the next flush (#283: batched about every [`BATCH_MS`]).
 #[derive(Debug, Default)]
 pub struct Batch {
     ops: Vec<SceneOp>,
     blocks: HashSet<String>,
+    bases: BTreeMap<String, Base>,
 }
 
 impl Batch {
+    /// Notes `block`'s text before an op is pushed on it; only the first call per batch counts.
+    pub fn base(&mut self, block: &str, notebook: &str, text: impl FnOnce() -> String) {
+        if !self.bases.contains_key(block) {
+            self.bases.insert(
+                block.to_owned(),
+                Base {
+                    notebook: notebook.to_owned(),
+                    text: text(),
+                },
+            );
+        }
+    }
+
     pub fn push(&mut self, ops: Vec<SceneOp>) {
         for op in ops {
             if let SceneOp::EditText { node, .. } | SceneOp::Mark { node, .. } = &op {
@@ -1032,10 +1221,47 @@ impl Batch {
         &self.blocks
     }
 
-    /// Everything to send now; the batch is empty afterwards.
-    pub fn take(&mut self) -> Vec<SceneOp> {
+    /// The next POST. Usually everything; a batch grown past the server's limits (typing kept
+    /// while it could not be reached) leaves the rest here for the POST after it, and so does one
+    /// that goes on in another notebook: a conflict in one must not touch the other's edits.
+    pub fn take(&mut self) -> Outgoing {
+        let notebook = |op: &SceneOp| {
+            let base = op_block(op).and_then(|b| self.bases.get(b));
+            base.map(|b| b.notebook.as_str())
+        };
+        let first_notebook = self.ops.first().and_then(notebook);
+        let mut bytes = 0;
+        let fits = |op: &&SceneOp| {
+            let first = bytes == 0;
+            if let SceneOp::EditText { insert, .. } = op {
+                bytes += insert.len();
+            }
+            first || bytes <= MAX_SEND_BYTES
+        };
+        let n = self
+            .ops
+            .iter()
+            .take(MAX_OPS_PER_CALL)
+            .take_while(|op| notebook(op) == first_notebook)
+            .take_while(fits)
+            .count();
+        let rest = self.ops.split_off(n);
+        let mut out = Outgoing {
+            ops: std::mem::take(&mut self.ops),
+            bases: std::mem::take(&mut self.bases),
+        };
         self.blocks.clear();
-        std::mem::take(&mut self.ops)
+        self.push(rest);
+        for block in &self.blocks {
+            if let Some(b) = out.bases.get(block) {
+                let text = out.text_after(block, b);
+                let notebook = b.notebook.clone();
+                self.bases.insert(block.clone(), Base { notebook, text });
+            }
+        }
+        let sent = out.blocks();
+        out.bases.retain(|b, _| sent.contains(b));
+        out
     }
 
     /// Removes only the text and mark ops on `blocks` (#298 replay); ops on other blocks stay.
@@ -1044,6 +1270,7 @@ impl Batch {
             .into_iter()
             .partition(|op| op_block(op).is_some_and(|b| blocks.contains(b)));
         self.blocks.clear();
+        self.bases.retain(|b, _| !blocks.contains(b));
         self.push(kept);
         taken
     }
@@ -1099,19 +1326,6 @@ pub fn replay_plan(refused: &[SceneOp], queued: &[SceneOp]) -> Vec<(String, usiz
 /// that is still open. An earlier fetch could carry text from before the refusal.
 pub fn replay_fetch_applies(gen: u64, replay_after: u64, current: Option<&str>, nb: &str) -> bool {
     gen > replay_after && current == Some(nb)
-}
-
-/// Gives up a replay after the last refetch failed: the held ops, and any typed on their blocks
-/// since (still in `batch`), are dropped and never sent. Returns those blocks, to take the server
-/// text. Ops on other blocks stay in the batch.
-pub fn give_up_replay(held: Vec<SceneOp>, batch: &mut Batch) -> HashSet<String> {
-    let forced: HashSet<String> = held
-        .iter()
-        .filter_map(op_block)
-        .map(str::to_owned)
-        .collect();
-    batch.take_blocks(&forced);
-    forced
 }
 
 /// A structural op (split, merge) waiting on a flush is sent only when that flush was accepted:
@@ -2007,7 +2221,7 @@ mod tests {
             "flush precedes the refetch"
         );
         assert!(b.pending().contains("1@1"));
-        let sent = b.take();
+        let sent = b.take().ops;
         assert_eq!(sent.len(), 2);
         assert!(b.is_empty() && b.pending().is_empty());
         assert_eq!(replay_plan(&sent, &[]), [("1@1".into(), 0, "ab".into())]);
@@ -2103,7 +2317,170 @@ mod tests {
         let taken = batch.take_blocks(&HashSet::from(["a".to_owned()]));
         assert_eq!(taken, vec![ins("a", 0, "x"), ins("a", 1, "z")]);
         assert_eq!(batch.pending(), &HashSet::from(["b".to_owned()]));
-        assert_eq!(batch.take(), vec![ins("b", 0, "y")]);
+        assert_eq!(batch.take().ops, vec![ins("b", 0, "y")]);
+    }
+
+    /// A batch typed on blocks of notebook `nb`, and the server's block texts.
+    fn typed(blocks: &[(&str, &str)], ops: Vec<SceneOp>) -> Batch {
+        let mut batch = Batch::default();
+        for (id, text) in blocks {
+            batch.base(id, "nb", || (*text).to_owned());
+        }
+        batch.push(ops);
+        batch
+    }
+
+    fn texts(blocks: &[(&str, &str)]) -> HashMap<String, String> {
+        blocks
+            .iter()
+            .map(|(id, t)| ((*id).to_owned(), (*t).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn an_unanswered_post_is_told_apart_by_the_server_text() {
+        let out = typed(
+            &[("a", "héllo")],
+            vec![ins("a", 5, "!"), edit("a", 0, 1, "J")],
+        )
+        .take();
+        assert_eq!(landed(&out, &texts(&[("a", "Jéllo!")])), Landed::Yes);
+        assert_eq!(landed(&out, &texts(&[("a", "héllo")])), Landed::No);
+        assert_eq!(landed(&out, &texts(&[("a", "héllo you")])), Landed::Unclear);
+        assert_eq!(landed(&out, &texts(&[])), Landed::Unclear, "block deleted");
+
+        // One block of an atomic batch decides, even when a peer changed the other.
+        let two = typed(
+            &[("a", ""), ("b", "")],
+            vec![ins("a", 0, "x"), ins("b", 0, "y")],
+        )
+        .take();
+        assert_eq!(
+            landed(&two, &texts(&[("a", "peer"), ("b", "y")])),
+            Landed::Yes
+        );
+        assert_eq!(
+            landed(&two, &texts(&[("a", "peer"), ("b", "")])),
+            Landed::No
+        );
+
+        // Typed and deleted again: sending it twice changes nothing.
+        let nil = typed(&[("a", "t")], vec![ins("a", 1, "x"), edit("a", 1, 1, "")]).take();
+        assert_eq!(landed(&nil, &texts(&[("a", "other")])), Landed::No);
+    }
+
+    #[test]
+    fn a_long_batch_goes_out_in_parts_that_keep_their_base() {
+        let n = MAX_OPS_PER_CALL + 2;
+        let mut batch = typed(&[("a", "")], (0..n).map(|i| ins("a", i, "x")).collect());
+        let first = batch.take();
+        assert_eq!(first.ops.len(), MAX_OPS_PER_CALL);
+        assert_eq!(first.bases["a"].text, "");
+        let rest = batch.take();
+        assert_eq!(rest.ops.len(), 2);
+        assert_eq!(rest.bases["a"].text, "x".repeat(MAX_OPS_PER_CALL));
+        assert!(batch.is_empty() && batch.pending().is_empty());
+
+        let big = "x".repeat(MAX_SEND_BYTES);
+        let mut batch = typed(&[("a", "")], vec![ins("a", 0, &big), ins("a", 0, "y")]);
+        assert_eq!(
+            batch.take().ops.len(),
+            1,
+            "an oversized op still goes, alone"
+        );
+        assert_eq!(batch.take().ops, vec![ins("a", 0, "y")]);
+    }
+
+    #[test]
+    fn rebase_keeps_the_typing_on_the_server_text() {
+        let blocks = [("a", "hello"), ("gone", "")];
+        let out = typed(&blocks, vec![ins("a", 5, " you"), ins("gone", 0, "z")]).take();
+        let new = rebase(&out, &[ins("a", 9, "!")], &texts(&[("a", "hi")]));
+        assert_eq!(new.ops, vec![ins("a", 2, " you!")]);
+        assert_eq!(new.bases["a"].text, "hi");
+        assert_eq!(landed(&new, &texts(&[("a", "hi you!")])), Landed::Yes);
+    }
+
+    #[test]
+    fn a_peer_edit_beside_landed_typing_does_not_hide_it() {
+        let out = typed(&[("a", "hello")], vec![ins("a", 5, " you")]).take();
+        for t in ["hello you!", "oh, hello you", "hello you and me"] {
+            assert_eq!(landed(&out, &texts(&[("a", t)])), Landed::Yes, "{t}");
+        }
+        for t in ["hello!", "hello, you", "you hello"] {
+            assert_eq!(landed(&out, &texts(&[("a", t)])), Landed::Unclear, "{t}");
+        }
+        // Text that was there before is no evidence, and neither is a match this short.
+        let again = typed(&[("a", "ab ab ab ")], vec![ins("a", 9, "ab ")]).take();
+        assert_eq!(
+            landed(&again, &texts(&[("a", "ab ab ab!")])),
+            Landed::Unclear
+        );
+        let short = typed(&[("a", "")], vec![ins("a", 0, "e")]).take();
+        assert_eq!(landed(&short, &texts(&[("a", "yes")])), Landed::Unclear);
+    }
+
+    #[test]
+    fn a_post_never_mixes_notebooks() {
+        let mut batch = Batch::default();
+        batch.base("a", "A", || "x".to_owned());
+        batch.push(vec![ins("a", 1, "1")]);
+        batch.base("b", "B", || "hello".to_owned());
+        batch.push(vec![edit("b", 0, 5, "bye")]);
+        let (first, second) = (batch.take(), batch.take());
+        assert_eq!(first.ops, vec![ins("a", 1, "1")]);
+        assert_eq!(second.ops, vec![edit("b", 0, 5, "bye")]);
+        assert_eq!(second.bases["b"].text, "hello");
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn rebase_leaves_blocks_no_one_else_changed_alone() {
+        let blocks = [("a", "hello"), ("b", "hello")];
+        let out = typed(&blocks, vec![edit("a", 0, 5, "bye"), ins("b", 5, "!")]).take();
+        let new = rebase(
+            &out,
+            &[ins("a", 3, "?")],
+            &texts(&[("a", "hello"), ("b", "hi")]),
+        );
+        assert_eq!(
+            new.ops,
+            vec![edit("a", 0, 5, "bye"), ins("a", 3, "?"), ins("b", 2, "!")]
+        );
+    }
+
+    #[test]
+    fn a_reopened_notebook_shows_its_unsent_typing() {
+        let mut batch = typed(&[("a", "hi")], vec![ins("a", 2, " you")]);
+        let sending = batch.take();
+        batch.base("a", "nb", || "hi you".to_owned());
+        batch.push(vec![ins("a", 6, "!")]);
+        let show = |server: &str| {
+            with_unsent(&plain(server), "a", Some(&sending), &batch).map(|s| text_of(&s))
+        };
+        assert_eq!(show("hi").as_deref(), Some("hi you!"));
+        assert_eq!(
+            show("hi you").as_deref(),
+            Some("hi you!"),
+            "already written"
+        );
+        assert_eq!(show("peer"), None);
+        assert_eq!(with_unsent(&plain("hi"), "b", Some(&sending), &batch), None);
+    }
+
+    #[test]
+    fn a_saved_stroke_is_recognised_without_its_id() {
+        let at = |x: f64| [Sample::new(x, 2.0, 0.5), Sample::new(x + 7.13, 9.0, 0.7)];
+        let read = |id: &str, x: f64, hl: bool| {
+            let meta = stroke_meta(&at(x), 2.0, "#1e293b", hl, None).expect("meta");
+            // As the server returns it.
+            let meta: Value = serde_json::from_str(&meta.to_string()).expect("json");
+            stroke_from_meta(id, &meta).expect("stroke")
+        };
+        let mine = read("", 1.0, false);
+        assert!(same_stroke(&mine, &read("7@1", 1.0, false)));
+        assert!(!same_stroke(&mine, &read("7@1", 4.0, false)), "moved");
+        assert!(!same_stroke(&mine, &read("7@1", 1.0, true)), "highlighter");
     }
 
     #[test]
@@ -2156,16 +2533,6 @@ mod tests {
             "notebook switched"
         );
         assert!(!replay_fetch_applies(4, 3, None, "nb"));
-    }
-
-    #[test]
-    fn giving_up_a_replay_returns_nothing_to_the_batch() {
-        let mut batch = Batch::default();
-        // Typed during the failed retries: on a replaying block, and on another one.
-        batch.push(vec![ins("a", 1, "late"), ins("c", 0, "other")]);
-        let forced = give_up_replay(vec![ins("a", 0, "x"), ins("b", 0, "y")], &mut batch);
-        assert_eq!(forced, HashSet::from(["a".to_owned(), "b".to_owned()]));
-        assert_eq!(batch.take(), vec![ins("c", 0, "other")]);
     }
 
     #[test]

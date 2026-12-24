@@ -14,8 +14,8 @@ use crate::model::{
 };
 use crate::notes::NotesFilter;
 use crate::shell::{
-    api_message, fault_of, is_uuid, show_breadcrumb, show_share, status_of, status_pill_text,
-    Fault, View,
+    api_message, fault_of, is_uuid, session_expired, show_breadcrumb, show_share, status_of,
+    status_pill_text, Fault, View,
 };
 use crate::shell_web::{self, Nav};
 use cboard_canvas::design::{handle_at, handle_point, resize, to_local, Handle, HANDLES};
@@ -411,7 +411,6 @@ struct State {
     ctx: CanvasRenderingContext2d,
     ui: Ui,
     project: String,
-    csrf: String,
     /// `None` until the scene socket says (`ready`/`perm`).
     editable: Option<bool>,
     /// The design canvas drawn here, once known or created.
@@ -620,6 +619,60 @@ pub(crate) async fn fetch_body(
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
+thread_local! {
+    /// The session's CSRF token, shared by every write on the page.
+    static CSRF: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+async fn csrf_token(fresh: bool) -> Result<String, String> {
+    if let Some(t) = CSRF.with(|c| c.borrow().clone()).filter(|_| !fresh) {
+        return Ok(t);
+    }
+    let v = fetch_json("GET", "/v1/session", None, None).await?;
+    let t = v["csrf_token"].as_str().unwrap_or_default().to_owned();
+    CSRF.with(|c| *c.borrow_mut() = Some(t.clone()));
+    Ok(t)
+}
+
+/// Makes sure this visit has a session before the reads and sockets that need its cookie.
+pub(crate) async fn start_session() -> Result<(), String> {
+    csrf_token(false).await.map(|_| ())
+}
+
+/// The one path for writes: sends the CSRF token, and when the session was replaced since it was
+/// read (it expires after 8 hours) takes the new one and sends once more.
+pub(crate) async fn write_body(
+    method: &str,
+    url: &str,
+    body: Option<(&str, &JsValue)>,
+) -> Result<Value, String> {
+    let csrf = csrf_token(false).await?;
+    match fetch_body(method, url, body, Some(&csrf)).await {
+        Err(e) if session_expired(&e) => {
+            let csrf = csrf_token(true).await?;
+            fetch_body(method, url, body, Some(&csrf)).await
+        }
+        r => r,
+    }
+}
+
+/// [`write_body`] with a JSON body.
+pub(crate) async fn write_json(
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let body = body.map(|b| ("application/json", JsValue::from_str(&b.to_string())));
+    write_body(method, url, body.as_ref().map(|(t, b)| (*t, b))).await
+}
+
+pub(crate) async fn sleep(ms: i32) {
+    let timer = js_sys::Promise::new(&mut |done, _| {
+        let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms);
+    });
+    let _ = JsFuture::from(timer).await;
+}
+
 /// The project's title for the top bar, from the graph's project list. Decoration only: a failed
 /// read leaves it empty.
 pub(crate) fn load_title(ui: Ui, project: String) {
@@ -677,7 +730,6 @@ impl Shell {
             ctx,
             ui,
             project: String::new(),
-            csrf: String::new(),
             editable: None,
             design: None,
             creating: false,
@@ -738,11 +790,7 @@ impl Shell {
     }
 
     async fn init(&self) -> Result<(), String> {
-        let session = fetch_json("GET", "/v1/session", None, None).await?;
-        let csrf = session["csrf_token"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        start_session().await?;
         let Some(project) = resolve_project().await? else {
             self.status("");
             self.conn(ConnEvent::NoProject);
@@ -759,11 +807,7 @@ impl Shell {
         let ui = self.0.borrow().ui;
         ui.project.set(project.clone());
         load_title(ui, project.clone());
-        {
-            let mut s = self.0.borrow_mut();
-            s.csrf = csrf;
-            s.project = project;
-        }
+        self.0.borrow_mut().project = project;
         self.connect();
         self.refetch();
         Ok(())
@@ -1009,16 +1053,10 @@ impl Shell {
 
     /// Sends one queued batch, then the next one after its reply (see [`WriteQueue`]).
     fn post(&self, ops: Value) {
-        let (url, csrf) = {
-            let s = self.0.borrow();
-            (
-                format!("/v1/projects/{}/scene/ops", s.project),
-                s.csrf.clone(),
-            )
-        };
+        let url = format!("/v1/projects/{}/scene/ops", self.0.borrow().project);
         let me = self.clone();
         spawn_local(async move {
-            let res = fetch_json("POST", &url, Some(&ops), Some(&csrf)).await;
+            let res = write_json("POST", &url, Some(&ops)).await;
             let create = ops == create_design_canvas_ops();
             {
                 let mut s = me.0.borrow_mut();

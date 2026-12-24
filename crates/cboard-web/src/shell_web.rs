@@ -13,10 +13,10 @@ use crate::notes::NotesFilter;
 use crate::shell::{
     api_message, can_set_visibility, cap, card_actions, delete_enabled, esc, fault_of,
     filter_commands, is_loopback_host, names_view, open_url, parse_projects, parse_recent,
-    push_recent, status_of, step, visible_projects, with_view, Command, Fault, Group, PanelPrefs,
-    ProjectEntry, Scope, Theme, View, PANELS_KEY, RECENT_KEY, THEME_KEY,
+    push_recent, step, visible_projects, with_view, workspace_buttons, Command, Fault, Group,
+    PanelPrefs, ProjectEntry, Scope, Theme, View, PANELS_KEY, RECENT_KEY, THEME_KEY,
 };
-use crate::web::{create_page, fetch_json, send_design_ops, switch_page, window, Ui};
+use crate::web::{create_page, fetch_json, send_design_ops, switch_page, window, write_json, Ui};
 use leptos::prelude::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -59,7 +59,6 @@ impl Nav {
 #[derive(Clone)]
 struct Session {
     principal: String,
-    csrf: String,
     name: String,
 }
 
@@ -538,29 +537,18 @@ async fn session() -> Result<Session, String> {
     let v = fetch_json("GET", "/v1/session", None, None).await?;
     let s = Session {
         principal: v["principal_id"].as_str().unwrap_or_default().to_owned(),
-        csrf: v["csrf_token"].as_str().unwrap_or_default().to_owned(),
         name: v["display_name"].as_str().unwrap_or_default().to_owned(),
     };
     hub(|h| h.session = Some(s.clone()));
     Ok(s)
 }
 
-/// A request with the CSRF header on writes.
+/// A read, or a write through the page's one write path.
 async fn api(method: &str, url: &str, body: Option<Value>) -> Result<Value, String> {
     if method == "GET" {
         return fetch_json(method, url, body.as_ref(), None).await;
     }
-    let csrf = session().await?.csrf;
-    match fetch_json(method, url, body.as_ref(), Some(&csrf)).await {
-        // The cookie or its CSRF token may have been replaced since the first read: take a fresh
-        // session and try once more (a refused write changed nothing).
-        Err(e) if matches!(status_of(&e), Some(401 | 403)) => {
-            hub(|h| h.session = None);
-            let csrf = session().await?.csrf;
-            fetch_json(method, url, body.as_ref(), Some(&csrf)).await
-        }
-        r => r,
-    }
+    write_json(method, url, body.as_ref()).await
 }
 
 /// A refusal that means this visit is not signed in: the pairing screen, on a LAN or remote visit.
@@ -1000,12 +988,14 @@ fn workspace_html() -> String {
         String::new()
     };
     format!(
-        "<div class=\"row\"><div class=\"grow\">{path}</div>{}\
-         <button data-act=\"ws-change\" {}>Change…</button>\
-         <button disabled title=\"Planned: the server cannot unbind a workspace yet\">Unbind</button></div>{form}\
+        "<div class=\"row\"><div class=\"grow\">{path}</div>{}{}</div>{form}\
          <p class=\"muted\">{}</p>",
-        if bound { "<span class=\"tag live\">Bound</span>" } else { "" },
-        if local && root.is_some() { "" } else { "disabled" },
+        if bound {
+            "<span class=\"tag live\">Bound</span>"
+        } else {
+            ""
+        },
+        workspace_buttons(local && root.is_some(), bound),
         if local {
             "Only this machine can rebind the path (loopback-only guard)."
         } else {
@@ -1520,6 +1510,7 @@ fn handle_click(ev: &MouseEvent) {
             set_html("ws-box", &workspace_html());
         }
         "ws-save" => save_workspace(),
+        "ws-unbind" => unbind_workspace(),
         "palette" => {
             if hub(|h| h.pal.is_some()) {
                 close_layers();
@@ -1967,6 +1958,35 @@ fn save_workspace() {
         // A refused save keeps what was typed, and focus.
         if let Some(i) = by_id("ws-in").and_then(|e| e.dyn_into::<HtmlInputElement>().ok()) {
             i.set_value(&root);
+        }
+        refocus_workspace();
+    });
+}
+
+fn unbind_workspace() {
+    let p = project();
+    if p.is_empty() {
+        return;
+    }
+    spawn_local(async move {
+        match api("DELETE", &format!("/v1/projects/{p}/workspace"), None).await {
+            Ok(_) => {
+                if project() == p {
+                    hub(|h| {
+                        h.root = Some(None);
+                        h.root_err = None;
+                    });
+                }
+                crate::notes_web::refresh_workspace_docs();
+                toast("ok", "Workspace unbound");
+            }
+            Err(e) => toast("warn", &api_message(&e)),
+        }
+        // A path being typed in the open form survives the rebuild.
+        let typed = input_value("ws-in");
+        set_html("ws-box", &workspace_html());
+        if let Some(i) = by_id("ws-in").and_then(|e| e.dyn_into::<HtmlInputElement>().ok()) {
+            i.set_value(&typed);
         }
         refocus_workspace();
     });
