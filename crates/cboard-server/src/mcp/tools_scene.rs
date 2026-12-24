@@ -1,7 +1,9 @@
 //! Scene tools and resources: the human-editable layer (notebook, journal, canvas, studio) that
 //! lives in each project's Loro scene document, separate from the agent graph (D-17). Reads use
 //! the SQLite projection or the document; writes go through `SceneStore::write_ops` (atomic,
-//! validated). Agents write with the AI-board permission (graph:contribute + editor role).
+//! validated). Agents write with the AI-board permission (board:write + editor role). The author of a
+//! node is not checked: people and agents share scene content, and INV-2 does not cover it
+//! (docs/invariants.md).
 
 use super::tools_graph::{blocking, text, Args, Out};
 use super::{ToolFail, WRAPPER_NOTICE};

@@ -1,19 +1,47 @@
 /// <reference types="node" />
 import { createReadStream, cpSync, existsSync, readFileSync, statSync } from "node:fs";
+import type { ClientRequest, IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, join, normalize, resolve, sep } from "node:path";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 
 /**
- * Plain Vite. `/v1` is proxied to the API so the browser sees one origin: the
- * SameSite=Strict session cookie and the API's same-origin checks then work unchanged. `/ws`
- * (board sockets) goes to the same API server. CBOARD_WEB_PORT (default 5393) and
- * CBOARD_API_ORIGIN (default http://127.0.0.1:5394).
+ * `/v1`, `/mcp` and `/ws` (board sockets) go to a running `cboard serve`, so the browser sees one
+ * origin and the SameSite=Strict session cookie works. The server accepts writes only from its own
+ * origin, so a request from this dev server's own page is sent on with the API's Origin. Any other
+ * Origin is passed through unchanged and the server refuses it.
  */
+export function apiProxy(target: string): Record<string, ProxyOptions> {
+  const apiOrigin = new URL(target).origin;
+  const asApiOrigin = (out: ClientRequest, req: IncomingMessage) => {
+    const { origin, host } = req.headers;
+    if (host !== undefined && (origin === `http://${host}` || origin === `https://${host}`)) {
+      out.setHeader("origin", apiOrigin);
+    }
+  };
+  const route: ProxyOptions = {
+    target,
+    configure(proxy) {
+      proxy.on("proxyReq", asApiOrigin);
+      proxy.on("proxyReqWs", asApiOrigin);
+    },
+  };
+  return { "/v1": route, "/mcp": route, "/ws": { ...route, ws: true } };
+}
+
+/** No default: guessing a port could point development at the live desktop app on 3847. */
+function requiredApiOrigin(): string {
+  const api = process.env["CBOARD_API_ORIGIN"];
+  if (!api) {
+    throw new Error(
+      "Set CBOARD_API_ORIGIN to a development `cboard serve`, for example http://127.0.0.1:4100 (see docs/development.md).",
+    );
+  }
+  return api;
+}
+
 const port = Number(process.env["CBOARD_WEB_PORT"] ?? "5393");
-const api = process.env["CBOARD_API_ORIGIN"] ?? "http://127.0.0.1:5394";
-const proxy = { "/v1": api, "/mcp": api, "/ws": { target: api, ws: true } };
-/** Optional TLS for tablet testing over the LAN (`npm run dev:lan` sets both paths). */
+/** Optional TLS certificate and key paths, for testing over HTTPS. */
 const certFile = process.env["CBOARD_WEB_TLS_CERT"];
 const keyFile = process.env["CBOARD_WEB_TLS_KEY"];
 const https =
@@ -55,11 +83,15 @@ export function excalidrawFonts(): Plugin {
   };
 }
 
-export default defineConfig({
-  // Beside, not over, the declaration output tsc -b writes into dist.
-  build: { outDir: "dist/site" },
-  resolve: { dedupe: ["react", "react-dom"] },
-  plugins: [excalidrawFonts()],
-  server: { port, strictPort: true, proxy, ...(https ? { https } : {}) },
-  preview: { port, strictPort: true, proxy },
+export default defineConfig(({ command }) => {
+  // `vite dev` and `vite preview` both run as "serve"; a build needs no API.
+  const proxy = command === "serve" ? apiProxy(requiredApiOrigin()) : {};
+  return {
+    // Beside, not over, the declaration output tsc -b writes into dist.
+    build: { outDir: "dist/site" },
+    resolve: { dedupe: ["react", "react-dom"] },
+    plugins: [excalidrawFonts()],
+    server: { port, strictPort: true, proxy, ...(https ? { https } : {}) },
+    preview: { port, strictPort: true, proxy },
+  };
 });
