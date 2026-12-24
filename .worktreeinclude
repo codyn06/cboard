@@ -1,0 +1,5 @@
+.env
+.cboard.json
+.claude/settings.local.json
+.agents/hooks.json
+.agents/hooks/cboard-guard.mjs
