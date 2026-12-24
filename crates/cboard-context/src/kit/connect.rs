@@ -36,6 +36,7 @@ use super::config::{
 use super::device::{open_browser, NowFn, OpenFn, PrintFn};
 use super::drift::CACHE_FILE;
 use super::mcp::PROJECT_HEADER;
+use super::setup::strip_cboard_tables;
 use super::util::{js_str, resolve};
 use super::wait::SleepFn;
 
@@ -476,6 +477,30 @@ fn trim_eols(text: &str) -> &str {
     }
 }
 
+/// Byte range of the marked block, markers included. INV: a marker is a whole line (`# cboard:begin` is
+/// also how `# cboard:begin trust <tag>` starts), and the block opens at the last start marker before
+/// the first end marker, so a start marker that lost its end never takes in what follows it.
+pub(super) fn find_block(
+    text: &str,
+    start_mark: &str,
+    end_mark: &str,
+) -> Option<std::ops::Range<usize>> {
+    let (mut start, mut at) = (None, 0);
+    for line in text.split_inclusive('\n') {
+        let mark = line.trim_start_matches('\u{feff}').trim();
+        let from = at + line.find(mark).unwrap_or(0);
+        if mark == start_mark {
+            start = Some(from);
+        } else if mark == end_mark {
+            if let Some(start) = start {
+                return Some(start..from + mark.len());
+            }
+        }
+        at += line.len();
+    }
+    None
+}
+
 /// `current` with the marked block replaced (or appended), keeping the file's own line endings.
 pub(super) fn with_block(
     current: &str,
@@ -492,14 +517,8 @@ pub(super) fn with_block(
     parts.extend(lines.iter().cloned());
     parts.push(end_mark.to_string());
     let block = parts.join(eol);
-    if let (Some(start), Some(end)) = (current.find(start_mark), current.find(end_mark)) {
-        if end > start {
-            return format!(
-                "{}{block}{}",
-                &current[..start],
-                &current[end + end_mark.len()..]
-            );
-        }
+    if let Some(old) = find_block(current, start_mark, end_mark) {
+        return format!("{}{block}{}", &current[..old.start], &current[old.end..]);
     }
     if current.is_empty() {
         return format!("{block}{eol}");
@@ -1274,15 +1293,8 @@ pub fn connect(options: &ConnectOptions, deps: &ConnectDeps) -> Fail<ConnectResu
     if wants("codex") {
         let codex_file = repo.join(".codex").join("config.toml");
         let current = std::fs::read_to_string(&codex_file).unwrap_or_default();
-        let outside = match current.find(CODEX_START) {
-            Some(start) => match current[start..].find(CODEX_END) {
-                Some(end) => format!(
-                    "{}{}",
-                    &current[..start],
-                    &current[start + end + CODEX_END.len()..]
-                ),
-                None => current.clone(),
-            },
+        let outside = match find_block(&current, CODEX_START, CODEX_END) {
+            Some(own) => format!("{}{}", &current[..own.start], &current[own.end..]),
             None => current.clone(),
         };
         let mut codex = agent(
@@ -1342,25 +1354,7 @@ pub fn connect(options: &ConnectOptions, deps: &ConnectDeps) -> Fail<ConnectResu
         // bearer_token_env_var would make Codex send that token instead of signing in: remove that table.
         if info.global_bearer {
             let text = std::fs::read_to_string(&info.file).unwrap_or_default();
-            let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-            let header = Regex::new(r"^\s*\[([^\]]+)\]\s*(#.*)?$").unwrap();
-            let mut skip = false;
-            let kept: Vec<&str> = split_lines(&text)
-                .into_iter()
-                .filter(|line| {
-                    // A cboard marker starts our own block (the trust block), never part of the old table.
-                    if line.starts_with("# cboard:begin") {
-                        skip = false;
-                    }
-                    if let Some(h) = header.captures(line) {
-                        let name = h[1].trim();
-                        skip =
-                            name == "mcp_servers.cboard" || name.starts_with("mcp_servers.cboard.");
-                    }
-                    !skip
-                })
-                .collect();
-            ctx.put(&info.file, &kept.join(eol))?;
+            ctx.put(&info.file, &strip_cboard_tables(&text))?;
             next_steps.push("Removed the old global [mcp_servers.cboard] (bearer_token_env_var) from ~/.codex/config.toml: Codex signs in with OAuth now.".to_string());
         }
         agents.push(codex);
@@ -1553,7 +1547,7 @@ pub fn connect(options: &ConnectOptions, deps: &ConnectDeps) -> Fail<ConnectResu
                 .join("\n")
         )
     });
-    if (deps.env)(&token_env).is_none_or(|v| v.is_empty()) && !token_path.exists() {
+    if !local && (deps.env)(&token_env).is_none_or(|v| v.is_empty()) && !token_path.exists() {
         lines.push(format!(
             "No token yet. In the cboard web app press \"Agent tokens\" in the project header; members choose graph:read, graph:contribute, graph:context; viewers are read-only (graph:read only). Then save it to {token_rel} or export {token_env}."
         ));

@@ -25,6 +25,9 @@ fn edge(ty: &str, from: &str, to: &str) -> Value {
     json!({"type": ty, "from": from, "to": to, "provenance": prov()})
 }
 
+/// Synced titles end in the hash of the node's key.
+const WIDGET: &str = "src/lib.ts#widget [0123456789abcdef]";
+
 /// lib.ts <- mid.ts <- far.ts <- lib.test.ts, and a symbol in lib.ts.
 fn code_graph() -> (Fixture, Value) {
     let fx = Fixture::new();
@@ -33,7 +36,7 @@ fn code_graph() -> (Fixture, Value) {
         code("file", "mid", "File src/mid.ts", "src/mid.ts"),
         code("file", "far", "File src/far.ts", "src/far.ts"),
         code("file", "test", "File src/lib.test.ts", "src/lib.test.ts"),
-        code("symbol", "sym", "src/lib.ts#widget", "src/lib.ts"),
+        code("symbol", "sym", WIDGET, "src/lib.ts"),
     ], "edges": [
         edge("contains", "lib", "sym"),
         edge("imports", "mid", "lib"),
@@ -64,10 +67,10 @@ fn resolves_path_symbol_and_id_within_two_hops() {
     assert!(found.contains(&"File src/far.ts"), "{found:?}");
     assert!(!found.contains(&"File src/lib.test.ts"), "{found:?}");
     let symbol = reader.graph_pack("src/lib.ts#widget", 1500).unwrap();
-    assert_eq!(symbol["nodes"][0]["title"], "src/lib.ts#widget");
+    assert_eq!(symbol["nodes"][0]["title"], WIDGET);
     let id = symbol["nodes"][0]["id"].as_str().unwrap();
     let by_id = reader.graph_pack(id, 1500).unwrap();
-    assert_eq!(by_id["nodes"][0]["title"], "src/lib.ts#widget");
+    assert_eq!(by_id["nodes"][0]["title"], WIDGET);
     let small = reader.graph_pack("src/lib.ts", 200).unwrap();
     assert!(small.to_string().len() <= 800);
     assert_eq!(small["truncated"], true);
@@ -106,10 +109,32 @@ fn finds_tests_through_the_whole_import_chain() {
         assert_eq!(out["unmapped"], json!([]));
     }
     let out = reader
-        .impacted_tests(&["no.ts".to_owned()], &["nothing".to_owned()])
+        .impacted_tests(
+            &["no.ts".to_owned()],
+            &["nothing".to_owned(), "idget".to_owned()],
+        )
         .unwrap();
     assert_eq!(out["tests"], json!([]));
-    assert_eq!(out["unmapped"], json!(["no.ts", "nothing"]));
+    assert_eq!(out["unmapped"], json!(["no.ts", "nothing", "idget"]));
+}
+
+/// `path#symbol` names one symbol exactly; a text search would find both of these.
+#[test]
+fn a_symbol_target_ignores_the_title_hash_but_not_the_name() {
+    let fx = Fixture::new();
+    fx.apply(&json!({"contributionId": "two", "nodes": [
+        code("symbol", "a", "x.ts#run [0123456789abcdef]", "x.ts"),
+        code("symbol", "b", "x.ts#run fast [0123456789abcde0]", "x.ts"),
+    ]}));
+    let conn = fx.db.writer();
+    let reader = Reader::new(&conn, &fx.project, true).unwrap();
+    for (target, title) in [
+        ("x.ts#run", "x.ts#run [0123456789abcdef]"),
+        ("x.ts#run fast", "x.ts#run fast [0123456789abcde0]"),
+    ] {
+        let out = reader.graph_pack(target, 1500).unwrap();
+        assert_eq!(titles(&out), [title]);
+    }
 }
 
 /// 105 two-hop nodes are created (lower ids) before the direct neighbour and the target.

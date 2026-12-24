@@ -506,7 +506,12 @@ fn never_prints_or_copies_the_token() {
     assert!(!all.contains(SECRET) && !all.contains("SECRETSECRET"));
     assert!(!text(&result).contains("No token yet"));
     std::fs::remove_file(dir.path().join(".local/cboard.pat")).unwrap();
-    let none = text(&run(dir.path()));
+    assert!(!text(&run(dir.path())).contains("Agent tokens"));
+    let hosted = ConnectOptions {
+        server: Some("https://hosted.example".into()),
+        ..opts()
+    };
+    let none = text(&run_with(dir.path(), hosted, &deps(&[])));
     assert!(none.contains("Agent tokens"));
     assert!(none.contains("members choose graph:read, graph:contribute, graph:context"));
     assert!(none.contains("viewers are read-only (graph:read only)"));
@@ -1128,6 +1133,25 @@ fn trusts_the_repository_once_in_the_global_codex_config_and_never_touches_other
     assert!(text(&result).contains("Removed the old global [mcp_servers.cboard]"));
     run_with(dir.path(), clients(&["codex"]), &d);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), global);
+}
+
+#[test]
+fn removing_the_old_global_codex_table_keeps_the_array_tables_after_it() {
+    let (dir, home) = (git_repo(), plain_dir());
+    let skills = "[[skills.config]]\npath = \"a\"\n\n[[skills.config]]\npath = \"b\"\n";
+    write(
+        home.path(),
+        ".codex/config.toml",
+        &format!("[mcp_servers.cboard]\nurl = \"x\"\nbearer_token_env_var = \"CBOARD_PAT\"\n\n[mcp_servers.cboard.env]\nA = \"1\"\n\n{skills}"),
+    );
+    run_with(
+        dir.path(),
+        clients(&["codex"]),
+        &deps_home(home.path(), &[]),
+    );
+    let global = std::fs::read_to_string(home.path().join(".codex/config.toml")).unwrap();
+    assert!(global.starts_with(skills), "{global}");
+    assert!(!global.contains("mcp_servers.cboard"), "{global}");
 }
 
 #[test]

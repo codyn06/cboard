@@ -116,6 +116,43 @@ fn rust_adapter_extracts_symbols_and_crate_local_imports() {
 }
 
 #[test]
+fn rust_adapter_resolves_workspace_crate_names() {
+    let dir = repo(
+        Some("https://example.invalid/langs-fixture.git"),
+        text_files(&[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            ("crates/my-core/Cargo.toml", "[package]\nname = \"my-core\" # the core\n"),
+            ("crates/my-core/src/lib.rs", "pub mod scene;\n"),
+            ("crates/my-core/src/scene.rs", "pub struct S;\n"),
+            ("crates/my-core/tests/it.rs", "use my_core::scene::S;\n"),
+            ("crates/other/Cargo.toml", "[package]\nname = \"other\"\n[lib]\nname = \"renamed\"\npath = \"lib/root.rs\"\n"),
+            ("crates/other/lib/root.rs", ""),
+            ("crates/app/Cargo.toml", "[package]\nname = \"app\"\n"),
+            // `local` is a module here, not the crate of that name; `twin` names two crates.
+            ("crates/app/src/main.rs", "mod local;\nuse ::my_core::{scene};\nuse my_core;\nuse renamed::X;\nuse other::X;\nuse local::y;\nuse twin::z;\nuse serde::Serialize;\n"),
+            ("crates/app/src/local.rs", ""),
+            ("crates/local/Cargo.toml", "[package]\nname = \"local\"\n"),
+            ("crates/local/src/lib.rs", ""),
+            ("a/Cargo.toml", "[package]\nname = \"twin\"\n"),
+            ("a/src/lib.rs", ""),
+            ("b/Cargo.toml", "[package]\nname = \"twin\"\n"),
+            ("b/src/lib.rs", ""),
+        ]),
+    );
+    assert_eq!(
+        dedup(imports(&run(dir.path()))),
+        sorted(&[
+            "crates/my-core/src/lib.rs -> crates/my-core/src/scene.rs",
+            "crates/my-core/tests/it.rs -> crates/my-core/src/scene.rs",
+            "crates/app/src/main.rs -> crates/app/src/local.rs",
+            "crates/app/src/main.rs -> crates/my-core/src/scene.rs",
+            "crates/app/src/main.rs -> crates/my-core/src/lib.rs",
+            "crates/app/src/main.rs -> crates/other/lib/root.rs",
+        ])
+    );
+}
+
+#[test]
 fn java_adapter_extracts_symbols_and_source_root_independent_imports() {
     let app = "package com.acme;\n\nimport com.acme.util.Helper;\nimport com.acme.util.*;\nimport com.acme.util.Helper.Nested;\nimport static com.acme.util.Helper.run;\nimport java.util.List;\nimport org.other.Thing;\n\npublic class App {\n  public App() {}\n  public void go() {}\n  static int count() { return 1; }\n  class Inner { public void q() {} }\n}\ninterface Api { void call(); }\nenum Mode { ON; void flip() {} }\nrecord Pair(int a) { public int b() { return a; } }\n";
     let dir = repo(

@@ -210,6 +210,10 @@ pub async fn login_server(options: ServerOptions) -> LoginServer {
             if let Some(status) = options.mcp_status {
                 return Resp::json(status, json!({"error": "unauthorized"}));
             }
+            // This server wants a token, unlike the default local one (see tokenless_server).
+            if req.auth.is_empty() {
+                return Resp::json(401, json!({"error": "unauthorized"}));
+            }
             match (&options.mcp_projects, super::tool_name(req).as_deref()) {
                 (Some(_), Some("whoami")) => mcp_ok(&json!({"data": {
                     "scopes": ["graph:read"], "readOnly": false,

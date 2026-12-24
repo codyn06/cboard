@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use super::connect::{with_block, CODEX_END, CODEX_START};
+use super::connect::{find_block, with_block, CODEX_END, CODEX_START};
 use super::json_edit::{push_element, set_member};
 use super::SKILL_MD;
 
@@ -336,13 +336,15 @@ fn toml_header(line: &str) -> Option<String> {
 }
 
 /// `text` without any `[mcp_servers.cboard]` table (and its sub-tables): a second one would make the
-/// file invalid TOML next to ours.
-fn strip_cboard_tables(text: &str) -> String {
+/// file invalid TOML next to ours. Any other table header or `# cboard:` marker line ends the table.
+pub(super) fn strip_cboard_tables(text: &str) -> String {
     let mut out = String::new();
     let mut skipping = false;
     for line in text.split_inclusive('\n') {
         if let Some(name) = toml_header(line) {
             skipping = name == "mcp_servers.cboard" || name.starts_with("mcp_servers.cboard.");
+        } else if line.starts_with("# cboard:") {
+            skipping = false;
         }
         if !skipping {
             out.push_str(line);
@@ -355,17 +357,14 @@ fn plan_codex_config(path: PathBuf) -> Result<Change, String> {
     let before = read_text(&path)?;
     let current = before.clone().unwrap_or_default();
     // Keep our own block where it is; strip any hand-written cboard table around it.
-    let cleaned = match (current.find(CODEX_START), current.find(CODEX_END)) {
-        (Some(s), Some(e)) if e > s => {
-            let end = e + CODEX_END.len();
-            format!(
-                "{}{}{}",
-                strip_cboard_tables(&current[..s]),
-                &current[s..end],
-                strip_cboard_tables(&current[end..])
-            )
-        }
-        _ => strip_cboard_tables(&current),
+    let cleaned = match find_block(&current, CODEX_START, CODEX_END) {
+        Some(own) => format!(
+            "{}{}{}",
+            strip_cboard_tables(&current[..own.start]),
+            &current[own.clone()],
+            strip_cboard_tables(&current[own.end..])
+        ),
+        None => strip_cboard_tables(&current),
     };
     let lines = [
         "[mcp_servers.cboard]".to_string(),

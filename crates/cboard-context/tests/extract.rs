@@ -553,6 +553,30 @@ fn every_node_title_carries_the_key_hash_and_credentials_never_reach_the_repo_ur
     }
 }
 
+#[test]
+fn an_overlong_symbol_is_shortened_and_the_rest_still_syncs() {
+    // One over the 300-unit title limit, two over the 1024-unit client key limit (same first 1024).
+    let (title, key) = ("t".repeat(400), "k".repeat(1100));
+    let text = format!("export function {title}() {{}}\nexport function {key}1() {{}}\nexport function {key}2() {{}}\nexport function ok() {{}}\n");
+    let dir = repo(None, text_files(&[("a.ts", &text)]));
+    let nodes = run(dir.path()).snapshot.nodes;
+    let symbols: Vec<&NodeInput> = nodes.iter().filter(|n| n.node_type == "symbol").collect();
+    assert_eq!(symbols.len(), 4);
+    let units = |s: &str| s.encode_utf16().count();
+    for node in &nodes {
+        assert!(units(&node.title) <= 300 && units(&node.client_key) <= 1024);
+    }
+    let distinct = |of: fn(&NodeInput) -> &String| {
+        let set: std::collections::BTreeSet<_> = symbols.iter().map(|n| of(n)).collect();
+        set.len()
+    };
+    assert_eq!(
+        (distinct(|n| &n.title), distinct(|n| &n.client_key)),
+        (4, 4)
+    );
+    assert!(symbols.iter().any(|n| n.title.starts_with("a.ts#ok [")));
+}
+
 // ---- repository identity (code-context-repoid.test.ts) -----------------------------------------
 
 fn origin_less(config: Option<&str>) -> (tempfile::TempDir, std::path::PathBuf) {

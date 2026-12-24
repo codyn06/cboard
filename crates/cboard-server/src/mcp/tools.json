@@ -1838,7 +1838,7 @@
   },
   {
     "name": "impacted_tests",
-    "description": "Test files likely affected by changed files or symbols, deterministically from the synced code graph. Give paths and/or symbols (path#symbol or a name). Returns {tests: [{path, reason}], unmapped, truncated}. Reasons starting 'convention:' are path conventions, not graph links; tests in other Rust crates are not found. Pass head_commit to get sync_status.",
+    "description": "Test files likely affected by changed files or symbols, deterministically from the synced code graph. Give paths and/or symbols (path#symbol or a name). Returns {tests: [{path, reason}], unmapped, truncated}. Reasons starting 'convention:' are path conventions, not graph links. Tests in other Rust crates of the repository are found through their `use` paths; inline #[cfg(test)] tests are not listed, so also run the changed crate's own unit tests. Pass head_commit to get sync_status.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",

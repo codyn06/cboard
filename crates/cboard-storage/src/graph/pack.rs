@@ -107,6 +107,15 @@ fn dead_ends(s: &Session<'_>, target: &str) -> GResult<Vec<Value>> {
     s.rows(&sql, params, node_json)
 }
 
+/// A synced code title without the ` [<16 hex>]` key hash that code sync appends.
+fn without_hash(title: &str) -> &str {
+    title
+        .strip_suffix(']')
+        .and_then(|t| t.rsplit_once(" ["))
+        .filter(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map_or(title, |(name, _)| name)
+}
+
 fn normalize(path: &str) -> String {
     let p = path.replace('\\', "/");
     p.strip_prefix("./").unwrap_or(&p).to_owned()
@@ -128,7 +137,10 @@ impl Reader<'_> {
                 AND json_extract(p.locator,'$.kind')='repo' AND json_extract(p.locator,'$.path')=:q)";
             let mut found = matching(s, by_path, &normalize(target))?;
             if found.is_empty() && target.contains('#') {
-                found = matching(s, "g.type='symbol' AND g.title=:q", &normalize(target))?;
+                // The title as given, or followed by the key hash (see `without_hash`).
+                let by_title = "g.type='symbol' AND (g.title=:q OR (length(g.title)=length(:q)+19
+                    AND substr(g.title,1,length(:q)+2)=:q||' ['))";
+                found = matching(s, by_title, &normalize(target))?;
             }
             Ok(found)
         })?;
@@ -226,7 +238,7 @@ impl Reader<'_> {
             let mut names = Vec::new();
             for (id, ty, title, provenance) in nodes {
                 if ty == "symbol" {
-                    names.push(title);
+                    names.push(without_hash(&title).to_owned());
                 } else if let Some(path) =
                     repo_path(&serde_json::from_str(&provenance).unwrap_or(Value::Null))
                 {
