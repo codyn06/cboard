@@ -1827,9 +1827,7 @@
           "maxLength": 40
         }
       },
-      "required": [
-        "target"
-      ]
+      "required": ["target"]
     },
     "annotations": {
       "readOnlyHint": true,
