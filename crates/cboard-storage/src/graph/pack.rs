@@ -1,8 +1,9 @@
 //! Reads behind `graph_pack` and `impacted_tests`.
 
-use super::read::{demoted, GraphQuery, Reader, Session};
+use super::read::{dead_end as tagged, demoted, GraphQuery, Reader, Session};
 use super::visibility::graph_visibility;
 use super::*;
+use cboard_core::graph::dead_end;
 use cboard_core::graph::impact::impacted;
 use cboard_core::graph::pack::{
     pack, PackEdge, PackNode, MAX_HOPS, MAX_TOKEN_BUDGET, MIN_TOKEN_BUDGET,
@@ -14,6 +15,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 const NEIGHBOURS: usize = 100;
 /// Most nodes one repo path or symbol title resolves to.
 const MAX_TARGETS: usize = 10;
+/// Most dead ends added for one repo path.
+const MAX_DEAD_ENDS: usize = 10;
 
 fn text_of(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or("").to_owned()
@@ -36,6 +39,9 @@ fn pack_node(v: &Value, demoted: bool, distance: u8) -> PackNode {
         title: text_of(v, "title"),
         status: v["status"].as_str().map(str::to_owned),
         path: repo_path(&v["provenance"]),
+        dead_end: v["properties"]
+            .as_object()
+            .and_then(|p| dead_end::parse(p).ok().flatten()),
         body: text_of(v, "body"),
         demoted,
         distance,
@@ -87,6 +93,20 @@ fn matching(s: &Session<'_>, filter: &str, q: &str) -> GResult<Vec<(Value, bool)
     })
 }
 
+/// Visible dead ends tagged with the file of `target` (a path or `path#symbol`; a file name may hold
+/// `#` too), newest first; one more than [`MAX_DEAD_ENDS`] when there are more.
+fn dead_ends(s: &Session<'_>, target: &str) -> GResult<Vec<Value>> {
+    let file = target.split('#').next().unwrap_or(target);
+    let filter = format!("{} OR {}", tagged("g", ":q"), tagged("g", ":file"));
+    let sql = graph_visibility(false, "0", &filter, "", false)
+        + &format!(
+            "SELECT * FROM n ORDER BY id DESC LIMIT {}",
+            MAX_DEAD_ENDS + 1
+        );
+    let params = vec![(":q", text(target)), (":file", text(file))];
+    s.rows(&sql, params, node_json)
+}
+
 fn normalize(path: &str) -> String {
     let p = path.replace('\\', "/");
     p.strip_prefix("./").unwrap_or(&p).to_owned()
@@ -130,14 +150,25 @@ impl Reader<'_> {
 
     /// INV: `target` is a node id, a repo path, `path#symbol`, else search text; the result is
     /// `{target, nodes, edges, truncated}` under `token_budget` (4 bytes per token), <= 2 hops.
+    /// Dead ends tagged with the target's path are added, linked or not, as direct neighbours.
     pub fn graph_pack(&self, target: &str, token_budget: usize) -> GResult<Value> {
         let mut targets = self.pack_targets(target)?;
         let mut partial = targets.len() > MAX_TARGETS;
         targets.truncate(MAX_TARGETS);
         let seeds: Vec<String> = targets.iter().map(|(n, _)| text_of(n, "id")).collect();
+        let path = (!is_uuid(target)).then(|| normalize(target));
         let (mut found, all) = self.read(false, |s| {
-            let (found, cut) = neighbourhood(s, &seeds)?;
+            let (mut found, cut) = neighbourhood(s, &seeds)?;
             partial |= cut;
+            let mut traps = path.map_or(Ok(vec![]), |p| dead_ends(s, &p))?;
+            partial |= traps.len() > MAX_DEAD_ENDS;
+            traps.truncate(MAX_DEAD_ENDS);
+            for node in traps {
+                match found.iter_mut().find(|(n, ..)| n["id"] == node["id"]) {
+                    Some((_, _, distance)) => *distance = (*distance).min(1),
+                    None => found.push((node, true, 1)),
+                }
+            }
             let ids: Vec<String> = found.iter().map(|(n, ..)| text_of(n, "id")).collect();
             let all = s.edges(&ids, None, "both", None, false, false)?;
             Ok((found, all))

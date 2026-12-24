@@ -1,5 +1,6 @@
 //! Deterministic context packing for `graph_pack` (D-13: no inference). Pure: callers read the graph.
 
+use super::dead_end::DeadEnd;
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -18,8 +19,10 @@ pub struct PackNode {
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_end: Option<DeadEnd>,
     pub body: String,
-    /// Closed, superseded or expired (ranking only).
+    /// Closed, superseded, expired or a dead end (ranking only).
     #[serde(skip)]
     pub demoted: bool,
     /// Hops from the target; 0 is the target itself (ranking only).
@@ -106,12 +109,20 @@ pub fn pack(
         out.nodes.pop();
         drop_dangling(&mut out);
     }
-    // Only the first node is left: shorten its body, then give up edges, the node and the target.
+    // Only the first node is left: shorten its body, then give up edges, its dead-end paths, the
+    // node and the target.
     while size(&out) > max {
         if let Some(n) = out.nodes.first_mut().filter(|n| !n.body.is_empty()) {
             let half = n.body.len() / 2;
             cut(&mut n.body, half);
-        } else if out.edges.pop().is_none() && out.nodes.pop().is_none() {
+        } else if !out.edges.is_empty() {
+            out.edges.pop();
+        } else if let Some(n) = out.nodes.first_mut().filter(|n| n.dead_end.is_some()) {
+            n.dead_end = n.dead_end.take().and_then(|mut d| {
+                d.paths.pop();
+                (!d.paths.is_empty()).then_some(d)
+            });
+        } else if out.nodes.pop().is_none() {
             let half = out.target.len() / 2;
             if !cut(&mut out.target, half) {
                 break;
@@ -133,6 +144,7 @@ mod tests {
             title: id.into(),
             status: None,
             path: None,
+            dead_end: None,
             body: String::new(),
             demoted: false,
             distance,
@@ -149,6 +161,7 @@ mod tests {
             title: id.into(),
             status: None,
             path: None,
+            dead_end: None,
             body: body.into(),
             demoted,
             distance,
@@ -194,6 +207,22 @@ mod tests {
             let kept: HashSet<&str> = out.nodes.iter().map(|n| n.id.as_str()).collect();
             assert!(out.edges.iter().all(|e| kept.contains(e.to.as_str())));
         }
+    }
+
+    #[test]
+    fn a_huge_dead_end_tag_is_cut_before_its_node_is_dropped() {
+        let mut big = node("a", 0, true, "x");
+        big.dead_end = Some(DeadEnd {
+            paths: (0..20)
+                .map(|i| format!("{i:02}{}", "p".repeat(300)))
+                .collect(),
+            reason: None,
+        });
+        let out = pack("t".into(), MIN_TOKEN_BUDGET, vec![big], vec![]);
+        assert!(size(&out) <= 4 * MIN_TOKEN_BUDGET - RESERVE);
+        assert!(out.truncated);
+        assert_eq!(out.nodes.len(), 1);
+        assert!(out.nodes[0].dead_end.as_ref().unwrap().paths[0].starts_with("00"));
     }
 
     #[test]
