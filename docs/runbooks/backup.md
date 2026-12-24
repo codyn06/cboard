@@ -1,5 +1,10 @@
 # Backup and restore runbook
 
+> **Retired (owner decision, 2026-12-24).** Hosted mode is no longer developed, and its code is not on
+> `main`. The commands, scripts and workflows below exist only on the `production` branch. This page is
+> kept until the last hosted service is shut down and its data is dealt with. GitHub runs
+> schedules only from the default branch, so do not assume the weekly backup still runs.
+
 Supabase Free keeps no backups. `.github/workflows/backup.yml` backs up the hosted `cboard`
 database weekly on Sunday at 07:17 UTC, and on demand. The owner accepted up to seven days of
 data loss on restore (decision 2026-11-14), assuming scheduled backups succeed.

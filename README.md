@@ -3,7 +3,7 @@
 Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite for humans and AI agents.
 
 - **100% Local-First (Rust + SQLite).** Instant startup, full offline support, and all projects, boards, and graph nodes stored in a single local SQLite database—no accounts or cloud lock-in.
-- **AI-Native via MCP.** Built-in Streamable HTTP MCP server (27 tools) so Claude, Cursor, or Codex can orient from the knowledge graph, record decisions, and draw on AI whiteboards in the currently open project—no tokens required.
+- **AI-Native via MCP.** Built-in Streamable HTTP MCP server (29 tools) so Claude, Cursor, or Codex can orient from the knowledge graph, record decisions, and draw on AI whiteboards in the currently open project—no tokens required.
 - **Live + Offline Collaboration.** Share any project with a `cboard://join` invite link powered by Loro CRDTs and the lightweight self-hostable `cboard-relay` binary.
 - **Code layer for any language.** `cboard sync` adds symbols and imports from your repository to the graph.
 
@@ -29,7 +29,7 @@ cboard serve --open
 cboard serve --project "My Project"
 ```
 
-Connect Claude, Antigravity, or Codex once with `cboard setup` (`--dry-run` first to see the plan), and bind each repository with `cboard init`. The agents then run `cboard mcp`, a stdio server for the repository's project: it forwards to the running server (so the app's live views update) and, for a local project only, answers from the database when no server is running. A hosted project never falls back to a local database. Other MCP clients can use the same entry:
+Connect Claude, Antigravity, or Codex once with `cboard setup` (`--dry-run` first to see the plan), and bind each repository with `cboard init`. The agents then run `cboard mcp`, a stdio server for the repository's project: it forwards to the running server (so the app's live views update) and, for a local project only, answers from the database when no server is running. Other MCP clients can use the same entry:
 
 ```json
 {
@@ -80,9 +80,8 @@ cboard sync status
 
 ## Documentation
 
-- [Using cboard](docs/guides/using-cboard.md): connect, sync, check, tokens, agents, inviting teammates, troubleshooting.
+- [Using cboard](docs/guides/using-cboard.md): set up agents, bind a repository, sync, share, troubleshooting.
 - [Developing cboard](docs/development.md): workspace setup, Rust/web builds, tests, local development.
-- [Hosting runbook](docs/runbooks/hosting.md): legacy hosted mode, sign-in, MCP OAuth, and backups ([release](docs/runbooks/release.md), [backup](docs/runbooks/backup.md)).
 - [Oracle Cloud relay setup](deploy/oracle-relay/): systemd unit, Caddyfile, and setup script for `cboard-relay`.
 - `cboard sync|connect|check|brief` ([crates/cboard-context](crates/cboard-context)): code-layer sync and repository connect, built into the `cboard` binary (the `@codyn06/cboard` npm package is retired).
 - Requirements: [product definition](docs/product-definition.md), [plan](docs/plans/local-milestone.md), [owner decisions](docs/decisions/product-redefinition-2026-11-02.md); conventions in [AGENTS.md](AGENTS.md).

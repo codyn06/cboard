@@ -1,5 +1,10 @@
 # Hosting cboard
 
+> **Retired (owner decision, 2026-12-24).** Hosted mode is no longer developed, and its code is not on
+> `main`. The commands, scripts and workflows below exist only on the `production` branch. This page is
+> kept until the last hosted service is shut down and its data is dealt with. To share a project between
+> computers, use a relay: see [the user guide](../guides/using-cboard.md#share-a-project).
+
 Runbook for operators of a hosted cboard. Releases and hotfixes are in [release.md](release.md);
 backups are in [backup.md](backup.md).
 
@@ -104,13 +109,12 @@ changes, update `CBOARD_MCP_RESOURCE`, the URL in the access token hook (rerun t
 `oauth_resource_config` row together; until they match, OAuth tokens are refused. The server logs a
 warning at boot when the row and `CBOARD_MCP_RESOURCE` differ.
 
-Users connect as described in
-[Connecting without a token](../guides/using-cboard.md#connecting-without-a-token-oauth).
+Users connect with only the `/mcp` URL and sign in on the consent page.
 
 ### Deploying (#30)
 
 The `production` branch is what runs on the hosted site. A push to it runs
-`.github/workflows/deploy.yml` in three stages. First the full checks. Then the Supabase
+`.github/workflows/deploy.yml` (on that branch only, not on `main`) in three stages. First the full checks. Then the Supabase
 migration, run by `npm run supabase:migrate:ci` with lockdown and grant check. Last, the Render
 deploy hook for that commit. If any stage fails, every later stage is skipped. Releases, hotfixes,
 dry runs and the required secrets are described in [release.md](release.md).

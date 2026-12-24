@@ -1,5 +1,10 @@
 # Release and hotfix runbook
 
+> **Retired (owner decision, 2026-12-24).** Hosted mode is no longer developed, and its code is not on
+> `main`. The commands, scripts and workflows below exist only on the `production` branch. This page is
+> kept until the last hosted service is shut down and its data is dealt with. Desktop and CLI
+> releases use `.github/workflows/release.yml` instead.
+
 Hosted cboard deploys from the long-lived **`production`** branch. `main` is the development
 integration branch. Nothing on `main` reaches users until it is released.
 

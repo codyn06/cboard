@@ -4,6 +4,10 @@ Status: **recorded owner decision** (2026-12-08). Supersedes the canvas implemen
 of [product-redefinition-2026-11-02.md](product-redefinition-2026-11-02.md) answer 8
 (Excalidraw 0.18.1 + custom WebSocket sync) for new work. The rest of that record stands.
 
+**Item 2 is superseded (owner, 2026-12-24):** the GPUI desktop app replaces `/next` as the primary
+client, and the parity goal is dropped. The other items stand. See
+[the product definition](../product-definition.md), section 2.
+
 ## Decision
 
 The owner chose **"Unified Rust Scene Graph + Leptos (`/next` alongside `apps/web` until
