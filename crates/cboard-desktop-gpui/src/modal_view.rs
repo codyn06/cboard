@@ -17,6 +17,7 @@ pub enum AppModal {
     NewProject {
         public: bool,
     },
+    JoinProject,
     RenameProject {
         id: String,
         current_title: String,
@@ -54,6 +55,7 @@ impl AppModal {
         matches!(
             self,
             Self::NewProject { .. }
+                | Self::JoinProject
                 | Self::RenameProject { .. }
                 | Self::DeleteProjectConfirm { .. }
                 | Self::RenamePage { .. }
@@ -75,6 +77,7 @@ impl AppModal {
         }
         match self {
             Self::NewProject { .. }
+            | Self::JoinProject
             | Self::RenameProject { .. }
             | Self::RenamePage { .. }
             | Self::RenameLayer { .. }
@@ -103,6 +106,11 @@ pub fn render_modal(
             "New Project",
             "Create a new project in your local cboard workspace.".to_owned(),
             "Create Project",
+        ),
+        AppModal::JoinProject => (
+            "Join Project via Invite",
+            "Paste a cboard://join?... invite link shared from another device or relay.".to_owned(),
+            "Join Project",
         ),
         AppModal::RenameProject { current_title, .. } => (
             "Rename Project",

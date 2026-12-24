@@ -674,6 +674,14 @@ fn advance_graph_seq(conn: &Connection, project_id: &str) -> Result<i64, SyncErr
     }
 }
 
+/// Extracts `project.id` from a loaded sync `LoroDoc`.
+pub fn doc_project_id(doc: &LoroDoc) -> Result<String, SyncError> {
+    let proj_map = doc.get_map("project");
+    map_get_str(&proj_map, "id")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| SyncError::Protocol("sync doc missing project.id".into()))
+}
+
 /// Projects the converged state of `doc` back into local SQLite idempotently while respecting
 /// every SQLite trigger (monotonic `whiteboard_seq` / `version`, immutable element author,
 /// append-only graph tables with exact preserved UUIDs and local monotonic `head + 1` revisions,
@@ -684,9 +692,7 @@ pub fn project_doc_to_sqlite(
     local_user_id: &str,
 ) -> Result<ProjectionOutcome, SyncError> {
     let proj_map = doc.get_map("project");
-    let project_id = map_get_str(&proj_map, "id")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| SyncError::Protocol("sync doc missing project.id".into()))?;
+    let project_id = doc_project_id(doc)?;
     let title = map_get_str(&proj_map, "title").unwrap_or_else(|| "Synced Project".into());
     let visibility = map_get_str(&proj_map, "visibility").unwrap_or_else(|| "private".into());
     let archived_at = map_get_str(&proj_map, "archived_at").filter(|s| !s.is_empty());

@@ -1,5 +1,8 @@
 use crate::{
-    model::{filter_projects, ProjectEntry, ProjectScope, REFRESH_SPIN_PERIOD},
+    model::{
+        filter_projects, format_activity_label, project_counts_label, project_scope_count,
+        ProjectEntry, ProjectScope, REFRESH_SPIN_PERIOD,
+    },
     shell_view::CboardApp,
     theme::{live_on, Palette},
 };
@@ -28,11 +31,12 @@ pub fn render_home(
     server_url: &str,
     scope: ProjectScope,
     viewer: &str,
+    last_active_project: Option<&str>,
     search_input: &Entity<InputState>,
-    search_query: &str,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
-    let visible = filter_projects(projects, search_query, scope, viewer);
+    let live_query = search_input.read(cx).value().to_string();
+    let visible = filter_projects(projects, &live_query, scope, viewer);
     let total = projects.len();
 
     div()
@@ -61,7 +65,14 @@ pub fn render_home(
                     refresh_spin_gen,
                     cx,
                 ))
-                .child(render_toolbar(palette, scope, search_input, cx))
+                .child(render_toolbar(
+                    palette,
+                    projects,
+                    scope,
+                    viewer,
+                    search_input,
+                    cx,
+                ))
                 .when_some(error, |this, err| {
                     this.child(render_error_banner(palette, err, server_url, cx))
                 })
@@ -69,9 +80,10 @@ pub fn render_home(
                     palette,
                     &visible,
                     loading,
-                    search_query,
+                    &live_query,
                     scope,
                     viewer,
+                    last_active_project,
                     cx,
                 )),
         )
@@ -180,6 +192,15 @@ fn render_header(
                         ),
                 )
                 .child(
+                    Button::new("join-project-btn")
+                        .secondary()
+                        .small()
+                        .label("Join via Invite")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_join_project_modal(Some(window), cx);
+                        })),
+                )
+                .child(
                     Button::new("new-project-btn")
                         .primary()
                         .small()
@@ -195,7 +216,9 @@ fn render_header(
 
 fn render_toolbar(
     palette: Palette,
+    projects: &[ProjectEntry],
     scope: ProjectScope,
+    viewer: &str,
     search_input: &Entity<InputState>,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
@@ -220,6 +243,7 @@ fn render_toolbar(
         .child(div().flex().items_center().gap(px(6.0)).children(
             ProjectScope::ALL.into_iter().map(|(s, label)| {
                 let active = scope == s;
+                let count = project_scope_count(projects, s, viewer);
                 div()
                     .id(format!("scope-{}", label))
                     .test_support()
@@ -227,6 +251,9 @@ fn render_toolbar(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
                     .text_size(px(13.0))
                     .font_weight(if active {
                         gpui_kit::FontWeight::MEDIUM
@@ -260,6 +287,26 @@ fn render_toolbar(
                         this.set_project_scope(s, cx);
                     }))
                     .child(label)
+                    .child(
+                        div()
+                            .id(format!("scope-count-{label}"))
+                            .test_support()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(999.0))
+                            .bg(if active {
+                                palette.surface
+                            } else {
+                                palette.surface_2
+                            })
+                            .text_size(px(11.0))
+                            .text_color(if active {
+                                palette.accent_text
+                            } else {
+                                palette.text_3
+                            })
+                            .child(format!("{count}")),
+                    )
             }),
         ))
         .into_any_element()
@@ -323,6 +370,7 @@ fn render_error_banner(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_project_grid(
     palette: Palette,
     visible: &[&ProjectEntry],
@@ -330,6 +378,7 @@ fn render_project_grid(
     query: &str,
     scope: ProjectScope,
     viewer: &str,
+    last_active_project: Option<&str>,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     if visible.is_empty() {
@@ -390,6 +439,11 @@ fn render_project_grid(
             let title_for_settings = project.title.clone();
             let short_id = project.short_id().to_owned();
             let shared = !viewer.is_empty() && project.owner_id != viewer;
+            let synced = project.synced;
+            let last_opened = last_active_project == Some(project.id.as_str());
+            let counts_label = project_counts_label(project);
+            let activity_label = format_activity_label(project.updated_at.as_deref());
+            let pid_card = project.id.clone();
 
             div()
                 .id(format!("project-card-{}", project.id))
@@ -403,7 +457,7 @@ fn render_project_grid(
                 .cursor_pointer()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(px(10.0))
                 .hover(|st| st.bg(palette.surface_2).border_color(palette.accent))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_project(pid.clone(), Some(window), cx);
@@ -445,6 +499,73 @@ fn render_project_grid(
                                 ),
                         )
                         .child(visibility_badge(palette, is_public, archived)),
+                )
+                .when(synced || last_opened, |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .when(synced, |row| {
+                                row.child(
+                                    div()
+                                        .id(format!("project-synced-{pid_card}"))
+                                        .test_support()
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(999.0))
+                                        .bg(palette.accent_soft)
+                                        .border_1()
+                                        .border_color(palette.accent)
+                                        .text_size(px(11.0))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(palette.accent_text)
+                                        .child("Synced"),
+                                )
+                            })
+                            .when(last_opened, |row| {
+                                row.child(
+                                    div()
+                                        .id(format!("project-last-opened-{pid_card}"))
+                                        .test_support()
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(999.0))
+                                        .bg(palette.surface_2)
+                                        .border_1()
+                                        .border_color(palette.border_strong)
+                                        .text_size(px(11.0))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(palette.text_2)
+                                        .child("Last opened"),
+                                )
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .id(format!("project-counts-{pid_card}"))
+                                .test_support()
+                                .text_size(px(12.0))
+                                .text_color(palette.text_2)
+                                .child(counts_label),
+                        )
+                        .when_some(activity_label, |col, ts| {
+                            col.child(
+                                div()
+                                    .id(format!("project-activity-{pid_card}"))
+                                    .test_support()
+                                    .text_size(px(11.5))
+                                    .text_color(palette.text_3)
+                                    .child(format!("Updated {ts}")),
+                            )
+                        }),
                 )
                 .child(
                     div()
