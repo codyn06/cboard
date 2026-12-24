@@ -19,6 +19,7 @@ use base64::{
 use cboard_core::ids::Id;
 use cboard_core::{
     graph::freshness::{classify, SyncStatus},
+    graph::pack::DEFAULT_TOKEN_BUDGET,
     graph::registry::{registry, KNOWLEDGE_LAYERS},
     policy::{Action, Surface},
     text::utf16_len,
@@ -275,6 +276,8 @@ pub async fn call(
         "write_scene_ops" => super::tools_scene::write_scene_ops(st, p, id, a).await,
         "get_design_tokens" => super::tools_scene::get_design_tokens(st, p, id, a).await,
         "inspect_ui_frame" => super::tools_scene::inspect_ui_frame(st, p, id, a).await,
+        "graph_pack" => graph_pack(st, p, id, a).await,
+        "impacted_tests" => impacted_tests(st, p, id, a).await,
         other => Err(ToolFail::internal(format!("tool {other} has no handler"))),
     };
     match out {
@@ -376,23 +379,8 @@ async fn query_graph(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> O
     {
         q.layers = Some(KNOWLEDGE_LAYERS.iter().map(|l| (*l).to_owned()).collect());
     }
-    let head = text(&a, "head_commit")
-        .map(|h| h.to_ascii_lowercase())
-        .filter(|h| (7..=40).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    let (mut result, demoted, synced, project) = read(st, p, id, move |r| {
-        let (result, demoted) = r.query_graph_ranked(&q)?;
-        let synced = match head {
-            Some(head) => synced_commit(r)?.map(|synced| (synced, head)),
-            None => None,
-        };
-        Ok((result, demoted, synced, r.project_id().to_owned()))
-    })
-    .await?;
-    if let Some((synced, head)) = synced {
-        if let Some(status) = sync_status(st, project, synced, head).await? {
-            result["sync_status"] = status.as_str().into();
-        }
-    }
+    let (mut result, demoted) =
+        read_synced(st, p, id, &a, move |r| r.query_graph_ranked(&q)).await?;
     if searching {
         for n in result["nodes"].as_array_mut().into_iter().flatten() {
             let body = n["body"].as_str().unwrap_or_default();
@@ -403,6 +391,58 @@ async fn query_graph(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> O
         }
     }
     Ok(fit_budget(result, incident, &demoted))
+}
+
+/// `read` for a tool that takes `head_commit`: a usable one adds `sync_status` to the result.
+/// `f` returns the result and whatever else the handler needs.
+async fn read_synced<T: Send + 'static>(
+    st: &Arc<AppState>,
+    principal: Principal,
+    project: String,
+    a: &Args,
+    f: impl FnOnce(&Reader<'_>) -> GResult<(Value, T)> + Send + 'static,
+) -> Result<(Value, T), ToolFail> {
+    let head = text(a, "head_commit")
+        .map(|h| h.to_ascii_lowercase())
+        .filter(|h| (7..=40).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (mut result, extra, synced, project) = read(st, principal, project, move |r| {
+        let (result, extra) = f(r)?;
+        let synced = match head {
+            Some(head) => synced_commit(r)?.map(|synced| (synced, head)),
+            None => None,
+        };
+        Ok((result, extra, synced, r.project_id().to_owned()))
+    })
+    .await?;
+    if let Some((synced, head)) = synced {
+        if let Some(status) = sync_status(st, project, synced, head).await? {
+            result["sync_status"] = status.as_str().into();
+        }
+    }
+    Ok((result, extra))
+}
+
+async fn graph_pack(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let target = text(&a, "target").unwrap_or_default();
+    let budget = int(&a, "token_budget").map_or(DEFAULT_TOKEN_BUDGET, |n| n as usize);
+    let (result, ()) = read_synced(st, p, id, &a, move |r| {
+        Ok((r.graph_pack(&target, budget)?, ()))
+    })
+    .await?;
+    Ok(result)
+}
+
+async fn impacted_tests(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let paths = strings(&a, "paths").unwrap_or_default();
+    let symbols = strings(&a, "symbols").unwrap_or_default();
+    if paths.is_empty() && symbols.is_empty() {
+        return Err(invalid_request("Give a non-empty paths or symbols."));
+    }
+    let (result, ()) = read_synced(st, p, id, &a, move |r| {
+        Ok((r.impacted_tests(&paths, &symbols)?, ()))
+    })
+    .await?;
+    Ok(result)
 }
 
 /// The commit of the synced code graph; None without a repository node the caller may read.
@@ -725,7 +765,7 @@ mod tests {
             .filter_map(|t| t["name"].as_str())
             .collect();
         // 22 graph/board/journal tools plus 5 scene tools (M2).
-        assert_eq!(names.len(), 27);
+        assert_eq!(names.len(), 29);
         assert!(!names.contains(&"list_projects"));
         for t in definitions() {
             assert!(t["inputSchema"]["type"] == "object", "{}", t["name"]);

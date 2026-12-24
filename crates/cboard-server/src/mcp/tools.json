@@ -1804,5 +1804,72 @@
       "idempotentHint": true,
       "openWorldHint": false
     }
+  },
+  {
+    "name": "graph_pack",
+    "description": "Pack the context around one target into a token budget, deterministically. target is a node id, a repo path, path#symbol, or search text. Returns {target, nodes: [{id, type, title, status, path, body}], edges: [{from, to, type}], truncated}: the target first, then neighbours up to 2 hops, current before closed, superseded or expired, nearer first. token_budget defaults to 1500 (a token is 4 bytes of JSON). Pass head_commit (git rev-parse HEAD) to get sync_status.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "token_budget": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 20000
+        },
+        "head_commit": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": ["target"]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "impacted_tests",
+    "description": "Test files likely affected by changed files or symbols, deterministically from the synced code graph. Give paths and/or symbols (path#symbol or a name). Returns {tests: [{path, reason}], unmapped, truncated}. Reasons starting 'convention:' are path conventions, not graph links; tests in other Rust crates are not found. Pass head_commit to get sync_status.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "paths": {
+          "maxItems": 200,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        },
+        "symbols": {
+          "maxItems": 200,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        },
+        "head_commit": {
+          "type": "string",
+          "maxLength": 40
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
   }
 ]

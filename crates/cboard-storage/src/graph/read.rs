@@ -108,7 +108,7 @@ impl Session<'_> {
         query_all(self.conn, sql, &p, f)
     }
 
-    fn edges(
+    pub(crate) fn edges(
         &self,
         ids: &[String],
         relations: Option<&[String]>,
