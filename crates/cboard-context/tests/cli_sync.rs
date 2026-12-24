@@ -97,3 +97,78 @@ async fn sync_extracts_head_and_reconciles_with_the_configured_server() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn sync_from_subdirectory_extracts_full_repository_from_git_toplevel() {
+    let mock = serve(|req| {
+        if req.path().ends_with("/mcp") {
+            applied(&req.contribution())
+        } else {
+            Resp::json(
+                200,
+                json!({"nodes": [], "edges": [], "truncated": false, "revision": 1}),
+            )
+        }
+    })
+    .await;
+
+    let repo = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    std::fs::create_dir_all(repo.path().join("pkg")).unwrap();
+    std::fs::create_dir_all(repo.path().join("other")).unwrap();
+    std::fs::write(repo.path().join("a.py"), "def fa():\n    return 1\n").unwrap();
+    std::fs::write(repo.path().join("pkg/b.py"), "def fb():\n    return 2\n").unwrap();
+    std::fs::write(repo.path().join("other/c.py"), "def fc():\n    return 3\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "init"]);
+
+    let subdir = repo.path().join("pkg");
+    let server = mock.url.clone();
+    let cache_dir = cache.path().to_string_lossy().into_owned();
+    let env = move |k: &str| (k == "XDG_CACHE_HOME").then(|| cache_dir.clone());
+    let argv: Vec<String> = [
+        "--repo",
+        subdir.to_str().unwrap(),
+        "--project",
+        PROJECT,
+        "--server",
+        &server,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    sync(&argv, &subdir, &env, &mut out, &mut err)
+        .await
+        .unwrap();
+    let line: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        line["summary"]["files"]["python"], 3,
+        "all 3 repo files must be extracted when syncing from a subdirectory: {line}"
+    );
+
+    let file_paths: Vec<String> = mock
+        .tool_calls("submit_contribution")
+        .into_iter()
+        .flat_map(|r| {
+            r.contribution()["nodes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|n| n["type"] == "file")
+        .filter_map(|n| n["provenance"][0]["path"].as_str().map(str::to_owned))
+        .collect();
+    for expected in ["a.py", "pkg/b.py", "other/c.py"] {
+        assert!(
+            file_paths.iter().any(|p| p == expected),
+            "missing repo-root path {expected} in {file_paths:?}"
+        );
+    }
+    assert!(
+        !file_paths.iter().any(|p| p == "b.py"),
+        "subdirectory-relative path b.py must not be emitted: {file_paths:?}"
+    );
+}

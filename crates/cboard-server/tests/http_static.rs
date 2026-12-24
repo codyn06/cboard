@@ -137,7 +137,11 @@ async fn http_static_refuses_path_traversal() {
         "/..%5ccboard-secret.txt",
         "/%00",
     ] {
-        let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let req = Request::builder()
+            .uri(path)
+            .header(axum::http::header::HOST, HOST)
+            .body(Body::empty())
+            .unwrap();
         let r = app.send(req).await;
         assert!(
             !String::from_utf8_lossy(&r.body).contains("secret"),
@@ -187,7 +191,13 @@ async fn http_static_serves_embedded_bundle() {
     use tower::ServiceExt;
     let res = router
         .clone()
-        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(axum::http::header::HOST, HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
@@ -213,6 +223,7 @@ async fn http_static_serves_embedded_bundle() {
         .oneshot(
             Request::builder()
                 .uri("/projects/demo")
+                .header(axum::http::header::HOST, HOST)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -230,6 +241,7 @@ async fn http_static_serves_embedded_bundle() {
         .oneshot(
             Request::builder()
                 .uri("/assets/does-not-exist.js")
+                .header(axum::http::header::HOST, HOST)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -242,6 +254,7 @@ async fn http_static_serves_embedded_bundle() {
         .oneshot(
             Request::builder()
                 .uri("/healthz")
+                .header(axum::http::header::HOST, HOST)
                 .body(Body::empty())
                 .unwrap(),
         )

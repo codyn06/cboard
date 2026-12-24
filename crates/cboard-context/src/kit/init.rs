@@ -360,9 +360,14 @@ fn ensure_executable(_path: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-/// Creates a project on a running local server (`POST /v1/projects`, as the window would) and
-/// returns its id. The server must be local: it mints the one local user's session on request.
-pub async fn create_project_http(server: &str, title: &str) -> Result<String, String> {
+/// A project returned by a running local server (`GET /v1/graph/projects`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteProject {
+    pub id: String,
+    pub title: String,
+}
+
+async fn local_session(server: &str) -> Result<(String, String), String> {
     let client = http_client();
     let fail = |what: &str| format!("{server}: {what}");
     let session = client
@@ -370,6 +375,9 @@ pub async fn create_project_http(server: &str, title: &str) -> Result<String, St
         .send()
         .await
         .map_err(|_| fail("no answer"))?;
+    if !session.status().is_success() {
+        return Err(fail(&format!("session failed ({})", session.status())));
+    }
     let cookie = session
         .headers()
         .get_all(reqwest::header::SET_COOKIE)
@@ -380,6 +388,49 @@ pub async fn create_project_http(server: &str, title: &str) -> Result<String, St
         .join("; ");
     let body: Value = session.json().await.map_err(|_| fail("no session"))?;
     let csrf = body["csrf_token"].as_str().unwrap_or_default().to_string();
+    Ok((cookie, csrf))
+}
+
+/// Lists readable projects on a running local server (`GET /v1/graph/projects`).
+pub async fn list_projects_http(server: &str) -> Result<Vec<RemoteProject>, String> {
+    let client = http_client();
+    let fail = |what: &str| format!("{server}: {what}");
+    let (cookie, _csrf) = local_session(server).await?;
+    let res = client
+        .get(format!("{server}/v1/graph/projects"))
+        .header(reqwest::header::COOKIE, cookie)
+        .send()
+        .await
+        .map_err(|_| fail("no answer"))?;
+    let status = res.status();
+    let body: Value = res.json().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(fail(&format!(
+            "could not list projects ({status}): {}",
+            body["error"]["message"]
+                .as_str()
+                .unwrap_or("no reason given")
+        )));
+    }
+    let list = body["projects"]
+        .as_array()
+        .ok_or_else(|| fail("invalid project list response"))?;
+    Ok(list
+        .iter()
+        .filter_map(|p| {
+            let id = p["id"].as_str()?.to_ascii_lowercase();
+            let title = p["title"].as_str()?.to_owned();
+            Some(RemoteProject { id, title })
+        })
+        .collect())
+}
+
+/// Creates a project on a running local server (`POST /v1/projects`, as the window would) and
+/// returns its id. The server must be local: it mints the one local user's session on request.
+pub async fn create_project_http(server: &str, title: &str) -> Result<String, String> {
+    let client = http_client();
+    let fail = |what: &str| format!("{server}: {what}");
+    let (cookie, csrf) = local_session(server).await?;
     let origin = reqwest::Url::parse(server)
         .map_err(|e| e.to_string())?
         .origin()

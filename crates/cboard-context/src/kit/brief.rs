@@ -284,10 +284,35 @@ fn git_run(
     status.map(|s| (s.code(), String::from_utf8_lossy(&out).trim().to_string()))
 }
 
+/// Validates that `branch` is a plain Git branch name — never a flag, force prefix, or refspec.
+fn is_valid_release_branch(cwd: &Path, branch: &str) -> bool {
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || branch.starts_with('+')
+        || branch.contains(':')
+        || branch.contains("@{")
+        || branch
+            .chars()
+            .any(|c| c.is_ascii_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    git_text(
+        cwd,
+        &["check-ref-format", "--branch", branch],
+        GIT_TIMEOUT,
+        &[],
+    )
+    .is_some_and(|normalized| normalized == branch)
+}
+
 /// Fetches origin main and the release branch and measures the lag; never fails.
 pub fn release_lag(cwd: &Path, branch: Option<&str>) -> ReleaseLag {
     let branch = branch.unwrap_or("production");
     let unknown = ReleaseLag::default();
+    if !is_valid_release_branch(cwd, branch) {
+        return unknown;
+    }
     let git = |args: &[&str], timeout, env: &[(&str, &str)]| git_text(cwd, args, timeout, env);
     let measure = || -> Option<ReleaseLag> {
         git(

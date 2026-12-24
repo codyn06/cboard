@@ -345,6 +345,21 @@ fn absolute_root(root: &Path) -> PathBuf {
     std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
+/// Resolves `dir` to the enclosing Git working tree's toplevel (`git rev-parse --show-toplevel`),
+/// falling back to `absolute_root(dir)` outside a work tree (for example bare repositories or
+/// non-git paths, which downstream git calls report with their usual errors).
+pub fn git_toplevel(dir: &Path, git_program: &Path) -> PathBuf {
+    let abs = absolute_root(dir);
+    let git = Git {
+        program: git_program,
+        root: &abs,
+    };
+    match git.text(&["rev-parse", "--show-toplevel"]) {
+        Ok(top) if !top.is_empty() => absolute_root(Path::new(&top)),
+        _ => abs,
+    }
+}
+
 /// Repository identity at `HEAD` using `git` from PATH.
 pub fn repository(root: &Path) -> Result<Identity, ExtractError> {
     repository_at(root, "HEAD", Path::new("git"))
@@ -352,7 +367,7 @@ pub fn repository(root: &Path) -> Result<Identity, ExtractError> {
 
 /// Repository identity at a revision, with an explicit git program.
 pub fn repository_at(root: &Path, rev: &str, git_program: &Path) -> Result<Identity, ExtractError> {
-    let root = absolute_root(root);
+    let root = git_toplevel(root, git_program);
     let git = Git {
         program: git_program,
         root: &root,
@@ -655,7 +670,7 @@ pub fn extract_with_git(
     config: &CodeConfig,
     git_program: &Path,
 ) -> Result<Extracted, ExtractError> {
-    let root = absolute_root(root);
+    let root = git_toplevel(root, git_program);
     let git = Git {
         program: git_program,
         root: &root,
