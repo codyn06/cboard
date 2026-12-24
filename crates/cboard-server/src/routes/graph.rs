@@ -20,7 +20,7 @@ use cboard_storage::{
     access::{self, AccessError, Principal},
     graph::{
         contributions::{submit_contribution, Contributor},
-        read::{GraphQuery, Reader, SKELETON_LIMIT},
+        read::{split_cursor, GraphQuery, Reader, SKELETON_LIMIT},
         GraphError,
     },
 };
@@ -437,7 +437,11 @@ fn parse_query(params: &[(String, String)]) -> Result<GraphQuery, ()> {
             "relations" => q.relations = Some(list(v, 20)?),
             "derivations" => q.derivations = Some(list(v, 3)?),
             "node_id" => q.node_id = Some(uuid(v)?),
-            "cursor" => q.cursor = Some(uuid(v)?),
+            // `<uuid>` or `<rank>:<uuid>`: an opaque `nextCursor` passed back.
+            "cursor" => {
+                uuid(split_cursor(v).0)?;
+                q.cursor = Some(v.to_ascii_lowercase());
+            }
             "depth" => q.depth = Some(int(v, 0, 2)?),
             "limit" => q.limit = Some(int(v, 1, SKELETON_LIMIT)?),
             "fields" => q.skeleton = skeleton_fields(Some(v)).map_err(|_| ())?,

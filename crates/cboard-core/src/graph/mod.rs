@@ -3,5 +3,6 @@
 
 pub mod contribution;
 pub mod documents;
+pub mod freshness;
 pub mod markdown;
 pub mod registry;

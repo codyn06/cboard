@@ -18,6 +18,7 @@ use base64::{
 };
 use cboard_core::ids::Id;
 use cboard_core::{
+    graph::freshness::{classify, SyncStatus},
     graph::registry::{registry, KNOWLEDGE_LAYERS},
     policy::{Action, Surface},
     text::utf16_len,
@@ -29,10 +30,13 @@ use cboard_storage::{
         read::{GraphQuery, Reader},
         GResult,
     },
+    workspaces,
 };
 use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Value};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 /// A tool result over this many bytes is replaced by a "narrow the request" notice.
 const RESULT_LIMIT: usize = 90_000;
@@ -342,7 +346,7 @@ fn graph_query(a: &Args) -> GraphQuery {
         node_id: uuid(a, "node_id"),
         depth: int(a, "depth"),
         limit: int(a, "limit"),
-        cursor: uuid(a, "cursor"),
+        cursor: text(a, "cursor"),
         relations: strings(a, "relations"),
         direction: text(a, "direction"),
         include_inactive: flag(a, "include_inactive"),
@@ -372,7 +376,23 @@ async fn query_graph(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> O
     {
         q.layers = Some(KNOWLEDGE_LAYERS.iter().map(|l| (*l).to_owned()).collect());
     }
-    let mut result = read(st, p, id, move |r| r.query_graph(&q)).await?;
+    let head = text(&a, "head_commit")
+        .map(|h| h.to_ascii_lowercase())
+        .filter(|h| (7..=40).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (mut result, demoted, synced, project) = read(st, p, id, move |r| {
+        let (result, demoted) = r.query_graph_ranked(&q)?;
+        let synced = match head {
+            Some(head) => synced_commit(r)?.map(|synced| (synced, head)),
+            None => None,
+        };
+        Ok((result, demoted, synced, r.project_id().to_owned()))
+    })
+    .await?;
+    if let Some((synced, head)) = synced {
+        if let Some(status) = sync_status(st, project, synced, head).await? {
+            result["sync_status"] = status.as_str().into();
+        }
+    }
     if searching {
         for n in result["nodes"].as_array_mut().into_iter().flatten() {
             let body = n["body"].as_str().unwrap_or_default();
@@ -382,7 +402,83 @@ async fn query_graph(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> O
             }
         }
     }
-    Ok(fit_budget(result, incident))
+    Ok(fit_budget(result, incident, &demoted))
+}
+
+/// The commit of the synced code graph; None without a repository node the caller may read.
+fn synced_commit(r: &Reader<'_>) -> GResult<Option<String>> {
+    let found = r.query_graph(&GraphQuery {
+        types: Some(vec!["repository".to_owned()]),
+        layers: Some(vec!["project_context".to_owned()]),
+        limit: Some(1),
+        ..Default::default()
+    })?;
+    Ok(found["nodes"][0]["provenance"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|p| p["commit"].as_str())
+        .map(str::to_owned))
+}
+
+/// Compares the synced commit with the caller's `HEAD`. Ancestry comes from Git in the project's
+/// bound workspace root (linked worktrees share its objects); both arguments are hex SHAs.
+async fn sync_status(
+    st: &Arc<AppState>,
+    project: String,
+    synced: String,
+    head: String,
+) -> Result<Option<SyncStatus>, ToolFail> {
+    blocking(st, move |st| {
+        Ok(classify(&synced, &head, || {
+            let conn = st.db.reader().ok()?;
+            let root = workspaces::get_root(&conn, &project).ok()??;
+            drop(conn);
+            is_ancestor(&root, &synced, &head)
+        }))
+    })
+    .await
+}
+
+/// `git merge-base --is-ancestor`, killed after 1.5 s; None when Git cannot tell.
+fn is_ancestor(root: &str, synced: &str, head: &str) -> Option<bool> {
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex(synced) || !hex(head) {
+        return None;
+    }
+    let mut command = Command::new("git");
+    command
+        .args(["merge-base", "--is-ancestor", synced, head])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn().ok()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return match status.code() {
+                    Some(0) => Some(true),
+                    Some(1) => Some(false),
+                    _ => None,
+                }
+            }
+            Ok(None) if started.elapsed() < Duration::from_millis(1500) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 fn ids_of(result: &Value, key: &str) -> Vec<String> {

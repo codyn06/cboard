@@ -5,7 +5,9 @@
 use super::search::{self, FtsQuery, Strict};
 use super::visibility::{edge_base, edge_candidates, graph_visibility};
 use super::*;
+use cboard_core::graph::registry::CLOSED_STATUSES;
 use serde_json::{json, Map};
+use std::collections::HashSet;
 
 #[derive(Debug, Default, Clone)]
 pub struct GraphQuery {
@@ -166,6 +168,48 @@ fn layer_filter(type_col: &str) -> String {
     )
 }
 
+/// SQL: 1 for a node row (`alias`) that is no longer current: inactive lifecycle, a closed status,
+/// or a `properties.expiresAt` timestamp in the past. Otherwise 0.
+pub(crate) fn demoted(alias: &str, ranked: bool) -> String {
+    if !ranked {
+        // An expression, not a column number, when used in ORDER BY.
+        return "(0+0)".to_owned();
+    }
+    let closed = CLOSED_STATUSES.join("','");
+    format!(
+        "({alias}.lifecycle<>'active' OR coalesce({alias}.status IN ('{closed}'),0)
+          OR coalesce(json_type({alias}.properties,'$.expiresAt')='text'
+             AND (json_extract({alias}.properties,'$.expiresAt') GLOB '????-??-??T*Z'
+               OR json_extract({alias}.properties,'$.expiresAt') GLOB '????-??-??T*[+-]??:??')
+             AND julianday(json_extract({alias}.properties,'$.expiresAt'))<=julianday('now'),0))"
+    )
+}
+
+/// A `nextCursor` that ends on a demoted node is `1:<uuid>`: it carries the rank it was issued
+/// with, so the next page does not depend on the node's state at that later time, and reads nothing
+/// about the cursor node. A current node's cursor stays the bare id (rank 0).
+pub fn demoted_cursor(id: &str) -> String {
+    format!("1:{id}")
+}
+
+/// The node id of a cursor (`<uuid>`, `0:<uuid>` or `1:<uuid>`) and its rank. Anything else comes
+/// back whole, so the id check rejects it.
+pub fn split_cursor(cursor: &str) -> (&str, i64) {
+    match cursor.split_once(':') {
+        Some(("0", id)) => (id, 0),
+        Some(("1", id)) => (id, 1),
+        _ => (cursor, 0),
+    }
+}
+
+/// SQL: rows after (`:cdem`, `:cursor`) in (demoted, id) order.
+fn after_cursor(alias: &str, ranked: bool) -> String {
+    format!(
+        "(:cursor IS NULL OR ({}, {alias}.id) > (:cdem, :cursor))",
+        demoted(alias, ranked)
+    )
+}
+
 fn has_docs(layers: Option<&[String]>) -> bool {
     layers.is_some_and(|l| l.iter().any(|x| x == "documents"))
 }
@@ -210,8 +254,18 @@ impl<'a> Reader<'a> {
         })
     }
 
+    pub fn project_id(&self) -> &str {
+        &self.pid
+    }
+
     /// `GET .../query` / `query_graph`.
     pub fn query_graph(&self, q: &GraphQuery) -> GResult<Value> {
+        Ok(self.query_graph_ranked(q)?.0)
+    }
+
+    /// [`Self::query_graph`] plus the ids of the returned nodes that were ranked as demoted, for a
+    /// caller that shortens the page and must issue its own `nextCursor`.
+    pub fn query_graph_ranked(&self, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
         self.read(q.include_inactive, |s| query(s, q))
     }
 
@@ -646,7 +700,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
+fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
     let (default_limit, max_limit, budget) = if q.skeleton {
         (500, SKELETON_LIMIT, SKELETON_BUDGET)
     } else {
@@ -661,7 +715,10 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
         ));
     }
     let depth = bound(q.depth.unwrap_or(0), 0, 2)?;
-    let cursor = q.cursor.as_deref().map(check_id).transpose()?;
+    let (cursor, cursor_rank) = q.cursor.as_deref().map(split_cursor).unzip();
+    let cursor = cursor.map(check_id).transpose()?;
+    // Skeleton pages are unranked.
+    let cursor_rank = cursor_rank.filter(|_| !q.skeleton).unwrap_or(0);
     let node_id = q.node_id.as_deref().map(check_id).transpose()?;
     let since = q.since.map(|v| bound(v, 0, i64::MAX)).transpose()?;
     let text_q = q.text.as_deref().filter(|t| !t.is_empty());
@@ -696,6 +753,7 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
         (":ns", opt_text(q.namespace.as_deref())),
         (":nodeid", opt_text(node_id.as_deref())),
         (":cursor", opt_text(cursor.as_deref())),
+        (":cdem", int(cursor_rank)),
         (":since", opt_int(since)),
         (":lim", int(limit + 1)),
         (":depth", int(depth)),
@@ -736,6 +794,8 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
         f
     };
 
+    // Current nodes come first; skeleton pages (whole-graph views) keep plain id order.
+    let ranked = !q.skeleton;
     let sql = if neighbourhood {
         let base = graph_visibility(docs, "1", "1", "", true);
         let seed_text = fts.as_ref().map_or("1".to_owned(), search::strict_match);
@@ -745,16 +805,20 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
         );
         format!(
             "{base}, seed_candidates AS (SELECT id FROM n WHERE (:nodeid IS NOT NULL AND id=:nodeid)
-               OR (:nodeid IS NULL AND {seed_text} AND {seed_filters}) ORDER BY id LIMIT 101),
-             seeds AS (SELECT id FROM seed_candidates ORDER BY id LIMIT 100),
+               OR (:nodeid IS NULL AND {seed_text} AND {seed_filters}) ORDER BY {}, id LIMIT 101),
+             seeds AS (SELECT id FROM seed_candidates LIMIT 100),
              walk(id, depth) AS (SELECT id, 0 FROM seeds UNION
                SELECT CASE WHEN e.from_id=w.id THEN e.to_id ELSE e.from_id END, w.depth+1
                FROM walk w JOIN e ON ((:dir<>'in' AND e.from_id=w.id) OR (:dir<>'out' AND e.to_id=w.id))
                WHERE w.depth<:depth AND (:rels IS NULL OR e.type IN (SELECT value FROM json_each(:rels))))
-             SELECT *, (SELECT count(*) FROM seed_candidates)>100 AS seeds_truncated FROM n
-             WHERE 1 AND {} AND id IN (SELECT id FROM walk) AND (:cursor IS NULL OR id>:cursor)
-             ORDER BY id LIMIT :lim",
-            filters("type", "layer", false)
+             SELECT *, (SELECT count(*) FROM seed_candidates)>100 AS seeds_truncated, {} AS demoted FROM n
+             WHERE 1 AND {} AND id IN (SELECT id FROM walk) AND {}
+             ORDER BY {}, id LIMIT :lim",
+            demoted("n", ranked),
+            demoted("n", ranked),
+            filters("type", "layer", false),
+            after_cursor("n", ranked),
+            demoted("n", ranked)
         )
     } else {
         let mut nf = format!(
@@ -765,25 +829,36 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
             in_list("g.derivation", ":derivs"),
         );
         if text_q.is_none() {
-            nf.push_str(" AND (:cursor IS NULL OR g.id>:cursor) AND (:since IS NULL OR g.graph_revision>:since)");
+            nf.push_str(&format!(
+                " AND {} AND (:since IS NULL OR g.graph_revision>:since)",
+                after_cursor("g", ranked)
+            ));
         }
         let base = graph_visibility(docs, "1", &nf, "", false);
         match &fts {
-            Some(f) => search::ranked_sql(&base, f, cursor.is_some()),
+            Some(f) => search::ranked_sql(&base, f, cursor.is_some(), &demoted("s", ranked)),
             None => format!(
-                "{base}SELECT *, 0 AS seeds_truncated FROM n WHERE {} AND (:nodeid IS NULL OR id=:nodeid)
-                 AND (:cursor IS NULL OR id>:cursor) AND (:since IS NULL OR graph_revision>:since) ORDER BY id LIMIT :lim",
-                filters("type", "layer", true)
+                "{base}SELECT *, 0 AS seeds_truncated, {} AS demoted FROM n WHERE {} AND (:nodeid IS NULL OR id=:nodeid)
+                 AND {} AND (:since IS NULL OR graph_revision>:since) ORDER BY {}, id LIMIT :lim",
+                demoted("n", ranked),
+                filters("type", "layer", true),
+                after_cursor("n", ranked),
+                demoted("n", ranked)
             ),
         }
     };
 
     let mut seeds_truncated = false;
+    let mut demoted_ids = HashSet::new();
     let mut rows: Vec<Value> = s.rows(&sql, p, |r| {
         if r.as_ref().column_names().contains(&"seeds_truncated") {
             seeds_truncated |= r.get::<_, i64>("seeds_truncated")? != 0;
         }
-        node_json(r)
+        let node = node_json(r)?;
+        if r.get::<_, i64>("demoted")? != 0 {
+            demoted_ids.insert(id_of(&node).to_owned());
+        }
+        Ok(node)
     })?;
     let truncated = rows.len() as i64 > limit;
     let row_count = rows.len();
@@ -869,15 +944,21 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<Value> {
             f && t
         }
     });
-    let next = (truncated_now && !nodes.is_empty())
-        .then(|| id_of(&nodes[row_count.min(nodes.len()).min(limit as usize) - 1]).to_owned());
+    let next = (truncated_now && !nodes.is_empty()).then(|| {
+        let last = id_of(&nodes[row_count.min(nodes.len()).min(limit as usize) - 1]);
+        if demoted_ids.contains(last) {
+            demoted_cursor(last)
+        } else {
+            last.to_owned()
+        }
+    });
     let mut out = rest(truncated_now);
     out["nodes"] = Value::Array(nodes);
     out["edges"] = Value::Array(edges);
     if let Some(n) = next {
         out["nextCursor"] = n.into();
     }
-    Ok(out)
+    Ok((out, demoted_ids))
 }
 
 fn has_from_to(kept: &std::collections::HashSet<&str>, e: &Value) -> (bool, bool) {

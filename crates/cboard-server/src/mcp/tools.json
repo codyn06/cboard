@@ -422,11 +422,15 @@
   },
   {
     "name": "query_graph",
-    "description": "Bounded graph search; status/type/layer filters and directed neighbourhood traversal. A text search without traversal (depth 0) is ranked by relevance (any-word matches follow when few match all words; -word excludes) and covers the knowledge layers (research, planning, handoff, whiteboard) only; the code layer (project_context) is included when layers or types ask for it. With depth > 0 the text picks seed nodes and neighbours of every layer are returned. Without limit, 20 nodes are returned (limit up to 300). Text-search bodies are trimmed to 300 characters (bodyTruncated: true); use get_graph_node for the full text. The result is kept under about 24 KB so it shows inline: trailing nodes are dropped (truncated: true) and nextCursor continues after the last node returned; lower limit or narrow the query for fewer.",
+    "description": "Bounded graph search; status/type/layer filters and directed neighbourhood traversal. A text search without traversal (depth 0) is ranked by relevance (any-word matches follow when few match all words; -word excludes) and covers the knowledge layers (research, planning, handoff, whiteboard) only; the code layer (project_context) is included when layers or types ask for it. With depth > 0 the text picks seed nodes and neighbours of every layer are returned. Without limit, 20 nodes are returned (limit up to 300). Text-search bodies are trimmed to 300 characters (bodyTruncated: true); use get_graph_node for the full text. The result is kept under about 24 KB so it shows inline: trailing nodes are dropped (truncated: true) and nextCursor (opaque: pass it back unchanged as cursor) continues after the last node returned; lower limit or narrow the query for fewer. Current nodes come before closed, superseded or expired (properties.expiresAt) ones. Pass head_commit (git rev-parse HEAD) to get sync_status: fresh, stale or worktree_mismatch against the synced code graph.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "head_commit": {
+          "type": "string",
+          "maxLength": 40
+        },
         "text": {
           "type": "string",
           "maxLength": 2000
@@ -469,8 +473,7 @@
         },
         "cursor": {
           "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          "maxLength": 38
         },
         "relations": {
           "maxItems": 20,
