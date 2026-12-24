@@ -1,7 +1,10 @@
 //! Integration tests for `cboard-relay`: admin key auth, room token auth, 3 MiB blob upload
 //! (validating DefaultBodyLimit > 2 MiB), digest verification, and SQLite restart recovery.
 
-use cboard_relay::{build_router, serve, RelayConfig, TAG_UPDATE, TAG_VV};
+use cboard_relay::{
+    build_router, build_router_with_limits, serve, RelayConfig, ROOM_BLOB_QUOTA_BYTES, TAG_UPDATE,
+    TAG_VV,
+};
 use futures_util::{SinkExt, StreamExt};
 use loro::{ExportMode, LoroDoc, VersionVector};
 use sha2::{Digest, Sha256};
@@ -178,4 +181,145 @@ async fn relay_auth_large_blobs_and_restart_recovery() {
         Some("Persisted".to_owned())
     );
     let _ = stop2.send(());
+}
+
+#[tokio::test]
+async fn relay_chunks_catchup_updates_below_ws_frame_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("relay-chunk.db");
+    let frame_cap = 16 * 1024;
+    let app = build_router_with_limits(
+        RelayConfig {
+            db_path,
+            admin_key: None,
+        },
+        ROOM_BLOB_QUOTA_BYTES,
+        frame_cap,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = serve(listener, app, async move {
+            let _ = stop_rx.await;
+        })
+        .await;
+    });
+
+    let http = reqwest::Client::new();
+    let created: serde_json::Value = http
+        .post(format!("{base}/rooms"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room_id = created["room_id"].as_str().unwrap().to_owned();
+    let token = created["share_token"].as_str().unwrap().to_owned();
+
+    // Push ~40 KiB of incompressible updates across 10 small commits so each upload is well under
+    // the 16 KiB frame cap, while the combined room state exceeds it.
+    let ws_url = format!("{}/ws/rooms/{room_id}", base.replace("http://", "ws://"));
+    let mut req = ws_url.clone().into_client_request().unwrap();
+    req.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    let (mut ws_a, _) = connect_async(req).await.unwrap();
+
+    let doc_a = LoroDoc::new();
+    doc_a.set_peer_id(101).unwrap();
+    let mut state = 0x1234_5678_9abc_def0u64;
+    for batch in 0..10u32 {
+        let prev_vv = doc_a.oplog_vv();
+        for i in 0..4u32 {
+            let mut s = String::with_capacity(1024);
+            for _ in 0..1024 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                s.push((b'a' + (state % 26) as u8) as char);
+            }
+            doc_a
+                .get_map("entries")
+                .insert(&format!("k-{batch}-{i}"), s)
+                .unwrap();
+        }
+        doc_a.commit();
+        let delta = doc_a.export(ExportMode::updates(&prev_vv)).unwrap();
+        assert!(delta.len() < frame_cap);
+        let mut frame = vec![TAG_UPDATE];
+        frame.extend_from_slice(&delta);
+        ws_a.send(Message::Binary(frame.into())).await.unwrap();
+    }
+    let full = doc_a
+        .export(ExportMode::updates(&VersionVector::new()))
+        .unwrap();
+    assert!(full.len() > frame_cap, "combined doc len={}", full.len());
+
+    // Confirm relay processed all uploads before closing peer A.
+    let mut vv_req = vec![TAG_VV];
+    vv_req.extend_from_slice(&VersionVector::new().encode());
+    ws_a.send(Message::Binary(vv_req.into())).await.unwrap();
+    while let Some(Ok(Message::Binary(b))) = ws_a.next().await {
+        if b.first() == Some(&TAG_VV) {
+            let rvv = VersionVector::decode(&b[1..]).unwrap();
+            if rvv.includes_vv(&doc_a.oplog_vv()) {
+                break;
+            }
+        }
+    }
+    let _ = ws_a.close(None).await;
+
+    // Peer B connects with an empty VV: relay MUST split catch-up into multiple frames <= frame_cap.
+    let mut req_b = ws_url.into_client_request().unwrap();
+    req_b.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    let (mut ws_b, _) = connect_async(req_b).await.unwrap();
+    let mut empty_vv = vec![TAG_VV];
+    empty_vv.extend_from_slice(&VersionVector::new().encode());
+    ws_b.send(Message::Binary(empty_vv.into())).await.unwrap();
+
+    let doc_b = LoroDoc::new();
+    let mut target_vv: Option<VersionVector> = None;
+    let mut update_frames = 0usize;
+    while let Some(Ok(Message::Binary(b))) = ws_b.next().await {
+        assert!(
+            b.len() <= frame_cap,
+            "relay sent oversized frame {} > {frame_cap}",
+            b.len()
+        );
+        match b.first().copied() {
+            Some(TAG_VV) => {
+                target_vv = Some(VersionVector::decode(&b[1..]).unwrap());
+            }
+            Some(TAG_UPDATE) => {
+                update_frames += 1;
+                let st = doc_b.import(&b[1..]).unwrap();
+                assert!(
+                    st.pending.is_none(),
+                    "chunk {update_frames} arrived out of causal order"
+                );
+            }
+            _ => {}
+        }
+        if target_vv
+            .as_ref()
+            .is_some_and(|tv| doc_b.oplog_vv().includes_vv(tv))
+        {
+            break;
+        }
+    }
+
+    assert!(
+        update_frames >= 3,
+        "expected >= 3 chunked catch-up frames, got {update_frames}"
+    );
+    assert_eq!(doc_b.oplog_vv(), doc_a.oplog_vv());
+    assert_eq!(doc_b.get_deep_value(), doc_a.get_deep_value());
+    let _ = stop_tx.send(());
 }

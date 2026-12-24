@@ -14,7 +14,7 @@ use axum::{
 };
 use cboard_core::presence::AssetNotify;
 use futures_util::{SinkExt, StreamExt};
-use loro::{ExportMode, LoroDoc, VersionVector};
+use loro::{ExportMode, IdSpan, LoroDoc, VersionVector, ID};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -67,6 +67,7 @@ struct AppState {
     db: Mutex<Connection>,
     admin_key: Option<String>,
     blob_quota: i64,
+    max_ws_frame_bytes: usize,
     rooms: Mutex<HashMap<String, Arc<Mutex<RoomState>>>>,
     next_conn_id: AtomicU64,
 }
@@ -155,11 +156,21 @@ pub fn build_router(cfg: RelayConfig) -> Result<Router, String> {
 
 /// Like [`build_router`] with an explicit per-room blob quota (used by tests).
 pub fn build_router_with_quota(cfg: RelayConfig, blob_quota: i64) -> Result<Router, String> {
+    build_router_with_limits(cfg, blob_quota, MAX_WS_FRAME_BYTES)
+}
+
+/// Like [`build_router`] with explicit blob quota and WebSocket frame limit (used by tests).
+pub fn build_router_with_limits(
+    cfg: RelayConfig,
+    blob_quota: i64,
+    max_ws_frame_bytes: usize,
+) -> Result<Router, String> {
     let conn = init_db(&cfg.db_path)?;
     let state = Arc::new(AppState {
         db: Mutex::new(conn),
         admin_key: cfg.admin_key.filter(|k| !k.is_empty()),
         blob_quota,
+        max_ws_frame_bytes: max_ws_frame_bytes.max(2),
         rooms: Mutex::new(HashMap::new()),
         next_conn_id: AtomicU64::new(1),
     });
@@ -362,8 +373,109 @@ async fn ws_room(
         Err(code) => return code.into_response(),
     };
     let conn_id = st.next_conn_id.fetch_add(1, Ordering::SeqCst);
-    ws.max_message_size(MAX_WS_FRAME_BYTES)
+    ws.max_message_size(st.max_ws_frame_bytes)
         .on_upgrade(move |socket| handle_socket(st, room_id, room, conn_id, socket))
+}
+
+fn export_chunked_updates(
+    doc: &LoroDoc,
+    from_vv: &VersionVector,
+    max_payload_bytes: usize,
+) -> Result<Vec<Vec<u8>>, String> {
+    if max_payload_bytes == 0 {
+        return Err("max_payload_bytes must be positive".into());
+    }
+    let doc_vv = doc.oplog_vv();
+    if from_vv.includes_vv(&doc_vv) {
+        return Ok(Vec::new());
+    }
+    let full = doc
+        .export(ExportMode::updates(from_vv))
+        .map_err(|e| format!("{e:?}"))?;
+    if full.is_empty() {
+        return Ok(Vec::new());
+    }
+    if full.len() <= max_payload_bytes {
+        return Ok(vec![full]);
+    }
+    let mut ordered: Vec<(u32, IdSpan)> = Vec::new();
+    for (&peer, &end_ctr) in doc_vv.iter() {
+        let mut ctr = from_vv.get(&peer).copied().unwrap_or(0);
+        while ctr < end_ctr {
+            if let Some(meta) = doc.get_change(ID::new(peer, ctr)) {
+                let change_start = meta.id.counter;
+                let change_end = change_start.saturating_add(meta.len as i32);
+                let span_end = change_end.min(end_ctr);
+                if span_end <= ctr {
+                    let next = ctr.saturating_add(1).min(end_ctr);
+                    ordered.push((meta.lamport, IdSpan::new(peer, ctr, next)));
+                    ctr = next;
+                } else {
+                    let offset = (ctr - change_start).max(0) as u32;
+                    let span_lamport = meta.lamport.saturating_add(offset);
+                    ordered.push((span_lamport, IdSpan::new(peer, ctr, span_end)));
+                    ctr = span_end;
+                }
+            } else {
+                ordered.push((u32::MAX, IdSpan::new(peer, ctr, end_ctr)));
+                break;
+            }
+        }
+    }
+    ordered.sort_by_key(|(lamport, span)| (*lamport, span.peer, span.counter.start));
+    let spans: Vec<IdSpan> = ordered.into_iter().map(|(_, s)| s).collect();
+    let mut out = Vec::new();
+    emit_spans(doc, &spans, max_payload_bytes, &mut out)?;
+    Ok(out)
+}
+
+fn emit_spans(
+    doc: &LoroDoc,
+    spans: &[IdSpan],
+    max_payload_bytes: usize,
+    out: &mut Vec<Vec<u8>>,
+) -> Result<(), String> {
+    if spans.is_empty() {
+        return Ok(());
+    }
+    let bytes = doc
+        .export(ExportMode::updates_in_range(spans))
+        .map_err(|e| format!("{e:?}"))?;
+    if bytes.len() <= max_payload_bytes {
+        if !bytes.is_empty() {
+            out.push(bytes);
+        }
+        return Ok(());
+    }
+    if spans.len() > 1 {
+        let mid = spans.len() / 2;
+        emit_spans(doc, &spans[..mid], max_payload_bytes, out)?;
+        emit_spans(doc, &spans[mid..], max_payload_bytes, out)?;
+        return Ok(());
+    }
+    let span = spans[0];
+    let len = span.counter.end - span.counter.start;
+    if len <= 1 {
+        return Err(format!(
+            "indivisible update of {} bytes exceeds frame payload limit of {} bytes",
+            bytes.len(),
+            max_payload_bytes
+        ));
+    }
+    let mid = span.counter.start + len / 2;
+    emit_spans(
+        doc,
+        &[IdSpan::new(span.peer, span.counter.start, mid)],
+        max_payload_bytes,
+        out,
+    )?;
+    emit_spans(
+        doc,
+        &[IdSpan::new(span.peer, mid, span.counter.end)],
+        max_payload_bytes,
+        out,
+    )?;
+    Ok(())
 }
 
 async fn handle_socket(
@@ -430,23 +542,30 @@ async fn handle_socket(
                 match tag {
                     TAG_VV => {
                         let peer_vv = VersionVector::decode(payload).unwrap_or_default();
-                        let (relay_vv, missing) = {
+                        let max_payload = st.max_ws_frame_bytes.saturating_sub(1);
+                        let (relay_vv, chunks) = {
                             let r = room.lock().unwrap_or_else(|p| p.into_inner());
                             let relay_vv = r.doc.oplog_vv().encode();
-                            let missing = r
-                                .doc
-                                .export(ExportMode::updates(&peer_vv))
-                                .unwrap_or_default();
-                            (relay_vv, missing)
+                            let chunks = match export_chunked_updates(&r.doc, &peer_vv, max_payload)
+                            {
+                                Ok(c) => c,
+                                Err(e) => {
+                                    eprintln!(
+                                        "relay: cannot chunk catch-up updates in room {room_id}: {e}"
+                                    );
+                                    Vec::new()
+                                }
+                            };
+                            (relay_vv, chunks)
                         };
                         let mut vv_frame = Vec::with_capacity(1 + relay_vv.len());
                         vv_frame.push(TAG_VV);
                         vv_frame.extend_from_slice(&relay_vv);
                         let _ = tx.send(Message::Binary(Bytes::from(vv_frame)));
-                        if !missing.is_empty() {
-                            let mut upd_frame = Vec::with_capacity(1 + missing.len());
+                        for chunk in chunks {
+                            let mut upd_frame = Vec::with_capacity(1 + chunk.len());
                             upd_frame.push(TAG_UPDATE);
-                            upd_frame.extend_from_slice(&missing);
+                            upd_frame.extend_from_slice(&chunk);
                             let _ = tx.send(Message::Binary(Bytes::from(upd_frame)));
                         }
                     }
