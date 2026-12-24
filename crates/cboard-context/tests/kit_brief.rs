@@ -195,6 +195,82 @@ fn works_without_a_status_node_and_names_the_goal_node_when_there_is_one() {
 }
 
 #[test]
+fn reports_sync_status_from_the_synced_commit_head_and_ancestry() {
+    let line = |head: &str, ancestor: Option<bool>| {
+        build_brief(&BriefInput {
+            freshness: Freshness {
+                code_commit: Some("aaaaaaa".into()),
+                head_commit: Some(head.into()),
+                synced_is_ancestor: ancestor,
+                ..Freshness::default()
+            },
+            ..input()
+        })
+    };
+    assert!(line("aaaaaaa", None).contains("\nsync_status: fresh\n"));
+    let stale = line("bbbbbbb", Some(true));
+    assert!(stale.contains("Graph stale: synced aaaaaaa vs HEAD bbbbbbb"));
+    assert!(stale.contains("\nsync_status: stale\n"));
+    assert!(line("bbbbbbb", Some(false)).contains("\nsync_status: worktree_mismatch\n"));
+    assert!(!build_brief(&input()).contains("sync_status"));
+}
+
+#[test]
+fn a_current_status_node_beats_a_newer_closed_one() {
+    let nodes = [
+        json!({"id": "open", "status": "open", "graphRevision": 1}),
+        json!({"id": "closed", "status": "closed", "graphRevision": 9}),
+    ];
+    assert_eq!(pick_status_node(&nodes).unwrap()["id"], "open");
+    assert_eq!(pick_status_node(&nodes[1..]).unwrap()["id"], "closed");
+}
+
+#[test]
+fn the_git_probe_tells_ancestors_from_diverged_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=T"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let commit = |m: &str| {
+        git(&["commit", "--allow-empty", "-m", m]);
+        git(&["rev-parse", "HEAD"])
+    };
+    git(&["init", "-b", "main"]);
+    let base = commit("base");
+    let ahead = commit("ahead");
+    git(&["checkout", "-b", "other", &base]);
+    commit("diverged");
+    git(&["checkout", "--orphan", "unrelated"]);
+    let unrelated = commit("unrelated");
+    git(&["checkout", "other"]);
+    let probe = RepoProbe::git(dir.path());
+    assert_eq!((probe.is_ancestor)(&base), Some(true));
+    assert_eq!((probe.is_ancestor)(&base[..7]), Some(true));
+    assert_eq!((probe.is_ancestor)(&ahead), Some(false));
+    assert_eq!((probe.is_ancestor)(&unrelated), Some(false));
+    assert_eq!((probe.is_ancestor)("0123456789"), None);
+    assert_eq!((probe.is_ancestor)("--all"), None);
+}
+
+#[test]
+fn a_current_status_node_beats_a_newer_expired_one() {
+    let nodes = [
+        json!({"id": "open", "status": "open", "graphRevision": 1}),
+        json!({"id": "old", "status": "open", "graphRevision": 9,
+               "properties": {"expiresAt": "2000-01-01T00:00:00Z"}}),
+    ];
+    assert_eq!(pick_status_node(&nodes).unwrap()["id"], "open");
+}
+
+#[test]
 fn picks_the_newest_status_node() {
     let nodes: Vec<Value> = [("a", 10), ("b", 30), ("c", 20)]
         .iter()
@@ -434,6 +510,7 @@ async fn builds_the_brief_from_mcp_responses_and_git_freshness() {
     run.repo = Some(RepoProbe {
         commits_after: Arc::new(|_| Some(2)),
         commits_since: Arc::new(|_| None),
+        is_ancestor: Arc::new(|_| None),
     });
     let brief = run_brief_with(&run).await;
     assert!(brief.contains("Main at 86b1860: hosted service live"));

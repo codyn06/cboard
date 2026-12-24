@@ -8,6 +8,7 @@ description = "Repository context client for cboard graphs: code, docs and issue
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+cboard-core.workspace = true
 
 # --- api / cache / wake / config (wave 1, module owner B) ---
 reqwest.workspace = true
@@ -48,7 +49,6 @@ url = "2"
 
 [dev-dependencies]
 axum.workspace = true
-cboard-core.workspace = true
 cboard-server = { path = "../cboard-server" }
 cboard-storage = { path = "../cboard-storage" }
 flate2 = "1"

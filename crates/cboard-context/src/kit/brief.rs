@@ -14,9 +14,11 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cboard_core::graph::{freshness::classify, registry::CLOSED_STATUSES};
 use futures_util::future::join_all;
 use regex::Regex;
 use serde_json::{json, Value};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use super::config::{
     find_root, is_git_repo, pin_sync_command, read_token, resolve_config, Env, Reference,
@@ -90,6 +92,8 @@ pub struct Freshness {
     pub code_commit: Option<String>,
     pub code_commits_behind: Option<i64>,
     pub head_commit: Option<String>,
+    /// Is `code_commit` an ancestor of `head_commit`? None when not asked or unknown.
+    pub synced_is_ancestor: Option<bool>,
 }
 
 /// One concise warning line when local `HEAD` differs from the graph's last synced commit;
@@ -119,6 +123,17 @@ pub fn format_stale_head_warning(freshness: &Freshness) -> String {
     format!("Graph stale: synced {synced_short} vs HEAD {head_short} — run 'cboard sync'.")
 }
 
+/// The `sync_status:` line of the brief; empty when the synced commit or `HEAD` is unknown.
+fn sync_status_line(freshness: &Freshness) -> String {
+    classify(
+        freshness.code_commit.as_deref().unwrap_or_default(),
+        freshness.head_commit.as_deref().unwrap_or_default(),
+        || freshness.synced_is_ancestor,
+    )
+    .map(|s| format!("sync_status: {}", s.as_str()))
+    .unwrap_or_default()
+}
+
 fn clip(text: &str, bytes: i64) -> String {
     let buf = text.as_bytes();
     if buf.len() as i64 <= bytes {
@@ -138,13 +153,28 @@ fn revision_of(node: &Value) -> f64 {
 
 /// The newest node by graph revision, or None.
 pub fn pick_status_node(nodes: &[Value]) -> Option<Value> {
+    let rank = |n: &Value| {
+        let closed = n
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| CLOSED_STATUSES.contains(&s));
+        (!closed && !is_expired(n), revision_of(n))
+    };
     let mut best: Option<&Value> = None;
     for node in nodes {
-        if best.is_none_or(|b| revision_of(node) > revision_of(b)) {
+        if best.is_none_or(|b| rank(node) > rank(b)) {
             best = Some(node);
         }
     }
     best.cloned()
+}
+
+/// A `properties.expiresAt` timestamp in the past, as `query_graph` ranks it.
+fn is_expired(node: &Value) -> bool {
+    node["properties"]["expiresAt"]
+        .as_str()
+        .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+        .is_some_and(|at| at <= OffsetDateTime::now_utc())
 }
 
 /// One line on how far the release branch lags `main`; Git refs do not verify the live deployment.
@@ -198,6 +228,19 @@ pub fn format_release_lag(release: Option<&ReleaseLag>, branch: Option<&str>) ->
 
 /// Runs git with a timeout (killed on expiry); trimmed stdout, or None on any failure.
 fn git_text(cwd: &Path, args: &[&str], timeout: Duration, env: &[(&str, &str)]) -> Option<String> {
+    git_run(cwd, args, timeout, env)
+        .filter(|(code, _)| *code == Some(0))
+        .map(|(_, out)| out)
+}
+
+/// Runs git with a timeout (killed on expiry): exit code and trimmed stdout; None if it could not
+/// be run or did not finish in time.
+fn git_run(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    env: &[(&str, &str)],
+) -> Option<(Option<i32>, String)> {
     let mut command = Command::new("git");
     command
         .args(args)
@@ -231,9 +274,7 @@ fn git_text(cwd: &Path, args: &[&str], timeout: Duration, env: &[(&str, &str)]) 
         }
     };
     let out = reader.join().ok()?;
-    status
-        .filter(|s| s.success())
-        .map(|_| String::from_utf8_lossy(&out).trim().to_string())
+    status.map(|s| (s.code(), String::from_utf8_lossy(&out).trim().to_string()))
 }
 
 /// Fetches origin main and the release branch and measures the lag; never fails.
@@ -522,6 +563,11 @@ pub fn build_brief(input: &BriefInput) -> String {
     head_lines.push(if input.research_only {
         String::new()
     } else {
+        sync_status_line(&input.freshness)
+    });
+    head_lines.push(if input.research_only {
+        String::new()
+    } else {
         recommendations(&input.freshness, &sync, input.release.as_ref(), kit)
     });
     head_lines.push(drift_line(kit, input.latest.as_deref()));
@@ -612,12 +658,23 @@ pub fn hook_output(context: &str) -> String {
 }
 
 type CountFn = Arc<dyn Fn(&str) -> Option<i64> + Send + Sync>;
+type AncestorFn = Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
+
+/// A lowercase abbreviated or full SHA-1, safe to pass to Git.
+fn is_sha(sha: &str) -> bool {
+    (7..=40).contains(&sha.len())
+        && sha
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
 
 /// Git helpers for freshness; each returns None when unknown.
 #[derive(Clone)]
 pub struct RepoProbe {
     pub commits_after: CountFn,
     pub commits_since: CountFn,
+    /// Is this commit an ancestor of `HEAD`? None when Git cannot tell.
+    pub is_ancestor: AncestorFn,
 }
 
 impl RepoProbe {
@@ -627,15 +684,23 @@ impl RepoProbe {
             full.extend_from_slice(args);
             git_text(cwd, &full, PROBE_TIMEOUT, &[])?.parse().ok()
         }
-        let (a, b) = (cwd.to_path_buf(), cwd.to_path_buf());
+        let (a, b, c) = (cwd.to_path_buf(), cwd.to_path_buf(), cwd.to_path_buf());
         Self {
+            is_ancestor: Arc::new(move |sha| {
+                if !is_sha(sha) {
+                    return None;
+                }
+                // Only exit 1 says "no"; a timeout or a commit this clone lacks is unknown.
+                let args = ["merge-base", "--is-ancestor", sha, "HEAD"];
+                match git_run(&c, &args, GIT_TIMEOUT, &[])?.0 {
+                    Some(0) => Some(true),
+                    Some(1) => Some(false),
+                    _ => None,
+                }
+            }),
             commits_after: Arc::new(move |iso| count(&a, &[&format!("--since={iso}"), "HEAD"])),
             commits_since: Arc::new(move |sha| {
-                let valid = (7..=40).contains(&sha.len())
-                    && sha
-                        .bytes()
-                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
-                if valid {
+                if is_sha(sha) {
                     count(&b, &[&format!("{sha}..HEAD")])
                 } else {
                     None
@@ -964,6 +1029,7 @@ async fn build_from_graph(o: &RunBrief) -> Result<String, ()> {
             freshness.code_commit = Some(commit.to_string());
             if let Some(repo) = &o.repo {
                 freshness.code_commits_behind = Some((repo.commits_since)(commit).unwrap_or(0));
+                freshness.synced_is_ancestor = (repo.is_ancestor)(commit);
             }
         }
     }

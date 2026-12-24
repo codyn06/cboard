@@ -328,9 +328,10 @@ pub(crate) fn strict_match(fts: &FtsQuery) -> String {
 
 /// The ranked statement of search.md 4.5 over the visibility CTEs `base` (which ends in a space):
 /// tier 0 strict, tier 1 any-word (only with fewer than 5 strict rows), ordered by
-/// (tier, score desc, id) with a keyset cursor on `:cursor`. Parameters: `:text :wq :negs :aq :nq
+/// (tier, demoted, score desc, id) with a keyset cursor on `:cursor`. Parameters: `:text :wq :negs :aq :nq
 /// :triq :cursor :lim` (those that occur).
-pub(crate) fn ranked_sql(base: &str, fts: &FtsQuery, has_cursor: bool) -> String {
+/// `demoted` is 1 SQL expression over row alias `s`; within a tier, rows where it is 1 sort last.
+pub(crate) fn ranked_sql(base: &str, fts: &FtsQuery, has_cursor: bool, demoted: &str) -> String {
     let mut ctes = String::new();
     let (join, b) = match &fts.strict {
         Strict::Expr(_) => {
@@ -377,26 +378,27 @@ pub(crate) fn ranked_sql(base: &str, fts: &FtsQuery, has_cursor: bool) -> String
                WHERE (SELECT count(*) FROM (SELECT 1 FROM strict LIMIT 5))<5 {neg} AND n.id NOT IN (SELECT id FROM strict))"
         ));
         format!(
-            "SELECT s.*, 0 AS tier, {} AS score FROM strict s UNION ALL SELECT l.*, 1, {} FROM loose l",
+            "SELECT s.*, 0 AS tier, {demoted} AS demoted, {} AS score FROM strict s
+             UNION ALL SELECT s.*, 1, {demoted}, {} FROM loose s",
             score("s", true),
-            score("l", false)
+            score("s", false)
         )
     } else {
         format!(
-            "SELECT s.*, 0 AS tier, {} AS score FROM strict s",
+            "SELECT s.*, 0 AS tier, {demoted} AS demoted, {} AS score FROM strict s",
             score("s", true)
         )
     };
     let (cur, cond) = if has_cursor {
         (
             ", cur AS (SELECT tier AS ct, score AS cs, id AS cid FROM pool WHERE id=:cursor)",
-            "WHERE EXISTS (SELECT 1 FROM cur WHERE pool.tier>ct OR (pool.tier=ct AND (pool.score<cs OR (pool.score=cs AND pool.id>cid))))",
+            "WHERE EXISTS (SELECT 1 FROM cur WHERE (pool.tier, pool.demoted)>(ct, :cdem) OR (pool.tier=ct AND pool.demoted=:cdem AND (pool.score<cs OR (pool.score=cs AND pool.id>cid))))",
         )
     } else {
         ("", "")
     };
     format!(
-        "{base}{ctes}, pool AS ({pool}){cur} SELECT * FROM pool {cond} ORDER BY tier, score DESC, id LIMIT :lim"
+        "{base}{ctes}, pool AS ({pool}){cur} SELECT * FROM pool {cond} ORDER BY tier, demoted, score DESC, id LIMIT :lim"
     )
 }
 

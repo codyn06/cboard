@@ -4,6 +4,7 @@
 
 use super::WRAPPER_NOTICE;
 use cboard_core::text::utf16_len;
+use cboard_storage::graph::read::demoted_cursor;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -59,7 +60,7 @@ fn items<'a>(result: &'a Value, key: &str) -> &'a [Value] {
 
 /// Keeps a `query_graph` result under [`BUDGET`] by dropping the largest tail of nodes (and the
 /// edges that lose their endpoints) that does not fit. One node is always kept.
-pub fn fit_budget(result: Value, incident_edges: bool) -> Value {
+pub fn fit_budget(result: Value, incident_edges: bool, demoted: &HashSet<String>) -> Value {
     let nodes = items(&result, "nodes").to_vec();
     let edges = items(&result, "edges").to_vec();
     if nodes.is_empty() {
@@ -139,7 +140,11 @@ pub fn fit_budget(result: Value, incident_edges: bool) -> Value {
     out["edges"] = Value::Array(kept_edges.iter().map(|&i| edges[i].clone()).collect());
     out["truncated"] = true.into();
     if dropped {
-        out["nextCursor"] = last.into();
+        out["nextCursor"] = if demoted.contains(&last) {
+            demoted_cursor(&last).into()
+        } else {
+            last.into()
+        };
     }
     let mut parts = vec![result["notice"].as_str()];
     parts.extend(notes.into_iter().map(Some));
@@ -241,6 +246,19 @@ mod tests {
     }
 
     #[test]
+    fn mcp_graph_fit_budget_marks_the_cursor_of_a_demoted_node() {
+        let id = |i: usize| format!("019a4000-0000-7000-8000-{i:012}");
+        let nodes: Vec<Value> = (0..40)
+            .map(|i| json!({"id": id(i), "body": "x".repeat(1000)}))
+            .collect();
+        let demoted: HashSet<String> = (0..40).map(id).collect();
+        let r = json!({"nodes": nodes, "edges": [], "truncated": false});
+        let out = fit_budget(r, false, &demoted);
+        let last = id(out["nodes"].as_array().unwrap().len() - 1);
+        assert_eq!(out["nextCursor"], format!("1:{last}"));
+    }
+
+    #[test]
     fn mcp_graph_fit_budget_drops_the_tail_and_continues() {
         let nodes: Vec<Value> = (0..40).map(|i| node(i, 1000)).collect();
         let edges = json!([
@@ -248,7 +266,7 @@ mod tests {
             {"id": "e1", "from": "n0", "to": "n39"},
         ]);
         let r = json!({"nodes": nodes, "edges": edges, "revision": 1, "truncated": false});
-        let out = fit_budget(r.clone(), false);
+        let out = fit_budget(r.clone(), false, &HashSet::new());
         let kept = out["nodes"].as_array().unwrap().len();
         assert!((1..40).contains(&kept), "{kept}");
         assert_eq!(out["truncated"], true);
@@ -257,13 +275,13 @@ mod tests {
         assert!(fits_budget(&out, BUDGET + 600), "{}", bytes(&out));
         // Small results come back untouched.
         let small = json!({"nodes": [node(0, 10)], "edges": [], "revision": 1});
-        assert_eq!(fit_budget(small.clone(), false), small);
+        assert_eq!(fit_budget(small.clone(), false, &HashSet::new()), small);
     }
 
     #[test]
     fn mcp_graph_fit_budget_cuts_one_huge_body() {
         let r = json!({"nodes": [node(0, 60_000)], "edges": [], "revision": 1});
-        let out = fit_budget(r, false);
+        let out = fit_budget(r, false, &HashSet::new());
         assert_eq!(out["nodes"][0]["bodyTruncated"], true);
         assert!(out["notice"].as_str().unwrap().contains("body was cut"));
         assert!(fits_budget(&out, BUDGET + 600));
