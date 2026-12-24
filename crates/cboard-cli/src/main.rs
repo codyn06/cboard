@@ -47,6 +47,7 @@ async fn main() -> ExitCode {
                 ContextCommand::Connect => cboard_context::kit::run_connect(&argv).await,
                 ContextCommand::Check => cboard_context::kit::check::run_check(&argv).await,
                 ContextCommand::Brief => cboard_context::kit::brief::run_brief(&argv).await,
+                ContextCommand::Pack => cboard_context::kit::run_pack(&argv).await,
                 ContextCommand::Headers => cboard_context::kit::headers::run_headers(&argv).await,
                 ContextCommand::Graph => cboard_context::kit::graph_up::run_graph(&argv).await,
                 ContextCommand::Setup => cboard_context::kit::setup::run_setup(&argv).await,

@@ -78,6 +78,8 @@ pub enum ContextCommand {
     Check,
     /// `cboard brief`: the session-start graph brief.
     Brief,
+    /// `cboard pack <target>`: a `graph_pack` snapshot.
+    Pack,
     /// `cboard headers`: the MCP headers helper.
     Headers,
     /// `cboard graph up|status|down`.
@@ -185,6 +187,7 @@ pub fn parse_args_with_env(
         )),
         "check" => Ok(Command::Context(ContextCommand::Check, args[1..].to_vec())),
         "brief" => Ok(Command::Context(ContextCommand::Brief, args[1..].to_vec())),
+        "pack" => Ok(Command::Context(ContextCommand::Pack, args[1..].to_vec())),
         "headers" => Ok(Command::Context(
             ContextCommand::Headers,
             args[1..].to_vec(),

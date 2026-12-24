@@ -4,5 +4,7 @@
 pub mod contribution;
 pub mod documents;
 pub mod freshness;
+pub mod impact;
 pub mod markdown;
+pub mod pack;
 pub mod registry;

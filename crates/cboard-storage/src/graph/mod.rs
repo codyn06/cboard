@@ -5,6 +5,7 @@
 pub mod contributions;
 pub mod documents;
 pub mod health;
+pub mod pack;
 pub mod read;
 pub mod search;
 #[cfg(test)]
