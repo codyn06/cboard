@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cboard_core::graph::{freshness::classify, registry::CLOSED_STATUSES};
+use cboard_core::graph::{dead_end, freshness::classify, registry::CLOSED_STATUSES};
 use futures_util::future::join_all;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -151,14 +151,14 @@ fn revision_of(node: &Value) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// The newest node by graph revision, or None.
+/// The newest node by graph revision, current ones before closed, expired and dead-end ones; or None.
 pub fn pick_status_node(nodes: &[Value]) -> Option<Value> {
     let rank = |n: &Value| {
         let closed = n
             .get("status")
             .and_then(Value::as_str)
             .is_some_and(|s| CLOSED_STATUSES.contains(&s));
-        (!closed && !is_expired(n), revision_of(n))
+        (!closed && !is_expired(n) && !is_dead_end(n), revision_of(n))
     };
     let mut best: Option<&Value> = None;
     for node in nodes {
@@ -175,6 +175,13 @@ fn is_expired(node: &Value) -> bool {
         .as_str()
         .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
         .is_some_and(|at| at <= OffsetDateTime::now_utc())
+}
+
+/// A well-formed `properties.deadEnd`, as `query_graph` ranks it.
+fn is_dead_end(node: &Value) -> bool {
+    node["properties"]
+        .as_object()
+        .is_some_and(|p| matches!(dead_end::parse(p), Ok(Some(_))))
 }
 
 /// One line on how far the release branch lags `main`; Git refs do not verify the live deployment.

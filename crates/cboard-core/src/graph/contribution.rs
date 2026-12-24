@@ -1,7 +1,10 @@
 //! Contribution input: strict parsing equal to the zod `contributionSchema` of packages/graph
 //! types.ts (unknown keys, nulls and wrong types are rejected; defaults are applied).
 
-use super::registry::{is_relation, layer_of, BODY_LIMIT, DOCUMENT_PAGE_BODY_LIMIT};
+use super::dead_end;
+use super::registry::{
+    is_knowledge_type, is_relation, layer_of, BODY_LIMIT, DOCUMENT_PAGE_BODY_LIMIT,
+};
 use serde_json::{Map, Value};
 
 pub type Props = Map<String, Value>;
@@ -157,6 +160,15 @@ fn object(m: &Props, k: &str) -> V<Option<Props>> {
     }
 }
 
+/// Node properties; a `deadEnd` tag must be well formed.
+fn node_properties(m: &Props) -> V<Option<Props>> {
+    let properties = object(m, "properties")?;
+    if let Some(p) = &properties {
+        dead_end::parse(p).map_err(|_| ())?;
+    }
+    Ok(properties)
+}
+
 fn uuid(m: &Props, k: &str) -> V<Option<String>> {
     match field(m, k)? {
         None => Ok(None),
@@ -306,6 +318,10 @@ fn node(v: &Value) -> V<NodeInput> {
     if node_type != "document_page" && u16len(&body) > BODY_LIMIT {
         return Err(());
     }
+    let properties = node_properties(m)?.unwrap_or_default();
+    if properties.contains_key(dead_end::KEY) && !is_knowledge_type(&node_type) {
+        return Err(());
+    }
     Ok(NodeInput {
         r#ref: string(m, "ref", 1, 200)?,
         client_key: string(m, "clientKey", 1, 1024)?,
@@ -315,7 +331,7 @@ fn node(v: &Value) -> V<NodeInput> {
         body,
         status: string(m, "status", 0, 80)?,
         aliases: aliases(m)?.unwrap_or_default(),
-        properties: object(m, "properties")?.unwrap_or_default(),
+        properties,
         provenance: provenance(m)?,
         derivation: one_of(m, "derivation", DERIVATIONS)?.unwrap_or_else(|| "extracted".to_owned()),
         public: boolean(m, "public")?,
@@ -349,7 +365,7 @@ fn revision(v: &Value) -> V<Revision> {
         body: string(m, "body", 0, DOCUMENT_PAGE_BODY_LIMIT)?,
         status: string(m, "status", 0, 80)?,
         aliases: aliases(m)?,
-        properties: object(m, "properties")?,
+        properties: node_properties(m)?,
         lifecycle: one_of(m, "lifecycle", LIFECYCLES)?,
         reason: string(m, "reason", 1, 2000)?,
         merged_into: uuid(m, "mergedInto")?,
@@ -512,6 +528,25 @@ mod tests {
             json!({"contributionId": "c", "nodes": [{"type": "claim", "title": "T",
             "provenance": [{"kind": "repo", "repo": "r", "commit": "a".repeat(40), "path": "p", "startLine": 5, "endLine": 2}]}]}),
         );
+    }
+
+    #[test]
+    fn a_dead_end_tag_is_checked_on_nodes_and_revisions() {
+        let ok = json!({"deadEnd": {"paths": ["src/a.rs"], "reason": "slow"}});
+        let bad = json!({"deadEnd": {"paths": ["../a.rs"]}});
+        let node = |ty: &str, properties: &Value| {
+            parse_contribution(&json!({"contributionId": "c", "nodes": [
+                {"type": ty, "title": "T", "properties": properties, "provenance": prov()}]}))
+        };
+        let revision = |properties: &Value| {
+            parse_contribution(&json!({"contributionId": "c", "revisions": [
+                {"nodeId": "0190f3c0-a1b2-7cc0-a1b2-c3d4e5f60718", "expectedRevision": 1,
+                 "properties": properties, "provenance": prov()}]}))
+        };
+        assert!(node("claim", &ok).is_ok() && revision(&ok).is_ok());
+        assert!(node("claim", &bad).is_err() && revision(&bad).is_err());
+        assert!(node("file", &ok).is_err(), "knowledge nodes only");
+        assert!(node("document_page", &ok).is_err(), "knowledge nodes only");
     }
 
     #[test]

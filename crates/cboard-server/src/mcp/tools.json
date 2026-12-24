@@ -1807,7 +1807,7 @@
   },
   {
     "name": "graph_pack",
-    "description": "Pack the context around one target into a token budget, deterministically. target is a node id, a repo path, path#symbol, or search text. Returns {target, nodes: [{id, type, title, status, path, body}], edges: [{from, to, type}], truncated}: the target first, then neighbours up to 2 hops, current before closed, superseded or expired, nearer first. token_budget defaults to 1500 (a token is 4 bytes of JSON). Pass head_commit (git rev-parse HEAD) to get sync_status.",
+    "description": "Pack the context around one target into a token budget, deterministically. target is a node id, a repo path, path#symbol, or search text. Returns {target, nodes: [{id, type, title, status, path, dead_end, body}], edges: [{from, to, type}], truncated}: the target first, then neighbours up to 2 hops, current before closed, superseded, expired or dead-end nodes, nearer first. For a path or path#symbol, nodes whose properties.deadEnd names that path are added even without an edge; dead_end: {paths, reason} marks an approach that failed. token_budget defaults to 1500 (a token is 4 bytes of JSON). Pass head_commit (git rev-parse HEAD) to get sync_status.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -9,6 +9,7 @@ use crate::Db;
 use cboard_core::{
     graph::{
         contribution::{layer, parse_contribution, Contribution, NodeInput, Props, Revision},
+        dead_end,
         documents::{
             document_page_problems, is_uuid_shape, parse_citations, uncited_paragraphs, MAX_PAGES,
         },
@@ -728,6 +729,18 @@ fn apply(
             );
             continue;
         };
+        if rev
+            .properties
+            .as_ref()
+            .is_some_and(|p| p.contains_key(dead_end::KEY))
+            && !is_knowledge_type(&before.ty)
+        {
+            run.push(
+                "INVALID_SCHEMA",
+                "properties.deadEnd belongs on a knowledge node.",
+                Some(i),
+            );
+        }
         if before.revision != rev.expected_revision {
             let mut c = conflict("STALE_REVISION", "Node revision changed.", Some(i));
             c["currentRevision"] = before.revision.into();

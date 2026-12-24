@@ -169,6 +169,17 @@ impl Db {
                     .to_string()
             }))
         })?;
+        // Query-only helper for ranking and path lookup: 1 when the node `properties` hold a
+        // well-formed dead end that covers the path (any dead end for a NULL path), else 0.
+        conn.create_scalar_function("dead_end", 2, flags, |ctx| {
+            let (properties, path) = (ctx.get_raw(0), ctx.get_raw(1));
+            let tag = properties
+                .as_str_or_null()?
+                .and_then(|p| serde_json::from_str(p).ok())
+                .and_then(|p| cboard_core::graph::dead_end::parse(&p).ok().flatten());
+            let path = path.as_str_or_null()?;
+            Ok(tag.is_some_and(|d| path.is_none_or(|p| d.covers(p))))
+        })?;
         Ok(())
     }
 

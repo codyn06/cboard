@@ -117,6 +117,15 @@ pub fn render_pack(data: &Value, format: PackFormat) -> String {
                 out.push_str(&format!("- {key}: {}\n", line(&node[key])));
             }
         }
+        if let Some(paths) = node["dead_end"]["paths"].as_array() {
+            let paths: Vec<String> = paths.iter().map(line).collect();
+            out.push_str(&format!("- dead_end: {}", paths.join(", ")));
+            let reason = &node["dead_end"]["reason"];
+            if !reason.is_null() {
+                out.push_str(&format!(" ({})", line(reason)));
+            }
+            out.push('\n');
+        }
         if let Some(body) = node["body"].as_str().filter(|b| !b.is_empty()) {
             out.push('\n');
             out.push_str(&fenced(body));

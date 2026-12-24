@@ -271,6 +271,21 @@ fn a_current_status_node_beats_a_newer_expired_one() {
 }
 
 #[test]
+fn a_current_status_node_beats_a_newer_dead_end() {
+    let tagged = |tag: Value| {
+        [
+            json!({"id": "open", "status": "open", "graphRevision": 1}),
+            json!({"id": "new", "status": "open", "graphRevision": 9, "properties": {"deadEnd": tag}}),
+        ]
+    };
+    let nodes = tagged(json!({"paths": ["src/a.rs"]}));
+    assert_eq!(pick_status_node(&nodes).unwrap()["id"], "open");
+    assert_eq!(pick_status_node(&nodes[1..]).unwrap()["id"], "new");
+    let malformed = tagged(json!({"paths": "src/a.rs"}));
+    assert_eq!(pick_status_node(&malformed).unwrap()["id"], "new");
+}
+
+#[test]
 fn picks_the_newest_status_node() {
     let nodes: Vec<Value> = [("a", 10), ("b", 30), ("c", 20)]
         .iter()

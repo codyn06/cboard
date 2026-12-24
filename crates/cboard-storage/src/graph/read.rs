@@ -168,8 +168,8 @@ fn layer_filter(type_col: &str) -> String {
     )
 }
 
-/// SQL: 1 for a node row (`alias`) that is no longer current: inactive lifecycle, a closed status,
-/// or a `properties.expiresAt` timestamp in the past. Otherwise 0.
+/// SQL: 1 for a node row (`alias`) that is not current context: inactive lifecycle, a closed status,
+/// a `properties.expiresAt` timestamp in the past, or a `properties.deadEnd` tag. Otherwise 0.
 pub(crate) fn demoted(alias: &str, ranked: bool) -> String {
     if !ranked {
         // An expression, not a column number, when used in ORDER BY.
@@ -181,7 +181,17 @@ pub(crate) fn demoted(alias: &str, ranked: bool) -> String {
           OR coalesce(json_type({alias}.properties,'$.expiresAt')='text'
              AND (json_extract({alias}.properties,'$.expiresAt') GLOB '????-??-??T*Z'
                OR json_extract({alias}.properties,'$.expiresAt') GLOB '????-??-??T*[+-]??:??')
-             AND julianday(json_extract({alias}.properties,'$.expiresAt'))<=julianday('now'),0))"
+             AND julianday(json_extract({alias}.properties,'$.expiresAt'))<=julianday('now'),0)
+          OR {})",
+        dead_end(alias, "NULL")
+    )
+}
+
+/// SQL: 1 for a node row (`alias`) tagged as a dead end that covers `path` (any, for `NULL`), else 0.
+/// The key test keeps most rows out of the JSON parse in `dead_end()`.
+pub(crate) fn dead_end(alias: &str, path: &str) -> String {
+    format!(
+        "(json_type({alias}.properties,'$.deadEnd') IS NOT NULL AND dead_end({alias}.properties,{path}))"
     )
 }
 

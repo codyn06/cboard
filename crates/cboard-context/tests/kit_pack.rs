@@ -102,6 +102,18 @@ fn renders_golden_markdown_in_server_order() {
 }
 
 #[test]
+fn renders_a_dead_end_on_one_line() {
+    let data = json!({"target": "t", "edges": [], "truncated": false, "nodes": [
+        {"id": "n", "type": "claim", "title": "T", "body": "",
+         "dead_end": {"paths": ["src/a.rs", "lib/"], "reason": "too\nslow"}}]});
+    let out = render_pack(&data, PackFormat::Markdown);
+    assert!(
+        out.contains("- type: claim\n- dead_end: src/a.rs, lib/ (too slow)\n"),
+        "{out}"
+    );
+}
+
+#[test]
 fn renders_an_empty_pack() {
     let data = json!({"target": "t", "nodes": [], "edges": [], "truncated": false});
     let out = render_pack(&data, PackFormat::Markdown);
