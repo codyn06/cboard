@@ -82,16 +82,17 @@ export default function BoardCanvas(props: {
   boardId: string;
   initialMode: Mode;
   csrf: () => string | null;
+  refreshSession: () => Promise<unknown>;
   onStatus: (status: SyncStatus) => void;
   onView?: (view: BoardView) => void;
 }) {
-  const { boardId, initialMode, csrf, onStatus } = props;
+  const { boardId, initialMode, csrf, refreshSession, onStatus } = props;
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [mode, setMode] = useState<Mode>(initialMode);
   const sync = useRef<BoardSync | null>(null);
   // Keep callbacks current without restarting the connection.
-  const latest = useRef({ csrf, onStatus, onView: props.onView });
-  latest.current = { csrf, onStatus, onView: props.onView };
+  const latest = useRef({ csrf, refreshSession, onStatus, onView: props.onView });
+  latest.current = { csrf, refreshSession, onStatus, onView: props.onView };
   const lastView = useRef("");
 
   // Commands for the board bar and the command palette.
@@ -170,6 +171,7 @@ export default function BoardCanvas(props: {
       api,
       initialMode,
       csrf: () => latest.current.csrf(),
+      refreshSession: () => latest.current.refreshSession(),
       onStatus: (status) => {
         setMode(status.mode);
         latest.current.onStatus(status);

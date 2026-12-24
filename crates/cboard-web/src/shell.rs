@@ -625,6 +625,52 @@ pub fn fault_of(err: &str) -> Fault {
     }
 }
 
+/// Whether a write was refused because the session or its CSRF token was replaced (a session
+/// expires after 8 hours, and the next read starts another). Nothing was written.
+pub fn session_expired(err: &str) -> bool {
+    match status_of(err) {
+        Some(401) => true,
+        Some(403) => err.contains("CSRF_REJECTED"),
+        _ => false,
+    }
+}
+
+/// What a failed write says about the edits it carried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteFailure {
+    /// Turned away before it ran (signed out, no rights now, rate limited): send it again.
+    NotWritten,
+    /// No answer, an unreadable one, or a 5xx: it may have been written. Check before resending.
+    Unknown,
+    /// The server refused the edit itself: sending it again cannot help.
+    Refused,
+}
+
+pub fn write_failure(err: &str) -> WriteFailure {
+    match status_of(err) {
+        Some(401 | 403 | 429) => WriteFailure::NotWritten,
+        None | Some(408 | 500..=599) => WriteFailure::Unknown,
+        Some(_) => WriteFailure::Refused,
+    }
+}
+
+/// The wait before retry `attempt` (from 0) of a failed write: 1 s, doubling, at most 30 s.
+pub fn retry_ms(attempt: u32) -> i32 {
+    (1000 << attempt.min(5)).min(30_000)
+}
+
+/// The Change and Unbind buttons of the workspace card. `can_change` is false on a remote visit
+/// and until the bound path is known.
+pub fn workspace_buttons(can_change: bool, bound: bool) -> String {
+    let off = |on: bool| if on { "" } else { " disabled" };
+    format!(
+        "<button data-act=\"ws-change\"{}>Change…</button>\
+         <button data-act=\"ws-unbind\"{}>Unbind</button>",
+        off(can_change),
+        off(can_change && bound)
+    )
+}
+
 /// A readable message from an API error string, `{"error":{"message"}}` after the status.
 pub fn api_message(err: &str) -> String {
     // A failure with no status (a network error, an unreadable body) has no prefix to drop.
@@ -970,6 +1016,49 @@ mod tests {
         ] {
             assert!(!f.needs_pairing(false), "{f:?}");
         }
+    }
+
+    #[test]
+    fn only_a_replaced_session_asks_for_a_fresh_token() {
+        assert!(session_expired(
+            r#"401 {"error":{"code":"UNAUTHENTICATED"}}"#
+        ));
+        assert!(session_expired(r#"403 {"error":{"code":"CSRF_REJECTED"}}"#));
+        assert!(!session_expired(r#"403 {"error":{"code":"FORBIDDEN"}}"#));
+        assert!(!session_expired("500 CSRF_REJECTED"));
+        assert!(!session_expired("Failed to fetch"));
+    }
+
+    #[test]
+    fn only_a_definite_refusal_gives_up_a_write() {
+        for e in ["401 {}", "403 {}", "429 {}"] {
+            assert_eq!(write_failure(e), WriteFailure::NotWritten, "{e}");
+        }
+        for e in ["{}", "Failed to fetch", "500 {}", "503 x", "expected value"] {
+            assert_eq!(write_failure(e), WriteFailure::Unknown, "{e}");
+        }
+        for e in ["400 {}", "404 {}", "413 {}"] {
+            assert_eq!(write_failure(e), WriteFailure::Refused, "{e}");
+        }
+    }
+
+    #[test]
+    fn retries_back_off_to_a_cap() {
+        let waits: Vec<i32> = [0, 1, 4, 5, 6, u32::MAX].map(retry_ms).into();
+        assert_eq!(waits, [1000, 2000, 16_000, 30_000, 30_000, 30_000]);
+    }
+
+    #[test]
+    fn unbind_needs_a_bound_path_that_may_change() {
+        let unbind = |can, bound| {
+            let html = workspace_buttons(can, bound);
+            let (_, b) = html.split_once("ws-unbind").expect("an Unbind button");
+            !b.contains("disabled")
+        };
+        assert!(unbind(true, true));
+        assert!(!unbind(true, false), "nothing is bound");
+        assert!(!unbind(false, true), "a remote visit");
+        assert!(!workspace_buttons(true, false).contains("ws-change\" disabled"));
     }
 
     #[test]

@@ -141,6 +141,7 @@ export function BoardsView(props: {
   }, []);
 
   const csrf = useCallback(() => api.csrf, [api]);
+  const refreshSession = useCallback(() => api.session(), [api]);
   const names = new Map(boards.map((b) => [b.id, b.name]));
   const mode = status?.mode ?? current?.mode ?? "read";
   const tooMany = (status?.elementCount ?? 0) > LIMITS.elementWarningCount;
@@ -298,6 +299,7 @@ export function BoardsView(props: {
               boardId={current.id}
               initialMode={current.mode}
               csrf={csrf}
+              refreshSession={refreshSession}
               onStatus={setStatus}
               onView={setView}
             />

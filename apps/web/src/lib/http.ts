@@ -118,9 +118,16 @@ function ingestAttempt(status: number, body: unknown): IngestAttempt {
   };
 }
 
+/** Refused because the session or its CSRF token was replaced (it expires after 8 hours). */
+async function sessionExpired(response: Response): Promise<boolean> {
+  if (response.status === 401) return true;
+  if (response.status !== 403) return false;
+  return errorOf(403, await json(response.clone())).code === "CSRF_REJECTED";
+}
+
 /**
  * The browser's whole view of the API. Identity is the HttpOnly session cookie only; the CSRF
- * token is sent on every POST. Nothing here chooses a principal.
+ * token is sent on every write. Nothing here chooses a principal.
  */
 export class ApiClient {
   csrf: string | null = null;
@@ -141,13 +148,31 @@ export class ApiClient {
     return body as T;
   }
 
+  /**
+   * The one path for writes. A write refused for an expired session changed nothing, so it is sent
+   * once more with a freshly read token.
+   */
+  private async write(
+    method: "POST" | "PATCH" | "PUT" | "DELETE",
+    path: string,
+    headers: Record<string, string>,
+    body?: BodyInit,
+  ): Promise<Response> {
+    const send = () =>
+      this.doFetch(`${this.baseUrl}${path}`, {
+        method,
+        credentials: "same-origin",
+        headers: { ...headers, ...(this.csrf === null ? {} : { [CSRF_HEADER]: this.csrf }) },
+        ...(body === undefined ? {} : { body }),
+      });
+    const response = await send();
+    if (!(await sessionExpired(response))) return response;
+    const renewed = await this.session().catch(() => null);
+    return renewed === null ? response : send();
+  }
+
   private post(path: string, body: BodyInit, headers: Record<string, string>): Promise<Response> {
-    return this.doFetch(`${this.baseUrl}${path}`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { ...headers, ...(this.csrf === null ? {} : { [CSRF_HEADER]: this.csrf }) },
-      body,
-    });
+    return this.write("POST", path, headers, body);
   }
 
   /** The current session, or null when there is none. */
@@ -228,20 +253,7 @@ export class ApiClient {
 
   /** Permanently deletes an archived project; the server checks the exact name (#92). */
   async deleteProject(project: string, confirmName: string): Promise<void> {
-    const response = await this.doFetch(
-      `${this.baseUrl}/v1/projects/${encodeURIComponent(project)}`,
-      {
-        method: "DELETE",
-        credentials: "same-origin",
-        headers: {
-          "content-type": "application/json",
-          ...(this.csrf === null ? {} : { [CSRF_HEADER]: this.csrf }),
-        },
-        body: JSON.stringify({ confirmName }),
-      },
-    );
-    const parsed = await json(response);
-    if (response.status !== 200) throw errorOf(response.status, parsed);
+    await this.sendOk("DELETE", `/v1/projects/${encodeURIComponent(project)}`, { confirmName });
   }
 
   private async postOk<T>(path: string, body: unknown = {}): Promise<T> {
@@ -312,15 +324,9 @@ export class ApiClient {
     path: string,
     body?: unknown,
   ): Promise<T> {
-    const response = await this.doFetch(`${this.baseUrl}${path}`, {
-      method,
-      credentials: "same-origin",
-      headers: {
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-        ...(this.csrf === null ? {} : { [CSRF_HEADER]: this.csrf }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    const response = await (body === undefined
+      ? this.write(method, path, {})
+      : this.write(method, path, { "content-type": "application/json" }, JSON.stringify(body)));
     const parsed = await json(response);
     if (response.status !== 200) throw errorOf(response.status, parsed);
     return parsed as T;

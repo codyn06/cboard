@@ -132,6 +132,8 @@ export interface BoardSyncOptions {
   api: ExcalidrawImperativeAPI;
   initialMode: Mode;
   csrf: () => string | null;
+  /** Reads the session again, so `csrf` returns a current token. */
+  refreshSession: () => Promise<unknown>;
   onStatus: (status: SyncStatus) => void;
   /** Test seam; defaults to the browser WebSocket on the page's own origin. */
   socketUrl?: string;
@@ -666,7 +668,7 @@ export class BoardSync {
 
   /**
    * The CSRF token arrives with the session response, which may be a moment behind the socket:
-   * wait briefly for it, and retry once on 403 with a freshly read token.
+   * wait briefly for it, and retry once with a freshly read token when the session was replaced.
    */
   private async putWithCsrf(sha256: string, mime: FileMimeType, bytes: Uint8Array): Promise<void> {
     for (let waited = 0; this.options.csrf() === null && waited < 3000; waited += 100)
@@ -674,8 +676,8 @@ export class BoardSync {
     try {
       await uploadFile(this.options.boardId, sha256, mime, bytes, this.options.csrf());
     } catch (error) {
-      if (!(error instanceof FileHttpError) || error.status !== 403) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (!(error instanceof FileHttpError) || ![401, 403].includes(error.status)) throw error;
+      await this.options.refreshSession();
       await uploadFile(this.options.boardId, sha256, mime, bytes, this.options.csrf());
     }
   }

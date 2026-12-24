@@ -6,17 +6,17 @@
 use crate::icons::Icon;
 use crate::model::SceneResponse;
 use crate::notes::{
-    add_block_ops, add_page_ops, apply_local, block_style_ops, blocks_to_rerender,
+    add_block_ops, add_page_ops, apply_local, block_style_ops, block_texts, blocks_to_rerender,
     classify_after_load, create_notebook_ops, current_page, diff_edit, doc_outline, doc_page_width,
-    fit_zoom, give_up_replay, input_action, insert_link_ops, keeps_open, merge_ops, nearest_block,
+    fit_zoom, input_action, insert_link_ops, keeps_open, landed, merge_ops, nearest_block,
     notebooks, on_changed_hint, op_block, page_templates, pages_near_view, pages_of,
-    pdf_import_url, pdf_page_url, picker_rows, picker_trigger, picker_url, render_html,
+    pdf_import_url, pdf_page_url, picker_rows, picker_trigger, picker_url, rebase, render_html,
     replay_fetch_applies, replay_plan, split_ops, step_zoom, structural_after_flush, text_of,
-    toggle_mark_ops, Batch, BlockStyle, HintStep, InputAction, ListGate, Notebook, NotesFilter,
-    Page, SplitGate, BATCH_MS, LIST_DEBOUNCE_MS, NEAR_BLOCK_PX,
+    toggle_mark_ops, with_unsent, Batch, BlockStyle, HintStep, InputAction, Landed, ListGate,
+    Notebook, NotesFilter, Outgoing, Page, SplitGate, BATCH_MS, LIST_DEBOUNCE_MS, NEAR_BLOCK_PX,
 };
-use crate::shell::{api_message, esc};
-use crate::web::{fetch_body, fetch_json, window};
+use crate::shell::{api_message, esc, retry_ms, write_failure, Fault, WriteFailure};
+use crate::web::{fetch_json, sleep, window, write_body, write_json};
 use crate::workspace_docs::{
     classify_workspace_error, display_rel_path, filter_entries, parse_workspace_docs,
     render_markdown, MdHeading, WorkspaceDocEntry, WorkspaceDocsState,
@@ -67,8 +67,24 @@ struct Remote {
 
 /// A continuation after a fetch or a flush; the flag says whether it succeeded.
 type Then = Box<dyn FnOnce(&Notes, bool)>;
-/// Refetch attempts after a refused batch before the typing is given up (1 s, 2 s, 4 s apart).
-const REPLAY_RETRIES: u32 = 3;
+
+/// How a text POST ended, with the ops it carried where they still matter.
+enum Sent {
+    Written,
+    /// The positions no longer match the server's text.
+    Stale(Outgoing),
+    Refused(Vec<SceneOp>, String),
+}
+
+/// What [`Notes::send_text`] does next.
+enum SendStep {
+    Post,
+    /// The last POST got no usable answer: read the server's text to see whether it was written.
+    Check,
+    /// The text changed under a notebook that is no longer open: place the typing on it again.
+    Rebase,
+}
+
 /// A line break or join that has not settled after this long frees the editor again (#298 P1).
 const SPLIT_WATCHDOG_MS: i32 = 8000;
 
@@ -86,13 +102,15 @@ pub(crate) struct State {
     /// Coalesces list reloads (#332).
     list_gate: ListGate,
     project: String,
-    csrf: String,
     editable: bool,
     pages: Vec<Page>,
     boxes: Vec<Aabb>,
     focused: Option<String>,
     batch: Batch,
-    in_flight: HashSet<String>,
+    /// The text ops being sent, kept until the server has them or refuses them.
+    sending: Option<Outgoing>,
+    /// `sending` failed and is being retried: typing goes on, structural edits are refused.
+    retrying: bool,
     timer: Option<i32>,
     fetching: bool,
     refetch_again: bool,
@@ -114,11 +132,10 @@ pub(crate) struct State {
     /// Identifies the running replay, so a stale retry timer does nothing.
     replay_id: u64,
     /// The refused ops, and the ops queued on their blocks (taken out of the batch).
-    replay_refused: Vec<SceneOp>,
+    replay_refused: Outgoing,
     replay_queued: Vec<SceneOp>,
-    /// Read only after a replay was given up, until the notebook is reopened. Kept apart from
-    /// `editable`, which the socket's ready/perm frames reset.
-    stalled: bool,
+    /// Typing whose replay was cut short by leaving its notebook: sent next, rebased.
+    orphans: Vec<Outgoing>,
     /// The last notebook read hit the server's row cap: pen and eraser are off.
     truncated: bool,
     ink: InkState,
@@ -278,7 +295,7 @@ fn set_caret(block: &HtmlElement, at: usize) {
 /// Ends a replay (done, given up, or its notebook closed).
 fn clear_replay(s: &mut State) {
     s.replaying = false;
-    s.replay_refused.clear();
+    s.replay_refused = Outgoing::default();
     s.replay_queued.clear();
 }
 
@@ -297,7 +314,6 @@ impl Notes {
         status: RwSignal<String>,
         filter: RwSignal<NotesFilter>,
         project: String,
-        csrf: String,
     ) -> Self {
         let peer = (js_sys::Math::random() * 9.0e15) as u64 + 1;
         let me = Notes(Rc::new(RefCell::new(State {
@@ -310,13 +326,13 @@ impl Notes {
             pending_classify: false,
             list_gate: ListGate::default(),
             project,
-            csrf,
             editable: false,
             pages: Vec::new(),
             boxes: Vec::new(),
             focused: None,
             batch: Batch::default(),
-            in_flight: HashSet::new(),
+            sending: None,
+            retrying: false,
             timer: None,
             fetching: false,
             refetch_again: false,
@@ -328,9 +344,9 @@ impl Notes {
             fetch_gen: 0,
             replay_after: 0,
             replay_id: 0,
-            replay_refused: Vec::new(),
+            replay_refused: Outgoing::default(),
             replay_queued: Vec::new(),
-            stalled: false,
+            orphans: Vec::new(),
             truncated: false,
             ink: InkState::default(),
             zoom: 1.0,
@@ -375,22 +391,17 @@ impl Notes {
         me
     }
 
-    /// Editing is allowed: the socket grants edit and no replay was given up.
+    /// Editing is allowed: the socket grants edit.
     fn can_edit(&self) -> bool {
-        let s = self.0.borrow();
-        s.editable && !s.stalled
+        self.0.borrow().editable
     }
 
     fn status(&self, s: impl Into<String>) {
         self.0.borrow().status.set(s.into());
     }
 
-    fn ops_url(&self) -> (String, String) {
-        let s = self.0.borrow();
-        (
-            format!("/v1/projects/{}/scene/ops", s.project),
-            s.csrf.clone(),
-        )
+    fn ops_url(&self) -> String {
+        format!("/v1/projects/{}/scene/ops", self.0.borrow().project)
     }
 
     /// The notebook list (all rows: notebooks are roots, so they come first in depth order).
@@ -772,8 +783,7 @@ impl Notes {
         let filter = self.0.borrow().filter;
         let tab = filter.get_untracked();
         spawn_local(async move {
-            let (url, csrf) = me.ops_url();
-            match fetch_json("POST", &url, Some(&ops), Some(&csrf)).await {
+            match write_json("POST", &me.ops_url(), Some(&ops)).await {
                 Ok(r) => {
                     let id = r["created"][0]["node_id"].as_str().map(str::to_owned);
                     // The socket's `changed` also reloads the list; the debounce (#332) joins the two
@@ -1193,12 +1203,17 @@ impl Notes {
             let mut s = self.0.borrow_mut();
             s.pages.clear();
             s.focused = None;
-            // A pending replay belongs to the notebook being left.
             s.after_fetch.clear();
-            s.stalled = false;
             s.truncated = false;
             s.force.clear();
             s.ink.reset();
+            // A pending replay belongs to the notebook being left: its typing goes out without the
+            // view.
+            if s.replaying {
+                let mut held = std::mem::take(&mut s.replay_refused);
+                held.ops.append(&mut s.replay_queued);
+                s.orphans.push(held);
+            }
             clear_replay(&mut s);
             // A split or block create still in flight belongs to the notebook being left.
             s.split.reset();
@@ -1220,6 +1235,9 @@ impl Notes {
         }
         self.sync_tool_ui();
         self.refresh_chrome();
+        if !self.0.borrow().orphans.is_empty() {
+            self.flush(None);
+        }
     }
 
     /// Sends ops now (structural edits); `then` gets the reply and this shell.
@@ -1234,8 +1252,8 @@ impl Notes {
     fn post_result(&self, ops: Value, then: impl FnOnce(&Notes, Result<Value, String>) + 'static) {
         let me = self.clone();
         spawn_local(async move {
-            let (url, csrf) = me.ops_url();
-            then(&me, fetch_json("POST", &url, Some(&ops), Some(&csrf)).await);
+            let r = write_json("POST", &me.ops_url(), Some(&ops)).await;
+            then(&me, r);
             me.refetch();
         });
     }
@@ -1256,9 +1274,18 @@ impl Notes {
     }
 
     /// Sends the batch; `then` runs after the server answered (or at once when nothing is pending).
-    /// One POST is in flight at a time: ops typed meanwhile wait in the batch and go next.
+    /// One POST is in flight at a time: ops typed meanwhile wait in the batch and go next. During
+    /// an outage or a replay `then` fails at once: its positions would be stale by the time it ran.
     fn flush(&self, then: Option<Then>) {
-        let (ops, waiters) = {
+        let held = {
+            let s = self.0.borrow();
+            s.retrying || s.replaying
+        };
+        let then = match then {
+            Some(f) if held => return f(self, false),
+            t => t,
+        };
+        let (out, step, waiters) = {
             let mut s = self.0.borrow_mut();
             if let Some(f) = then {
                 s.after_flush.push(f);
@@ -1270,16 +1297,21 @@ impl Notes {
                 // The running POST flushes again when it ends; a replay flushes when it is done.
                 return;
             }
-            let ops = s.batch.take();
-            for op in &ops {
-                if let SceneOp::EditText { node, .. } | SceneOp::Mark { node, .. } = op {
-                    s.in_flight.insert(node.clone());
-                }
-            }
-            s.posting = !ops.is_empty();
-            (ops, std::mem::take(&mut s.after_flush))
+            let (out, step) = match s.orphans.pop() {
+                Some(o) => (o, SendStep::Rebase),
+                None => (s.batch.take(), SendStep::Post),
+            };
+            s.posting = !out.ops.is_empty();
+            s.sending = s.posting.then(|| out.clone());
+            // What is not in this POST goes next, and the waiters follow all of it.
+            let waiters = if s.batch.is_empty() && s.orphans.is_empty() {
+                std::mem::take(&mut s.after_flush)
+            } else {
+                Vec::new()
+            };
+            (out, step, waiters)
         };
-        if ops.is_empty() {
+        if out.ops.is_empty() {
             for f in waiters {
                 f(self, true);
             }
@@ -1287,24 +1319,23 @@ impl Notes {
         }
         let me = self.clone();
         spawn_local(async move {
-            let (url, csrf) = me.ops_url();
-            let body = serde_json::to_value(&ops).unwrap_or(Value::Null);
-            let res = fetch_json("POST", &url, Some(&body), Some(&csrf)).await;
+            let mut waiters = waiters;
+            let sent = me.send_text(out, step, &mut waiters).await;
             {
                 let mut s = me.0.borrow_mut();
                 s.posting = false;
-                s.in_flight.clear();
+                s.sending = None;
+                s.retrying = false;
             }
-            let ok = res.is_ok();
-            match res {
+            let ok = matches!(sent, Sent::Written);
+            match sent {
                 // Reconcile after the flush: blocks without pending ops take the server's text.
-                Ok(_) => me.refetch(),
+                Sent::Written => me.refetch(),
                 // Positions went stale (a remote edit landed first): the whole batch was refused.
                 // The ops queued on those blocks are held with it, the server's text is taken,
                 // and the typing is re-applied once a fetch that started after the refusal is in.
-                Err(e) if e.contains("INVALID_RANGE") => {
-                    let blocks: HashSet<String> =
-                        ops.iter().filter_map(op_block).map(str::to_owned).collect();
+                Sent::Stale(out) => {
+                    let blocks = out.blocks();
                     me.status("Someone edited the same text; re-applying your typing…");
                     let (id, early) = {
                         let mut s = me.0.borrow_mut();
@@ -1315,7 +1346,7 @@ impl Notes {
                         s.split.bump();
                         s.replay_id += 1;
                         s.replay_after = s.fetch_gen;
-                        s.replay_refused = ops;
+                        s.replay_refused = out;
                         s.replay_queued = queued;
                         // Structural ops queued before the refusal were built from text the
                         // replay replaces: they fail like the refused flush's own waiters.
@@ -1326,8 +1357,8 @@ impl Notes {
                     }
                     me.refetch_then_ok(move |me, ok| me.replay_step(id, ok, 0));
                 }
-                Err(e) => {
-                    me.status(format!("Edit refused: {e}"));
+                Sent::Refused(ops, e) => {
+                    me.status(format!("Edit refused: {}", api_message(&e)));
                     let blocks = ops.iter().filter_map(op_block).map(str::to_owned);
                     me.0.borrow_mut().force.extend(blocks);
                     me.refetch();
@@ -1338,7 +1369,7 @@ impl Notes {
             }
             let more = {
                 let s = me.0.borrow();
-                !s.batch.is_empty() || !s.after_flush.is_empty()
+                !s.batch.is_empty() || !s.orphans.is_empty() || !s.after_flush.is_empty()
             };
             if more {
                 me.flush(None);
@@ -1346,19 +1377,138 @@ impl Notes {
         });
     }
 
+    /// POSTs `out` until the server has it or refuses the edit itself. Any other failure (no
+    /// answer, 5xx, signed out) keeps the typing and retries with backoff; after a POST that may
+    /// have been written, the server's text is read first so nothing is inserted twice.
+    /// `waiters` fail at the first retry.
+    async fn send_text(
+        &self,
+        mut out: Outgoing,
+        mut step: SendStep,
+        waiters: &mut Vec<Then>,
+    ) -> Sent {
+        let url = self.ops_url();
+        let mut attempt = 0;
+        loop {
+            let err = match step {
+                SendStep::Post => {
+                    let body = serde_json::to_value(&out.ops).unwrap_or(Value::Null);
+                    let Err(e) = write_json("POST", &url, Some(&body)).await else {
+                        break;
+                    };
+                    match write_failure(&e) {
+                        WriteFailure::Refused if !e.contains("INVALID_RANGE") => {
+                            return Sent::Refused(out.ops, e)
+                        }
+                        WriteFailure::Refused if self.left(&out) => {
+                            step = SendStep::Rebase;
+                            continue;
+                        }
+                        WriteFailure::Refused => return Sent::Stale(out),
+                        WriteFailure::Unknown => step = SendStep::Check,
+                        WriteFailure::NotWritten => {}
+                    }
+                    e
+                }
+                SendStep::Check => match self.server_texts(&out).await {
+                    Ok(texts) => match landed(&out, &texts) {
+                        Landed::Yes => break,
+                        Landed::No => {
+                            step = SendStep::Post;
+                            continue;
+                        }
+                        Landed::Unclear if self.left(&out) => {
+                            step = SendStep::Rebase;
+                            continue;
+                        }
+                        Landed::Unclear => return Sent::Stale(out),
+                    },
+                    Err(e) => e,
+                },
+                SendStep::Rebase => match self.server_texts(&out).await {
+                    Ok(texts) => {
+                        let mut s = self.0.borrow_mut();
+                        let blocks = out.blocks();
+                        let queued = s.batch.take_blocks(&blocks);
+                        s.force.extend(blocks);
+                        out = rebase(&out, &queued, &texts);
+                        if out.ops.is_empty() {
+                            break;
+                        }
+                        s.sending = Some(out.clone());
+                        step = SendStep::Post;
+                        continue;
+                    }
+                    Err(e) => e,
+                },
+            };
+            // A read refused for good (the project is gone) ends the retries too.
+            if !matches!(step, SendStep::Post) && write_failure(&err) == WriteFailure::Refused {
+                return Sent::Refused(out.ops, err);
+            }
+            if attempt == 0 {
+                let early = {
+                    let mut s = self.0.borrow_mut();
+                    s.retrying = true;
+                    std::mem::take(&mut s.after_flush)
+                };
+                for f in waiters.drain(..).chain(early) {
+                    f(self, false);
+                }
+            }
+            self.status(format!(
+                "Not saved yet, your typing is kept and retried: {}",
+                api_message(&err)
+            ));
+            sleep(retry_ms(attempt)).await;
+            attempt += 1;
+        }
+        if attempt > 0 {
+            self.status("Saved");
+        }
+        Sent::Written
+    }
+
+    /// Whether some of `out` belongs to a notebook that is not the open one.
+    fn left(&self, out: &Outgoing) -> bool {
+        let s = self.0.borrow();
+        out.bases
+            .values()
+            .any(|b| s.current.as_ref() != Some(&b.notebook))
+    }
+
+    /// The server's text of every block in the notebooks `out` edits.
+    async fn server_texts(&self, out: &Outgoing) -> Result<HashMap<String, String>, String> {
+        let notebooks: HashSet<&str> = out.bases.values().map(|b| b.notebook.as_str()).collect();
+        let mut texts = HashMap::new();
+        for nb in notebooks {
+            texts.extend(block_texts(&self.read_pages(nb).await?));
+        }
+        Ok(texts)
+    }
+
+    /// The server's pages of notebook `nb`, without touching the view.
+    async fn read_pages(&self, nb: &str) -> Result<Vec<Page>, String> {
+        let url = format!("/v1/projects/{}/scene?root={nb}", self.0.borrow().project);
+        let v = fetch_json("GET", &url, None, None).await?;
+        let resp: SceneResponse = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        Ok(pages_of(&resp, nb))
+    }
+
     /// Continues the replay of refusal `after` once a fetch ended. On success the held typing is
     /// re-inserted at the start of the refused run (clamped to the server text) and the batch is
-    /// flushed. A failed fetch is retried (1 s, 2 s, 4 s); after the last one the typing is
-    /// dropped and the notebook turns read only until it is reopened.
+    /// flushed. A failed fetch is retried with backoff for as long as the notebook is open; leaving
+    /// it hands the typing to `orphans`.
     fn replay_step(&self, id: u64, ok: bool, attempt: u32) {
         let live = move |me: &Notes| {
             let s = me.0.borrow();
             s.replaying && s.replay_id == id
         };
         if !live(self) {
-            return; // Cleared by open() or a notebook switch.
+            return; // Handed over by `leave`.
         }
-        if !ok && attempt < REPLAY_RETRIES {
+        if !ok {
+            self.status("Not saved yet, your typing is kept and retried");
             let me = self.clone();
             let cb = Closure::once_into_js(move || {
                 if live(&me) {
@@ -1367,30 +1517,13 @@ impl Notes {
             });
             let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(
                 cb.unchecked_ref(),
-                1000 << attempt,
+                retry_ms(attempt),
             );
-            return;
-        }
-        if !ok {
-            {
-                let mut s = self.0.borrow_mut();
-                let mut held = std::mem::take(&mut s.replay_refused);
-                held.append(&mut s.replay_queued);
-                let forced = give_up_replay(held, &mut s.batch);
-                s.force.extend(forced);
-                s.stalled = true;
-                clear_replay(&mut s);
-            }
-            self.sync_tool_ui();
-            self.status("Typing not saved — reload the notebook");
-            // Ops on other blocks still go out; the refetch shows the server text read only.
-            self.flush(None);
-            self.refetch();
             return;
         }
         let plan = {
             let s = self.0.borrow();
-            replay_plan(&s.replay_refused, &s.replay_queued)
+            replay_plan(&s.replay_refused.ops, &s.replay_queued)
         };
         for (block, at, text) in plan {
             let Some((len, _)) = self.block_len_el(&block) else {
@@ -1443,9 +1576,12 @@ impl Notes {
         }
         let html_and_text = {
             let mut s = self.0.borrow_mut();
+            let s = &mut *s;
+            let nb = s.current.as_deref().unwrap_or_default();
             let mut out = None;
             for p in &mut s.pages {
                 if let Some(b) = p.blocks.iter_mut().find(|b| b.id == block) {
+                    s.batch.base(block, nb, || text_of(&b.spans));
                     b.spans = apply_local(&b.spans, block, &ops);
                     out = Some((render_html(&b.spans), text_of(&b.spans)));
                 }
@@ -1479,8 +1615,6 @@ impl Notes {
         let (nb, gen, waiters) = {
             let mut s = self.0.borrow_mut();
             let Some(nb) = s.current.clone() else {
-                // Nothing to fetch: a replay waiting on this fetch can never finish.
-                clear_replay(&mut s);
                 return;
             };
             s.after_fetch.push(Box::new(then));
@@ -1502,9 +1636,6 @@ impl Notes {
                 let mut s = me.0.borrow_mut();
                 s.fetching = false;
                 let same_nb = s.current.as_deref() == Some(nb.as_str());
-                if !same_nb {
-                    clear_replay(&mut s);
-                }
                 (std::mem::take(&mut s.refetch_again), same_nb)
             };
             // Another notebook was opened meanwhile: this reply and its waiters are stale.
@@ -1518,12 +1649,7 @@ impl Notes {
                         // fetch leaves the replaying blocks (and their `force`) alone.
                         let hold = {
                             let mut s = me.0.borrow_mut();
-                            let blocks: HashSet<String> = s
-                                .replay_refused
-                                .iter()
-                                .filter_map(op_block)
-                                .map(str::to_owned)
-                                .collect();
+                            let blocks = s.replay_refused.blocks();
                             if !s.replaying {
                                 HashSet::new()
                             } else if replay_fetch_applies(
@@ -1581,7 +1707,7 @@ impl Notes {
         let (keep, rerender) = {
             let s = self.0.borrow();
             let mut pending: HashSet<String> = s.batch.pending().clone();
-            pending.extend(s.in_flight.iter().cloned());
+            pending.extend(s.sending.iter().flat_map(Outgoing::blocks));
             let ids: Vec<String> = pages
                 .iter()
                 .flat_map(|p| p.blocks.iter().map(|b| b.id.clone()))
@@ -1606,10 +1732,15 @@ impl Notes {
             (keep, rerender)
         };
         self.0.borrow_mut().force.retain(|b| !rerender.contains(b));
-        for p in &mut pages {
-            for b in &mut p.blocks {
+        {
+            let s = self.0.borrow();
+            for b in pages.iter_mut().flat_map(|p| &mut p.blocks) {
                 if let Some(local) = keep.get(&b.id) {
                     b.spans = local.spans.clone();
+                } else if let Some(spans) =
+                    with_unsent(&b.spans, &b.id, s.sending.as_ref(), &s.batch)
+                {
+                    b.spans = spans;
                 }
             }
         }
@@ -1919,12 +2050,11 @@ impl Notes {
 
     /// "Import PDF": uploads `file` into the open notebook (or a new one) and opens it.
     pub(crate) fn import_pdf(&self, file: web_sys::File) {
-        let (url, csrf, current) = {
+        let (url, current) = {
             let s = self.0.borrow();
             let current = s.current.clone();
             (
                 pdf_import_url(&s.project, current.as_deref(), &file.name()),
-                s.csrf.clone(),
                 current,
             )
         };
@@ -1934,7 +2064,7 @@ impl Notes {
         let tab = filter.get_untracked();
         spawn_local(async move {
             let body: &wasm_bindgen::JsValue = file.as_ref();
-            match fetch_body("POST", &url, Some(("application/pdf", body)), Some(&csrf)).await {
+            match write_body("POST", &url, Some(("application/pdf", body))).await {
                 Ok(r) => {
                     me.status(format!("Imported {} PDF pages", r["page_count"]));
                     // The tab changed during the upload: list it, neither open nor reload it there.
@@ -2589,16 +2719,24 @@ impl Notes {
         ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         on_message.forget();
         let me = self.clone();
-        let on_close = Closure::<dyn FnMut(web_sys::CloseEvent)>::new(move |_| {
-            me.0.borrow_mut().editable = false;
-            me.0.borrow_mut().ws = None;
-            me.sync_tool_ui();
-            me.status("Disconnected. Reconnecting…");
-            let again = me.clone();
-            let retry = Closure::once_into_js(move || again.connect());
-            let _ = window()
-                .set_timeout_with_callback_and_timeout_and_arguments_0(retry.unchecked_ref(), 2000);
-        });
+        let on_close =
+            Closure::<dyn FnMut(web_sys::CloseEvent)>::new(move |ev: web_sys::CloseEvent| {
+                me.0.borrow_mut().editable = false;
+                me.0.borrow_mut().ws = None;
+                me.sync_tool_ui();
+                // 4403 (refused) and 4404 (no such project) are answers, not drops.
+                if Fault::from_close(ev.code()).is_some_and(Fault::stops_retry) {
+                    me.status(format!("The server closed the connection ({}).", ev.code()));
+                    return;
+                }
+                me.status("Disconnected. Reconnecting…");
+                let again = me.clone();
+                let retry = Closure::once_into_js(move || again.connect());
+                let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(
+                    retry.unchecked_ref(),
+                    2000,
+                );
+            });
         ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
         on_close.forget();
         self.0.borrow_mut().ws = Some(ws);
@@ -2999,17 +3137,12 @@ pub(crate) fn NotesView(
         let shell = Rc::clone(&shell);
         let (area, list_el) = chrome(&host, Rc::clone(&shell));
         spawn_local(async move {
-            let session = match fetch_json("GET", "/v1/session", None, None).await {
-                Ok(s) => s,
-                Err(e) => return status.set(format!("Could not load: {}", api_message(&e))),
-            };
-            let csrf = session["csrf_token"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
+            if let Err(e) = crate::web::start_session().await {
+                return status.set(format!("Could not load: {}", api_message(&e)));
+            }
             match crate::web::resolve_project().await {
                 Ok(Some(p)) => {
-                    *shell.borrow_mut() = Some(Notes::start(area, list_el, status, filter, p, csrf))
+                    *shell.borrow_mut() = Some(Notes::start(area, list_el, status, filter, p))
                 }
                 Ok(None) => status.set(
                     "No project is open. Open one in the main app or add ?project=<id>.".into(),

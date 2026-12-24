@@ -5,10 +5,11 @@
 
 use super::{colour, doc, now, too_large_for_ink, Notes, TAG_EPHEMERAL};
 use crate::notes::{
-    default_pen, ink_create_ops, ink_delete_ops, pages_class, still_present, stroke_meta, Eraser,
-    Page,
+    default_pen, ink_create_ops, ink_delete_ops, pages_class, same_stroke, still_present,
+    stroke_from_meta, stroke_meta, Eraser, Page, Stroke,
 };
-use crate::web::window;
+use crate::shell::{api_message, retry_ms, write_failure, WriteFailure};
+use crate::web::{sleep, window, write_json};
 use cboard_canvas::ink::{
     cap_points, epsilon, erase_hits, pick_anchor, smooth, width_at, LiveSender, Sample, ERASER_TOL,
     MAX_STROKE_POINTS, PEN_WIDTH, SMOOTH_STEPS,
@@ -18,8 +19,10 @@ use cboard_core::ink::InkPoint;
 use cboard_core::presence::{Ephemeral, LiveStrokeChunk};
 use cboard_core::scene::PageTemplate;
 use leptos::prelude::GetUntracked;
-use std::collections::HashMap;
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
 use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::spawn_local;
 use web_sys::{CanvasRenderingContext2d, Element, HtmlCanvasElement, HtmlElement, PointerEvent};
 
 /// A remote preview goes 5 s after its last frame.
@@ -73,6 +76,17 @@ struct Drawing {
     id: [u8; 16],
 }
 
+/// A finished stroke the server does not have yet.
+#[derive(Clone)]
+struct Unsaved {
+    notebook: String,
+    page: String,
+    layer: Option<String>,
+    meta: Value,
+    /// `meta` as drawn until the saved stroke arrives.
+    stroke: Stroke,
+}
+
 /// Another client's stroke in progress, in world coordinates.
 struct Preview {
     points: Vec<(f64, f64)>,
@@ -112,6 +126,10 @@ pub(super) struct InkState {
     lasso: Option<Lasso>,
     selection: Option<Selection>,
     drawing: Option<Drawing>,
+    /// Finished strokes, oldest first; kept across notebook switches until saved.
+    unsaved: VecDeque<Unsaved>,
+    /// [`Notes::save_strokes`] is running.
+    saving: bool,
     erasing: bool,
     pub(super) eraser: Eraser,
     previews: HashMap<(u64, [u8; 16]), Preview>,
@@ -498,6 +516,14 @@ impl Notes {
             }
             draw_selection(&ctx, &picked);
             let s = self.0.borrow();
+            for u in s.ink.unsaved.iter().filter(|u| u.page == page.id) {
+                // Skipped once a read brought the saved one: a highlighter drawn twice is darker.
+                if !page.strokes.iter().any(|st| same_stroke(st, &u.stroke)) {
+                    let st = &u.stroke;
+                    let samples = st.placed(st.origin(None));
+                    draw_samples(&ctx, &samples, st.stroke_width, &st.color, st.highlighter);
+                }
+            }
             for ((peer, _), pv) in &s.ink.previews {
                 // Translated to this page; the canvas clips what lies on other pages.
                 let local: Vec<(f64, f64)> = pv
@@ -1151,7 +1177,7 @@ impl Notes {
         }
     }
 
-    /// Pen-up: the last live frames, then smooth → cap → anchor → meta → one POST.
+    /// Pen-up: the last live frames, then smooth → cap → anchor → meta → the save queue.
     fn finish_stroke(&self, pointer: i32) {
         let d = {
             let mut s = self.0.borrow_mut();
@@ -1185,12 +1211,101 @@ impl Notes {
         let Some(meta) = stroke_meta(&samples, d.width, &d.color, d.highlighter, anchor) else {
             return;
         };
-        let ops = ink_create_ops(&page.id, page.layers.first().map(String::as_str), meta);
-        self.post_result(ops, |me, r| {
-            if r.is_err() {
-                me.status("Stroke not saved");
+        let Some(stroke) = stroke_from_meta("", &meta) else {
+            return;
+        };
+        {
+            let mut s = self.0.borrow_mut();
+            let notebook = s.current.clone().unwrap_or_default();
+            s.ink.unsaved.push_back(Unsaved {
+                notebook,
+                page: page.id,
+                layer: page.layers.into_iter().next(),
+                meta,
+                stroke,
+            });
+            if std::mem::replace(&mut s.ink.saving, true) {
+                return;
             }
-        });
+        }
+        let me = self.clone();
+        spawn_local(async move { me.save_strokes().await });
+    }
+
+    /// Saves the queued strokes one by one. Like `send_text`, a stroke is dropped only when the
+    /// server refuses it, and one that may have been written is looked for before it is resent.
+    async fn save_strokes(&self) {
+        let url = self.ops_url();
+        let mut attempt = 0;
+        let mut check = false;
+        // The layer the last save made, for strokes finished before a read showed it.
+        let mut made: Option<(String, String)> = None;
+        loop {
+            let next = {
+                let mut s = self.0.borrow_mut();
+                s.ink.saving = !s.ink.unsaved.is_empty();
+                s.ink.unsaved.front().cloned()
+            };
+            let Some(u) = next else { return };
+            let result = if check {
+                match self.read_pages(&u.notebook).await {
+                    Ok(pages) => {
+                        let page = pages.into_iter().find(|p| p.id == u.page);
+                        check = false;
+                        if !page
+                            .is_some_and(|p| p.strokes.iter().any(|s| same_stroke(s, &u.stroke)))
+                        {
+                            continue;
+                        }
+                        Ok(Value::Null)
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                let layer = u.layer.as_deref().or(made
+                    .as_ref()
+                    .filter(|(page, _)| *page == u.page)
+                    .map(|(_, layer)| layer.as_str()));
+                let ops = ink_create_ops(&u.page, layer, u.meta.clone());
+                let new_layer = layer.is_none();
+                let r = write_json("POST", &url, Some(&ops)).await;
+                if let (true, Ok(v)) = (new_layer, &r) {
+                    made = v["created"][0]["node_id"]
+                        .as_str()
+                        .map(|id| (u.page.clone(), id.to_owned()));
+                }
+                r
+            };
+            match result {
+                Ok(_) => {
+                    if attempt > 0 {
+                        self.status("Saved");
+                    }
+                }
+                Err(e) => match write_failure(&e) {
+                    WriteFailure::Refused => {
+                        self.status(format!("Stroke not saved: {}", api_message(&e)));
+                    }
+                    failure => {
+                        check |= failure == WriteFailure::Unknown;
+                        self.status(format!(
+                            "Stroke not saved yet, it is kept and retried: {}",
+                            api_message(&e)
+                        ));
+                        sleep(retry_ms(attempt)).await;
+                        attempt += 1;
+                        continue;
+                    }
+                },
+            }
+            attempt = 0;
+            check = false;
+            {
+                let mut s = self.0.borrow_mut();
+                s.ink.unsaved.pop_front();
+            }
+            self.refetch();
+        }
     }
 
     fn erase_at(&self, page_id: &str, pts: &[Sample]) {
