@@ -293,7 +293,7 @@ async fn protocol_methods_ignore_the_binding() {
         assert_eq!(r.status, 200);
         assert!(r.json()["result"]["protocolVersion"].is_string());
         let r = bound(&mut w.app, headers, None, list.clone()).await;
-        assert_eq!(r.json()["result"]["tools"].as_array().unwrap().len(), 27);
+        assert_eq!(r.json()["result"]["tools"].as_array().unwrap().len(), 29);
         let r = bound(&mut w.app, headers, None, call("graph_guide", json!({}))).await;
         assert!(r.json()["result"]["isError"].is_null());
     }

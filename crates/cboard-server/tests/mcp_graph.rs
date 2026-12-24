@@ -14,8 +14,9 @@ use std::{collections::HashSet, time::Duration};
 const NO_ACTIVE_PROJECT_MSG: &str =
     "No project is currently open in cboard. Open a project in the cboard window first.";
 
-/// The 27 tools of `tools/list` (no `list_projects`): 22 graph/board/journal tools, 5 scene tools.
-const TOOLS: [&str; 27] = [
+/// The 29 tools of `tools/list` (no `list_projects`): 22 graph/board/journal tools, 5 scene tools,
+/// 2 pack tools.
+const TOOLS: [&str; 29] = [
     "whoami",
     "list_boards",
     "read_human_board",
@@ -43,6 +44,8 @@ const TOOLS: [&str; 27] = [
     "write_scene_ops",
     "get_design_tokens",
     "inspect_ui_frame",
+    "graph_pack",
+    "impacted_tests",
 ];
 
 fn post_mcp(
@@ -113,7 +116,7 @@ async fn mcp_graph_protocol_and_security() {
         "cboard://project/scene/tree"
     );
 
-    // tools/list returns 27 tools, excludes list_projects, and has no project_id parameters.
+    // tools/list returns 29 tools, excludes list_projects, and has no project_id parameters.
     let r = rpc(
         &mut w.app,
         None,
@@ -123,7 +126,7 @@ async fn mcp_graph_protocol_and_security() {
     assert_eq!(r.status, 200);
     let tools = r.json()["result"]["tools"].as_array().unwrap().clone();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 27);
+    assert_eq!(names.len(), 29);
     assert_eq!(names, TOOLS);
     assert!(!names.contains(&"list_projects"));
     for t in &tools {

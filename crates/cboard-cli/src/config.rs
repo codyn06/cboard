@@ -31,6 +31,8 @@ pub const USAGE: &str = "usage:
                         server; a local project falls back to the database when none runs)
   cboard check | headers [--reference NAME]
   cboard brief [--format claude|plain] [--wait]
+  cboard pack <target> [--budget N] [--format markdown|json]
+                        print the graph context pack for a file, symbol or node
   cboard graph up|status|down
   cboard sync share <PROJECT_ID> --relay <URL> [--admin-key KEY] [--data-dir PATH]
   cboard sync join <INVITE_URI> [--data-dir PATH]

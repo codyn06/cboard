@@ -684,3 +684,68 @@ async fn a_local_brief_for_a_missing_project_says_so() {
     let hook = cboard_context::kit::brief::hook_output(&brief);
     assert!(hook.contains("systemMessage"), "{hook}");
 }
+
+/// `graph_pack` and `impacted_tests` over what a real code sync writes, not hand-seeded nodes.
+#[tokio::test]
+async fn pack_and_impacted_tests_read_a_synced_repository() {
+    let s = LocalServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/a.ts"),
+        "export function add() { return 1; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/a.test.ts"),
+        "import { add } from './a';\nadd();\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".cboard.json"),
+        json!({"server": s.url, "projectId": s.project}).to_string(),
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "src"],
+        &["commit", "-q", "-m", "c"],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=none"])
+            .args(args)
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(ok.success(), "{args:?}");
+    }
+    let env = |_: &str| None;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    cboard_context::cli::sync(&[], root, &env, &mut out, &mut err)
+        .await
+        .unwrap();
+
+    for target in ["src/a.ts", "src/a.ts#add"] {
+        let args = cboard_context::kit::pack::parse_pack_args(&[
+            target.to_owned(),
+            "--format=json".to_owned(),
+        ])
+        .unwrap();
+        let text = cboard_context::kit::pack::pack_in(root, &env, &args)
+            .await
+            .unwrap();
+        let pack: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(pack["nodes"][0]["path"], "src/a.ts", "{text}");
+        assert!(text.contains("src/a.test.ts"), "{text}");
+    }
+
+    let reply = mcp(&s.url, "impacted_tests", json!({"paths": ["src/a.ts"]})).await;
+    let text = reply
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    let data: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(data["data"]["tests"][0]["path"], "src/a.test.ts", "{text}");
+}
