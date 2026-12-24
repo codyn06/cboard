@@ -274,7 +274,60 @@ async fn never_sends_an_existing_hosted_token_file_to_a_local_server() {
             .is_match(&e),
         "{e}"
     );
-    assert!(s.mcp_auth().is_empty());
+    assert!(s.mcp_auth().iter().all(String::is_empty));
+}
+
+/// The default local server: `/mcp` answers without a token and there is no device login.
+async fn tokenless_server() -> Mock {
+    Mock::start(|req| match req.path.as_str() {
+        "/mcp" => mcp_ok(&json!({"data": {"project": {"id": LOGIN_PROJECT}}})),
+        _ => Resp::status(403),
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_tokenless_local_server_needs_no_token_and_no_login() {
+    let s = tokenless_server().await;
+    // First connect with --project, then a plain rerun (what the README tells upgraders to do).
+    let dir = git_repo();
+    let mut o = options(dir.path(), &s.url);
+    o.project = Some(LOGIN_PROJECT.into());
+    let first = login(&o, &deps(&[])).await.unwrap();
+    assert!(!text(&first).contains("No token yet"), "{}", text(&first));
+    login(
+        &ConnectOptions {
+            project: None,
+            server: None,
+            ..o
+        },
+        &deps(&[]),
+    )
+    .await
+    .unwrap();
+    let config: Value = serde_json::from_str(&read(dir.path(), ".cboard.json")).unwrap();
+    assert_eq!(config["projectId"], LOGIN_PROJECT);
+    assert!(!dir.path().join(".local/cboard.pat").exists());
+    // A leftover token is never sent.
+    write(dir.path(), ".local/cboard.pat", "cbp_leftover\n");
+    login(&options(dir.path(), &s.url), &deps(&[]))
+        .await
+        .unwrap();
+    assert!(s
+        .requests()
+        .iter()
+        .all(|r| r.path == "/mcp" && r.auth.is_empty()));
+}
+
+#[tokio::test]
+async fn a_local_server_that_is_not_running_does_not_block_connect() {
+    let s = tokenless_server().await;
+    let url = s.url.clone();
+    drop(s);
+    let dir = git_repo();
+    let mut o = options(dir.path(), &url);
+    o.project = Some(LOGIN_PROJECT.into());
+    assert_eq!(login(&o, &deps(&[])).await.unwrap().code, 0);
 }
 
 #[tokio::test]
@@ -677,7 +730,11 @@ async fn goal_creates_the_node_remembers_it_and_leaves_an_unchanged_goal_alone()
         (Some("Ship the port"), Some("requirement"), Some("req"))
     );
     assert_eq!(node["clientKey"], "cboard:project-goal");
-    assert_eq!(submit.auth, "Bearer cbp_goal");
+    // A local server gets the bound project and never the saved token.
+    assert!(s
+        .requests()
+        .iter()
+        .all(|r| r.auth.is_empty() && r.project == LOGIN_PROJECT));
     // The same text again changes nothing; a different text revises the node.
     let same = goal_server(Some(json!({"id": "node-1", "title": "Ship the port", "revision": 4, "properties": {"cboardGoal": true}}))).await;
     write(dir.path(), ".cboard.json", &json!({"server": same.url, "projectId": LOGIN_PROJECT, "tokenFile": ".local/cboard.pat", "goalNodeId": "node-1"}).to_string());
@@ -710,14 +767,14 @@ async fn goal_creates_the_node_remembers_it_and_leaves_an_unchanged_goal_alone()
 }
 
 #[tokio::test]
-async fn goal_needs_a_token_and_a_sane_text() {
-    let s = goal_server(None).await;
+async fn goal_needs_a_token_on_a_hosted_server_and_a_sane_text() {
     let dir = git_repo();
-    let base = ["--no-login", "--project", LOGIN_PROJECT, "--server", &s.url];
+    let server = "https://hosted.example";
+    let base = ["--no-login", "--project", LOGIN_PROJECT, "--server", server];
     let (code, _, err) = cli(
         &[&base[..], &["--goal", "x"]].concat(),
         dir.path(),
-        &deps(&[]),
+        &deps(&[("CBOARD_TRUSTED_SERVERS", server)]),
     )
     .await;
     assert_eq!(code, 2);

@@ -14,6 +14,23 @@ const COMMIT: &str = "83fe83d198c1cefa41577d72f11468fe319075e0";
 /// Known differences: (node clientKey or canonical edge JSON, reason). Keep it empty if possible.
 const ALLOWED: &[(&str, &str)] = &[];
 
+/// An import the JS extractor never resolved: `use some_crate::...` between two crates of the
+/// repository, or from a crate's `tests/` or `main.rs` to its own library.
+fn names_a_workspace_crate(edge: &str) -> bool {
+    let edge: Value = serde_json::from_str(edge).unwrap();
+    let side = |key: &str| {
+        let path = edge[key].as_str().unwrap().rsplit(':').next().unwrap();
+        let (krate, rest) = path.strip_prefix("crates/")?.split_once('/')?;
+        path.ends_with(".rs")
+            .then(|| (krate.to_string(), rest.to_string()))
+    };
+    let (Some(from), Some(to)) = (side("from"), side("to")) else {
+        return false;
+    };
+    let outside_lib = from.1.starts_with("tests/") || from.1 == "src/main.rs";
+    edge["type"] == "imports" && to.1.starts_with("src/") && (from.0 != to.0 || outside_lib)
+}
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
@@ -145,6 +162,7 @@ fn rust_extract_matches_the_js_golden_snapshot() {
             .collect(),
     );
     let mut edge_diffs = Vec::new();
+    let mut crate_imports = 0;
     for edge in expected_edges
         .keys()
         .chain(actual_edges.keys())
@@ -154,7 +172,9 @@ fn rust_extract_matches_the_js_golden_snapshot() {
             expected_edges.get(edge).copied().unwrap_or(0),
             actual_edges.get(edge).copied().unwrap_or(0),
         );
-        if want != got && !allowed.contains(edge.as_str()) {
+        if want == 0 && got > 0 && names_a_workspace_crate(edge) {
+            crate_imports += got;
+        } else if want != got && !allowed.contains(edge.as_str()) {
             edge_diffs.push(format!("expected x{want}, got x{got}: {edge}"));
         }
     }
@@ -164,6 +184,9 @@ fn rust_extract_matches_the_js_golden_snapshot() {
     // The JS read a dirty working tree; dirtiness is about the checkout, not the commit.
     summary.as_object_mut().unwrap().remove("dirty");
     expected_summary.as_object_mut().unwrap().remove("dirty");
+    assert!(crate_imports > 0, "no import between workspace crates");
+    expected_summary["edges"] =
+        Value::from(expected_summary["edges"].as_i64().unwrap() + crate_imports);
     if canonical(&summary) != canonical(&expected_summary) {
         problems.push(format!(
             "summary differs:\n  expected {}\n  actual   {}",

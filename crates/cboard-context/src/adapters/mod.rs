@@ -153,6 +153,7 @@ pub struct ImportFiles<'a> {
     kotlin: OnceCell<HashMap<String, Vec<String>>>,
     csharp: OnceCell<HashMap<String, Vec<String>>>,
     rojo: OnceCell<lua_family::RojoMap>,
+    rust_crates: OnceCell<HashMap<String, Option<String>>>,
 }
 
 impl<'a> ImportFiles<'a> {
@@ -165,6 +166,7 @@ impl<'a> ImportFiles<'a> {
             kotlin: OnceCell::new(),
             csharp: OnceCell::new(),
             rojo: OnceCell::new(),
+            rust_crates: OnceCell::new(),
         }
     }
     pub fn has(&self, path: &str) -> bool {

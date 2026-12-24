@@ -675,6 +675,36 @@ fn setup_merges_every_target_and_keeps_the_rest() {
 }
 
 #[test]
+fn setup_keeps_the_codex_trust_block_that_connect_wrote() {
+    let trust = "# cboard:begin trust abcd1234\n[projects.'C:\\r']\ntrust_level = \"trusted\"\n# cboard:end trust abcd1234\n";
+    let own = "# cboard:begin\n[mcp_servers.cboard]\nurl = \"old\"\n# cboard:end\n";
+    for before in [
+        trust.to_string(),
+        format!("{trust}\n{own}"),
+        format!("{own}\n{trust}"),
+        // A hand-written table right before the block must not take its begin marker along.
+        format!("[mcp_servers.cboard]\nurl = \"x\"\n{trust}"),
+        // A begin marker without its end must not swallow what follows it.
+        format!("# cboard:begin\n{trust}\n{own}"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".codex/config.toml");
+        write(path.clone(), &before);
+        let opts = SetupOptions {
+            home: home.path().into(),
+            dry_run: false,
+        };
+        run_setup_in(&opts).unwrap();
+        let after = read(path.clone());
+        assert!(after.contains(trust), "{before}\n=>\n{after}");
+        assert_eq!(after.matches("[mcp_servers.cboard]").count(), 1, "{after}");
+        assert!(after.contains("command = \"cboard\"") && !after.contains("url ="));
+        run_setup_in(&opts).unwrap();
+        assert_eq!(read(path), after);
+    }
+}
+
+#[test]
 fn setup_is_idempotent_and_writes_no_bom() {
     let home = fake_home();
     let opts = SetupOptions {
