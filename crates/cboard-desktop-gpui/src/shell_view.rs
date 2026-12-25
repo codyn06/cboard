@@ -4729,7 +4729,9 @@ impl Render for CboardApp {
                         }
                     });
                 }
-                Surface::Documents => {
+                // Only for the Workspace tab: made while My documents shows, it would be dropped and
+                // made again on every frame.
+                Surface::Documents if !self.docs_mine => {
                     if self.docs.is_none() {
                         let docs = cx.new(|cx| DocsView::new(api, project, cx));
                         cx.subscribe(&docs, |this, _, ev: &JumpToNode, cx| {
