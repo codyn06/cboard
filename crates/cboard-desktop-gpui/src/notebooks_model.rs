@@ -1,5 +1,5 @@
 //! Pure state and op builders of the Notebooks surface (M3b): no GPUI, no I/O. The list, page and
-//! block rules come from `cboard_web::notes` so the native and web clients read one scene the
+//! block rules come from `cboard_notes::notes` so the native and web clients read one scene the
 //! same way; this module adds only the selection that survives surface switches and the few
 //! writes the native surface makes (create, rename, delete, add a page or text box, edit text).
 
@@ -11,7 +11,7 @@ use cboard_core::{
     scene::{PageTemplate, RichBlockKind, SceneNodeKind, SceneOp},
     undo::{CreatedNode, MarkRun, NodeState, Pending, SceneSnapshot, UndoHistory},
 };
-use cboard_web::{
+use cboard_notes::{
     model::{SceneNode, SceneResponse},
     notes::{
         self, Align, Block, BlockLook, DocFont, ListStyle, Notebook, NotesFilter, Page, Stroke,
@@ -2938,7 +2938,7 @@ mod tests {
             id: id.into(),
             kind,
             list,
-            look: cboard_web::notes::BlockLook {
+            look: cboard_notes::notes::BlockLook {
                 indent,
                 ..Default::default()
             },

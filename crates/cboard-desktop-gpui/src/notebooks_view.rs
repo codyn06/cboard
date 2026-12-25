@@ -1,7 +1,7 @@
 //! The Notebooks surface (M3b): a left rail of notebooks and their pages, a tool ribbon, and the
 //! open notebook's pages drawn at their saved size in one continuous scroll, each with its ruling,
 //! ink and text boxes. Strokes, erasures, templates, text and box positions are all written as
-//! scene ops through [ApiClient]; the list, page and block rules are cboard_web::notes (see
+//! scene ops through [ApiClient]; the list, page and block rules are cboard_notes::notes (see
 //! [crate::notebooks_model]), so both clients read one scene the same way.
 
 mod doc_edit;
@@ -37,7 +37,7 @@ use cboard_core::{
     scene::PageTemplate,
     undo::{Pending, UndoHistory},
 };
-use cboard_web::{
+use cboard_notes::{
     model::SceneResponse,
     notes::{
         nearest_block, text_of, Align, Block, DocFont, Eraser, Page, Stroke, BOX_W, NEAR_BLOCK_PX,
@@ -3585,7 +3585,7 @@ impl NotebooksView {
 
     /// The headings of the open document; a click puts the cursor in one.
     fn render_outline(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let outline = cboard_web::notes::doc_outline(&self.state.pages);
+        let outline = cboard_notes::notes::doc_outline(&self.state.pages);
         div()
             .id("doc-outline")
             .test_support()
@@ -3742,7 +3742,7 @@ impl NotebooksView {
         } else {
             self.active_doc_marks(cx)
         };
-        let marks_total = cboard_web::notes::doc_outline(&self.state.pages).total_marks();
+        let marks_total = cboard_notes::notes::doc_outline(&self.state.pages).total_marks();
         let editable = self.editable;
         let button = |id: String, active: bool| {
             div()
@@ -7363,7 +7363,7 @@ mod tests {
             let page = st.pages[0].id.clone();
             api.write_scene_ops(
                 &project,
-                cboard_web::notes::add_block_ops(&page, Some(0), None),
+                cboard_notes::notes::add_block_ops(&page, Some(0), None),
             )
             .await
             .unwrap();
@@ -7381,7 +7381,7 @@ mod tests {
             let mut typed = first.clone();
             typed.spans = crate::doc_text::spans_after_text(&first.spans, line);
             groups.push(Value::Array(
-                cboard_web::notes::split_ops(&page, &typed, line.chars().count())
+                cboard_notes::notes::split_ops(&page, &typed, line.chars().count())
                     .iter()
                     .filter_map(|op| serde_json::to_value(op).ok())
                     .collect(),
@@ -7407,7 +7407,7 @@ mod tests {
             for i in 0..more.len() {
                 api.write_scene_ops(
                     &project,
-                    cboard_web::notes::add_block_ops(&page, Some(i + 1), None),
+                    cboard_notes::notes::add_block_ops(&page, Some(i + 1), None),
                 )
                 .await
                 .unwrap();
@@ -7457,7 +7457,7 @@ mod tests {
                 toggle_task_ops, DocBlock,
             },
         };
-        use cboard_web::notes::has_mark;
+        use cboard_notes::notes::has_mark;
         let data = tempfile::tempdir().unwrap();
         let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
         let api = ApiClient::new(server.base_url.clone()).unwrap();
@@ -7484,7 +7484,7 @@ mod tests {
             let reply = api
                 .write_scene_ops(
                     &project,
-                    cboard_web::notes::add_block_ops(&page, Some(0), None),
+                    cboard_notes::notes::add_block_ops(&page, Some(0), None),
                 )
                 .await
                 .unwrap();
@@ -7594,7 +7594,7 @@ mod tests {
                 make_divider_ops, size_ops,
             },
         };
-        use cboard_web::notes::{has_mark, Align, DocFont};
+        use cboard_notes::notes::{has_mark, Align, DocFont};
         let data = tempfile::tempdir().unwrap();
         let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
         let api = ApiClient::new(server.base_url.clone()).unwrap();
@@ -7621,7 +7621,7 @@ mod tests {
             let reply = api
                 .write_scene_ops(
                     &project,
-                    cboard_web::notes::add_block_ops(&page, Some(0), None),
+                    cboard_notes::notes::add_block_ops(&page, Some(0), None),
                 )
                 .await
                 .unwrap();

@@ -6,7 +6,7 @@ use cboard_core::{
     notes::Span,
     scene::{parse_links, valid_hex_color, LinkKind},
 };
-use cboard_web::notes::{self, Block};
+use cboard_notes::notes::{self, Block};
 use serde_json::{json, Map, Value};
 use std::ops::Range;
 
@@ -735,7 +735,7 @@ mod tests {
             spans,
             pos: 0,
             level: 1,
-            list: cboard_web::notes::ListStyle::Bullet,
+            list: cboard_notes::notes::ListStyle::Bullet,
             checked: false,
             x: None,
             y: None,

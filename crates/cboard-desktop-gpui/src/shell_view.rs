@@ -434,7 +434,7 @@ pub struct CboardApp {
     /// The open notebook and page, kept here so they survive leaving the Notebooks surface.
     notebook_selection: NotebookSelection,
     /// A scene every new Notebooks view starts from when there is no server (tests).
-    notebooks_seed: Option<cboard_web::model::SceneResponse>,
+    notebooks_seed: Option<cboard_notes::model::SceneResponse>,
     jump: Option<String>,
     open_doc_path: Option<String>,
     search_input: Entity<InputState>,
@@ -1038,7 +1038,7 @@ impl CboardApp {
     /// Starts the next Notebooks view from `scene` instead of a server read (tests).
     pub fn seed_notebooks_for_test(
         &mut self,
-        scene: cboard_web::model::SceneResponse,
+        scene: cboard_notes::model::SceneResponse,
         cx: &mut Context<Self>,
     ) {
         self.notebooks = None;

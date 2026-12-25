@@ -7,7 +7,7 @@ pub mod design;
 pub use cboard_graph_layout as graph;
 pub mod icons;
 pub mod model;
-pub mod notes;
+pub use cboard_notes::notes;
 pub mod shell;
 pub mod workspace_docs;
 

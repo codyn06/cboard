@@ -598,9 +598,9 @@ impl ApiClient {
         project: &str,
         text: &str,
     ) -> Result<Vec<(String, String, String)>, String> {
-        let url = cboard_web::notes::picker_url(&percent_encode_component(project), text);
+        let url = cboard_notes::notes::picker_url(&percent_encode_component(project), text);
         let reply: serde_json::Value = self.send_get(&url).await?;
-        Ok(cboard_web::notes::picker_rows(&reply))
+        Ok(cboard_notes::notes::picker_rows(&reply))
     }
 
     /// How many graph nodes point at each workspace file: nodes whose repo provenance names it, or
@@ -714,7 +714,7 @@ impl ApiClient {
         &self,
         project_id: &str,
         root: Option<&str>,
-    ) -> Result<cboard_web::model::SceneResponse, String> {
+    ) -> Result<cboard_notes::model::SceneResponse, String> {
         self.send_get(&scene_read_path(project_id, root)).await
     }
 

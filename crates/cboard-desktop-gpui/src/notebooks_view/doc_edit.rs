@@ -881,7 +881,7 @@ impl NotebooksView {
             if let Some((kind, len)) = doc_tools::shortcut_fired(&text, caret, before) {
                 let ix = head.block;
                 self.ed_edit(EditKind::Other, true, cx, |blocks, _, _| {
-                    let spans = cboard_web::notes::apply_edit(&blocks[ix].spans, 0, len, "");
+                    let spans = cboard_notes::notes::apply_edit(&blocks[ix].spans, 0, len, "");
                     blocks[ix].spans = spans;
                     de::set_type(&mut blocks[ix], kind);
                     Some(Sel::caret(Pos::new(ix, 0)))
@@ -889,7 +889,7 @@ impl NotebooksView {
                 return;
             }
         }
-        if self.picker.is_none() && cboard_web::notes::picker_trigger(&text, caret) {
+        if self.picker.is_none() && cboard_notes::notes::picker_trigger(&text, caret) {
             self.picker = Some(Picker {
                 block: b.id.clone(),
                 caret,
@@ -1750,7 +1750,7 @@ impl NotebooksView {
         let was = self.ed.sel;
         self.ed_edit(EditKind::Other, true, cx, |blocks, _, _| {
             for b in blocks.iter_mut().filter(|b| ids.contains(&b.id)) {
-                b.spans = cboard_web::notes::apply_local(&b.spans, &b.id.clone(), &parsed);
+                b.spans = cboard_notes::notes::apply_local(&b.spans, &b.id.clone(), &parsed);
             }
             Some(was)
         });
