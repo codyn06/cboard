@@ -1,4 +1,4 @@
-//! The Share dialog (design Frame 7): who can open the project, local link, and relay sync.
+//! The Share dialog (design Frame 7): who can open the project, and relay sync.
 
 use crate::{
     api::{Member, SyncInfo},
@@ -19,6 +19,29 @@ use gpui_kit::{
     TestSupportExt as _, Window,
 };
 
+/// A change to the relay link that cuts off everyone using it, so it is asked about first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayAction {
+    Regenerate,
+    Revoke,
+}
+
+impl RelayAction {
+    /// The question, and the label of the button that says yes.
+    fn copy(self) -> (&'static str, &'static str) {
+        match self {
+            RelayAction::Regenerate => (
+                "Replace the link? Everyone using the current one stops syncing until you send them the new one.",
+                "Replace link",
+            ),
+            RelayAction::Revoke => (
+                "Revoke the link? Everyone using it stops syncing with this project.",
+                "Revoke link",
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareState {
     pub project_id: String,
@@ -29,9 +52,10 @@ pub struct ShareState {
     pub can_change: bool,
     pub busy: bool,
     pub error: Option<String>,
-    pub local_copied: bool,
     pub invite_copied: bool,
     pub relay_busy: bool,
+    /// The button that was pressed and waits for a yes.
+    pub relay_confirm: Option<RelayAction>,
     pub relay_error: Option<String>,
     pub relay_warning: Option<String>,
     /// The relay the project is shared through; `None` while it loads.
@@ -60,7 +84,7 @@ pub fn new_share_relay_admin_input(
 pub fn visibility_copy(public: bool) -> (&'static str, &'static str) {
     if public {
         (
-            "Anyone with the link can read",
+            "Anyone who can reach this server can read",
             "Visitors can look but not edit. Switch back to keep it to the people below.",
         )
     } else {
@@ -132,15 +156,14 @@ fn role_label(role: &str) -> String {
 pub fn render_share(
     p: Palette,
     st: &ShareState,
-    link: &str,
     relay_url_input: &Entity<InputState>,
     relay_admin_input: &Entity<InputState>,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     let (headline, detail) = visibility_copy(st.public);
     let next = if st.public { "private" } else { "public" };
-    let link_owned = link.to_owned();
     let sync_active = st.sync.as_ref().is_some_and(|s| s.synced);
+    let asking = st.relay_confirm.filter(|_| sync_active);
     let room_short = st
         .sync
         .as_ref()
@@ -292,55 +315,6 @@ pub fn render_share(
                 )
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(p.text_2)
-                                .child("Local link"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .px(px(10.0))
-                                        .py(px(6.0))
-                                        .rounded(px(6.0))
-                                        .bg(p.surface_2)
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .text_size(px(12.5))
-                                        .text_color(p.text_2)
-                                        .truncate()
-                                        .child(link.to_owned()),
-                                )
-                                .child(
-                                    Button::new("share-copy-link")
-                                        .secondary()
-                                        .small()
-                                        .label(if st.local_copied { "Copied" } else { "Copy" })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.copy_share_link(link_owned.clone(), cx);
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(p.text_3)
-                                .child("Works for people on this machine or reaching this server."),
-                        ),
-                )
-                .child(
-                    div()
                         .p(px(12.0))
                         .rounded(px(8.0))
                         .bg(p.surface_2)
@@ -460,12 +434,44 @@ pub fn render_share(
                                         .aria_label("Relay admin key (optional)"),
                                 ),
                         )
+                        // Above the buttons: a double-click on one lands on this text, not on the yes.
+                        .when_some(asking, |this, action| {
+                            this.child(
+                                div()
+                                    .id("share-relay-question")
+                                    .test_support()
+                                    .text_size(px(12.0))
+                                    .text_color(p.warn)
+                                    .child(action.copy().0),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .flex_wrap()
                                 .gap(px(8.0))
+                                .when_some(asking, |row, action| {
+                                    row.child(
+                                        Button::new("share-relay-cancel")
+                                            .secondary()
+                                            .small()
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ask_share_relay(None, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("share-relay-confirm")
+                                            .danger()
+                                            .small()
+                                            .label(action.copy().1)
+                                            .disabled(!st.can_change || st.relay_busy)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.confirm_share_relay(cx);
+                                            })),
+                                    )
+                                })
                                 .when(!sync_active, |row| {
                                     row.child(
                                         Button::new("share-relay-create")
@@ -486,7 +492,7 @@ pub fn render_share(
                                             })),
                                     )
                                 })
-                                .when(sync_active, |row| {
+                                .when(sync_active && asking.is_none(), |row| {
                                     row.child(
                                         Button::new("share-relay-regenerate")
                                             .secondary()
@@ -498,7 +504,10 @@ pub fn render_share(
                                             })
                                             .disabled(!st.can_change || st.relay_busy)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.regenerate_share_relay(cx);
+                                                this.ask_share_relay(
+                                                    Some(RelayAction::Regenerate),
+                                                    cx,
+                                                );
                                             })),
                                     )
                                     .child(
@@ -512,7 +521,7 @@ pub fn render_share(
                                             })
                                             .disabled(!st.can_change || st.relay_busy)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.revoke_share_relay(cx);
+                                                this.ask_share_relay(Some(RelayAction::Revoke), cx);
                                             })),
                                     )
                                 }),
@@ -616,28 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_flags_are_independent_and_relay_helpers_validate_and_format() {
-        let mut st = ShareState {
-            project_id: "p1".into(),
-            title: "Spec".into(),
-            public: false,
-            members: None,
-            can_change: true,
-            busy: false,
-            error: None,
-            local_copied: false,
-            invite_copied: false,
-            relay_busy: false,
-            relay_error: None,
-            relay_warning: None,
-            sync: None,
-        };
-        st.local_copied = true;
-        assert!(st.local_copied && !st.invite_copied);
-        st.local_copied = false;
-        st.invite_copied = true;
-        assert!(!st.local_copied && st.invite_copied);
-
+    fn relay_helpers_validate_and_format() {
         assert_eq!(short_room_id(None), None);
         assert_eq!(short_room_id(Some("   ")), None);
         assert_eq!(

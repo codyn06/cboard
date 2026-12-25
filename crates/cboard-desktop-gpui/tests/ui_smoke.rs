@@ -8009,12 +8009,8 @@ fn relay_share_modal_lifecycle_and_shortcut_isolation(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_ne!(app.read(cx).share_state().unwrap().public, pub_before);
 
-        // Local link copy flips only `local_copied`, leaving `invite_copied` false.
-        window.click("share-copy-link", cx);
-        window.render_frame(cx);
-        let st = app.read(cx).share_state().unwrap();
-        assert!(st.local_copied);
-        assert!(!st.invite_copied);
+        // No link to the deprecated /next client, which this app's server may not carry.
+        assert!(window.try_find("share-copy-link").is_none());
 
         // Empty relay URL validation -> error state while keeping modal open.
         window.click("share-relay-url", cx);
@@ -8198,21 +8194,35 @@ fn relay_share_live_roundtrip_with_embedded_server_and_relay(cx: &mut TestAppCon
     });
     assert!(relay.room_exists(&rt, &room_1));
 
-    // Verify independent copy flags for local vs invite links.
     step(cx, window, |window, cx| {
         window.render_frame(cx);
-        window.click("share-copy-link", cx);
-        window.render_frame(cx);
-        let s = app.read(cx).share_state().unwrap();
-        assert!(s.local_copied && !s.invite_copied);
+        assert!(!app.read(cx).share_state().unwrap().invite_copied);
         window.click("share-copy-invite", cx);
         window.render_frame(cx);
         assert!(app.read(cx).share_state().unwrap().invite_copied);
     });
 
+    // One click on either button only asks; Cancel leaves the link as it was.
+    for button in ["share-relay-regenerate", "share-relay-revoke"] {
+        step(cx, window, |window, cx| {
+            window.click(button, cx);
+            window.render_frame(cx);
+            assert!(!app.read(cx).share_state().unwrap().relay_busy, "{button}");
+            assert!(window.try_find("share-relay-confirm").is_some(), "{button}");
+            assert!(window.try_find(button).is_none(), "{button}");
+            window.click("share-relay-cancel", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("share-relay-confirm").is_none(), "{button}");
+            assert!(window.try_find(button).is_some(), "{button}");
+        });
+    }
+    assert!(relay.room_exists(&rt, &room_1));
+
     // Regenerate -> mints a new room id and removes old room_1 on relay.
     step(cx, window, |window, cx| {
         window.click("share-relay-regenerate", cx);
+        window.render_frame(cx);
+        window.click("share-relay-confirm", cx);
     });
     wait_for_ui(
         cx,
@@ -8246,6 +8256,8 @@ fn relay_share_live_roundtrip_with_embedded_server_and_relay(cx: &mut TestAppCon
     // Revoke -> clears sync status and removes room_2 on relay.
     step(cx, window, |window, cx| {
         window.click("share-relay-revoke", cx);
+        window.render_frame(cx);
+        window.click("share-relay-confirm", cx);
     });
     wait_for_ui(
         cx,
@@ -8432,6 +8444,8 @@ fn live_join_project_via_invite_and_partial_revoke_warning(cx: &mut TestAppConte
     step(cx, window, |window, cx| {
         window.render_frame(cx);
         window.click("share-relay-revoke", cx);
+        window.render_frame(cx);
+        window.click("share-relay-confirm", cx);
     });
     wait_for_ui(
         cx,
@@ -8613,6 +8627,8 @@ fn share_prefills_project_relay_b_over_default_relay_a_and_ignores_stale_sync(
     });
     step(cx, window, |window, cx| {
         window.click("share-relay-regenerate", cx);
+        window.render_frame(cx);
+        window.click("share-relay-confirm", cx);
     });
     let (dialog_gen_after, relay_gen_after) = cx.update(|cx| {
         let a = app.read(cx);
@@ -8689,4 +8705,286 @@ fn share_prefills_project_relay_b_over_default_relay_a_and_ignores_stale_sync(
     });
 
     server.shutdown();
+}
+
+// ---- Closing the window ------------------------------------------------------------------------
+
+/// Asks the window to close, as its X button does. True when it may close at once.
+fn ask_to_close(cx: &mut TestAppContext, window: WindowHandle<Root>) -> bool {
+    gpui_kit::VisualTestContext::from_window(window.into(), cx).simulate_close()
+}
+
+fn window_is_open(cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| !cx.windows().is_empty())
+}
+
+/// Lets timers and server replies run until `done`, for at most ten real seconds.
+fn run_until(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+    }
+}
+
+/// A notebook text box with "!" typed into it and not saved: its writes wait for an answer.
+fn type_in_a_text_box(
+    cx: &mut TestAppContext,
+) -> (
+    WindowHandle<Root>,
+    Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>,
+) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        window.click("nb-tool-text", cx);
+        window.render_frame(cx);
+        window.click("nb-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.input("!", cx);
+    });
+    let view = step(cx, window, |_, cx| {
+        app.read(cx).notebooks_view().unwrap().clone()
+    });
+    view.update(cx, |v, _| {
+        assert!(v.is_editing_block());
+        v.hold_writes_for_test();
+    });
+    (window, view)
+}
+
+#[gpui_kit::test]
+fn closing_with_nothing_unsaved_closes_at_once(cx: &mut TestAppContext) {
+    let (window, _app) = mount_notebooks(cx);
+    step(cx, window, open_beta);
+    assert!(ask_to_close(cx, window));
+}
+
+#[gpui_kit::test]
+fn closing_saves_the_text_box_being_typed_in_first(cx: &mut TestAppContext) {
+    let (window, view) = type_in_a_text_box(cx);
+    assert!(!ask_to_close(cx, window), "the text is not saved yet");
+    view.update(cx, |v, cx| {
+        assert_eq!(v.held_writes_for_test(), 1, "closing sent the text");
+        v.answer_write_for_test(Ok(()), cx);
+    });
+    run_until(cx, "the window closes", |cx| !window_is_open(cx));
+    view.read_with(cx, |v, _| {
+        let scene = v.server_scene_for_test();
+        let block = scene.nodes.iter().find(|n| n.id == "7@1").unwrap();
+        assert!(block.text.contains('!'), "got {:?}", block.text);
+    });
+}
+
+#[gpui_kit::test]
+fn closing_asks_when_a_save_gets_no_answer(cx: &mut TestAppContext) {
+    let (window, _view) = type_in_a_text_box(cx);
+    assert!(!ask_to_close(cx, window));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt(), "it waits before it asks");
+    run_until(cx, "the prompt", |cx| cx.has_pending_prompt());
+    assert!(
+        !ask_to_close(cx, window),
+        "a second X does not skip the prompt"
+    );
+
+    cx.simulate_prompt_answer("Keep open");
+    cx.run_until_parked();
+    assert!(window_is_open(cx));
+
+    assert!(!ask_to_close(cx, window));
+    run_until(cx, "the prompt again", |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Close anyway");
+    cx.run_until_parked();
+    assert!(!window_is_open(cx));
+}
+
+/// A server with one project, and the app open on it.
+struct Live {
+    server: cboard_desktop_gpui::runtime::EmbeddedServer,
+    api: cboard_desktop_gpui::api::ApiClient,
+    rt: tokio::runtime::Runtime,
+    project: String,
+    window: WindowHandle<Root>,
+    app: Entity<CboardApp>,
+    _dir: tempfile::TempDir,
+}
+
+/// `before` runs against the server before the app opens.
+fn mount_live(
+    cx: &mut TestAppContext,
+    before: impl FnOnce(&cboard_desktop_gpui::api::ApiClient, &tokio::runtime::Runtime, &str),
+) -> Live {
+    use cboard_desktop_gpui::{api::ApiClient, runtime::EmbeddedServer};
+    let dir = tempfile::tempdir().unwrap();
+    let server = EmbeddedServer::start(dir.path(), Some(0)).unwrap();
+    cx.executor().allow_parking();
+    let api = ApiClient::new(server.base_url.clone()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let project = rt
+        .block_on(api.create_project("Live", "private"))
+        .unwrap()
+        .id;
+    before(&api, &rt, &project);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+    });
+    let cfg = LaunchConfig {
+        server_url: server.base_url.clone(),
+        prefs_path: Some(dir.path().join(GPUI_PREFS_FILE)),
+        initial_project: Some(project.clone()),
+        initial_surface: Some(Surface::Canvas),
+        ..LaunchConfig::default()
+    };
+    let mut app = None;
+    let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| CboardApp::new(cfg, true, window, cx));
+        app = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app.unwrap();
+    run_until(cx, "the project connects", |cx| {
+        app.read_with(cx, |a, _| {
+            a.conn_state() == cboard_desktop_gpui::model::ConnState::Live
+        })
+    });
+    Live {
+        server,
+        api,
+        rt,
+        project,
+        window,
+        app,
+        _dir: dir,
+    }
+}
+
+#[gpui_kit::test]
+fn closing_right_after_typing_in_a_document_saves_the_text(cx: &mut TestAppContext) {
+    // Opening it also covers a loop: with a server, My documents used to redraw without end.
+    let mut live = mount_live(cx, |api, rt, project| {
+        rt.block_on(async {
+            let ops = cboard_desktop_gpui::notebooks_model::create_document_ops("Doc");
+            api.write_scene_ops(project, ops).await.unwrap();
+            let scene = api.fetch_notes_scene(project, None).await.unwrap();
+            let doc = scene.nodes.iter().find(|n| n.kind == "NotebookDoc");
+            let scene = api
+                .fetch_notes_scene(project, Some(&doc.unwrap().id))
+                .await
+                .unwrap();
+            let page = scene.nodes.iter().find(|n| n.kind == "SpatialCanvas");
+            let mut ops = cboard_web::notes::add_block_ops(&page.unwrap().id, Some(0), None);
+            ops[0]["text"] = json!("First");
+            api.write_scene_ops(project, ops).await.unwrap();
+        });
+    });
+    let (window, app) = (live.window, live.app.clone());
+    app.update(cx, |a, cx| a.switch_surface(Surface::Documents, None, cx));
+    let block = |cx: &gpui_kit::App| {
+        let view = app.read(cx).user_docs_view()?.read(cx);
+        let page = view.state().pages.first()?;
+        page.blocks.first().map(|b| b.id.clone())
+    };
+    run_until(cx, "the document opens", |cx| {
+        step(cx, window, |window, cx| window.render_frame(cx));
+        cx.update(|cx| block(cx).is_some())
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(format!("doc-block-{}", block(cx).unwrap()), cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.input(" and last words", cx);
+    });
+    assert!(!ask_to_close(cx, window), "the save delay has not passed");
+    run_until(cx, "the window closes", |cx| !window_is_open(cx));
+    let texts: Vec<String> = live
+        .rt
+        .block_on(async {
+            let scene = live
+                .api
+                .fetch_notes_scene(&live.project, None)
+                .await
+                .unwrap();
+            let doc = scene.nodes.iter().find(|n| n.kind == "NotebookDoc");
+            live.api
+                .fetch_notes_scene(&live.project, Some(&doc.unwrap().id))
+                .await
+                .unwrap()
+        })
+        .nodes
+        .into_iter()
+        .map(|n| n.text)
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "First and last words"),
+        "the server has {texts:?}"
+    );
+    live.server.shutdown();
+}
+
+#[gpui_kit::test]
+fn closing_asks_when_a_save_fails(cx: &mut TestAppContext) {
+    let mut live = mount_live(cx, |_, _, _| {});
+    let (window, app) = (live.window, live.app.clone());
+    app.update(cx, |a, cx| {
+        a.switch_surface(Surface::Notebooks, None, cx);
+    });
+    run_until(cx, "the empty list", |cx| {
+        step(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.try_find("nb-empty").is_some()
+        })
+    });
+    live.server.shutdown();
+    step(cx, window, |window, cx| window.click("nb-new", cx));
+    assert!(!ask_to_close(cx, window));
+    run_until(cx, "the prompt", |cx| cx.has_pending_prompt());
+    assert!(window_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_notebook_created_from_another_surface_waits_for_the_list_to_name_it(cx: &mut TestAppContext) {
+    let mut live = mount_live(cx, |api, rt, project| {
+        let ops = cboard_desktop_gpui::notebooks_model::create_notebook_ops("Notebook 1");
+        rt.block_on(api.write_scene_ops(project, ops)).unwrap();
+    });
+    let (window, app) = (live.window, live.app.clone());
+    app.update(cx, |a, cx| a.create_notes(false, None, cx));
+    step(cx, window, |window, cx| window.render_frame(cx));
+    let titles = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, cx| {
+            let mut t: Vec<String> = a
+                .notebooks_view()
+                .map(|v| {
+                    v.read(cx)
+                        .state()
+                        .list
+                        .iter()
+                        .map(|n| n.title.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            t.sort();
+            t
+        })
+    };
+    run_until(cx, "both notebooks", |cx| titles(cx).len() == 2);
+    assert_eq!(titles(cx), ["Notebook 1", "Notebook 2"]);
+    live.server.shutdown();
 }

@@ -9,7 +9,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     net::{IpAddr, Ipv4Addr},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
 };
 use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
 use tokio_tungstenite::{
@@ -145,7 +148,30 @@ struct AuthState {
     session: Option<SessionInfo>,
 }
 
+/// How many [`ApiClient::spawn_write`] jobs are running, and how many did not succeed.
+#[derive(Default)]
+struct WriteTally {
+    in_flight: AtomicUsize,
+    failed: AtomicUsize,
+}
+
+/// One running write. Dropped without `saved` (an error, a panic, a cancelled job) it is a failure.
+struct OpenWrite {
+    tally: Arc<WriteTally>,
+    saved: bool,
+}
+
+impl Drop for OpenWrite {
+    fn drop(&mut self) {
+        if !self.saved {
+            self.tally.failed.fetch_add(1, Ordering::SeqCst);
+        }
+        self.tally.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct ApiClient {
+    writes: Arc<WriteTally>,
     base_url: String,
     http: reqwest::Client,
     runtime: Option<tokio::runtime::Runtime>,
@@ -171,6 +197,7 @@ impl ApiClient {
             .build()
             .map_err(|e| format!("failed to create HTTP client: {e}"))?;
         Ok(Self {
+            writes: Arc::default(),
             base_url,
             http,
             runtime: Some(runtime),
@@ -186,6 +213,36 @@ impl ApiClient {
         T: Send + 'static,
     {
         self.runtime.as_ref().map(|rt| rt.spawn(fut))
+    }
+
+    /// Runs a write of the user's work. It counts as in flight from this call until it is answered,
+    /// so closing the window can wait for it.
+    pub fn spawn_write<T, F>(&self, fut: F) -> Option<tokio::task::JoinHandle<Result<T, String>>>
+    where
+        F: std::future::Future<Output = Result<T, String>> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.writes.in_flight.fetch_add(1, Ordering::SeqCst);
+        let open = OpenWrite {
+            tally: Arc::clone(&self.writes),
+            saved: false,
+        };
+        self.spawn_future(async move {
+            // Takes the whole guard: using only its field would leave it behind, dropped at once.
+            let mut open = open;
+            let result = fut.await;
+            open.saved = result.is_ok();
+            result
+        })
+    }
+
+    pub fn writes_in_flight(&self) -> usize {
+        self.writes.in_flight.load(Ordering::SeqCst)
+    }
+
+    /// Writes that failed since this client was made.
+    pub fn failed_writes(&self) -> usize {
+        self.writes.failed.load(Ordering::SeqCst)
     }
 
     pub async fn fetch_health(&self) -> Result<bool, String> {

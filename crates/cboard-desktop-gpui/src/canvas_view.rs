@@ -1013,7 +1013,11 @@ impl CanvasViewportView {
                 InputEvent::PressEnter { shift: false, .. } => {
                     this.commit_inline_text_edit(None, true, cx);
                 }
-                InputEvent::Blur if !this.pending_inline_focus => {
+                // A project that takes no edits would drop the text: it stays in the box instead.
+                InputEvent::Blur
+                    if !this.pending_inline_focus
+                        && (this.editable || !this.has_unsaved_text(cx)) =>
+                {
                     this.commit_inline_text_edit(None, false, cx);
                 }
                 _ => {}
@@ -1120,6 +1124,14 @@ impl CanvasViewportView {
 
     pub fn is_editing_text(&self) -> bool {
         self.editing_text.is_some()
+    }
+
+    /// Text was typed in the inline editor and is not submitted yet.
+    pub fn has_unsaved_text(&self, cx: &gpui_kit::App) -> bool {
+        !self.pending_inline_focus
+            && self.editing_text.as_ref().is_some_and(|s| {
+                self.inline_text_input.read(cx).value().as_ref() != s.original_text.as_str()
+            })
     }
 
     pub fn active_guides(&self) -> &[SnapGuide] {

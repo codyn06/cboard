@@ -40,7 +40,7 @@ use crate::{
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
     share_view::{
         new_share_relay_admin_input, new_share_relay_url_input, render_share, validate_relay_url,
-        ShareState,
+        RelayAction, ShareState,
     },
     theme::{apply_theme, hex, palette, AppThemeMode},
 };
@@ -64,8 +64,8 @@ use gpui_kit::{
     px, quad, size, AnyElement, App, AppContext as _, BorderStyle, Bounds, Context, Entity,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
     KeyUpEvent, MouseButton, MouseMoveEvent, ParentElement as _, PathBuilder, PathPromptOptions,
-    Pixels, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window,
+    Pixels, PromptButton, PromptLevel, Render, ScrollHandle, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
 };
 use gpui_kit::{canvas, fill, point};
 use serde_json::{json, Value};
@@ -394,6 +394,10 @@ struct QueuedSceneWrite {
     optimistically_applied: bool,
 }
 
+/// How long a closing window waits for its last writes before it asks.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+const CLOSE_POLL: Duration = Duration::from_millis(25);
+
 pub struct CboardApp {
     focus_handle: FocusHandle,
     connect_live: bool,
@@ -420,6 +424,8 @@ pub struct CboardApp {
     notebooks: Option<Entity<NotebooksView>>,
     /// The Documents tab's own typed documents ("My documents"), next to the workspace files.
     user_docs: Option<Entity<NotebooksView>>,
+    /// Document views that were left with a write still running.
+    leaving_docs: Vec<WeakEntity<NotebooksView>>,
     /// Whether the Documents tab shows "My documents" rather than workspace files.
     docs_mine: bool,
     /// A notebook (false) or document (true) to create once its view exists.
@@ -504,6 +510,11 @@ pub struct CboardApp {
     edit_refused: bool,
 
     left_rail_renders: Rc<Cell<usize>>,
+
+    /// The window was asked to close and waits for the last writes, or for the user's answer.
+    closing: bool,
+    /// How many failed writes the UI has dealt with; a closing window asks about any after these.
+    failures_seen: usize,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -720,6 +731,12 @@ impl CboardApp {
             this.handle_color_picker_event(ev, cx);
         });
 
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |app, cx| app.request_close(window, cx))
+                .unwrap_or(true)
+        });
+
         let sidebar = prefs.sidebar_state();
 
         let mut app = Self {
@@ -746,6 +763,7 @@ impl CboardApp {
             docs: None,
             notebooks: None,
             user_docs: None,
+            leaving_docs: Vec::new(),
             // Documents opens on the user's own documents; the Workspace tab is one click away.
             docs_mine: true,
             pending_create: None,
@@ -823,6 +841,8 @@ impl CboardApp {
             session_principal: String::new(),
             edit_refused: false,
             left_rail_renders,
+            closing: false,
+            failures_seen: 0,
             _subscriptions: vec![
                 sub_search,
                 sub_palette,
@@ -880,12 +900,14 @@ impl CboardApp {
     /// Writes what My documents has not saved yet, before its view goes away.
     /// A write still in flight keeps the view alive until it lands, so edits made meanwhile are
     /// sent by its follow-up write.
-    fn flush_user_docs(&self, cx: &mut Context<Self>) {
+    fn flush_user_docs(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self.user_docs.clone() else {
             return;
         };
         view.update(cx, |v, cx| v.ed_flush(cx));
         if view.read(cx).unsaved() {
+            self.leaving_docs.retain(|v| v.upgrade().is_some());
+            self.leaving_docs.push(view.downgrade());
             cx.spawn(async move |_, cx| {
                 // shortcut: gives up after a minute; a server that never answers loses the edits.
                 for _ in 0..300 {
@@ -899,6 +921,118 @@ impl CboardApp {
             })
             .detach();
         }
+    }
+
+    /// Whether the window may close now. If something is not saved yet, saves it and closes the
+    /// window when that is done; asks the user when a save fails or takes too long.
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing {
+            return false;
+        }
+        self.note_failures(cx);
+        self.commit_unsaved(cx);
+        // In this order: a write counts as failed before it stops counting as in flight.
+        if !self.unsaved(cx) && !self.lost_work(cx) {
+            return true;
+        }
+        self.closing = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut waited = Duration::ZERO;
+            let saved = loop {
+                cx.background_executor().timer(CLOSE_POLL).await;
+                waited += CLOSE_POLL;
+                let Ok((busy, lost)) = this.update(cx, |app, cx| {
+                    if !app.unsaved(cx) {
+                        // Typed while the earlier edits were being written.
+                        app.commit_unsaved(cx);
+                    }
+                    (app.unsaved(cx), app.lost_work(cx))
+                }) else {
+                    return;
+                };
+                if lost || waited >= CLOSE_WAIT {
+                    break false;
+                }
+                if !busy {
+                    break true;
+                }
+            };
+            let close = saved || {
+                let Ok(answer) = cx.update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Warning,
+                        "Some changes are not saved",
+                        Some("cboard could not save your last changes. If you close now, they may be lost."),
+                        &[
+                            PromptButton::cancel("Keep open"),
+                            PromptButton::new("Close anyway"),
+                        ],
+                        cx,
+                    )
+                }) else {
+                    return;
+                };
+                answer.await == Ok(1)
+            };
+            let _ = this.update_in(cx, |app, window, _| {
+                app.closing = false;
+                if close {
+                    window.remove_window();
+                }
+            });
+        })
+        .detach();
+        false
+    }
+
+    /// Sends what is typed and not saved yet, on every surface.
+    fn commit_unsaved(&mut self, cx: &mut Context<Self>) {
+        for view in [self.notebooks.clone(), self.user_docs.clone()]
+            .into_iter()
+            .flatten()
+        {
+            view.update(cx, |v, cx| v.commit_all(cx));
+        }
+        if !self.canvas_edits_refused(cx) {
+            self.flush_pending_canvas_edits(cx);
+        }
+    }
+
+    /// Typed on the canvas or in the inspector, in a project that does not take edits now:
+    /// submitting would drop it.
+    fn canvas_edits_refused(&self, cx: &App) -> bool {
+        !self.is_canvas_editable()
+            && (self.viewport.read(cx).has_unsaved_text(cx)
+                || self.inspector.read(cx).has_unsaved_fields())
+    }
+
+    /// Something will not be saved by waiting for it.
+    fn lost_work(&self, cx: &App) -> bool {
+        self.failed_writes() != self.failures_seen || self.canvas_edits_refused(cx)
+    }
+
+    /// With nothing pending, every failure so far has reached the UI. While something is, the
+    /// newest one may not have: the network thread counts it first.
+    fn note_failures(&mut self, cx: &App) {
+        if !self.closing && !self.unsaved(cx) {
+            self.failures_seen = self.failed_writes();
+        }
+    }
+
+    fn unsaved(&self, cx: &App) -> bool {
+        self.is_write_pending()
+            || self.canvas_edits_refused(cx)
+            || self.api.as_ref().is_some_and(|a| a.writes_in_flight() > 0)
+            || [&self.notebooks, &self.user_docs]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .chain(self.leaving_docs.iter().filter_map(|v| v.upgrade()))
+                .any(|v| v.read(cx).unsaved())
+    }
+
+    fn failed_writes(&self) -> usize {
+        self.api.as_ref().map_or(0, |a| a.failed_writes())
     }
 
     /// Starts the next Notebooks view from `scene` instead of a server read (tests).
@@ -2031,9 +2165,9 @@ impl CboardApp {
             can_change: owner,
             busy: false,
             error: None,
-            local_copied: false,
             invite_copied: false,
             relay_busy: false,
+            relay_confirm: None,
             relay_error: None,
             relay_warning: None,
             sync: None,
@@ -2103,14 +2237,6 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn copy_share_link(&mut self, link: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link));
-        if let Some(st) = self.share.as_mut() {
-            st.local_copied = true;
-        }
-        cx.notify();
-    }
-
     pub fn copy_share_invite(&mut self, invite: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(invite));
         if let Some(st) = self.share.as_mut() {
@@ -2162,7 +2288,24 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn regenerate_share_relay(&mut self, cx: &mut Context<Self>) {
+    /// Asks before replacing or revoking the relay link; `None` takes the question back.
+    pub fn ask_share_relay(&mut self, action: Option<RelayAction>, cx: &mut Context<Self>) {
+        if let Some(st) = self.share.as_mut().filter(|st| !st.relay_busy) {
+            st.relay_confirm = action.filter(|_| st.can_change);
+            cx.notify();
+        }
+    }
+
+    /// The yes to [`Self::ask_share_relay`].
+    pub fn confirm_share_relay(&mut self, cx: &mut Context<Self>) {
+        match self.share.as_mut().and_then(|st| st.relay_confirm.take()) {
+            Some(RelayAction::Regenerate) => self.regenerate_share_relay(cx),
+            Some(RelayAction::Revoke) => self.revoke_share_relay(cx),
+            None => {}
+        }
+    }
+
+    fn regenerate_share_relay(&mut self, cx: &mut Context<Self>) {
         let raw_url = self.share_relay_url_input.read(cx).value().to_string();
         let raw_admin = self.share_relay_admin_input.read(cx).value().to_string();
         let Some(st) = self
@@ -2209,7 +2352,7 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn revoke_share_relay(&mut self, cx: &mut Context<Self>) {
+    fn revoke_share_relay(&mut self, cx: &mut Context<Self>) {
         let Some(st) = self
             .share
             .as_mut()
@@ -3302,8 +3445,9 @@ impl CboardApp {
             self.in_flight_write_target = Some((item.project_id.clone(), item.page_id.clone()));
             let tx = self.event_tx.clone();
             let api_call = Arc::clone(&api);
-            api.spawn_future(async move {
+            api.spawn_write(async move {
                 let result = api_call.write_scene_ops(&item.project_id, payload).await;
+                let saved = result.as_ref().map(|_| ()).map_err(Clone::clone);
                 let _ = tx.send(AppEvent::SceneOpsCompleted {
                     write_id,
                     project_id: item.project_id,
@@ -3313,6 +3457,7 @@ impl CboardApp {
                     optimistically_applied: item.optimistically_applied,
                     result,
                 });
+                saved
             });
             break;
         }
@@ -4551,6 +4696,7 @@ impl CboardApp {
 
 impl Render for CboardApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note_failures(cx);
         if let Some(initial_val) = self.pending_modal_input_init.take() {
             self.modal_input.update(cx, |input, cx| {
                 input.set_value(initial_val, window, cx);
@@ -4729,7 +4875,9 @@ impl Render for CboardApp {
                         }
                     });
                 }
-                Surface::Documents => {
+                // Only for the Workspace tab: made while My documents shows, it would be dropped and
+                // made again on every frame.
+                Surface::Documents if !self.docs_mine => {
                     if self.docs.is_none() {
                         let docs = cx.new(|cx| DocsView::new(api, project, cx));
                         cx.subscribe(&docs, |this, _, ev: &JumpToNode, cx| {
@@ -5199,7 +5347,14 @@ impl Render for CboardApp {
                 }),
             )
             .child(
-                TitleBar::new().child(
+                TitleBar::new()
+                    // Linux only; elsewhere the X goes through the should-close handler.
+                    .on_close_window(cx.listener(|this, _, window, cx| {
+                        if this.request_close(window, cx) {
+                            window.remove_window();
+                        }
+                    }))
+                    .child(
                     div()
                         .flex()
                         .items_center()
@@ -5257,11 +5412,9 @@ impl Render for CboardApp {
             )
             .child(body)
             .when_some(self.share.clone(), |this, st| {
-                let link = format!("{}/next/?project={}", self.server_url, st.project_id);
                 this.child(render_share(
                     p,
                     &st,
-                    &link,
                     &self.share_relay_url_input,
                     &self.share_relay_admin_input,
                     cx,
@@ -6022,5 +6175,150 @@ mod tests {
             window.render_frame(cx);
         })
         .unwrap();
+    }
+
+    fn ask_to_close(cx: &mut TestAppContext, window: gpui_kit::WindowHandle<Root>) -> (bool, bool) {
+        let closes = gpui_kit::VisualTestContext::from_window(window.into(), cx).simulate_close();
+        for _ in 0..20 {
+            cx.executor().advance_clock(CLOSE_POLL);
+            cx.run_until_parked();
+        }
+        (closes, cx.has_pending_prompt())
+    }
+
+    #[gpui_kit::test]
+    fn closing_asks_about_canvas_edits_the_project_no_longer_takes(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        let node = |id: &str, kind: &str, text: &str| crate::scene::SceneNode {
+            id: id.into(),
+            kind: kind.into(),
+            parent: Some("page-1".into()),
+            position: 0,
+            title: String::new(),
+            text: text.into(),
+            meta: serde_json::json!({"x": 24.0, "y": 10.0, "w": 100.0, "h": 80.0}),
+        };
+        let conn = |cx: &mut TestAppContext, state: ConnState| {
+            app.update(cx, |a, cx| {
+                a.handle_event(AppEvent::Ws(a.ws_generation, WsEvent::Conn(state)), cx)
+            });
+        };
+        let blur = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                app.read(cx).focus_handle.clone().focus(window, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        app.update(cx, |a, cx| {
+            let resp = SceneResponse {
+                nodes: vec![node("t1", "TextNode", "Old"), node("r1", "VectorPath", "")],
+                truncated: false,
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                design_pages: vec![DesignPage {
+                    id: "page-1".into(),
+                    title: "P1".into(),
+                }],
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
+        });
+
+        // Text on the canvas.
+        app.update(cx, |a, cx| {
+            a.viewport
+                .update(cx, |vp, cx| vp.request_inline_text_edit("t1".into(), cx))
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.input("Typed", cx);
+        })
+        .unwrap();
+        conn(cx, ConnState::ReadOnly);
+        // Pressing the X can take the focus first.
+        blur(cx);
+        assert_eq!(ask_to_close(cx, window), (false, true), "canvas text");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("inline-text-editor").value(), Some("Typed"));
+        })
+        .unwrap();
+        // Once the project takes edits again, closing saves the text without asking.
+        conn(cx, ConnState::Live);
+        assert_eq!(ask_to_close(cx, window), (true, false));
+        app.read_with(cx, |a, _| {
+            assert_eq!(a.scene().unwrap().get("t1").unwrap().node.text, "Typed");
+        });
+
+        // A field of the inspector.
+        app.update(cx, |a, cx| {
+            a.set_selection(vec!["r1".into()], true, true, false, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.click("inspector-x", cx);
+            window.press("ctrl-a", cx);
+            window.input("77", cx);
+        })
+        .unwrap();
+        conn(cx, ConnState::Offline);
+        blur(cx);
+        assert_eq!(ask_to_close(cx, window), (false, true), "inspector field");
+    }
+
+    #[gpui_kit::test]
+    fn closing_asks_about_a_write_that_failed_just_before_the_click(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+        app.update(cx, |a, _| {
+            a.api = Some(Arc::clone(&api));
+            a.in_flight_write = Some(7);
+        });
+        // The write has failed on the network thread, and the UI has not heard of it.
+        drop(api.spawn_write(async { Err::<(), _>("refused".to_owned()) }));
+        while api.writes_in_flight() > 0 {
+            std::thread::yield_now();
+        }
+        let closes = gpui_kit::VisualTestContext::from_window(window.into(), cx).simulate_close();
+        assert!(!closes);
+        app.update(cx, |a, cx| {
+            a.handle_event(
+                AppEvent::SceneOpsCompleted {
+                    write_id: 7,
+                    project_id: "p1".into(),
+                    page_id: "page-1".into(),
+                    ops: Vec::new(),
+                    kind: WriteKind::Normal {
+                        pending: None,
+                        nudge_group: None,
+                        enter_inline_text: false,
+                        select_created: false,
+                    },
+                    optimistically_applied: false,
+                    result: Err("refused".into()),
+                },
+                cx,
+            );
+        });
+        cx.executor().advance_clock(CLOSE_POLL);
+        cx.run_until_parked();
+        assert!(
+            cx.has_pending_prompt(),
+            "the lost write must be asked about"
+        );
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+
+        // The user knows of that failure now: it does not hold up the next close.
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        assert_eq!(ask_to_close(cx, window), (true, false));
     }
 }

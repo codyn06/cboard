@@ -476,6 +476,8 @@ pub struct NotebooksView {
     ed: doc_edit::DocEd,
     emitted: NotebookSelection,
     select_last_page: bool,
+    /// A notebook was asked for before the list was read: its title depends on the others'.
+    create_when_listed: bool,
     list_gen: u64,
     pages_gen: u64,
     list_task: Option<Task<()>>,
@@ -718,6 +720,7 @@ impl NotebooksView {
             press: None,
             suppress_click: false,
             select_last_page: false,
+            create_when_listed: false,
             list_gen: 0,
             pages_gen: 0,
             list_task: None,
@@ -881,8 +884,14 @@ impl NotebooksView {
                             view.error = None;
                             view.emit_selection(cx);
                             view.fetch_pages(cx);
+                            if std::mem::take(&mut view.create_when_listed) {
+                                view.create_notebook(cx);
+                            }
                         }
-                        Err(e) => view.state.fail(e),
+                        Err(e) => {
+                            view.create_when_listed = false;
+                            view.state.fail(e);
+                        }
                     }
                 }
                 if std::mem::take(&mut view.refresh_again) {
@@ -1105,7 +1114,7 @@ impl NotebooksView {
         let project = self.project.clone();
         let api_call = Arc::clone(&api);
         let Some(job) =
-            api.spawn_future(async move { api_call.write_scene_ops(&project, ops).await })
+            api.spawn_write(async move { api_call.write_scene_ops(&project, ops).await })
         else {
             self.fail_stroke(&after);
             return;
@@ -1267,7 +1276,7 @@ impl NotebooksView {
         let project = self.project.clone();
         let api_call = Arc::clone(&api);
         let Some(job) =
-            api.spawn_future(async move { api_call.write_scene_ops(&project, ops).await })
+            api.spawn_write(async move { api_call.write_scene_ops(&project, ops).await })
         else {
             return;
         };
@@ -1300,6 +1309,15 @@ impl NotebooksView {
     // ---- Actions ----------------------------------------------------------------------------
 
     pub fn create_notebook(&mut self, cx: &mut Context<Self>) {
+        if self.state.load != LoadState::Ready {
+            self.create_when_listed = true;
+            if self.list_task.is_none() {
+                self.state.load = LoadState::Loading;
+                self.refresh(cx);
+            }
+            cx.notify();
+            return;
+        }
         if self.documents {
             // The open document's edits go first: opening the new one drops what is unsaved.
             self.commit_edit(cx);
@@ -1317,9 +1335,16 @@ impl NotebooksView {
         self.write(ops, After::OpenNotebook, cx);
     }
 
-    /// Edits the server has not got yet (documents).
+    /// Work the server has not got yet: a write without an answer, or edits of a document.
     pub fn unsaved(&self) -> bool {
-        self.documents && self.ed.busy()
+        self.writes_in_flight > 0 || (self.documents && self.ed.busy())
+    }
+
+    /// Saves what is being typed anywhere in the view, as leaving each field would.
+    pub fn commit_all(&mut self, cx: &mut Context<Self>) {
+        self.commit_edit(cx);
+        self.commit_rename(cx);
+        self.commit_title(cx);
     }
 
     pub fn select_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
