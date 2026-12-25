@@ -1154,8 +1154,8 @@ pub struct BriefForRoot<'a> {
     pub wait_local: bool,
     /// The longest that wait may take, in total (well inside the 60 s hook budget).
     pub local_wait: Duration,
-    /// Use the hosted path (token, `list_projects`) even on a loopback URL. Tests drive it through
-    /// a local mock; the CLI never sets it.
+    /// LEGACY hosted client (see `kit`): use a token and `list_projects` even on a loopback URL.
+    /// Tests drive it through a local mock; the CLI never sets it.
     pub hosted_probe: bool,
 }
 

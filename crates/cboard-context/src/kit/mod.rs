@@ -3,6 +3,11 @@
 //!
 //! `connect` writes the repository files (config, MCP entry, hooks, AGENTS.md block, skill) and runs
 //! the browser login; hooks and the MCP header helper run this binary, not a copied JS kit.
+//!
+//! LEGACY: hosted mode was retired on 2026-12-24. The hosted client (`device`, `references`, tokens,
+//! `connect --renew`, and every `list_projects` call) works only against an older hosted server. The
+//! server in this repository has no `list_projects` tool and issues no tokens. Do not extend this code;
+//! remove it once no hosted server runs.
 
 pub mod brief;
 pub mod check;

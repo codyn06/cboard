@@ -31,7 +31,7 @@ pub const USAGE: &str = "usage:
                         stdio MCP server for the repository's project (proxies to the running
                         server; a local project falls back to the database when none runs;
                         explicit --data-dir stays strictly in-process and never proxies)
-  cboard check | headers [--reference NAME]
+  cboard check | headers [REFERENCE]
   cboard brief [--format claude|plain] [--wait]
   cboard pack <target> [--budget N] [--format markdown|json]
                         print the graph context pack for a file, symbol or node

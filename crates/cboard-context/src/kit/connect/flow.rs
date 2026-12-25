@@ -30,6 +30,9 @@ pub const CONNECT_HELP: &str = "Usage: cboard connect [--project <uuid>] [--serv
                       [--goal \"<one line>\"] [--reference <projectId> --name <name>]...
                       [--remove-reference <name>]...
 
+Hosted mode is retired: login, tokens, --renew and --reference are legacy and work only with an older hosted
+server. To bind a repository to a local project, use \"cboard init\".
+
 A local server needs no token and no login. Otherwise, without a usable token (none saved, or the server rejects it) connect logs in through your browser: it
 prints a URL and a code, you approve and pick the project there, and the token is saved to the repository's
 token file (kept out of Git; never printed). --no-login skips that and needs --project and an existing token.
@@ -172,6 +175,7 @@ struct Usable {
 }
 
 /// Distinguishes missing and rejected tokens; a network failure is not a rejection.
+/// LEGACY hosted client (see `kit`): uses `list_projects`.
 async fn token_usable(
     repo: &Path,
     deps: &ConnectDeps,
@@ -438,6 +442,7 @@ async fn connect_and_login(options: &ConnectOptions, deps: &ConnectDeps) -> Fail
 }
 
 /// Replaces the token file with a freshly granted token, only once the server accepts it for the same project.
+/// LEGACY hosted client (see `kit`): uses `list_projects`.
 #[allow(clippy::too_many_arguments)]
 async fn renew_token(
     token: &Token,

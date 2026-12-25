@@ -200,6 +200,27 @@ async fn mcp_scene_rejections_are_atomic() {
     assert_eq!(code(&r), "NO_ACTIVE_PROJECT");
 }
 
+/// INV-2 does not cover the scene (owner 2026-12-24): an agent may delete what a person made.
+#[tokio::test]
+async fn an_agent_may_delete_a_scene_node_a_person_made() {
+    let mut w = world().await;
+    let path = format!("/v1/projects/{}/scene/ops", w.p);
+    let ops = json!([{"op": "create", "kind": "NotebookDoc", "client_id": "nb", "meta": {"title": "Mine"}}]);
+    let r = w.app.post(&path, ops).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let id = r.json()["created"][0]["node_id"].clone();
+
+    let r = tool(
+        &mut w,
+        "write_scene_ops",
+        json!({"ops": [{"op": "delete", "node": id.clone()}]}),
+    )
+    .await;
+    assert_eq!(data(&r)["applied"], 1);
+    let r = tool(&mut w, "read_scene_node", json!({"node_id": id})).await;
+    assert_eq!(code(&r), "NODE_NOT_FOUND");
+}
+
 /// #286: a frame drawn in /next stores `w`/`h` (S1) and frame-local child x/y; `inspect_ui_frame`
 /// reports that geometry.
 #[tokio::test]

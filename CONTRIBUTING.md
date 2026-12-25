@@ -14,7 +14,7 @@ Active agent, MCP, and local toolchain files are gitignored. Copy any template y
 Normally you need none of these: run `cboard setup` once per machine (global `cboard mcp` server and `cboard-graph` skill for Claude Code, Antigravity and Codex, plus a `SessionStart` brief hook for Claude Code and Antigravity only—Codex hooks are untouched, so Codex startup orientation relies on `~/.codex/AGENTS.md` calling `whoami` / `query_graph` when `.cboard.json` is present; `--dry-run` shows the plan) and `cboard init` once per repository (writes `.cboard.json`). The templates are per-repository alternatives:
 
 - `.mcp.json.example` → `.mcp.json` (the stdio `cboard mcp` server; it proxies to the Desktop App or `cboard serve` on `3847` and falls back to the local database when none runs)
-- `.cboard.json.example` → `.cboard.json` (what `cboard init` writes; hosted projects use `cboard connect`)
+- `.cboard.json.example` → `.cboard.json` (what `cboard init` writes)
 - `.claude/settings.json.example` → `.claude/settings.json` (the `SessionStart` brief hook)
 
 ## Optional Environment Variables
@@ -80,5 +80,5 @@ npm audit --audit-level=high --omit=dev
 ## Pull request guidelines
 
 1. Keep PRs focused on a single logical change with clear tests for new or changed behavior.
-2. Never edit existing committed database migration files (`crates/cboard-storage/migrations/0001_init.sql` or `0002_sync.sql`) in a way that breaks existing local databases; add backwards-compatible migrations if schema changes are needed.
+2. Never edit an existing committed database migration file (`crates/cboard-storage/migrations/*.sql`) in a way that breaks existing local databases; add backwards-compatible migrations if schema changes are needed.
 3. Follow the codebase conventions in [AGENTS.md](AGENTS.md) and architecture docs under `docs/`.

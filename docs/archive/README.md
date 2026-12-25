@@ -23,6 +23,6 @@ Plan files under `~/.claude/plans/` are outside this repository and were not mod
 
 - `prototypes/custom-board`
 - `prototypes/ink-core`
-- `packages/ink`
+- `packages/ink` (removed on 2026-12-24 with `packages/contracts`; last present in `c3b2965`)
 
 Decision: `../decisions/product-redefinition-2026-11-02.md`. Phase 0 evidence: `../decisions/canvas.md`.

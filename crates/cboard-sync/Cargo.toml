@@ -14,7 +14,6 @@ serde_json.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
-percent-encoding.workspace = true
 form_urlencoded.workspace = true
 getrandom.workspace = true
 sha2.workspace = true

@@ -1,10 +1,22 @@
 # cboard product definition (canonical)
 
-Status: **canonical, owner-approved requirements as of 2026-11-02.** This document
+Status: **canonical, owner-approved requirements as of 2026-11-02, amended 2026-12-24.** This document
 supersedes conflicting statements in `cboard_prd.md`, `cboard.research.md`, the
 research-job plan and the Q&A-first Phase 2 plan (see `archive/README.md`). Where the PRD
 and this document disagree, this document wins. Owner answers: `decisions/product-redefinition-2026-11-02.md`.
 Research behind each choice: `research/*.md`. Delivery plan: `plans/local-milestone.md`.
+
+**Owner decisions of 2026-12-24.** Where an older statement or a linked research document disagrees,
+these win. They are recorded in the cboard graph.
+
+| Decision | Effect here |
+| --- | --- |
+| The GPUI desktop app replaces `/next` as the primary client | Section 2 |
+| Humans and agents share the scene content. INV-2 does not block agent writes to it | Sections 3, 7 and 8 |
+| Hosted mode (Node, PostgreSQL, Supabase) is retired. Devices sync through a relay | Sections 2, 7, 8, 9 and 11 |
+
+Architecture: a Rust workspace (`crates/`) with SQLite storage. Scene design:
+[ADR 0004](adr/0004-unified-scene-graph.md).
 
 Each statement is tagged: **[Req]** approved requirement, **[Impl]** implemented today,
 **[Choice]** proposed implementation choice (owner-confirmed where noted), **[Deferred]**,
@@ -12,29 +24,55 @@ Each statement is tagged: **[Req]** approved requirement, **[Impl]** implemented
 
 ## 1. Product
 
-A browser-based, human–AI collaborative workspace. Each **project** contains:
+A local-first, human–AI collaborative workspace that runs on the user's own computer. Each
+**project** contains:
 
-1. a **human whiteboard**,
-2. a separate **AI whiteboard**,
+1. one **scene** that people and agents edit together: notebooks, canvases, documents, PDF
+   annotations and design frames,
+2. the older **human and AI whiteboards**, which `apps/web` still serves,
 3. a shared **knowledge graph** that replaces research, planning and handoff documents
    (owner D-15) and is written only by agents (D-17),
 4. **documents**: agent-written, cited pages organised for people to read (#148, supersedes D-16),
 
-with real-time collaboration, external agents through **MCP**, and public sharing. [Req]
+with real-time collaboration through a relay and external agents through **MCP**. [Req]
 
 One built-in role exists in the milestone: a deterministic, non-model **contribution
 reviewer** (applier). The read-only **answering assistant** is deferred (owner D-13). [Req]
 
-## 2. Devices, hosting and inference boundaries [Req]
+## 2. Clients, hosting and inference boundaries [Req]
 
 | Concern | Requirement |
 | --- | --- |
-| Browser (visitors) | Works in current desktop, tablet and mobile browsers with mouse, keyboard, touch and pen. No GPU, local model, extension or developer tools required. Support baseline: `research/canvas-and-collaboration.md` section 10 (targets, not promises). |
-| Development machine | Runs the local website, PostgreSQL and tests. Its hardware never decides the production model. |
-| Application hosting | Web app, API, collaboration service and MCP endpoint run on the application server. Locally hosted first; hosted later (path in the plan). |
-| Inference hosting | Server-side only, reached through the application backend. Credentials never reach browsers. **No inference in the milestone** (owner D-13, D-14); when revisited: server-side only, credentials never reach browsers, production host **[Open]**, browser-side inference only ever an optional extra. |
+| Primary client | The GPUI desktop app (`crates/cboard-desktop-gpui`). New client work goes here. |
+| Shipped desktop app | The Tauri app (`crates/cboard-desktop`) stays the released app until GPUI is built by `.github/workflows/release.yml`. |
+| `/next` (`crates/cboard-web`) | Deprecated: no parity goal, and its routes and schemas need not stay compatible. The crate stays for now because GPUI imports its notes and model code. It is removed after the cutover to GPUI. |
+| React app (`apps/web`) | Still served at `/`, and shown by the Tauri app. Its retirement date is **[Open]**. Browser support targets: `research/canvas-and-collaboration.md` section 10. |
+| Application hosting | The app, API and MCP endpoint run on the user's computer, bound to loopback, with one SQLite database. There is no account or login. |
+| Other devices | Local-first sync through a relay (`cboard-sync`, `cboard-relay`), which anyone can host. |
+| Hosted mode | Retired. No new work targets the Node, PostgreSQL and Supabase service. |
+| Inference | None (owner D-13, D-14). If it is revisited, credentials never reach a client, and where it runs is **[Open]**. |
 
-## 3. Whiteboards
+## 3. Scene and whiteboards
+
+### 3.1 Scene (current)
+
+- **One scene per project.** Notebooks, canvases, documents, PDF annotations and design frames are
+  nodes of one Loro document. SQLite keeps its snapshot, an update log and searchable projections.
+  See [ADR 0004](adr/0004-unified-scene-graph.md). [Req, owner 2026-12-08] [Impl]
+- **Shared content.** The scene has no human-only or agent-only parts. People and agents edit the
+  same nodes, and an agent may change or delete a node a person made. INV-2 does not apply to the
+  scene. [Req, owner 2026-12-24] [Impl]
+- **Agent access.** Agents read and write the scene through MCP (`query_scene`, `read_scene_node`,
+  `write_scene_ops`). A write needs the `board:write` scope and the editor role. It is labelled as an
+  agent write, and applies completely or not at all. [Impl]
+- **Separate from the graph.** Scene writes never change the knowledge graph, and people still never
+  write graph nodes (D-17). [Req]
+
+### 3.2 Older whiteboards
+
+These rules cover only the Excalidraw boards that `apps/web` serves (the `whiteboards` tables). They
+do not apply to the scene. Existing boards are also imported into the scene, where section 3.1
+applies to the copy.
 
 - **Human whiteboard.** Excalidraw-like canvas (shapes, arrows, text, images, freehand).
   Editable by authorized humans. External agents can **read only**: scene JSON, a derived
@@ -55,7 +93,8 @@ reviewer** (applier). The read-only **answering assistant** is deferred (owner D
   changed since, the server rejects that edit and returns the current element; the agent
   re-reads. On an exact-version tie a human edit wins. [Req, owner D-7]
 - **Agents can never modify or delete human-created elements on either board**; humans
-  edit drawings normally. This is the current meaning of INV-2. [Req, owner D-9]
+  edit drawings normally. This is the current meaning of INV-2, and it covers these boards only.
+  [Req, owner D-9, 2026-12-24]
 - **Agents keep control of agent-created elements:** an agent may update or delete an
   AI-board element any agent created, even after a human edited it, but only with the
   version it just read; a human edit after that read makes the agent edit stale and the
@@ -70,14 +109,10 @@ reviewer** (applier). The read-only **answering assistant** is deferred (owner D
 - **Collaboration** is real-time with presence, Google-Docs-like; no pull-request workflow;
   no user-facing version history (internal revisions allowed). Reconnect and resync on
   unreliable connections; full offline editing not required. [Req]
-- **Implementation (superseded 2026-12-08):** new work uses one Loro scene document per project
-  with a Leptos frontend at `/next`; `apps/web` keeps serving until parity. See
-  `decisions/unified-rust-scene-graph-2026-12-08.md`. [Choice, owner 2026-12-08] Previously:
-  Excalidraw 0.18.1 + custom WebSocket sync with server-authoritative
-  element rows in PostgreSQL (D5 reversed). [Choice, owner D-8] A throwaway prototype exists (branch `prototype/mvp`, `prototypes/mvp/`; JSON-file state,
-  time-based resend; not production code); production is not built. Board sync
-  acknowledges each ops batch (per element accepted/rejected with server seq) and clients
-  resend unacknowledged elements after reconnect. [Req, owner D-21] [Impl: prototype only]
+- **Implementation:** Excalidraw 0.18.1 with custom WebSocket sync and server-authoritative element
+  rows in SQLite. New work uses the scene instead (section 3.1). [Choice, owner D-8, 2026-12-08]
+  Board sync acknowledges each ops batch (per element accepted/rejected with server seq) and clients
+  resend unacknowledged elements after reconnect. [Req, owner D-21] [Impl]
 
 ## 4. Knowledge graph (owner D-15..D-18)
 
@@ -88,7 +123,7 @@ humans see it as a typed graph view and as generated document views (section 5).
 **Writers.** Humans do **not** edit graph nodes at all; they only view them. The graph is
 written only by (a) external agents through contributions and (b) the code-context
 extractor (below), which submits through the same contribution path under the identity of
-the agent/PAT that runs it (later, the server connector principal). Humans steer through
+the agent that runs it. Humans steer through
 the whiteboards and their own agents. [Req, D-17]
 
 **Node types, grouped into layers** (owner-confirmed 2026-11-03, D-24).
@@ -126,8 +161,7 @@ its selected revision, all knowledge history, and explicit recovery for historic
 The maintenance implementation remains pending.
 
 **Delivery order (D-23):** startup, graph access, typed graph, Reviewer, graph MCP,
-code context, graph/document views, then board work. Project identity/membership
-is migration 004; agent access is 005; graph is 006. Board schema follows later.
+code context, graph/document views, then board work. All of these are built.
 
 - **Changes only through explicit submissions.** The graph is never rebuilt automatically
   when a whiteboard changes; it may stay unchanged until an agent updates it. [Req]
@@ -153,8 +187,8 @@ is migration 004; agent access is 005; graph is 006. Board schema follows later.
   Read-only for everyone; works with mouse, touch and pen. [Req]
 - **Project context (D-18), optional per project.** cboard also serves general research
   with no code, so the Project context layer exists only if a project uses it. A single
-  deterministic extractor package (`packages/code-context`) parses a repository checkout
-  with tree-sitter (`web-tree-sitter`, WASM, runs in Node) into code nodes (repository,
+  deterministic extractor (`crates/cboard-context`) parses a repository checkout
+  with tree-sitter into code nodes (repository,
   directory/module, file, symbol: function/class/type, config/dependency) and edges
   (`contains`, `imports`, `calls`, `references`, `implements`, `depends_on`). Each carries
   provenance {repo, commit, path, line range} and a derivation: `extracted` (read from the
@@ -165,23 +199,15 @@ is migration 004; agent access is 005; graph is 006. Board schema follows later.
   code revisions may be compacted under the owner-approved retention exception in
   [ADR 0003](adr/0003-compact-imported-code-history-on-free-plan.md). Every current logical head,
   including inactive heads, remains retained.
-  - **Runner 1 (milestone):** a CLI, `npx cboard-context sync --project <id>`, run by a
-    human or an agent on a local checkout, submitting `submit_contribution`-equivalent
-    batches through the authenticated HTTP API (the same Reviewer path the MCP tool uses)
-    with a PAT. Works for private and local repositories with no server-held credentials.
-    There is no `sync_code_context` MCP tool. [Choice]
-  - **Runner 2 (later, hosted):** an optional server-side repository connector (GitHub App,
-    read-only, per-repository opt-in) running the same extractor on demand or on push.
-    [Deferred]
+  - **Runner:** `cboard sync`, run by a human, an agent or a Git hook on a local checkout. It
+    submits batches through `submit_contribution`, the same Reviewer path agents use, and needs no
+    token on a local server. There is no `sync_code_context` MCP tool. [Choice] [Impl]
+  - The server-side repository connector planned for hosted mode is dropped with it.
   - cboard produces **no semantic/LLM summaries** of code (no inference, D-13). Agents may
     submit interpretive nodes linked to code nodes.
   - Repository-derived nodes are **private by default**, even in public projects (section 9).
-- **Implementation:** general revisioned typed graph in PostgreSQL beside the evidence
-  tables; full-text + trigram search; bounded recursive traversal. [Choice, owner D-2]
-  Evidence tables, revisions, proposals and approvals exist. [Impl] The graph-first
-  implementation on `feat/graph-first` adds generic graph revisions, scoped access,
-  the deterministic Reviewer, graph MCP, code context and graph/document views;
-  evidence is recorded in `research/graph-production-2026-11.md`. [Impl: local]
+- **Implementation:** general revisioned typed graph in SQLite (`crates/cboard-storage`), with
+  full-text and trigram search and bounded recursive traversal. [Choice, owner D-2] [Impl]
 
 ## 5. Documents (agent-written pages for people; owner #148, supersedes D-16)
 
@@ -254,47 +280,48 @@ Reference: `research/models-and-inference.md`.
 ## 7. MCP
 
 - Part of the near-term product. [Req]
-- Authorized external agents can: read the human whiteboard; read/query the graph; submit
-  graph contributions; render document views; read and write the AI whiteboard. Never
-  write the human whiteboard. [Req]
+- Authorized external agents can: read and write the scene; read/query the graph; submit graph
+  contributions; render document views; read both older whiteboards and write the AI one. They
+  never write the older human whiteboard. [Req]
 - Transport: Streamable HTTP, stateless, single `/mcp` endpoint, MCP revision 2026-07-28,
   tested against 2025-era clients. [Choice]
-- Auth: local milestone uses per-user personal access tokens bound to a project grant with
-  scopes, checked on every request, revocable. Hosted stage adds OAuth 2.1 resource-server
-  support. [Choice] Identity provider for hosted use [Open].
-- Clients: milestone proves Claude Code, Codex CLI, Cursor and VS Code; claude.ai and
-  ChatGPT follow at the hosted stage. [Req, owner D-4, D-11]
+- Auth: the local server needs no token. It accepts loopback connections only, checks `Host` and
+  `Origin`, and treats the caller as the local user's agent. A call is bound to one project by its
+  URL, by a header, or else by the project open in the app. [Choice] [Impl] Personal access tokens
+  and OAuth belonged to hosted mode: this server issues no tokens.
+- Clients: Claude Code, Codex, Antigravity, Cursor, VS Code and other local MCP clients. claude.ai and
+  ChatGPT need a public server, so they are not supported. [Req, owner D-4]
 - A successful connection never implies authorization; each request is checked for that
   project and action. [Req]
-- Revised tool set (D-15..D-18): `list_projects`, `get_project`, `list_boards`,
-  `read_human_board`, `render_board_snapshot`, `read_ai_board`, `create_ai_board`,
-  `apply_ai_board_ops`, `query_graph`,
-  `get_graph_node`, `render_view`, `submit_contribution`, `get_contribution_status`.
-  Removed: `list_documents`, `read_document`, `propose_document_edit`. The code-context CLI
-  submits through `submit_contribution`-equivalent API batches; there is no separate
-  sync tool. Board read/write tools take `board_id`; `create_ai_board` takes optional
-  source human boards (D-19, D-22). Annotations and details: `research/mcp-and-access-control.md` section 6
-  (dated note there lists the changes). [Choice]
+- The tools are defined in `crates/cboard-server/src/mcp/tools.json`: graph, scene, whiteboard and
+  journal tools. There is no `list_projects`, because each call is bound to one project.
+  Board read/write tools take `board_id`; `create_ai_board` takes optional
+  source human boards (D-19, D-22). [Choice] [Impl]
 
 ## 8. Permission matrix [Req]
 
 R read, W direct write, C contribute (auto-applied by the Reviewer unless conflicting), `-` none.
+"Human board" and "AI board" are the older whiteboards (section 3.2).
 
-| Principal | Human board | AI board | Graph | Views | Sharing settings |
-| --- | --- | --- | --- | --- | --- |
-| Anonymous reader or non-member agent of a public project (browser or MCP; owner #193) | R | R | R (public content only) | R | - |
-| Invited viewer | R | R | R | R | - |
-| Invited editor | R/W | R/W | R | R | - |
-| Owner / admin | R/W | R/W | R | R | R/W |
-| External agent, authorized for a user | R | R/W (version-checked; never alters human-created elements; may create AI boards, with or without sources, D-19/D-22) | R, C | R | - |
-| Code-context extractor (runs under the agent's PAT; later a server connector principal) | - | - | C (Project context layer only) | - | - |
-| Answering assistant (deferred) | R (as the asking user) | R (as the asking user) | R (as the asking user) | - | - |
-| Contribution reviewer (deterministic) | - | - | R, applies contributions automatically unless conflicting | R | - |
+On a local server the person using the app is the owner, and an agent connected over MCP acts for
+them. The anonymous, viewer and editor rows come from hosted mode. The server still enforces them,
+but only a project imported from the hosted service can have such members.
+
+| Principal | Scene | Human board | AI board | Graph | Views | Sharing settings |
+| --- | --- | --- | --- | --- | --- | --- |
+| Anonymous reader or non-member agent of a public project (owner #193) | People: -. Agents: R | R | R | R (public content only) | R | - |
+| Viewer | R | R | R | R | R | - |
+| Editor | R/W | R/W | R/W | R | R | - |
+| Owner / admin | R/W | R/W | R/W | R | R | R/W |
+| External agent, authorized for a user | R/W, including nodes people made | R | R/W (version-checked; never alters human-created elements; may create AI boards, with or without sources, D-19/D-22) | R, C | R | - |
+| Code-context extractor (runs as the agent) | - | - | - | C (Project context layer only) | - | - |
+| Answering assistant (deferred) | R (as the asking user) | R (as the asking user) | R (as the asking user) | R (as the asking user) | - | - |
+| Contribution reviewer (deterministic) | - | - | - | R, applies contributions automatically unless conflicting | R | - |
 
 Rules:
 0. Board management (owner D-19): editors, owners and admins create, rename and archive boards of both kinds; agents create AI boards only (sources optional, D-22; if given, human boards of the project) and rename only AI boards they created; nobody archives the last human board; agents never archive anything.
-1. Agent writes to the human whiteboard are impossible by design at every layer: no tool,
-   operation-service refusal, Cedar `forbid`, sync-server refusal, optional DB guard.
+1. Agents cannot write the older human whiteboards at any layer: there is no tool for it, the access
+   policy refuses it, and a database trigger blocks it. The scene has no such rule (section 3.1).
 2. An agent's effective rights = min(grant scopes, delegating user's rights, visibility).
 3. No principal approves its own contribution; reviewer application is never human review.
    Contributions need no human approval (D-14).
@@ -314,10 +341,11 @@ Rules:
    the owner write the human journal; agents write only the AI journal, with editor membership
    and `graph:contribute`. Only the author changes an entry. Non-members, including anonymous
    readers of public projects, never see journals.
-8. Public reads by non-member agents (owner #193): an agent without a token, or with a token
-   for another project, may read a public project with exactly the anonymous reader's rights. It
-   never writes and never sees journals. Tokenless MCP reads are limited to 60 requests per
-   minute per IP, and tokenless `GET /v1/graph/*` reads to 120 per minute per IP.
+8. Public reads by non-member agents (owner #193). This applied to hosted mode, and nothing serves it
+   today: an agent without a token, or with a token for another project, may read a public project
+   with exactly the anonymous reader's rights. It never writes and never sees journals. Tokenless
+   MCP reads were limited to 60 requests per minute per IP, and tokenless `GET /v1/graph/*` reads to
+   120.
 9. Public nodes (owner 2026-11-22, #192): on a public project, a hand-written graph node is shown
    to anonymous readers and non-member agents only when it is marked public. Editors, admins and
    the owner mark or unmark nodes in the web app; an agent may ask for a node to be public in
@@ -332,6 +360,13 @@ Rules:
    or match the system) is a per-device preference stored in the browser, not on the server.
 
 ## 9. Sharing [Req]
+
+**Today a project is shared through a relay.** The owner creates a `cboard://join` invite link, and
+everyone with the link can read and edit the project. The relay stores project content
+unencrypted, so the owner chooses a relay they trust. [Impl]
+
+The rules below were written for hosted mode. No server publishes projects now that it is retired.
+They stay binding for any future public surface.
 
 - Public projects are readable without login, including by MCP agents. Public never grants
   editing. Editing requires invitation by the owner or admins. Private content stays
@@ -362,9 +397,8 @@ later roadmap; none blocks the whiteboard/MCP vertical slice. [Deferred]
 
 1. [Open later] Answering assistant and inference (deferred, D-13): hosting, budget and data
    boundary; Olmo licence questions; whether Dolma 3 / Dolci data satisfy strict open source.
-2. Identity provider and login method for hosted use; embedded vs external OAuth
-   authorization server.
-3. Grant granularity (per project vs per account) and graph sub-scopes.
+2. [Closed, owner 2026-12-24] Identity provider and login for hosted use: hosted mode is retired.
+3. [Closed, owner 2026-12-24] Grant granularity and graph sub-scopes: this server issues no tokens.
 4. [Resolved, owner 2026-11-22] Anonymous MCP rate limits: tokenless reads of public projects
    are limited to 60 requests per minute per IP (#193).
 5. [Resolved, owner 2026-11-03] Dense-board performance target and accessibility bar:
@@ -374,6 +408,8 @@ later roadmap; none blocks the whiteboard/MCP vertical slice. [Deferred]
    png/jpeg/webp/gif only, at most 5 MB per file and 50 MB per project.
 7. [Resolved, D-25] Agents withdraw with a reason; records are retained and hidden
    by default. Owners ask agents and can revoke tokens.
-8. Timing of the optional server-side GitHub connector (D-18 runner 2): default, after the
-   local milestone, at the hosted stage.
+8. [Closed, owner 2026-12-24] Server-side GitHub connector: dropped with hosted mode.
 9. [Resolved, D-24] Node vocabulary and layers confirmed; see section 4.
+10. [Open] What completes the cutover to GPUI, and when `crates/cboard-web` and `apps/web` are removed.
+11. [Open] When to shut down any hosted service that still runs, and what happens to its data and
+    backups.

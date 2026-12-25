@@ -9,12 +9,6 @@
   "include": ["*.ts"],
   "references": [
     {
-      "path": "../../packages/contracts"
-    },
-    {
-      "path": "../../packages/ink"
-    },
-    {
       "path": "../../apps/web"
     },
     {

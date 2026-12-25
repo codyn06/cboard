@@ -1,5 +1,6 @@
 //! Tests one reference project (a project of another cboard project read through its own token).
 //! Port of `scripts/cboard-kit/references.js`. Never fails and never prints the token.
+//! LEGACY hosted client (see `kit`): needs a token and the `list_projects` tool.
 
 use serde_json::{json, Value};
 

@@ -1,14 +1,43 @@
 # Glossary
 
-**Board (whiteboard).** A project canvas with a `surface` of `human` or `ai` (D-19). Docs say
-"board"; the database tables are named `whiteboards`, `whiteboard_elements`, `whiteboard_seq`,
-`whiteboard_files` and `whiteboard_element_log` (migration 007), because migration 001 already
-owns the legacy Phase-0 `boards` tables (deferred custom board, not the product board).
+## Scene
 
-**Human board.** A board with `surface = human`. Agents never write it, at any layer.
+**Scene.** The content of a project that people and agents edit together: notebooks, canvases,
+documents, PDF annotations and design frames. Each project has one, separate from the graph. It has no
+human-only or agent-only parts.
+_Avoid_: workspace, shared board.
+
+**Scene node.** One item in the scene, such as a notebook, a text block, a canvas or a frame. An agent
+may change or delete a scene node a person made.
+_Avoid_: graph node (that is knowledge, which only agents write).
+
+## Boards
+
+**Board (whiteboard).** An older Excalidraw canvas with a `surface` of `human` or `ai` (D-19), shown by
+`apps/web`. New canvases belong to the scene. Docs say "board"; the database tables are named
+`whiteboards`, `whiteboard_elements`, `whiteboard_seq`, `whiteboard_files` and
+`whiteboard_element_log`.
+
+**Human board.** A board with `surface = human`. Agents never write it, at any layer. This rule
+(INV-2) covers boards, not the scene.
 
 **AI board.** A board with `surface = ai`. Agents may create it and write their own elements
 on it (D-20); `source_board_ids` optionally names human boards it derives from (D-22).
+
+## Clients and sync
+
+**Primary client.** The GPUI desktop app. New client work goes here. The Tauri app stays the released
+one until GPUI is in the release workflow, and `/next` is deprecated.
+
+**Relay.** A small server that passes sync updates between the computers sharing a project. Anyone can
+host one.
+_Avoid_: hosted server, cloud.
+
+**Invite link.** A `cboard://join` address that lets another computer join a shared project. Everyone who
+has it can read and edit the project.
+
+**Hosted mode.** The retired online service (Node, PostgreSQL, Supabase) with accounts, tokens and
+sign-in. Code or docs marked "hosted" or "legacy" refer to it.
 
 ## Project lifecycle
 
