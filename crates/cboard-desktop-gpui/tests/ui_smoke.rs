@@ -1655,7 +1655,7 @@ fn canvas_layer_right_click_rename_and_delete(cx: &mut TestAppContext) {
     });
 }
 
-fn notebooks_scene() -> cboard_web::model::SceneResponse {
+fn notebooks_scene() -> cboard_notes::model::SceneResponse {
     serde_json::from_value(json!({"nodes": [
         {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "Alpha", "meta": {"title": "Alpha", "format": "notebook"}},
         {"id": "2@1", "kind": "NotebookDoc", "parent": null, "position": 1, "title": "Beta", "meta": {"title": "Beta", "format": "notebook"}},
@@ -1708,7 +1708,7 @@ fn block_text(app: &Entity<CboardApp>, cx: &gpui_kit::App, id: &str) -> Option<S
     let view = app.read(cx).notebooks_view()?.read(cx);
     view.state()
         .block(id)
-        .map(|b| cboard_web::notes::text_of(&b.spans))
+        .map(|b| cboard_notes::notes::text_of(&b.spans))
 }
 
 #[gpui_kit::test]
@@ -1826,7 +1826,7 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         let view = app.read(cx).notebooks_view().unwrap().read(cx);
         let blocks = &view.state().selected_page().unwrap().blocks;
         assert_eq!(blocks.len(), 1);
-        assert_eq!(cboard_web::notes::text_of(&blocks[0].spans), "New note");
+        assert_eq!(cboard_notes::notes::text_of(&blocks[0].spans), "New note");
         // 300 px and 150 px into the card at zoom 0.9 is page (333.3, 166.7): the box starts 5 px
         // left of the pointer, on the ruled row it is in (the rule at 160, plus 2).
         assert_eq!((blocks[0].x, blocks[0].y), (Some(328.0), Some(162.0)));
@@ -2040,7 +2040,7 @@ fn strokes_of(
     app: &Entity<CboardApp>,
     cx: &gpui_kit::App,
     page: &str,
-) -> Vec<cboard_web::notes::Stroke> {
+) -> Vec<cboard_notes::notes::Stroke> {
     nb(app, cx)
         .state()
         .pages
@@ -3064,7 +3064,7 @@ fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mu
         assert_eq!(block_count(&app, cx), 1);
         assert!(window.try_find("nb-block-draft").is_none());
         let block = nb(&app, cx).state().pages[1].blocks[0].clone();
-        assert_eq!(cboard_web::notes::text_of(&block.spans), "Draft");
+        assert_eq!(cboard_notes::notes::text_of(&block.spans), "Draft");
         let before = (block.x.unwrap(), block.y.unwrap());
 
         // Select mode: dragging the box moves it; a plain click edits it instead.
@@ -3093,7 +3093,7 @@ fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mu
         window.render_frame(cx);
         assert!(!nb(&app, cx).is_editing_block());
         let block = nb(&app, cx).state().pages[1].blocks[0].clone();
-        assert_eq!(cboard_web::notes::text_of(&block.spans), "Draft");
+        assert_eq!(cboard_notes::notes::text_of(&block.spans), "Draft");
 
         // An empty draft leaves no box, and picking another tool saves a typed one.
         window.click_at("nb-page-6@1", point(px(250.0), px(300.0)), cx);
@@ -3687,7 +3687,7 @@ fn canvas_dock_sits_at_the_bottom_and_escape_returns_to_select(cx: &mut TestAppC
     });
 }
 
-fn documents_scene() -> cboard_web::model::SceneResponse {
+fn documents_scene() -> cboard_notes::model::SceneResponse {
     serde_json::from_value(json!({"nodes": [
         {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "Alpha", "meta": {"title": "Alpha", "format": "notebook"}},
         {"id": "3@1", "kind": "NotebookDoc", "parent": null, "position": 1, "title": "Spec", "meta": {"title": "Spec", "format": "document"}},
@@ -3702,7 +3702,7 @@ fn documents_scene() -> cboard_web::model::SceneResponse {
 #[gpui_kit::test]
 fn my_documents_list_edit_continue_format_and_leave_notebooks_alone(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::notebooks_model::DocBlock;
-    use cboard_web::notes::text_of;
+    use cboard_notes::notes::text_of;
     let (window, app, project_id) = mount_test_app(cx);
     seed_canvas(cx, window, &app, &project_id);
     cx.update_window(window.into(), |_, _, cx| {
@@ -3841,7 +3841,7 @@ fn open_spec_document_with(
 
 #[gpui_kit::test]
 fn document_marks_apply_from_the_bar_and_the_keyboard_and_survive_enter(cx: &mut TestAppContext) {
-    use cboard_web::notes::{has_mark, text_of};
+    use cboard_notes::notes::{has_mark, text_of};
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -3905,7 +3905,7 @@ fn document_marks_apply_from_the_bar_and_the_keyboard_and_survive_enter(cx: &mut
 
 #[gpui_kit::test]
 fn a_link_needs_an_address_and_ctrl_k_opens_it_in_the_field_context(cx: &mut TestAppContext) {
-    use cboard_web::notes::has_mark;
+    use cboard_notes::notes::has_mark;
     let (window, app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -3965,7 +3965,7 @@ fn clicking_inside_a_block_puts_the_caret_at_that_character(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn marks_and_the_caret_stay_right_after_a_cite_chip(cx: &mut TestAppContext) {
-    use cboard_web::notes::{has_mark, text_of};
+    use cboard_notes::notes::{has_mark, text_of};
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -4001,7 +4001,7 @@ fn marks_and_the_caret_stay_right_after_a_cite_chip(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_format_bar_does_nothing_when_no_block_is_open(cx: &mut TestAppContext) {
-    use cboard_web::notes::has_mark;
+    use cboard_notes::notes::has_mark;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -4016,7 +4016,7 @@ fn the_format_bar_does_nothing_when_no_block_is_open(cx: &mut TestAppContext) {
         window.click("doc-mark-bold", cx);
         window.render_frame(cx);
         let b = view.read(cx).state().block("7@1").unwrap().clone();
-        assert_eq!(cboard_web::notes::text_of(&b.spans), "typed then dropped");
+        assert_eq!(cboard_notes::notes::text_of(&b.spans), "typed then dropped");
         assert!(!has_mark(&b.spans, 0, 7, "bold"));
     });
 }
@@ -4180,7 +4180,7 @@ fn numbered_and_task_blocks_count_and_tick(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn double_bracket_opens_the_picker_and_picking_inserts_a_cite_chip(cx: &mut TestAppContext) {
-    use cboard_web::notes::text_of;
+    use cboard_notes::notes::text_of;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -5141,7 +5141,7 @@ fn doc_texts(app: &Entity<CboardApp>, cx: &gpui_kit::App) -> Vec<String> {
         .pages[0]
         .blocks
         .iter()
-        .map(|b| cboard_web::notes::text_of(&b.spans))
+        .map(|b| cboard_notes::notes::text_of(&b.spans))
         .collect()
 }
 
@@ -5193,7 +5193,7 @@ fn a_document_edits_as_one_page_enter_splits_backspace_joins_and_arrows_cross_bl
             .read(cx)
             .state()
             .block(id)
-            .map(|b| cboard_web::notes::text_of(&b.spans))
+            .map(|b| cboard_notes::notes::text_of(&b.spans))
     };
     step(cx, window, |window, cx| {
         window.click("nav-tab-Documents", cx);
@@ -5700,7 +5700,7 @@ fn a_selected_document_ignores_keys_meant_for_other_fields_and_ends_with_the_con
 fn ctrl_a_twice_selects_the_document_so_marks_copy_delete_and_typing_apply_to_all_of_it(
     cx: &mut TestAppContext,
 ) {
-    use cboard_web::notes::has_mark;
+    use cboard_notes::notes::has_mark;
     let (window, app, view) = open_spec_document(cx);
     let all_marked = |cx: &mut TestAppContext, key: &'static str| {
         cx.update_window(window.into(), |_, _, cx| {
@@ -5708,7 +5708,7 @@ fn ctrl_a_twice_selects_the_document_so_marks_copy_delete_and_typing_apply_to_al
                 has_mark(
                     &b.spans,
                     0,
-                    cboard_web::notes::text_of(&b.spans).chars().count(),
+                    cboard_notes::notes::text_of(&b.spans).chars().count(),
                     key,
                 )
             })
@@ -5860,7 +5860,7 @@ fn undo_and_redo_take_back_text_splits_formats_alignment_and_indent_step_by_step
     cx: &mut TestAppContext,
 ) {
     use cboard_desktop_gpui::notebooks_model::DocBlock;
-    use cboard_web::notes::{text_of, Align};
+    use cboard_notes::notes::{text_of, Align};
     let (window, app, _view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         let v = doc_view(&app, cx);
@@ -5965,7 +5965,7 @@ fn undo_and_redo_take_back_text_splits_formats_alignment_and_indent_step_by_step
 fn text_and_highlight_colours_apply_to_the_selection_draw_in_place_and_clear(
     cx: &mut TestAppContext,
 ) {
-    use cboard_web::notes::text_of;
+    use cboard_notes::notes::text_of;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -6047,7 +6047,7 @@ fn text_and_highlight_colours_apply_to_the_selection_draw_in_place_and_clear(
 #[gpui_kit::test]
 fn alignment_shortcuts_and_buttons_and_tab_nesting_in_lists(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::notebooks_model::DocBlock;
-    use cboard_web::notes::Align;
+    use cboard_notes::notes::Align;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -6223,7 +6223,7 @@ fn markdown_prefixes_and_three_dashes_convert_a_block_as_you_type(cx: &mut TestA
     let kind = |cx: &mut TestAppContext| {
         cx.update_window(window.into(), |_, _, cx| {
             let b = view.read(cx).state().block("7@1").unwrap().clone();
-            (DocBlock::of(&b), cboard_web::notes::text_of(&b.spans))
+            (DocBlock::of(&b), cboard_notes::notes::text_of(&b.spans))
         })
         .unwrap()
     };
@@ -6289,7 +6289,9 @@ fn markdown_prefixes_and_three_dashes_convert_a_block_as_you_type(cx: &mut TestA
         let blocks = view.read(cx).state().pages[0].blocks.clone();
         assert_eq!(blocks.len(), 3, "{blocks:?}");
         assert!(blocks[1].look.divider, "{blocks:?}");
-        assert!(blocks[1].look.divider && cboard_web::notes::text_of(&blocks[1].spans).is_empty());
+        assert!(
+            blocks[1].look.divider && cboard_notes::notes::text_of(&blocks[1].spans).is_empty()
+        );
         assert!(!blocks[2].look.divider);
         assert!(
             view.read(cx).is_editing_block(),
@@ -6390,7 +6392,7 @@ fn the_title_in_the_header_renames_in_place_and_the_count_footer_toggles(cx: &mu
 
 #[gpui_kit::test]
 fn the_font_menu_and_the_size_stepper_change_the_block(cx: &mut TestAppContext) {
-    use cboard_web::notes::DocFont;
+    use cboard_notes::notes::DocFont;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -7130,7 +7132,7 @@ fn a_drag_inside_one_block_selects_text_and_below_the_last_block_reaches_its_end
 fn undo_takes_back_a_colour_and_clear_formatting_and_ctrl_backslash_clears_an_open_block(
     cx: &mut TestAppContext,
 ) {
-    use cboard_web::notes::has_mark;
+    use cboard_notes::notes::has_mark;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -8888,7 +8890,7 @@ fn closing_right_after_typing_in_a_document_saves_the_text(cx: &mut TestAppConte
                 .await
                 .unwrap();
             let page = scene.nodes.iter().find(|n| n.kind == "SpatialCanvas");
-            let mut ops = cboard_web::notes::add_block_ops(&page.unwrap().id, Some(0), None);
+            let mut ops = cboard_notes::notes::add_block_ops(&page.unwrap().id, Some(0), None);
             ops[0]["text"] = json!("First");
             api.write_scene_ops(project, ops).await.unwrap();
         });

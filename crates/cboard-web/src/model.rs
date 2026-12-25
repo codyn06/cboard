@@ -1,8 +1,9 @@
-//! What the shell reads from the server, free of the DOM: the scene response rows and the hold
-//! that keeps a dropped shape in place until a fetch shows it there.
+//! The `/next` canvas's client state, free of the DOM: the hold that keeps a dropped shape in place
+//! until a fetch shows it there, the write queue and the connection pill. The scene response rows
+//! live in [`cboard_notes::model`] and are re-exported here.
 
 use cboard_canvas::Aabb;
-use serde::Deserialize;
+pub use cboard_notes::model::{DesignPage, SceneNode, SceneResponse};
 use serde_json::Value;
 
 /// Grid cell of the client index, in world pixels.
@@ -73,48 +74,6 @@ impl WriteQueue {
 
 /// Drags smaller than this (screen pixels) count as clicks.
 pub const CLICK_SLOP: f64 = 4.0;
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SceneNode {
-    pub id: String,
-    pub kind: String,
-    #[serde(default)]
-    pub parent: Option<String>,
-    #[serde(default)]
-    pub position: i64,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub text: String,
-    #[serde(default)]
-    pub meta: Value,
-    /// Text rows only: the Loro rich-text delta.
-    #[serde(default)]
-    pub richtext: Value,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SceneResponse {
-    pub nodes: Vec<SceneNode>,
-    #[serde(default)]
-    pub truncated: bool,
-    #[serde(default)]
-    pub canvases: Vec<String>,
-    /// Root canvases with meta `surface: "design"` (#286), first by position.
-    #[serde(default)]
-    pub designs: Vec<String>,
-    /// The same canvases with their titles, for the Pages list (#315).
-    #[serde(default)]
-    pub design_pages: Vec<DesignPage>,
-}
-
-/// A design canvas as the Pages list shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct DesignPage {
-    pub id: String,
-    #[serde(default)]
-    pub title: String,
-}
 
 /// The Canvas scene socket's state as the top bar's pill shows it (#311).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,12 +215,6 @@ mod tests {
         let d = json!([4]);
         assert_eq!(q.push(d.clone()), Some(d), "idle again after draining");
         assert_eq!(q.done(), None);
-    }
-
-    #[test]
-    fn designs_default_to_empty() {
-        let r: SceneResponse = serde_json::from_value(serde_json::json!({"nodes": []})).unwrap();
-        assert!(r.designs.is_empty() && !r.truncated);
     }
 
     #[test]

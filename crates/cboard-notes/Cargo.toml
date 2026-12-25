@@ -1,0 +1,13 @@
+[package]
+name = "cboard-notes"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Shared by the GPUI app and /next. No DOM and no browser crates here: cboard-web compiles it to
+# wasm32, and cboard-desktop-gpui must not depend on wasm-bindgen through it.
+[dependencies]
+cboard-canvas.workspace = true
+cboard-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true

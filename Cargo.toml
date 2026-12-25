@@ -12,6 +12,7 @@ members = [
     "crates/cboard-desktop-gpui",
     "crates/cboard-canvas",
     "crates/cboard-graph-layout",
+    "crates/cboard-notes",
     "crates/cboard-web",
 ]
 
@@ -32,6 +33,7 @@ publish = false
 cboard-core = { path = "crates/cboard-core" }
 cboard-canvas = { path = "crates/cboard-canvas" }
 cboard-graph-layout = { path = "crates/cboard-graph-layout" }
+cboard-notes = { path = "crates/cboard-notes" }
 thiserror = "2"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v7"] }

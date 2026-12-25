@@ -19,7 +19,7 @@ use cboard_core::{
     notes::Span,
     scene::{parse_links, RichBlockKind, SceneNodeKind, SceneOp},
 };
-use cboard_web::notes::{self, Align, Block, BlockLook, DocFont, ListStyle};
+use cboard_notes::notes::{self, Align, Block, BlockLook, DocFont, ListStyle};
 use serde_json::{json, Map, Value};
 use std::{collections::HashMap, ops::Range, time::Instant};
 
@@ -1218,7 +1218,7 @@ pub fn chunk_groups(groups: &[Vec<SceneOp>], max: usize) -> Vec<Vec<SceneOp>> {
 mod tests {
     use super::*;
     use crate::notebooks_model::{apply_local_ordered, create_document_ops, empty_scene};
-    use cboard_web::model::SceneResponse;
+    use cboard_notes::model::SceneResponse;
 
     fn blk(id: &str, text: &str) -> Block {
         Block {

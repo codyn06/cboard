@@ -1474,10 +1474,10 @@ dependencies = [
  "cboard-core",
  "cboard-desktop-gpui",
  "cboard-graph-layout",
+ "cboard-notes",
  "cboard-relay",
  "cboard-server",
  "cboard-storage",
- "cboard-web",
  "futures-util",
  "getrandom 0.4.3",
  "gpui-kit",
@@ -1493,6 +1493,16 @@ dependencies = [
 
 [[package]]
 name = "cboard-graph-layout"
+version = "0.3.0"
+dependencies = [
+ "cboard-canvas",
+ "cboard-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cboard-notes"
 version = "0.3.0"
 dependencies = [
  "cboard-canvas",
@@ -1590,6 +1600,7 @@ dependencies = [
  "cboard-canvas",
  "cboard-core",
  "cboard-graph-layout",
+ "cboard-notes",
  "js-sys",
  "leptos",
  "serde",

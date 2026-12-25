@@ -39,7 +39,7 @@ Rerun `npm run build:web` after changing `apps/web`, or use the dev server below
 | GPUI desktop (`crates/cboard-desktop-gpui`) | Primary client. Not in `release.yml` yet | `cargo run -p cboard-desktop-gpui -- --data-dir /tmp/cboard-dev --port 0` |
 | Tauri desktop (`crates/cboard-desktop`) | The shipped app until GPUI is in `release.yml` | Takes no `--data-dir` flag: it opens your real database. See `../CONTRIBUTING.md` for local builds |
 | React app (`apps/web`) | Served at `/`, and shown by the Tauri app | `cboard serve`, or the dev server below |
-| `/next` (`crates/cboard-web`) | Deprecated. No new features. GPUI still imports its notes and model code, so the crate stays | `bash scripts/build-next.sh`, then `cboard serve` and open `/next` |
+| `/next` (`crates/cboard-web`) | Deprecated. No new features. It re-exports the shared notes code from `crates/cboard-notes` | `bash scripts/build-next.sh`, then `cboard serve` and open `/next` |
 
 ### React dev server
 
@@ -103,6 +103,7 @@ to the printed address, then follow [the user guide](guides/using-cboard.md).
 | `crates/cboard-context` | Code, docs and issue sync, and agent setup |
 | `crates/cboard-cli` | The `cboard` binary |
 | `crates/cboard-canvas`, `crates/cboard-graph-layout` | Shared geometry, ink and graph layout |
+| `crates/cboard-notes` | Shared notebook, page and block rules, and the scene rows clients read |
 | `crates/cboard-desktop-gpui`, `crates/cboard-desktop`, `crates/cboard-web` | Clients, see [Clients](#clients) |
 | `apps/web` | React app |
 | `packages/board-protocol` | Board sync message types for `apps/web` |
