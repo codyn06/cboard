@@ -3,6 +3,7 @@
 //! cboard Tauri v2 desktop wrapper around the embedded `cboard-server`.
 
 mod runtime;
+mod startup_error;
 mod updater;
 
 use runtime::{
@@ -369,7 +370,7 @@ fn main() {
     let server = match EmbeddedServer::start(&data_dir, DEFAULT_MCP_PORT) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("cboard-desktop: failed to start server: {e}");
+            startup_error::show(&e, &data_dir);
             std::process::exit(1);
         }
     };

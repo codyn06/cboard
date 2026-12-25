@@ -155,10 +155,11 @@ impl InspectorView {
                         this.force_sync_field = Some(field);
                         this.commit_field_if_dirty(field, &input, cx);
                     }
-                    InputEvent::Blur => {
+                    // A project that takes no edits would drop the value: it stays in the field.
+                    InputEvent::Blur if this.editable => {
                         this.commit_field_if_dirty(field, &input, cx);
                     }
-                    InputEvent::Focus => {}
+                    InputEvent::Blur | InputEvent::Focus => {}
                 }
             });
             subs.push(sub);
@@ -248,6 +249,11 @@ impl InspectorView {
             self.active_color_target = target;
             cx.notify();
         }
+    }
+
+    /// A field of the selected layer was edited and is not submitted yet.
+    pub fn has_unsaved_fields(&self) -> bool {
+        !self.dirty_fields.is_empty() && self.primary_selected_id().is_some()
     }
 
     pub fn take_dirty_fields(

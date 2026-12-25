@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[path = "../../cboard-desktop/src/startup_error.rs"]
+mod startup_error;
+
 use cboard_desktop_gpui::{
     assets::AppAssets,
     model::Surface,
@@ -116,7 +119,7 @@ fn main() {
                 (Some(srv), url, true, Some(dir))
             }
             Err(e) => {
-                eprintln!("cboard-desktop-gpui: failed to start embedded server: {e}");
+                startup_error::show(&e, &data_dir);
                 std::process::exit(1);
             }
         },
