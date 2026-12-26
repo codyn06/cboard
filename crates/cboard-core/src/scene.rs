@@ -1,4 +1,4 @@
-//! Unified scene layer (D-17 companion): human-editable content (notebooks, journal, spatial
+//! Unified scene layer (ADR 0004): human-editable content (notebooks, journal, spatial
 //! canvas, PDF annotation, design studio) lives in a per-project Loro `scene` tree, separate from
 //! the agent-authored knowledge graph. This module holds the pure, storage-free rules: node
 //! kinds, which parent a kind may live under, the operation set agents and clients submit, and
@@ -156,7 +156,7 @@ impl RichBlockKind {
     }
 }
 
-/// Background template of a notebook page (`SpatialCanvas` meta key `template`, S2).
+/// Background template of a notebook page (`SpatialCanvas` meta key `template`, ADR 0004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PageTemplate {
@@ -190,7 +190,7 @@ impl PageTemplate {
     }
 }
 
-/// Default page size in world px (US Letter at 96 dpi, S1/S2).
+/// Default page size in world px (US Letter at 96 dpi).
 pub const PAGE_DEFAULT_W: f64 = 816.0;
 pub const PAGE_DEFAULT_H: f64 = 1056.0;
 

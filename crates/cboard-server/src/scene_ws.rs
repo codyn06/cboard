@@ -1,4 +1,4 @@
-//! `/ws/scene/:project_id`: the desktop app's live channel (D3). Binary frames are ephemeral
+//! `/ws/scene/:project_id`: the desktop app's live channel. Binary frames are ephemeral
 //! scene frames (`[tag][payload]`: presence, live strokes, asset notices) relayed both ways
 //! through the project's `SceneHub`, so other local clients and the relay room loop see them. The
 //! server sends text frames: `{"type":"ready","mode":…}` once joined, `{"type":"perm","mode":…}`

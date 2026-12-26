@@ -11,20 +11,6 @@ _Avoid_: workspace, shared board.
 may change or delete a scene node a person made.
 _Avoid_: graph node (that is knowledge, which only agents write).
 
-## Boards
-
-**Board (whiteboard).** An older Excalidraw canvas with a `surface` of `human` or `ai` (D-19). No
-client shows boards since 0.4.0: the scene holds a copy, and agents still reach the originals through
-MCP. New canvases belong to the scene. Docs say "board"; the database tables are named
-`whiteboards`, `whiteboard_elements`, `whiteboard_seq`, `whiteboard_files` and
-`whiteboard_element_log`.
-
-**Human board.** A board with `surface = human`. Agents never write it, at any layer. This rule
-(INV-2) covers boards, not the scene.
-
-**AI board.** A board with `surface = ai`. Agents may create it and write their own elements
-on it (D-20); `source_board_ids` optionally names human boards it derives from (D-22).
-
 ## Clients and sync
 
 **Desktop app.** The GPUI app, cboard's only client since 0.4.0. It runs the local server itself and,
@@ -37,9 +23,6 @@ _Avoid_: hosted server, cloud.
 
 **Invite link.** A `cboard://join` address that lets another computer join a shared project. Everyone who
 has it can read and edit the project.
-
-**Hosted mode.** The retired online service (Node, PostgreSQL, Supabase) with accounts, tokens and
-sign-in. Code or docs marked "hosted" or "legacy" refer to it.
 
 ## Project lifecycle
 
@@ -54,31 +37,18 @@ data. Only a minimal lifecycle record (who, when, which project) remains.
 _Avoid_: purge, hard delete.
 
 **Project rename.** Changing a project's display name. The owner or an admin does it on an active
-project; the project id, links and tokens stay the same.
+project; the project id and links stay the same.
 _Avoid_: retitle, move.
 
 **Theme.** The colour scheme of the desktop app on one device: light, dark or match system (follows the
-operating system). It is not stored on the server and does not change board or graph content.
+operating system). It is not stored on the server and does not change project content.
 _Avoid_: skin, appearance mode.
 
 ## Publishing
 
-**Public node.** A hand-written graph node marked public on a public project. Anonymous readers and
-agents without membership see only public nodes; members see all nodes. Repository-derived nodes are
-never public. _Avoid_: published node, shared node.
-
-## Journal
-
-**Journal.** A project's dated research log, kept outside the graph: a human journal and an AI
-journal. Retired by the owner on 2026-12-12; only the MCP tools still reach it. _Avoid_: diary, notes (as a feature name).
-
-**Human journal.** The journal people wrote in the web app up to v0.3.0. Agents read it and never write
-it.
-
-**AI journal.** The journal agents write through MCP. People never edit it.
-
-**Journal entry.** One dated entry: title, Markdown body, kind (`did`, `plan`, `idea`, `note`),
-tags and author. A `plan` entry can be marked done.
+**Public node.** A hand-written graph node marked public on a public project. People outside the project
+would see only public nodes. Nodes that come from a repository are never public. No server publishes
+projects today. _Avoid_: published node, shared node.
 
 ## Documents
 
@@ -98,3 +68,15 @@ _Avoid_: footnote (the rendering), link.
 **Stale page.** A document page with at least one cited node that changed after the page was
 written.
 _Avoid_: outdated, expired.
+
+## Retired
+
+**Board (whiteboard).** The canvas used before the scene, either a person's or an agent's. No client shows
+boards; the scene holds a copy. Agents can read the originals through MCP but never write a person's.
+Their tables are named `whiteboard*`.
+
+**Journal.** A dated log that a project had, one for people and one for agents. No client shows it; only
+MCP tools still reach it. _Avoid_: diary, notes (as a feature name).
+
+**Hosted mode.** The old online service, with accounts, tokens and sign-in. Code or docs marked "hosted" or
+"legacy" refer to it.

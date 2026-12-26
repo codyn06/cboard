@@ -3,8 +3,8 @@
 For contributors working in this repository. To use cboard from another repository, see
 [the user guide](guides/using-cboard.md).
 
-Requirements are in `product-definition.md`, terms in `../GLOSSARY.md`, and conventions in
-`../AGENTS.md`.
+Requirements are in the [product definition](product-definition.md), terms in the
+[glossary](../GLOSSARY.md), and conventions in [AGENTS.md](../AGENTS.md).
 
 ## Requirements
 

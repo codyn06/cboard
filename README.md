@@ -15,9 +15,9 @@ Local-first notebooks, canvases, knowledge graphs, and docs—built in Rust and 
 
 ### Desktop App
 
-1. Download the native installer for Windows (`.msi`), macOS (`.dmg`), or Linux (`.AppImage`; also `.deb` after v0.3.0) from [codyn06.github.io/cboard](https://codyn06.github.io/cboard/) or [GitHub Releases](https://github.com/codyn06/cboard/releases/latest).
+1. Download the native installer for Windows (`.msi`), macOS (`.dmg`), or Linux (`.AppImage` or `.deb`) from [codyn06.github.io/cboard](https://codyn06.github.io/cboard/) or [GitHub Releases](https://github.com/codyn06/cboard/releases/latest).
 2. Install and launch **cboard**, then open a project. While it runs, its built-in MCP server is at `http://127.0.0.1:3847/mcp`. Closing the window keeps the app and that server running in the system tray; quit from the tray menu, or turn this off in **Settings**.
-3. Run `cboard setup` once (Claude Code, Antigravity and Codex get a global `cboard mcp` server and the `cboard-graph` skill; Claude Code and Antigravity also get a `SessionStart` brief hook—Codex hooks are untouched, so Codex startup orientation relies on `~/.codex/AGENTS.md` calling `whoami` / `query_graph` when `.cboard.json` is present), then `cboard init` in each repository to bind it to a project. Zero-token localhost access, scoped to the repository's project. Or copy `.mcp.json.example` to `.mcp.json` (gitignored) to use `cboard mcp` in one repository only.
+3. Run `cboard setup` once to connect Claude Code, Antigravity and Codex, then `cboard init` in each repository to bind it to a project. No token is needed. [Using cboard](docs/guides/using-cboard.md) lists what these commands change.
 
 ### Headless CLI + MCP
 
@@ -78,10 +78,10 @@ cboard sync status
 - [Using cboard](docs/guides/using-cboard.md): set up agents, bind a repository, sync, share, troubleshooting.
 - [Developing cboard](docs/development.md): workspace setup, builds, tests, local development.
 - [Oracle Cloud relay setup](deploy/oracle-relay/): systemd unit, Caddyfile, and setup script for `cboard-relay`.
-- `cboard sync|connect|check|brief` ([crates/cboard-context](crates/cboard-context)): code-layer sync and repository connect, built into the `cboard` binary (the `@codyn06/cboard` npm package is retired).
-- Requirements: [product definition](docs/product-definition.md), [plan](docs/plans/local-milestone.md), [owner decisions](docs/decisions/product-redefinition-2026-11-02.md); conventions in [AGENTS.md](AGENTS.md).
+- `cboard sync|connect|check|brief` ([crates/cboard-context](crates/cboard-context)): code-layer sync and repository connect, built into the `cboard` binary.
+- [Product definition](docs/product-definition.md): the canonical requirements. [All documents](docs/README.md).
 
 ## Contributing and license
 
-Contributors start with [docs/development.md](docs/development.md) and [AGENTS.md](AGENTS.md).
+Contributors start with [CONTRIBUTING.md](CONTRIBUTING.md), then [docs/development.md](docs/development.md). Coding agents follow [AGENTS.md](AGENTS.md).
 Licensed under the [MIT License](LICENSE).

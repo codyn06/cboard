@@ -117,7 +117,7 @@ mod imp {
     }
 
     /// The scene batch of one import: an optional new notebook, the document, then its pages in
-    /// order (world px, S1). `$nb`/`$pdf` refer to nodes created earlier in the batch.
+    /// order (world px). `$nb`/`$pdf` refer to nodes created earlier in the batch.
     pub(crate) fn import_ops(
         notebook: Option<&str>,
         title: &str,

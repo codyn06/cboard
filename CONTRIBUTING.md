@@ -9,9 +9,7 @@ Thank you for helping improve **cboard**!
 
 ## Optional Local Setup Templates
 
-Active agent, MCP, and local toolchain files are gitignored. Copy any template you want to use locally:
-
-Normally you need none of these: run `cboard setup` once per machine (global `cboard mcp` server and `cboard-graph` skill for Claude Code, Antigravity and Codex, plus a `SessionStart` brief hook for Claude Code and Antigravity only—Codex hooks are untouched, so Codex startup orientation relies on `~/.codex/AGENTS.md` calling `whoami` / `query_graph` when `.cboard.json` is present; `--dry-run` shows the plan) and `cboard init` once per repository (writes `.cboard.json`). The templates are per-repository alternatives:
+Your own agent and MCP settings are gitignored. Normally you need none of these templates: run `cboard setup` once per computer and `cboard init` once per repository ([what they change](docs/guides/using-cboard.md#what-setup-and-init-change)). The templates are alternatives for one repository:
 
 - `.mcp.json.example` → `.mcp.json` (the stdio `cboard mcp` server; it proxies to the Desktop App or `cboard serve` on `3847` and falls back to the local database when none runs)
 - `.cboard.json.example` → `.cboard.json` (what `cboard init` writes)
@@ -29,7 +27,7 @@ No `.env` file is needed or loaded by any Rust binary. Optional process environm
 - `crates/cboard-core/` — domain rules, policy logic, graph/board validation
 - `crates/cboard-storage/` — SQLite storage, FTS5 search, migrations
 - `crates/cboard-server/` — HTTP API, WebSocket sync, and local Streamable HTTP MCP (`/mcp`)
-- `crates/cboard-cli/` — `cboard` CLI binary (`serve`, `db`, `sync`)
+- `crates/cboard-cli/` — `cboard` CLI binary (`serve`, `mcp`, `setup`, `init`, `sync` and more; see `cboard --help`)
 - `crates/cboard-desktop-gpui/` — the native desktop app (GPUI) with the local server inside
 - `crates/cboard-notes/`, `crates/cboard-canvas/`, `crates/cboard-graph-layout/` — the app's note rules, canvas geometry and graph layout, without UI code
 - `crates/cboard-sync/` & `crates/cboard-relay/` — Loro CRDT sync engine and relay binary
@@ -72,7 +70,13 @@ cargo clippy -p cboard-server --all-targets --features pdf -- -D warnings
 cargo test -p cboard-server --features pdf
 ```
 
+## Git hooks
+
+`sh scripts/install-git-hooks.sh` turns on the hooks in `.githooks/`. The pre-commit hook stops changes to `docs/`, so that specs are not edited by accident. When you mean to change them, commit with `ALLOW_SPEC_EDIT=1 git commit`.
+
 ## Pull request guidelines
+
+Branch from `main` as `feat/<slug>`, `fix/<slug>` or `chore/<slug>`.
 
 1. Keep PRs focused on a single logical change with clear tests for new or changed behavior.
 2. Never edit an existing committed database migration file (`crates/cboard-storage/migrations/*.sql`) in a way that breaks existing local databases; add backwards-compatible migrations if schema changes are needed.

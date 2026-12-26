@@ -1,5 +1,5 @@
-//! `properties.deadEnd`: an approach that failed, tagged with the repo paths it concerns (D-13:
-//! read by rule, never inferred). Pure.
+//! `properties.deadEnd`: an approach that failed, tagged with the repo paths it concerns
+//! (read by rule, never inferred). Pure.
 
 use serde::Serialize;
 use serde_json::{Map, Value};

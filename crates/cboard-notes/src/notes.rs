@@ -18,7 +18,7 @@ pub const BOX_W: f64 = 300.0;
 /// Batching window for text ops (#283: about 150 ms).
 pub const BATCH_MS: i32 = 150;
 
-/// S7: journal nodes and anything imported from legacy whiteboards or the journal stay hidden.
+/// Journal nodes and anything imported from legacy whiteboards or the journal stay hidden.
 pub fn hidden_in_next(n: &SceneNode) -> bool {
     matches!(n.kind.as_str(), "JournalDay" | "JournalEntry")
         || n.meta.get("legacy_id").is_some_and(|v| !v.is_null())
@@ -291,7 +291,7 @@ pub struct Page {
     pub blocks: Vec<Block>,
     /// `InkLayer` ids, by position; a new stroke goes into the first.
     pub layers: Vec<String>,
-    /// Strokes of every layer, by layer position then stroke position (Decision 4).
+    /// Strokes of every layer, by layer position then stroke position (ADR 0004).
     pub strokes: Vec<Stroke>,
     /// A `PdfPage` (#285): its image comes from the server; it holds ink but no text blocks.
     pub pdf: Option<PdfRef>,
@@ -304,7 +304,7 @@ pub struct PdfRef {
     pub index: u32,
 }
 
-/// A saved pen stroke (Decision 1). `samples` are relative to the stroke origin.
+/// A saved pen stroke (ADR 0004). `samples` are relative to the stroke origin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stroke {
     pub id: String,
@@ -407,7 +407,7 @@ fn r2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-/// Stroke meta exactly as Decision 1 (`v: 1`, 0.01 rounding) from page-local `samples`. The
+/// Stroke meta exactly as ADR 0004 defines it (`v: 1`, 0.01 rounding) from page-local `samples`. The
 /// origin is the rounded box corner; `anchor` is the block id and its top-left now.
 pub fn stroke_meta(
     samples: &[Sample],
@@ -553,7 +553,7 @@ fn block_of(n: &SceneNode) -> Block {
 }
 
 /// The pages of `notebook` (from a `?root=<notebook>` read) with their blocks, in child order. A
-/// `PdfDocument` child contributes its `PdfPage`s there, together and in order (S3).
+/// `PdfDocument` child contributes its `PdfPage`s there, together and in order.
 pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
     let rows = |parent: &str| {
         let mut v: Vec<&SceneNode> = resp

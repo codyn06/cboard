@@ -159,7 +159,7 @@ async fn writes_survive_a_reload() {
         ),
         1
     );
-    // D-17: the scene never writes the agent graph
+    // The scene never writes the agent graph
     assert_eq!(count(&db, "SELECT count(*) FROM graph_nodes"), 0);
 }
 

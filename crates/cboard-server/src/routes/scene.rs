@@ -1,4 +1,4 @@
-//! Scene HTTP for the desktop app (D3, thin client): viewport reads from the `scene_nodes`
+//! Scene HTTP for the desktop app, a thin client: viewport reads from the `scene_nodes`
 //! projection and writes through `SceneStore::write_ops`. The scene is the human layer, so reads
 //! need membership and writes a writer role on the human surface (the journal rules).
 
@@ -79,7 +79,7 @@ fn parse_query(raw: Option<&str>) -> ApiResult<Query> {
 /// given; only nodes whose `x`/`y`/`w`/`h` box meets `bbox` when given), in depth then sibling
 /// order, at most [`MAX_READ_ROWS`]. Text rows also carry `richtext` (the Loro delta with marks), which
 /// the projection does not keep, so the editor can split and merge blocks without losing marks.
-/// `canvases` lists root canvases that were not imported from legacy whiteboards (S7); `designs`
+/// `canvases` lists root canvases that were not imported from legacy whiteboards; `designs`
 /// lists those with meta `surface: "design"` (#286), and `design_pages` the same canvases with
 /// their titles for the Pages list (#315).
 pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {

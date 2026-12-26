@@ -1,5 +1,5 @@
 //! Branch/SHA freshness of the synced code graph, and which node states are no longer current.
-//! Pure: callers run Git and pass the answers in (D-13: deterministic only).
+//! Pure: callers run Git and pass the answers in (deterministic, no model).
 
 /// How the synced code commit relates to the reader's `HEAD`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

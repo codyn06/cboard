@@ -30,7 +30,7 @@ pub const SCALE_STEP: u32 = 5;
 /// Largest requested scale (pixels per world px).
 pub const MAX_SCALE: f64 = 4.0;
 
-/// PDF points to world px (S1: 1 world unit = 1 CSS px at 96 dpi; 72 pt per inch).
+/// PDF points to world px (1 world unit = 1 CSS px at 96 dpi; 72 pt per inch).
 pub fn pt_to_px(pt: f64) -> f64 {
     pt * 96.0 / 72.0
 }

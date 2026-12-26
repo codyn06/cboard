@@ -1,9 +1,8 @@
 //! Scene tools and resources: the human-editable layer (notebook, journal, canvas, studio) that
-//! lives in each project's Loro scene document, separate from the agent graph (D-17). Reads use
+//! lives in each project's Loro scene document, separate from the agent graph. Reads use
 //! the SQLite projection or the document; writes go through `SceneStore::write_ops` (atomic,
 //! validated). Agents write with the AI-board permission (board:write + editor role). The author of a
-//! node is not checked: people and agents share scene content, and INV-2 does not cover it
-//! (docs/invariants.md).
+//! node is not checked: people and agents share scene content (docs/product-definition.md, section 3).
 
 use super::tools_graph::{blocking, text, Args, Out};
 use super::{ToolFail, WRAPPER_NOTICE};
@@ -216,7 +215,7 @@ pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, id: String, a: A
                 }
                 let j = node_json(d, &n)?;
                 let meta = resolve_tokens(&j["meta"], &tokens, &mode);
-                // The app writes `w`/`h` (S1); older writers used `width`/`height`.
+                // The app writes `w`/`h`; older writers used `width`/`height`.
                 let geometry = json!({
                     "x": meta.get("x"), "y": meta.get("y"),
                     "width": meta.get("width").or_else(|| meta.get("w")),
