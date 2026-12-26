@@ -616,14 +616,20 @@ async fn a_brief_without_a_cache_says_the_graph_is_unavailable() {
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
+/// major, minor and patch of this build, without a pre-release suffix.
+fn current_numbers() -> Vec<u64> {
+    let numbers = CURRENT.split('-').next().unwrap();
+    numbers.split('.').map(|p| p.parse().unwrap()).collect()
+}
+
 fn next_patch() -> String {
-    let mut v: Vec<u64> = CURRENT.split('.').map(|p| p.parse().unwrap()).collect();
+    let mut v = current_numbers();
     v[2] += 1;
     format!("{}.{}.{}", v[0], v[1], v[2])
 }
 
 fn older_patch() -> String {
-    let mut v: Vec<u64> = CURRENT.split('.').map(|p| p.parse().unwrap()).collect();
+    let mut v = current_numbers();
     if v[2] > 0 {
         v[2] -= 1;
     } else {

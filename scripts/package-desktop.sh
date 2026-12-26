@@ -80,6 +80,13 @@ case ",$formats," in
 esac
 
 version="$(cargo pkgid -p cboard-desktop-gpui | sed 's/.*[#@]//')"
+# A pre-release such as 0.4.0-rc.1 needs another spelling on two systems.
+case "$target" in
+  # An MSI version is numbers only. main.wxs lets 0.4.0 replace an rc that is also 0.4.0.
+  *windows*) version="${version%%-*}" ;;
+  # dpkg sorts 0.4.0-rc.1 after 0.4.0, but 0.4.0~rc.1 before it.
+  *linux*) version="$(sed 's/-/~/' <<<"$version")" ;;
+esac
 (
   cd "$stage"
   VERSION="$version" TARGET="$target" DEPENDS="$depends" node <<'EOF'
