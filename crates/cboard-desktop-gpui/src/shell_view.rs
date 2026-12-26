@@ -6194,6 +6194,13 @@ mod tests {
     use super::*;
     use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
 
+    /// On macOS Ctrl+A moves to the start of the line.
+    const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+
     fn test_app(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Root>, Entity<CboardApp>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -6406,7 +6413,7 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.render_frame(cx);
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         })
         .unwrap();
@@ -6436,7 +6443,7 @@ mod tests {
             window.render_frame(cx);
             window.render_frame(cx);
             window.click("inspector-x", cx);
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("77", cx);
         })
         .unwrap();
@@ -6659,7 +6666,7 @@ mod tests {
                 .update(cx, |vp, cx| vp.request_inline_text_edit("t1".into(), cx));
         });
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         set_conn(cx, &app, ConnState::ReadOnly);
@@ -6771,7 +6778,7 @@ mod tests {
             window.click(format!("nb-block-{id}"), cx)
         });
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         assert_kept_and_saved_later(cx, window, &app, "nb-block-input", ConnState::Offline);
@@ -6786,7 +6793,7 @@ mod tests {
         });
         frame(cx, window, |window, cx| window.click("nb-ctx-rename", cx));
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         assert_kept_and_saved_later(cx, window, &app, "nb-rename-input", ConnState::ReadOnly);
@@ -6797,7 +6804,7 @@ mod tests {
         let (window, app) = open_notes(cx, Surface::Documents);
         frame(cx, window, |window, cx| window.click("nb-header-title", cx));
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         assert_kept_and_saved_later(cx, window, &app, "nb-header-rename", ConnState::ReadOnly);
@@ -6861,7 +6868,7 @@ mod tests {
         let (window, app) = open_notes(cx, Surface::Documents);
         frame(cx, window, |window, cx| window.click("nb-header-title", cx));
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         set_conn(cx, &app, ConnState::Offline);
@@ -6896,7 +6903,7 @@ mod tests {
         let other_title = title(cx, &other);
         frame(cx, window, |window, cx| window.click("nb-header-title", cx));
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         set_conn(cx, &app, ConnState::ReadOnly);
