@@ -43,8 +43,8 @@ Writes .cboard.json, .mcp.json (its header helper runs \"cboard headers\"), the 
 \"cboard check\" and \"cboard brief\"), an AGENTS.md block, the cboard-graph skill and a .gitattributes block.
 No script is copied into .cboard/; an old JS kit left there is no longer used and is left in place.
 Rerun to update. --client <gemini|agy|codex|cursor|vscode> (repeatable) registers that agent with the per-project OAuth URL
-<server>/mcp/p/<projectId>; no token goes into its config, the agent signs in in the browser. Codex is also
-trusted in ~/.codex/config.toml and signed in automatically (a terminal, no --no-login); agy runs \"agy mcp add\"
+<server>/mcp/p/<projectId>; no token goes into its config. With a hosted server the agent signs in in the browser.
+Codex is also trusted in ~/.codex/config.toml and, with a hosted server, signed in automatically (a terminal, no --no-login); agy runs \"agy mcp add\"
 (or edits ~/.gemini/config/mcp_config.json); connect checks the result and prints one line per agent.
 --codex is the same as --client codex.
 --goal creates (or, with a different text, revises) the project's one goal requirement node and remembers
@@ -89,8 +89,8 @@ fn write_secret(path: &Path, text: &str) -> std::io::Result<()> {
     options.open(path)?.write_all(text.as_bytes())
 }
 
-/// Checks what connect registered, signs Codex in when a terminal is attached, and replaces the
-/// per-agent lines with the checked ones.
+/// Checks what connect registered, signs Codex in when the server has a sign-in and a terminal is
+/// attached, and replaces the per-agent lines with the checked ones.
 pub async fn finish_agents(
     result: ConnectResult,
     deps: &ConnectDeps,
@@ -99,35 +99,11 @@ pub async fn finish_agents(
     if result.agents.is_empty() {
         return result;
     }
-    let interactive = deps.is_interactive(true);
-    let mut out: Vec<String> = Vec::new();
-    for agent in &result.agents {
-        if !agent.ok {
-            out.push(agent.line(false));
-            continue;
-        }
-        let mut checked = agent.verify(deps);
-        if agent.can_login() && checked.signed_in == Some(false) {
-            if interactive && !no_login {
-                out.push("Codex: opening the browser to sign in...".to_string());
-                if !agent.login(deps) {
-                    out.push("Codex: sign-in did not finish.".to_string());
-                }
-                checked = agent.verify(deps);
-            } else {
-                out.push("Codex: to sign in, run in this repo: codex mcp login cboard".to_string());
-            }
-        }
-        out.push(match checked.error {
-            Some(reason) => agent.with_error(reason).line(false),
-            None => agent.line(checked.signed_in == Some(true)),
-        });
-    }
     let url = format!(
         "{}/.well-known/oauth-protected-resource/mcp/p/{}",
         result.server, result.project_id
     );
-    let checked = async {
+    let discovery = async {
         let res = http_client()
             .get(&url)
             .timeout(deps.oauth_check_timeout)
@@ -140,23 +116,52 @@ pub async fn finish_agents(
         } else {
             None
         };
-        Ok::<_, String>((status.as_u16(), body))
+        let suffix = format!("/mcp/p/{}", result.project_id);
+        let offered = body
+            .as_ref()
+            .and_then(|b| b.get("resource"))
+            .and_then(Value::as_str)
+            .is_some_and(|r| r.ends_with(&suffix));
+        Ok::<_, String>((status.as_u16(), offered))
     }
     .await;
-    out.push(match checked {
-        Ok((status, body)) => {
-            let suffix = format!("/mcp/p/{}", result.project_id);
-            if body
-                .as_ref()
-                .and_then(|b| b.get("resource"))
-                .and_then(Value::as_str)
-                .is_some_and(|r| r.ends_with(&suffix))
-            {
-                "Server: OAuth sign-in is available for this project URL.".to_string()
+    // The app and `cboard serve` have no sign-in, so asking for one would only fail.
+    let no_sign_in = Url::parse(&result.server).is_ok_and(|u| is_local_host(&u))
+        && !matches!(discovery, Ok((_, true)))
+        && !local_wants_token(&result.server).await;
+    let interactive = deps.is_interactive(true);
+    let mut out: Vec<String> = Vec::new();
+    for agent in &result.agents {
+        if !agent.ok {
+            out.push(agent.line(false));
+            continue;
+        }
+        let mut checked = agent.verify(deps);
+        if !no_sign_in && agent.can_login() && checked.signed_in == Some(false) {
+            if interactive && !no_login {
+                out.push("Codex: opening the browser to sign in...".to_string());
+                if !agent.login(deps) {
+                    out.push("Codex: sign-in did not finish.".to_string());
+                }
+                checked = agent.verify(deps);
             } else {
-                format!("Server: no OAuth sign-in found for this project URL (HTTP {status}); sign-in will not work yet.")
+                out.push("Codex: to sign in, run in this repo: codex mcp login cboard".to_string());
             }
         }
+        out.push(match checked.error {
+            Some(reason) => agent.with_error(reason).line(false),
+            None if no_sign_in => agent.line_without_sign_in(),
+            None => agent.line(checked.signed_in == Some(true)),
+        });
+    }
+    out.push(match discovery {
+        Ok(_) if no_sign_in => "Server: local, no sign-in needed.".to_string(),
+        Err(_) if no_sign_in => format!(
+            "Server: nothing answers at {}. Start cboard before you use these agents; no sign-in is needed.",
+            result.server
+        ),
+        Ok((_, true)) => "Server: OAuth sign-in is available for this project URL.".to_string(),
+        Ok((status, false)) => format!("Server: no OAuth sign-in found for this project URL (HTTP {status}); sign-in will not work yet."),
         Err(e) => format!("Server: could not check OAuth sign-in ({e}); sign-in may not work yet."),
     });
     let mut lines = result.lines.clone();

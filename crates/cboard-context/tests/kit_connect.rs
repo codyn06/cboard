@@ -12,7 +12,7 @@ use cboard_context::kit::connect::{
     ATTR_START, BLOCK_END, BLOCK_START, SKILL_PATH,
 };
 use kit_support::connect::*;
-use kit_support::{write, Mock, Resp};
+use kit_support::{mcp_ok, write, Mock, Resp};
 use serde_json::{json, Value};
 
 const PROJECT: &str = "11111111-2222-7333-8444-555555555555";
@@ -1206,7 +1206,8 @@ async fn discovery(path: &'static str) -> Mock {
         {
             Resp::json(200, json!({"resource": format!("https://x{path}")}))
         } else {
-            Resp::status(404)
+            // A server with sign-in refuses calls without a token.
+            Resp::status(401)
         }
     })
     .await
@@ -1375,14 +1376,59 @@ async fn says_so_when_the_oauth_discovery_document_is_missing_or_the_server_is_u
     assert!(
         text(&finish_agents(result, &d, false).await).contains("Server: no OAuth sign-in found")
     );
-    let down = good_discovery().await;
-    let result = run_with(git_repo().path(), at(&down, &["cursor"]), &d);
-    drop(down);
+    let down = ConnectOptions {
+        server: Some("https://down.invalid".into()),
+        ..clients(&["cursor"])
+    };
+    let result = run_with(git_repo().path(), down, &d);
     let out = text(&finish_agents(result, &d, false).await);
     assert!(
         out.contains("Server: could not check OAuth sign-in ("),
         "{out}"
     );
+}
+
+/// The desktop app and `cboard serve`: no token, no OAuth. `whoami` fails while no project is open.
+#[tokio::test]
+async fn a_local_server_without_sign_in_registers_agents_and_never_starts_a_login() {
+    for project_open in [false, true] {
+        let server = Mock::start(move |req| match req.path.as_str() {
+            "/mcp" if project_open => mcp_ok(&json!({})),
+            "/mcp" => Resp::status(500),
+            _ => Resp::status(404),
+        })
+        .await;
+        let (dir, home) = (git_repo(), plain_dir());
+        let (mut d, calls) = with_runner(
+            deps_home(home.path(), &[]),
+            |_| false,
+            codex_runner(server.url.clone(), Arc::new(AtomicBool::new(false)), false),
+        );
+        d.interactive = Some(true);
+        let result = run_with(dir.path(), at(&server, &["codex", "cursor"]), &d);
+        let out = text(&finish_agents(result.clone(), &d, false).await);
+        assert!(
+            out.contains("Codex: registered\n")
+                && out.contains("Cursor: registered\n")
+                && out.contains("Server: local, no sign-in needed."),
+            "{out}"
+        );
+        // The same when it is not running, with a hint to start it.
+        drop(server);
+        let down = text(&finish_agents(result, &d, false).await);
+        assert!(
+            down.contains("Codex: registered\n") && down.contains("Start cboard"),
+            "{down}"
+        );
+        for shown in [out, down] {
+            assert!(!shown.contains("sign in"), "{shown}");
+        }
+        assert!(!calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.get(2).map(String::as_str) == Some("login")));
+    }
 }
 
 #[tokio::test]
