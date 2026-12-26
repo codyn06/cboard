@@ -265,6 +265,15 @@ impl Agent {
         }
     }
 
+    /// `line` for a server that has no sign-in.
+    pub(crate) fn line_without_sign_in(&self) -> String {
+        if self.ok {
+            format!("{}: registered", self.label)
+        } else {
+            self.line(false)
+        }
+    }
+
     pub(crate) fn with_error(&self, reason: String) -> Agent {
         Agent {
             ok: false,

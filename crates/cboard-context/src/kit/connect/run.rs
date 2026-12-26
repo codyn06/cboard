@@ -1,7 +1,7 @@
 //! Subprocesses for connect (git, agy, codex): no shell, a timeout, killed on expiry.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -37,17 +37,28 @@ impl Default for RunOpts {
 /// The executable `cmd` names on PATH (with PATHEXT on Windows), if any.
 fn find_program(cmd: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    let mut exts = vec![String::new()];
-    if cfg!(windows) {
-        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD".into());
-        exts.extend(
-            pathext
-                .split(';')
-                .filter(|e| !e.is_empty())
-                .map(String::from),
-        );
+    let pathext =
+        cfg!(windows).then(|| std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD".into()));
+    find_in(std::env::split_paths(&path), cmd, pathext.as_deref())
+}
+
+/// `find_program` in `dirs`. `pathext` is set on Windows only. Windows cannot run a file without an
+/// extension, and npm puts a POSIX script `codex` beside `codex.cmd`, so there the plain name counts
+/// only when `cmd` already has an extension.
+fn find_in(
+    dirs: impl IntoIterator<Item = PathBuf>,
+    cmd: &str,
+    pathext: Option<&str>,
+) -> Option<PathBuf> {
+    let mut exts: Vec<&str> = pathext
+        .unwrap_or_default()
+        .split(';')
+        .filter(|e| !e.is_empty())
+        .collect();
+    if pathext.is_none() || Path::new(cmd).extension().is_some() {
+        exts.insert(0, "");
     }
-    std::env::split_paths(&path)
+    dirs.into_iter()
         .filter(|dir| !dir.as_os_str().is_empty())
         .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{cmd}{ext}"))))
         .find(|candidate| candidate.is_file())
@@ -134,5 +145,62 @@ pub fn run_command(cmd: &str, args: &[String], opts: &RunOpts) -> CmdOut {
         status,
         stdout,
         stderr,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder as npm fills it on Windows: a POSIX script without an extension beside the `.cmd`.
+    fn npm_bin(cmd_body: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("codex"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::write(dir.path().join("codex.cmd"), cmd_body).unwrap();
+        dir
+    }
+
+    #[test]
+    fn windows_lookup_skips_the_posix_script_that_npm_puts_beside_the_cmd() {
+        let npm = npm_bin("");
+        let only_script = tempfile::tempdir().unwrap();
+        std::fs::write(only_script.path().join("codex"), "#!/bin/sh\n").unwrap();
+        let find = |dirs: &[&Path], cmd: &str| {
+            find_in(dirs.iter().map(|d| d.to_path_buf()), cmd, Some(".exe;.cmd"))
+        };
+        let shim = npm.path().join("codex.cmd");
+        assert_eq!(find(&[npm.path()], "codex"), Some(shim.clone()));
+        // Windows cannot run a file without an extension, so one earlier on PATH does not win either.
+        assert_eq!(
+            find(&[only_script.path(), npm.path()], "codex"),
+            Some(shim.clone())
+        );
+        assert_eq!(find(&[only_script.path()], "codex"), None);
+        // A name that already has its extension is taken as it is.
+        assert_eq!(find(&[npm.path()], "codex.cmd"), Some(shim));
+    }
+
+    #[test]
+    fn lookup_without_pathext_takes_the_plain_name() {
+        let npm = npm_bin("");
+        assert_eq!(
+            find_in([npm.path().to_path_buf()], "codex", None),
+            Some(npm.path().join("codex"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn runs_the_cmd_shim_and_passes_its_arguments() {
+        let npm = npm_bin("@echo off\r\necho args: %*\r\n");
+        // Joining an absolute path to a PATH folder gives that path, so PATH stays untouched.
+        let codex = npm.path().join("codex");
+        let out = run_command(
+            codex.to_str().unwrap(),
+            &["mcp".into(), "list".into()],
+            &RunOpts::default(),
+        );
+        assert_eq!((out.status, out.stderr.as_str()), (0, ""), "{out:?}");
+        assert_eq!(out.stdout.trim(), "args: mcp list");
     }
 }
