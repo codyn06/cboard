@@ -82,6 +82,9 @@ jobs:
           components: clippy
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          # Two sets of caches do not fit in the repository's 10 GB, so pull requests only read them.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # `pdf` is off by default, so the workspace build leaves its code out.
       - run: cargo clippy -p cboard-server --all-targets --features pdf -- -D warnings
@@ -101,8 +104,9 @@ jobs:
             target: x86_64-pc-windows-msvc
           - os: macos-latest
             target: aarch64-apple-darwin
-          # The last Intel macOS image; GitHub supports it until August 2027.
-          - os: macos-15-intel
+          # Built and tested on Apple silicon through Rosetta, the way release.yml builds it: the
+          # Intel runners took three to four times as long.
+          - os: macos-latest
             target: x86_64-apple-darwin
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
@@ -131,7 +135,13 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
-          key: ${{ matrix.target }}
+          # A full match is never saved again: change the suffix when the build commands change.
+          key: ${{ matrix.target }}-nextest
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        with:
+          tool: cargo-nextest
       - name: Show host and architecture
         shell: bash
         run: |
@@ -140,12 +150,13 @@ jobs:
       - name: Run all tests
         if: runner.os == 'Linux'
         run: |
-          cargo test --workspace --target ${{ matrix.target }}
-          cargo test -p cboard-server --features pdf --target ${{ matrix.target }}
+          cargo nextest run --workspace --no-fail-fast --target ${{ matrix.target }}
+          cargo nextest run -p cboard-server --features pdf --no-fail-fast --target ${{ matrix.target }}
       - name: Build everything and run the platform-dependent tests
         if: runner.os != 'Linux'
         shell: bash
+        # The test build compiles the GPUI app and its many dependencies, so the check leaves them out.
         run: |
-          cargo check --workspace --all-targets --target ${{ matrix.target }}
-          cargo test -p cboard-context -p cboard-cli --target ${{ matrix.target }}
-          cargo test -p cboard-desktop-gpui --lib --target ${{ matrix.target }}
+          cargo check --workspace --exclude cboard-desktop-gpui --all-targets --target ${{ matrix.target }}
+          cargo nextest run -p cboard-context -p cboard-cli -p cboard-desktop-gpui --no-fail-fast --target ${{ matrix.target }} \
+            -E 'package(cboard-context) + package(cboard-cli) + (package(cboard-desktop-gpui) & kind(lib))'
