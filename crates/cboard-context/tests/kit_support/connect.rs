@@ -3,9 +3,9 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -19,15 +19,12 @@ use super::{mcp_ok, Mock, Req, Resp};
 pub const LOGIN_PROJECT: &str = "11111111-2222-7333-8444-55555555555a";
 pub const LOGIN_TOKEN: &str = "cbp_DEVICEFLOWSECRETDEVICEFLOWSECRETDEVICEFLOW1";
 
-/// A home directory shared by every test that does not care about it.
-fn shared_home() -> &'static TempDir {
-    static HOME: OnceLock<TempDir> = OnceLock::new();
-    HOME.get_or_init(|| {
-        tempfile::Builder::new()
-            .prefix("cboard-home-")
-            .tempdir()
-            .unwrap()
-    })
+/// An empty home directory for every test that does not care about it. One folder in Cargo's scratch
+/// space: a `static` TempDir is never dropped, so it would stay behind after each run.
+fn shared_home() -> PathBuf {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("connect-home");
+    std::fs::create_dir_all(&home).unwrap();
+    home
 }
 
 pub fn home_env(home: &Path) -> Vec<(String, String)> {
@@ -40,7 +37,7 @@ pub type Calls = Arc<Mutex<Vec<Vec<String>>>>;
 /// Dependencies with a fixed environment, a fake home, no agent CLI on PATH, no browser and
 /// instant sleeps. Git is the real git (the repositories are real); every other command fails.
 pub fn deps(env: &[(&str, &str)]) -> ConnectDeps {
-    let mut pairs: Vec<(String, String)> = home_env(shared_home().path());
+    let mut pairs: Vec<(String, String)> = home_env(&shared_home());
     for (k, v) in env {
         pairs.retain(|(name, _)| name != k);
         pairs.push((k.to_string(), v.to_string()));
