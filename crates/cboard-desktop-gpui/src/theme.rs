@@ -118,8 +118,7 @@ pub fn palette(mode: AppThemeMode) -> Palette {
             graph: hex(0xfb923c),
         },
         AppThemeMode::Light => Palette {
-            // The web client's light tokens (index.html :root, design Frame 1). text_3 is the
-            // web's muted-heading slate, not the frame's #94a3b8, which is too faint to read.
+            // Design Frame 1, except text_3: the frame's #94a3b8 is too faint to read.
             bg_app: hex(0xf1f5f9),
             surface: hex(0xffffff),
             surface_sidebar: hex(0xf8fafc),
@@ -259,62 +258,6 @@ mod tests {
             let sel = selection_color(&p);
             assert!(sel.a > 0.0 && sel.a < 0.6, "{mode:?}: alpha {}", sel.a);
             assert_eq!((sel.h, sel.s, sel.l), (p.accent.h, p.accent.s, p.accent.l));
-        }
-    }
-
-    /// The value of a CSS custom property in the web client's light token block.
-    fn web_token(name: &str) -> u32 {
-        const CSS: &str = include_str!("../../cboard-web/index.html");
-        let light = CSS
-            .split("[data-theme=\"light\"]")
-            .nth(1)
-            .expect("light block");
-        let (_, rest) = light.split_once(&format!("--{name}:")).expect(name);
-        let value = rest
-            .split(';')
-            .next()
-            .unwrap()
-            .trim()
-            .trim_start_matches('#');
-        let value = if value.len() == 3 {
-            value.chars().flat_map(|c| [c, c]).collect::<String>()
-        } else {
-            value.to_owned()
-        };
-        u32::from_str_radix(&value, 16).expect(name)
-    }
-
-    #[test]
-    fn light_palette_matches_the_web_clients_tokens() {
-        let p = palette(AppThemeMode::Light);
-        for (name, got) in [
-            ("bg-app", p.bg_app),
-            ("surface", p.surface),
-            ("surface-sidebar", p.surface_sidebar),
-            ("surface-2", p.surface_2),
-            ("surface-3", p.surface_3),
-            ("border", p.border),
-            ("border-strong", p.border_strong),
-            ("text", p.text),
-            ("text-2", p.text_2),
-            ("accent", p.accent),
-            ("accent-hover", p.accent_hover),
-            ("accent-soft", p.accent_soft),
-            ("accent-text", p.accent_text),
-            ("focus-ring", p.focus_ring),
-            ("info", p.info),
-            ("info-soft", p.info_soft),
-            ("live", p.live),
-            ("warn", p.warn),
-            ("warn-soft", p.warn_soft),
-            ("danger", p.danger),
-            ("offline", p.offline),
-            ("canvas", p.canvas),
-            ("notebooks", p.notebooks),
-            ("documents", p.documents),
-            ("graph", p.graph),
-        ] {
-            assert_eq!(got, hex(web_token(name)), "--{name}");
         }
     }
 

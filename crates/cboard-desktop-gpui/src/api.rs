@@ -709,7 +709,7 @@ impl ApiClient {
     }
 
     /// The Notebooks surface's scene read: the same endpoint as [`Self::fetch_scene`], parsed
-    /// into the web client's row type, which keeps each text row's `richtext` delta.
+    /// into `cboard_notes`' row type, which keeps each text row's `richtext` delta.
     pub async fn fetch_notes_scene(
         &self,
         project_id: &str,

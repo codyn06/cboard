@@ -136,6 +136,7 @@ pub fn render_palette(
                                         | CommandKind::ZoomOut => IconName::Maximize,
                                         CommandKind::Undo | CommandKind::Redo => IconName::Redo2,
                                         CommandKind::RefreshProjects => IconName::RefreshCw,
+                                        CommandKind::Quit => IconName::Close,
                                     };
                                     div()
                                         .id(format!("pal-cmd-{}", cmd.id))

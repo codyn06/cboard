@@ -183,7 +183,7 @@ const DRAG_SLOP: f32 = 4.0;
 /// Standing in for a text box that has not been saved yet (it exists only while it is edited).
 const DRAFT_ID: &str = "draft";
 
-/// Line height of a page-local text box, as /next's: one ruled line.
+/// Line height of a page-local text box: one ruled line.
 const TEXT_LINE: f64 = 32.0;
 
 /// What to do once a write has been accepted and its created ids are known.
@@ -1962,8 +1962,8 @@ impl NotebooksView {
             .get(Tool::Eraser, self.chosen_width(Tool::Eraser))
     }
 
-    /// A click on paper in Text mode: next to a text box it puts the caret in that box (as on
-    /// /next), anywhere else it starts a new one under the pointer.
+    /// A click on paper in Text mode: next to a text box it puts the caret in that box,
+    /// anywhere else it starts a new one under the pointer.
     fn text_layer_down(&mut self, page: &str, pos: Point<Pixels>, cx: &mut Context<Self>) {
         if !self.editable || self.active_tool() != Tool::Text {
             return;
@@ -5772,7 +5772,7 @@ impl NotebooksView {
             .min_h(px(TEXT_LINE as f32 * zoom))
             .px(px(4.0))
             .border_1()
-            // /next: no frame at rest, a dashed outline only while the box is edited.
+            // No frame at rest, a dashed outline only while the box is edited.
             .border_dashed()
             .border_color(if editing {
                 p.accent.opacity(0.7)

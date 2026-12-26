@@ -9,6 +9,7 @@ use gpui_kit::{
     component::{
         button::{Button, ButtonVariants as _},
         input::{Input, InputState},
+        switch::Switch,
         Disableable as _, Icon, IconName, Sizable as _,
     },
     div,
@@ -37,6 +38,9 @@ pub struct SettingsViewProps<'a> {
     pub workspace_error: Option<&'a str>,
     pub workspace_input: &'a Entity<InputState>,
     pub is_loopback: bool,
+    pub close_to_tray: bool,
+    /// The desktop shows cboard's tray icon.
+    pub tray_shown: bool,
     pub mcp_copied: bool,
     pub scroll_handle: &'a ScrollHandle,
 }
@@ -68,7 +72,7 @@ pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>
                 .flex()
                 .flex_col()
                 .child(settings_row(render_settings_header(p, &props), 28.0, 0.0))
-                .child(settings_row(render_general_card(p, &props), 18.0, 0.0))
+                .child(settings_row(render_general_card(p, &props, cx), 18.0, 0.0))
                 .child(settings_row(
                     render_workspace_card(p, &props, cx),
                     18.0,
@@ -232,7 +236,11 @@ fn badge(p: Palette, label: impl Into<String>, tone: gpui_kit::Hsla) -> AnyEleme
         .into_any_element()
 }
 
-fn render_general_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
+fn render_general_card(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
     let mode_label = if props.embedded_server {
         "Standalone Single-Process (Embedded Server)"
     } else if props.is_loopback {
@@ -350,6 +358,9 @@ fn render_general_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement 
                             .child(dir.to_owned()),
                     ),
             )
+        })
+        .when(props.embedded_server, |this| {
+            this.child(render_tray_row(p, props, cx))
         });
 
     section_card(
@@ -536,6 +547,52 @@ fn render_workspace_card(
         card_title(p, AssetIcon::FolderOpen, "Workspace repo path"),
         body,
     )
+}
+
+fn render_tray_row(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let hint = if !props.tray_shown {
+        "This desktop shows no tray icons, so closing the window quits cboard."
+    } else if props.close_to_tray {
+        "Closing the window leaves the server and MCP endpoint on. Quit from the tray menu."
+    } else {
+        "Closing the window quits cboard and stops the MCP endpoint."
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .child("Keep running in the tray"),
+                )
+                .child(div().text_size(px(12.0)).text_color(p.text_3).child(hint)),
+        )
+        .child(
+            div().id("settings-tray").test_support().flex_none().child(
+                Switch::new("settings-tray-switch")
+                    .accessibility_label("Keep running in the tray")
+                    .checked(props.close_to_tray && props.tray_shown)
+                    .disabled(!props.tray_shown)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.set_close_to_tray(*on, cx);
+                    })),
+            ),
+        )
+        .into_any_element()
 }
 
 fn render_appearance_card(
@@ -745,6 +802,7 @@ fn render_shortcuts_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElemen
         ("Ctrl++ / Ctrl+-", "Zoom in / out on Canvas"),
         ("Ctrl+0", "Reset Canvas zoom to 100%"),
         ("Shift+1", "Zoom Canvas to fit scene"),
+        ("Ctrl+Q", "Quit cboard"),
     ];
 
     let body = div()
@@ -789,7 +847,7 @@ fn render_server_mcp_card(
     props: &SettingsViewProps<'_>,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
-    let mcp_url = format!("{}/mcp", props.server_url.trim_end_matches('/'));
+    let mcp_url = crate::lifecycle::mcp_url(props.server_url);
     let (health_label, health_color) = match props.server_healthy {
         Some(true) => ("Healthy", live_on(p.live, p.surface_2)),
         Some(false) => ("Offline", p.danger),

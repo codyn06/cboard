@@ -122,7 +122,7 @@ pub fn active_marks(spans: &[Span], text: &str, sel: Range<usize>) -> Vec<Mark> 
         .collect()
 }
 
-/// Only web and mail links are kept, as when a block is drawn on /next.
+/// Only web and mail links are kept.
 pub fn safe_href(href: &str) -> bool {
     let lower = href.trim().to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")

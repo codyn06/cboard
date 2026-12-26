@@ -1,6 +1,5 @@
 //! Pure state and op builders of the Notebooks surface (M3b): no GPUI, no I/O. The list, page and
-//! block rules come from `cboard_notes::notes` so the native and web clients read one scene the
-//! same way; this module adds only the selection that survives surface switches and the few
+//! block rules come from `cboard_notes::notes`; this module adds only the selection that survives surface switches and the few
 //! writes the native surface makes (create, rename, delete, add a page or text box, edit text).
 
 use cboard_canvas::{
@@ -877,10 +876,10 @@ impl Tool {
     }
 }
 
-/// Swatches shared by pen, highlighter and text (the same five the web client offers).
+/// Swatches shared by pen, highlighter and text.
 pub const INK_COLORS: [&str; 5] = ["#1e293b", "#2563eb", "#dc2626", "#16a34a", "#ca8a04"];
 pub const HIGHLIGHT_ALPHA: f32 = 0.35;
-/// A mouse has no pressure; the web client records 0.5 for it too, so strokes look alike.
+/// A mouse has no pressure; 0.5 matches the strokes the web client recorded up to v0.3.0.
 pub const POINTER_PRESSURE: f32 = 0.5;
 /// Pages a template switcher offers for a handwritten page.
 pub const TEMPLATES: [PageTemplate; 4] = [
@@ -1182,7 +1181,7 @@ pub fn move_block_ops(page: &Page, block: &Block, x: f64, y: f64) -> Option<Valu
 }
 
 /// Ids of the strokes a freehand lasso (page-local polygon) selects: at least half of a stroke's
-/// samples inside it, as on /next. Strokes still waiting for their saved id are left out.
+/// samples inside it. Strokes still waiting for their saved id are left out.
 pub fn lasso_select(page: &Page, hidden: &HashSet<String>, path: &[(f64, f64)]) -> Vec<String> {
     let placed = placed_strokes(page, hidden);
     notes::lasso_hits(path, placed.iter().map(|(id, s, _)| (*id, s.as_slice())))
@@ -1310,7 +1309,7 @@ pub fn selection_box(page: &Page, ids: &[String]) -> Option<(f64, f64, f64, f64)
 }
 
 /// Where a new text box's top edge goes for a click at page-local `y`: on a ruled page the box
-/// takes the ruled row the click is in, so its text sits on a rule (as /next's 32 px lines do);
+/// takes the ruled row the click is in, so its text sits on a rule;
 /// elsewhere it is centred on the pointer.
 pub fn text_box_top(template: PageTemplate, y: f64) -> f64 {
     if template == PageTemplate::Ruled {
@@ -1344,7 +1343,7 @@ pub fn shift_strokes(page: &mut Page, ids: &[String], dx: f64, dy: f64) {
     }
 }
 
-/// Zoom range, one-step change and fit-width zoom: the web client's, so both clients agree.
+/// Zoom range, one-step change and fit-width zoom.
 pub use notes::{fit_zoom, step_zoom, ZOOM_MAX, ZOOM_MIN};
 
 /// A zoom (`new / old` is the factor) that keeps the document point under the pointer fixed:
@@ -2776,10 +2775,7 @@ mod tests {
         assert!((100.0 - (400.0 * 2.0 + off)).abs() < 0.001);
         assert_eq!(zoom_anchored_offset(-300.0, 100.0, 1.0, 1.0), -300.0);
         assert_eq!(zoom_anchored_offset(-300.0, 100.0, 0.0, 1.0), -300.0);
-        assert!(
-            (ZOOM_MIN, ZOOM_MAX) == (0.25, 3.0),
-            "the web client's range"
-        );
+        assert_eq!((ZOOM_MIN, ZOOM_MAX), (0.25, 3.0));
         assert!((step_zoom(1.0, 1) - 1.1).abs() < 1e-9);
         assert_eq!(step_zoom(ZOOM_MAX, 1), ZOOM_MAX);
         assert_eq!(fit_zoom(600.0, 800.0), 0.75);

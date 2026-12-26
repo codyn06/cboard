@@ -1482,12 +1482,15 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "gpui-kit",
+ "ksni",
+ "png",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "tray-icon",
  "uuid",
  "windows-sys 0.61.2",
  "winresource",
@@ -6104,6 +6107,21 @@ checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
+]
+
+[[package]]
+name = "ksni"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9099ded0b0743cfa2f5a3ac0794528a51f0f22fb340b74e0c1df2e33202c76e0"
+dependencies = [
+ "crossbeam-queue",
+ "futures-util",
+ "pastey 0.2.3",
+ "rustc-hash 2.1.4",
+ "serde",
+ "tokio",
+ "zbus 6.6.0",
 ]
 
 [[package]]

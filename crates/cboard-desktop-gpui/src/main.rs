@@ -1,23 +1,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[path = "../../cboard-desktop/src/startup_error.rs"]
-mod startup_error;
-
 use cboard_desktop_gpui::{
     assets::AppAssets,
+    instance::{claim, Claim, Instance, SHOW_WAIT},
+    lifecycle,
     model::Surface,
     prefs::{load_prefs, ThemePreference, GPUI_PREFS_FILE},
     runtime::{resolve_config_dir, resolve_data_dir, EmbeddedServer},
-    shell_view::{register_keybindings, CboardApp, LaunchConfig},
+    shell_view::{register_keybindings, LaunchConfig},
+    startup_error,
+    tray::Tray,
 };
-use gpui_kit::{
-    component::TitleBar, px, size, AppContext as _, Bounds, TaskExt as _, WindowBounds,
-    WindowOptions,
-};
+use gpui_kit::QuitMode;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
+use tokio::sync::mpsc;
+
+/// How long a start waits for a cboard that is itself starting or quitting.
+const INSTANCE_WAIT: Duration = Duration::from_secs(10);
+
+/// INV: dropped in this order, so the next start finds the port and the database free.
+struct Running {
+    _server: EmbeddedServer,
+    _instance: Option<Instance>,
+}
 
 struct CliArgs {
     server_url: Option<String>,
@@ -110,86 +119,87 @@ fn main() {
     let prefs_path = prefs_dir.join(GPUI_PREFS_FILE);
     let initial_prefs = load_prefs(&prefs_path);
 
-    let (embedded, server_url, embedded_flag, active_data_dir) = match cli.server_url {
-        Some(external) => (None, external, false, None),
-        None => match EmbeddedServer::start(&data_dir, cli.port) {
-            Ok(srv) => {
-                let url = srv.base_url.clone();
-                let dir = srv.data_dir.clone();
-                (Some(srv), url, true, Some(dir))
-            }
-            Err(e) => {
-                startup_error::show(&e, &data_dir);
-                std::process::exit(1);
-            }
-        },
+    let fail = |error: &str| -> ! {
+        startup_error::show(error, &data_dir);
+        std::process::exit(1);
     };
+    let (request_tx, request_rx) = mpsc::unbounded_channel();
+    let bench = cli.bench_zoom_steps.is_some();
 
-    let server_guard: Arc<Mutex<Option<EmbeddedServer>>> = Arc::new(Mutex::new(embedded));
-    let (win_w, win_h) = initial_prefs.window_size();
+    let mut running = None;
+    let server_url = match cli.server_url {
+        Some(external) => external,
+        None => {
+            // A benchmark run is its own app.
+            let instance = if bench {
+                None
+            } else {
+                let show = request_tx.clone();
+                let on_show = move || lifecycle::show_for_launch(&show, SHOW_WAIT);
+                match claim(&data_dir, INSTANCE_WAIT, on_show) {
+                    Ok(Claim::First(instance)) => Some(instance),
+                    Ok(Claim::Shown) => return,
+                    Err(e) => fail(&e),
+                }
+            };
+            let server = EmbeddedServer::start(&data_dir, cli.port).unwrap_or_else(|e| fail(&e));
+            let url = server.base_url.clone();
+            running = Some(Running {
+                _server: server,
+                _instance: instance,
+            });
+            url
+        }
+    };
+    let embedded_server = running.is_some();
+    let running = Arc::new(Mutex::new(running));
 
     let launch_cfg = LaunchConfig {
         server_url,
-        embedded_server: embedded_flag,
-        data_dir: active_data_dir,
+        embedded_server,
+        data_dir: embedded_server.then(|| data_dir.clone()),
         prefs_path: Some(prefs_path),
         initial_prefs,
         initial_project: cli.project,
         initial_surface: cli.surface,
+        restore_surface: None,
         initial_theme_override: cli.theme,
         bench_zoom_steps: cli.bench_zoom_steps,
         bench_out: cli.bench_out,
     };
 
-    let quit_server = Arc::clone(&server_guard);
-    gpui_kit::application()
+    let stop = Arc::clone(&running);
+    let app = gpui_kit::application()
         .with_assets(AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            register_keybindings(cx);
+        .with_quit_mode(QuitMode::Explicit);
+    // Clicking the Dock icon on macOS.
+    app.on_reopen(|cx| {
+        lifecycle::show(cx);
+    });
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+        cx.on_app_quit(move |cx| {
+            lifecycle::before_exit(cx);
+            drop(stop.lock().ok().and_then(|mut running| running.take()));
+            async {}
+        })
+        .detach();
 
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
+        let tray = (embedded_server && !bench)
+            .then(|| {
+                let actions = request_tx.clone();
+                Tray::new(move |action| {
+                    let _ = actions.send(action.into());
+                })
             })
-            .detach();
+            .and_then(|tray| {
+                tray.map_err(|e| eprintln!("cboard: no tray icon: {e}"))
+                    .ok()
+            });
+        let tray_shown = move || tray.as_ref().is_some_and(Tray::is_shown);
+        lifecycle::start(launch_cfg, true, tray_shown, request_rx, cx);
+    });
 
-            let quit_srv = Arc::clone(&quit_server);
-            cx.on_app_quit(move |_| {
-                let srv = quit_srv.lock().ok().and_then(|mut g| g.take());
-                async move {
-                    if let Some(mut s) = srv {
-                        s.shutdown();
-                    }
-                }
-            })
-            .detach();
-
-            let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
-            let mut opts = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                // Linux finds the window's icon by this: the installer's desktop file is cboard.desktop.
-                app_id: Some("cboard".to_owned()),
-                ..TitleBar::window_options()
-            };
-
-            // Benchmark without taking focus or measuring the inactive-window 30 Hz cap.
-            if launch_cfg.bench_zoom_steps.is_some() {
-                opts.focus = false;
-                opts.inactive_frame_interval = None;
-            }
-            let cfg = launch_cfg.clone();
-            gpui_kit::open_window(opts, cx, move |window, cx| {
-                window.set_window_title("cboard");
-                cx.new(|cx| CboardApp::new(cfg, true, window, cx))
-            })
-            .detach_and_log_err(cx);
-        });
-
-    if let Ok(mut guard) = server_guard.lock() {
-        if let Some(mut s) = guard.take() {
-            s.shutdown();
-        }
-    };
+    drop(running.lock().ok().and_then(|mut running| running.take()));
 }
