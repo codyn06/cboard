@@ -49,6 +49,9 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          # Only main's caches can be read by other branches and tags.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build release binary
         run: cargo build --release -p cboard-cli --target ${{ matrix.target }}
@@ -143,6 +146,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # scripts/package-desktop.sh refuses any other version.
       - name: Install cargo-packager
@@ -212,6 +216,9 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          # Only main's caches can be read by other branches and tags.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build relay release binary
         env:
