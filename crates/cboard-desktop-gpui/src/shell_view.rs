@@ -904,7 +904,7 @@ impl CboardApp {
         let Some(view) = self.user_docs.clone() else {
             return;
         };
-        view.update(cx, |v, cx| v.ed_flush(cx));
+        view.update(cx, |v, cx| v.commit_all(cx));
         if view.read(cx).unsaved() {
             self.leaving_docs.retain(|v| v.upgrade().is_some());
             self.leaving_docs.push(view.downgrade());
@@ -1006,9 +1006,23 @@ impl CboardApp {
                 || self.inspector.read(cx).has_unsaved_fields())
     }
 
+    /// The same, on any surface.
+    fn edits_refused(&self, cx: &App) -> bool {
+        self.canvas_edits_refused(cx) || self.notes_views().any(|v| v.read(cx).edits_refused(cx))
+    }
+
+    /// Notebooks, My documents, and documents left while a write was on its way.
+    fn notes_views(&self) -> impl Iterator<Item = Entity<NotebooksView>> + '_ {
+        [&self.notebooks, &self.user_docs]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain(self.leaving_docs.iter().filter_map(|v| v.upgrade()))
+    }
+
     /// Something will not be saved by waiting for it.
     fn lost_work(&self, cx: &App) -> bool {
-        self.failed_writes() != self.failures_seen || self.canvas_edits_refused(cx)
+        self.failed_writes() != self.failures_seen || self.edits_refused(cx)
     }
 
     /// With nothing pending, every failure so far has reached the UI. While something is, the
@@ -1021,14 +1035,9 @@ impl CboardApp {
 
     fn unsaved(&self, cx: &App) -> bool {
         self.is_write_pending()
-            || self.canvas_edits_refused(cx)
+            || self.edits_refused(cx)
             || self.api.as_ref().is_some_and(|a| a.writes_in_flight() > 0)
-            || [&self.notebooks, &self.user_docs]
-                .into_iter()
-                .flatten()
-                .cloned()
-                .chain(self.leaving_docs.iter().filter_map(|v| v.upgrade()))
-                .any(|v| v.read(cx).unsaved())
+            || self.notes_views().any(|v| v.read(cx).unsaved())
     }
 
     fn failed_writes(&self) -> usize {
@@ -1895,6 +1904,9 @@ impl CboardApp {
     }
 
     fn reset_project_workspace_state(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.notebooks.clone() {
+            view.update(cx, |v, cx| v.commit_all(cx));
+        }
         self.flush_user_docs(cx);
         self.edit_refused = false;
         self.flush_pending_canvas_edits(cx);
@@ -2870,6 +2882,34 @@ impl CboardApp {
             .update(cx, |vp, cx| vp.set_editable(editable, cx));
         self.inspector
             .update(cx, |insp, cx| insp.set_editable(editable, cx));
+        for view in [self.notebooks.clone(), self.user_docs.clone()]
+            .into_iter()
+            .flatten()
+        {
+            view.update(cx, |v, cx| v.set_editable(editable, cx));
+        }
+    }
+
+    /// Lets go of the Notebooks view when another surface shows, unless it holds text the project
+    /// does not take now. That is saved once the project takes edits again.
+    fn leave_notebooks(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.notebooks.clone() else {
+            return;
+        };
+        view.update(cx, |v, cx| v.commit_all(cx));
+        if !view.read(cx).edits_refused(cx) {
+            self.notebooks = None;
+        }
+    }
+
+    /// The same for My documents.
+    fn leave_user_docs(&mut self, cx: &mut Context<Self>) {
+        let refused = |v: &Entity<NotebooksView>| v.read(cx).edits_refused(cx);
+        if self.user_docs.as_ref().is_some_and(refused) {
+            return;
+        }
+        self.flush_user_docs(cx);
+        self.user_docs = None;
     }
 
     fn undo_redo_flags(&self) -> (bool, bool) {
@@ -4733,8 +4773,7 @@ impl Render for CboardApp {
         }
         if self.surface != Surface::Documents {
             self.docs = None;
-            self.flush_user_docs(cx);
-            self.user_docs = None;
+            self.leave_user_docs(cx);
         } else if self.docs_mine {
             self.docs = None;
             if let Some(project) = self.active_project_id.clone() {
@@ -4781,11 +4820,10 @@ impl Render for CboardApp {
                 }
             }
         } else {
-            self.flush_user_docs(cx);
-            self.user_docs = None;
+            self.leave_user_docs(cx);
         }
         if self.surface != Surface::Notebooks {
-            self.notebooks = None;
+            self.leave_notebooks(cx);
         } else if let Some(project) = self.active_project_id.clone() {
             if self.notebooks.is_none() {
                 let api = self.api.clone();
@@ -6271,6 +6309,338 @@ mod tests {
         conn(cx, ConnState::Offline);
         blur(cx);
         assert_eq!(ask_to_close(cx, window), (false, true), "inspector field");
+    }
+
+    fn set_conn(cx: &mut TestAppContext, app: &Entity<CboardApp>, state: ConnState) {
+        app.update(cx, |a, cx| {
+            a.handle_event(AppEvent::Ws(a.ws_generation, WsEvent::Conn(state)), cx)
+        });
+    }
+
+    /// One frame drawn and its events delivered, before and after `f`.
+    fn frame<R>(
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
+        f: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> R {
+        let out = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let out = f(window, cx);
+                window.render_frame(cx);
+                out
+            })
+            .unwrap();
+        cx.run_until_parked();
+        out
+    }
+
+    /// Notebooks (or My documents) with two items of its own and no server, the second one open.
+    fn open_notes(
+        cx: &mut TestAppContext,
+        surface: Surface,
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<CboardApp>) {
+        let (window, app) = test_app(cx);
+        set_conn(cx, &app, ConnState::Live);
+        app.update(cx, |a, cx| a.switch_surface(surface, None, cx));
+        for _ in 0..2 {
+            frame(cx, window, |window, cx| window.click("nb-new", cx));
+        }
+        (window, app)
+    }
+
+    fn notes(app: &Entity<CboardApp>, cx: &App) -> Entity<NotebooksView> {
+        let a = app.read(cx);
+        a.notebooks.clone().or(a.user_docs.clone()).unwrap()
+    }
+
+    /// Takes the focus from the field being typed in, as pressing the X can.
+    fn blur(
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
+        app: &Entity<CboardApp>,
+    ) {
+        frame(cx, window, |window, cx| {
+            app.read(cx).focus_handle.clone().focus(window, cx)
+        });
+    }
+
+    fn type_in_a_new_box(
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
+        text: &str,
+    ) {
+        frame(cx, window, |window, cx| window.click("nb-tool-text", cx));
+        frame(cx, window, |window, cx| {
+            window.click_at("nb-page-scroll", gpui_kit::point(px(300.0), px(200.0)), cx)
+        });
+        frame(cx, window, |window, cx| window.input(text, cx));
+    }
+
+    fn saved_texts(app: &Entity<CboardApp>, cx: &App) -> Vec<String> {
+        let scene = notes(app, cx).read(cx).server_scene_for_test();
+        scene
+            .nodes
+            .into_iter()
+            .flat_map(|n| [n.text, n.title])
+            .collect()
+    }
+
+    /// Text typed before the project stopped taking edits stays in its field, closing asks about
+    /// it, and it is saved once the project takes edits again.
+    fn assert_kept_and_saved_later(
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
+        app: &Entity<CboardApp>,
+        field: &'static str,
+        state: ConnState,
+    ) {
+        set_conn(cx, app, state);
+        blur(cx, window, app);
+        assert_eq!(ask_to_close(cx, window), (false, true), "{field}");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        frame(cx, window, |window, _| {
+            assert_eq!(window.find(field).value(), Some("Typed"));
+        });
+        cx.read(|cx| assert!(!saved_texts(app, cx).contains(&"Typed".to_owned())));
+        set_conn(cx, app, ConnState::Live);
+        assert_eq!(ask_to_close(cx, window), (true, false), "{field}");
+        cx.read(|cx| assert!(saved_texts(app, cx).contains(&"Typed".to_owned())));
+    }
+
+    #[gpui_kit::test]
+    fn a_notebook_text_box_keeps_its_text_when_the_project_becomes_read_only(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Typed");
+        assert_kept_and_saved_later(cx, window, &app, "nb-block-input", ConnState::ReadOnly);
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_text_box_keeps_its_new_text_when_the_project_goes_offline(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Old");
+        frame(cx, window, |window, cx| window.press("enter", cx));
+        let id = cx.read(|cx| {
+            let view = notes(&app, cx);
+            let page = view.read(cx).state().selected_page().unwrap().clone();
+            page.blocks[0].id.clone()
+        });
+        frame(cx, window, |window, cx| {
+            window.click(format!("nb-block-{id}"), cx)
+        });
+        frame(cx, window, |window, cx| {
+            window.press("ctrl-a", cx);
+            window.input("Typed", cx);
+        });
+        assert_kept_and_saved_later(cx, window, &app, "nb-block-input", ConnState::Offline);
+    }
+
+    #[gpui_kit::test]
+    fn a_notebook_name_keeps_its_text_when_the_project_becomes_read_only(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        let id = cx.read(|cx| notes(&app, cx).read(cx).state().list[0].id.clone());
+        frame(cx, window, |window, cx| {
+            window.right_click(format!("nb-row-{id}"), cx)
+        });
+        frame(cx, window, |window, cx| window.click("nb-ctx-rename", cx));
+        frame(cx, window, |window, cx| {
+            window.press("ctrl-a", cx);
+            window.input("Typed", cx);
+        });
+        assert_kept_and_saved_later(cx, window, &app, "nb-rename-input", ConnState::ReadOnly);
+    }
+
+    #[gpui_kit::test]
+    fn a_document_title_keeps_its_text_when_the_project_becomes_read_only(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Documents);
+        frame(cx, window, |window, cx| window.click("nb-header-title", cx));
+        frame(cx, window, |window, cx| {
+            window.press("ctrl-a", cx);
+            window.input("Typed", cx);
+        });
+        assert_kept_and_saved_later(cx, window, &app, "nb-header-rename", ConnState::ReadOnly);
+    }
+
+    #[gpui_kit::test]
+    fn a_field_nothing_was_typed_in_closes_when_the_project_becomes_read_only(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "");
+        cx.read(|cx| assert!(notes(&app, cx).read(cx).is_editing_block()));
+        set_conn(cx, &app, ConnState::ReadOnly);
+        frame(cx, window, |_, _| ());
+        cx.read(|cx| assert!(!notes(&app, cx).read(cx).is_editing_block()));
+        assert_eq!(ask_to_close(cx, window), (true, false));
+    }
+
+    #[gpui_kit::test]
+    fn moving_around_a_read_only_project_does_not_drop_typed_text(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Typed");
+        set_conn(cx, &app, ConnState::ReadOnly);
+        let (open, other) = cx.read(|cx| {
+            let view = notes(&app, cx);
+            let st = view.read(cx).state();
+            let open = st.selection.notebook.clone().unwrap();
+            let other = st.list.iter().find(|n| n.id != open).unwrap().id.clone();
+            (open, other)
+        });
+        // Another notebook: this one stays open, and says why.
+        frame(cx, window, |window, cx| {
+            window.click(format!("nb-open-{other}"), cx)
+        });
+        frame(cx, window, |window, cx| {
+            let view = notes(&app, cx);
+            assert_eq!(
+                view.read(cx).state().selection.notebook.as_deref(),
+                Some(open.as_str())
+            );
+            assert!(window.try_find("nb-notice").is_some());
+        });
+        // Another surface and back.
+        app.update(cx, |a, cx| a.switch_surface(Surface::Canvas, None, cx));
+        frame(cx, window, |_, _| ());
+        assert_eq!(ask_to_close(cx, window), (false, true), "from the canvas");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        app.update(cx, |a, cx| a.switch_surface(Surface::Notebooks, None, cx));
+        frame(cx, window, |window, _| {
+            assert_eq!(window.find("nb-block-input").value(), Some("Typed"));
+        });
+        // Escape gives the text up; then nothing holds up closing.
+        frame(cx, window, |window, cx| window.click("nb-block-input", cx));
+        frame(cx, window, |window, cx| window.press("escape", cx));
+        assert_eq!(ask_to_close(cx, window), (true, false));
+    }
+
+    #[gpui_kit::test]
+    fn a_document_title_survives_a_read_only_visit_to_another_surface(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Documents);
+        frame(cx, window, |window, cx| window.click("nb-header-title", cx));
+        frame(cx, window, |window, cx| {
+            window.press("ctrl-a", cx);
+            window.input("Typed", cx);
+        });
+        set_conn(cx, &app, ConnState::Offline);
+        app.update(cx, |a, cx| a.switch_surface(Surface::Canvas, None, cx));
+        frame(cx, window, |_, _| ());
+        assert_eq!(ask_to_close(cx, window), (false, true));
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        app.update(cx, |a, cx| a.switch_surface(Surface::Documents, None, cx));
+        frame(cx, window, |window, _| {
+            assert_eq!(window.find("nb-header-rename").value(), Some("Typed"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_kept_title_goes_to_its_own_document_once_the_project_takes_edits(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Documents);
+        let title = |cx: &mut TestAppContext, id: &str| {
+            cx.read(|cx| {
+                let view = notes(&app, cx);
+                let list = &view.read(cx).state().list;
+                list.iter().find(|n| n.id == id).unwrap().title.clone()
+            })
+        };
+        let (open, other) = cx.read(|cx| {
+            let view = notes(&app, cx);
+            let st = view.read(cx).state();
+            let open = st.selection.notebook.clone().unwrap();
+            let other = st.list.iter().find(|n| n.id != open).unwrap().id.clone();
+            (open, other)
+        });
+        let other_title = title(cx, &other);
+        frame(cx, window, |window, cx| window.click("nb-header-title", cx));
+        frame(cx, window, |window, cx| {
+            window.press("ctrl-a", cx);
+            window.input("Typed", cx);
+        });
+        set_conn(cx, &app, ConnState::ReadOnly);
+        blur(cx, window, &app);
+        set_conn(cx, &app, ConnState::Live);
+        frame(cx, window, |window, cx| {
+            window.click(format!("nb-open-{other}"), cx)
+        });
+        app.update(cx, |a, cx| a.commit_unsaved(cx));
+        assert_eq!(title(cx, &open), "Typed");
+        assert_eq!(title(cx, &other), other_title);
+    }
+
+    #[gpui_kit::test]
+    fn a_field_left_while_read_only_is_saved_when_the_project_takes_edits(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Typed");
+        set_conn(cx, &app, ConnState::Offline);
+        blur(cx, window, &app);
+        set_conn(cx, &app, ConnState::Live);
+        frame(cx, window, |_, _| ());
+        cx.read(|cx| {
+            assert!(saved_texts(&app, cx).contains(&"Typed".to_owned()));
+            assert!(!notes(&app, cx).read(cx).is_editing_block());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_short_offline_spell_does_not_close_the_box_being_typed_in(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Ty");
+        set_conn(cx, &app, ConnState::Offline);
+        frame(cx, window, |_, _| ());
+        set_conn(cx, &app, ConnState::Live);
+        frame(cx, window, |window, cx| window.input("ped", cx));
+        frame(cx, window, |window, cx| window.press("enter", cx));
+        cx.read(|cx| assert!(saved_texts(&app, cx).contains(&"Typed".to_owned())));
+    }
+
+    #[gpui_kit::test]
+    fn document_text_kept_offline_is_saved_when_the_project_takes_edits(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Documents);
+        frame(cx, window, |window, cx| {
+            window.click_at("doc-sheet", point(px(50.0), px(200.0)), cx)
+        });
+        frame(cx, window, |window, cx| window.input("Typed", cx));
+        set_conn(cx, &app, ConnState::Offline);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!saved_texts(&app, cx).contains(&"Typed".to_owned())));
+        set_conn(cx, &app, ConnState::Live);
+        cx.read(|cx| assert!(saved_texts(&app, cx).contains(&"Typed".to_owned())));
+    }
+
+    #[gpui_kit::test]
+    fn leaving_notebooks_saves_the_text_box_being_typed_in(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Typed");
+        let view = cx.read(|cx| notes(&app, cx));
+        app.update(cx, |a, cx| a.switch_surface(Surface::Canvas, None, cx));
+        frame(cx, window, |_, _| ());
+        view.read_with(cx, |v, _| {
+            let scene = v.server_scene_for_test();
+            assert!(scene.nodes.iter().any(|n| n.text == "Typed"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn text_kept_from_a_read_only_spell_is_saved_from_another_surface(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Typed");
+        set_conn(cx, &app, ConnState::ReadOnly);
+        let view = cx.read(|cx| notes(&app, cx));
+        app.update(cx, |a, cx| a.switch_surface(Surface::Canvas, None, cx));
+        frame(cx, window, |_, _| ());
+        set_conn(cx, &app, ConnState::Live);
+        frame(cx, window, |_, _| ());
+        view.read_with(cx, |v, _| {
+            let scene = v.server_scene_for_test();
+            assert!(scene.nodes.iter().any(|n| n.text == "Typed"));
+        });
+        app.read_with(cx, |a, _| assert!(a.notebooks.is_none()));
     }
 
     #[gpui_kit::test]

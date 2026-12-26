@@ -58,11 +58,11 @@ use gpui_kit::{
     deferred, div, fill, point,
     prelude::FluentBuilder as _,
     px, size, AnyElement, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, Subscription, Task,
-    TestSupportExt as _, UnderlineStyle, Window,
+    Focusable as _, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent,
+    ScrollHandle, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, Subscription,
+    Task, TestSupportExt as _, UnderlineStyle, Window,
 };
 use serde_json::Value;
 use std::{
@@ -262,6 +262,8 @@ struct Draft {
 }
 
 struct ScrollAnim {
+    /// The page it goes to.
+    page: String,
     from: f32,
     to: f32,
     start: Instant,
@@ -468,10 +470,13 @@ pub struct NotebooksView {
     find_note: Option<String>,
     /// The word and character count under the sheet.
     stats_open: bool,
-    /// The header title is being renamed in place, in its own field.
-    title_edit: bool,
+    /// The document whose title is being edited in the header, in its own field.
+    title_edit: Option<String>,
     title_input: Entity<InputState>,
     pending_title_text: Option<String>,
+    /// The project takes edits again: the next render saves the fields that kept their text and
+    /// have lost the focus. No blur will come for those.
+    save_left_fields: bool,
     /// The editor of a document: selection, undo and the save queue.
     ed: doc_edit::DocEd,
     emitted: NotebookSelection,
@@ -707,7 +712,8 @@ impl NotebooksView {
             pending_find: None,
             find_note: None,
             stats_open: true,
-            title_edit: false,
+            title_edit: None,
+            save_left_fields: false,
             title_input,
             pending_title_text: None,
             pending_edit_text: None,
@@ -809,11 +815,20 @@ impl NotebooksView {
             self.editable = editable;
             if !editable {
                 self.close_width_popover(cx);
-                self.editing = None;
-                self.draft = None;
                 self.gesture = None;
-                self.renaming = None;
                 self.delete_armed = None;
+                // Typed text stays in its field until it can be saved; an untouched field closes.
+                if !self.box_typed_in(cx) {
+                    self.cancel_edit(cx);
+                }
+                if !self.rename_typed_in(cx) {
+                    self.cancel_rename(cx);
+                }
+                if !self.title_typed_in(cx) {
+                    self.cancel_title(cx);
+                }
+            } else {
+                self.save_left_fields = true;
             }
             cx.notify();
         }
@@ -966,8 +981,17 @@ impl NotebooksView {
         cx.notify();
     }
 
-    /// Follows up a write that created a page, once the read shows it.
+    /// Follows up a read: selects a page just created, and lets go of what is no longer there.
     fn after_pages_applied(&mut self) {
+        // A scroll on its way to a page that is gone goes to the open page instead.
+        if self
+            .scroll_anim
+            .as_ref()
+            .is_some_and(|a| !self.state.pages.iter().any(|p| p.id == a.page))
+        {
+            self.scroll_anim = None;
+            self.pending_scroll = self.state.selection.page.clone().map(|p| (p, true));
+        }
         if std::mem::take(&mut self.select_last_page) {
             if let Some(id) = self.state.pages.last().map(|p| p.id.clone()) {
                 self.state.select_page(&id);
@@ -1340,6 +1364,65 @@ impl NotebooksView {
         self.writes_in_flight > 0 || (self.documents && self.ed.busy())
     }
 
+    /// The text box being edited holds something to save.
+    fn box_typed_in(&self, cx: &gpui_kit::App) -> bool {
+        if self.pending_edit_text.is_some() {
+            return false;
+        }
+        match self.editing.as_deref() {
+            None => false,
+            Some(DRAFT_ID) => !self.edit_value(cx).trim().is_empty(),
+            Some(id) => self
+                .state
+                .block(id)
+                .is_some_and(|b| edit_block_ops(b, &self.edit_value(cx)).is_some()),
+        }
+    }
+
+    /// The write that renames the notebook in the list, if its field holds a new name.
+    fn pending_rename(&self, cx: &gpui_kit::App) -> Option<(String, String, Value)> {
+        let id = self.renaming.as_deref()?;
+        let title = self.rename_input.read(cx).value().to_string();
+        let current = self
+            .state
+            .list
+            .iter()
+            .find(|n| n.id == id)
+            .map_or("", |n| &n.title);
+        let ops = rename_ops(id, current, &title)?;
+        Some((id.to_owned(), title, ops))
+    }
+
+    fn rename_typed_in(&self, cx: &gpui_kit::App) -> bool {
+        self.pending_rename_text.is_none() && self.pending_rename(cx).is_some()
+    }
+
+    /// The write that renames the document in the header, if its field holds a new name.
+    fn pending_title(&self, cx: &gpui_kit::App) -> Option<(String, String, Value)> {
+        let id = self.title_edit.as_deref()?;
+        let doc = self.state.list.iter().find(|n| n.id == id)?;
+        let title = self.title_input.read(cx).value().to_string();
+        let ops = rename_ops(&doc.id, &doc.title, &title)?;
+        Some((doc.id.clone(), title, ops))
+    }
+
+    fn title_typed_in(&self, cx: &gpui_kit::App) -> bool {
+        self.pending_title_text.is_none() && self.pending_title(cx).is_some()
+    }
+
+    /// Edits that belong to the open notebook and would be lost by opening another one.
+    fn open_edits_refused(&self, cx: &gpui_kit::App) -> bool {
+        !self.editable
+            && (self.box_typed_in(cx)
+                || self.title_typed_in(cx)
+                || (self.documents && self.ed.dirty))
+    }
+
+    /// Typed here, in a project that does not take edits now: waiting will not save it.
+    pub fn edits_refused(&self, cx: &gpui_kit::App) -> bool {
+        self.open_edits_refused(cx) || (!self.editable && self.rename_typed_in(cx))
+    }
+
     /// Saves what is being typed anywhere in the view, as leaving each field would.
     pub fn commit_all(&mut self, cx: &mut Context<Self>) {
         self.commit_edit(cx);
@@ -1349,6 +1432,15 @@ impl NotebooksView {
 
     pub fn select_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
         self.commit_edit(cx);
+        self.commit_title(cx);
+        if self.state.selection.notebook.as_deref() != Some(id) && self.open_edits_refused(cx) {
+            self.error = Some(
+                "Your last changes here are not saved, and this project takes no edits now."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
         if self.documents && self.ed.in_flight {
             // Edits are still on their way to the server: this document stays up until they land.
             self.ed.switch_to = Some(id.to_owned());
@@ -1612,6 +1704,9 @@ impl NotebooksView {
         if self.pending_edit_text.is_some() {
             return; // the input is still being filled; a blur now is not a commit
         }
+        if !self.editable && self.box_typed_in(cx) {
+            return; // a write would be refused: the text stays in the box
+        }
         let Some(id) = self.editing.take() else {
             return;
         };
@@ -1682,25 +1777,26 @@ impl NotebooksView {
     }
 
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        if self.pending_rename_text.is_some() {
+        if self.pending_rename_text.is_some() || self.renaming.is_none() {
             return;
         }
-        let Some(id) = self.renaming.take() else {
+        let rename = self.pending_rename(cx);
+        if !self.editable && rename.is_some() {
             return;
-        };
-        let title = self.rename_input.read(cx).value().to_string();
-        let current = self
-            .state
-            .list
-            .iter()
-            .find(|n| n.id == id)
-            .map(|n| n.title.clone())
-            .unwrap_or_default();
-        if let Some(ops) = rename_ops(&id, &current, &title) {
+        }
+        self.renaming = None;
+        if let Some((id, title, ops)) = rename {
             self.state.set_title(&id, &title);
             self.write(ops, After::Nothing, cx);
         }
         cx.notify();
+    }
+
+    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.pending_rename_text = None;
+        if self.renaming.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The first press arms the button, the second deletes: a notebook or page is not recoverable.
@@ -2361,6 +2457,7 @@ impl NotebooksView {
                 let from = self.scroll_y();
                 if animate && (to - from).abs() > 1.0 {
                     self.scroll_anim = Some(ScrollAnim {
+                        page: id,
                         from,
                         to,
                         start: Instant::now(),
@@ -2642,6 +2739,23 @@ impl Render for NotebooksView {
             && self.popover_focus.contains_focused(window, cx)
         {
             self.view_focus.focus(window, cx);
+        }
+        if std::mem::take(&mut self.save_left_fields) && self.editable {
+            let left = |input: &Entity<InputState>| !input.focus_handle(cx).is_focused(window);
+            let (edit, rename, title) = (
+                left(&self.input),
+                left(&self.rename_input),
+                left(&self.title_input),
+            );
+            if edit {
+                self.commit_edit(cx);
+            }
+            if rename {
+                self.commit_rename(cx);
+            }
+            if title {
+                self.commit_title(cx);
+            }
         }
         if let Some(text) = self.pending_edit_text.take() {
             self.input.update(cx, |input, cx| {
@@ -5132,7 +5246,7 @@ impl NotebooksView {
                     .px(px(12.0))
                     .border_b_1()
                     .border_color(p.border)
-                    .child(if self.title_edit {
+                    .child(if self.title_edit.is_some() {
                         // Click-to-rename in place, as the title of a Google Doc: Enter or a click
                         // elsewhere saves, Escape leaves it.
                         div()
@@ -6706,36 +6820,36 @@ impl NotebooksView {
 
     /// A click on the document's title in the header: it becomes a field.
     pub fn begin_title_edit(&mut self, cx: &mut Context<Self>) {
-        if !self.documents || !self.editable || self.title_edit {
+        if !self.documents || !self.editable || self.title_edit.is_some() {
             return;
         }
-        let Some(title) = self.state.selected_notebook().map(|n| n.title.clone()) else {
-            return;
-        };
-        self.commit_edit(cx);
-        self.title_edit = true;
-        self.pending_title_text = Some(title);
-        cx.notify();
-    }
-
-    pub fn title_editing(&self) -> bool {
-        self.title_edit
-    }
-
-    fn commit_title(&mut self, cx: &mut Context<Self>) {
-        if self.pending_title_text.is_some() || !self.title_edit {
-            return;
-        }
-        self.title_edit = false;
-        let Some((id, current)) = self
+        let Some((id, title)) = self
             .state
             .selected_notebook()
             .map(|n| (n.id.clone(), n.title.clone()))
         else {
             return;
         };
-        let title = self.title_input.read(cx).value().to_string();
-        if let Some(ops) = rename_ops(&id, &current, &title) {
+        self.commit_edit(cx);
+        self.title_edit = Some(id);
+        self.pending_title_text = Some(title);
+        cx.notify();
+    }
+
+    pub fn title_editing(&self) -> bool {
+        self.title_edit.is_some()
+    }
+
+    fn commit_title(&mut self, cx: &mut Context<Self>) {
+        if self.pending_title_text.is_some() || self.title_edit.is_none() {
+            return;
+        }
+        let rename = self.pending_title(cx);
+        if !self.editable && rename.is_some() {
+            return;
+        }
+        self.title_edit = None;
+        if let Some((id, title, ops)) = rename {
             self.state.set_title(&id, &title);
             self.write(ops, After::Nothing, cx);
         }
@@ -6744,7 +6858,7 @@ impl NotebooksView {
 
     fn cancel_title(&mut self, cx: &mut Context<Self>) {
         self.pending_title_text = None;
-        if std::mem::take(&mut self.title_edit) {
+        if self.title_edit.take().is_some() {
             cx.notify();
         }
     }
