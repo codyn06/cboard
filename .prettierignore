@@ -11,3 +11,5 @@ plan
 package-lock.json
 *.md
 crates/cboard-desktop/gen/
+# WiX installer XML; Prettier takes .wxs for JavaScript.
+*.wxs
