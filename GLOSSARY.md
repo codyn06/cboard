@@ -13,8 +13,9 @@ _Avoid_: graph node (that is knowledge, which only agents write).
 
 ## Boards
 
-**Board (whiteboard).** An older Excalidraw canvas with a `surface` of `human` or `ai` (D-19), shown by
-`apps/web`. New canvases belong to the scene. Docs say "board"; the database tables are named
+**Board (whiteboard).** An older Excalidraw canvas with a `surface` of `human` or `ai` (D-19). No
+client shows boards since 0.4.0: the scene holds a copy, and agents still reach the originals through
+MCP. New canvases belong to the scene. Docs say "board"; the database tables are named
 `whiteboards`, `whiteboard_elements`, `whiteboard_seq`, `whiteboard_files` and
 `whiteboard_element_log`.
 
@@ -26,8 +27,9 @@ on it (D-20); `source_board_ids` optionally names human boards it derives from (
 
 ## Clients and sync
 
-**Primary client.** The GPUI desktop app. New client work goes here. The Tauri app stays the released
-one until GPUI is in the release workflow, and `/next` is deprecated.
+**Desktop app.** The GPUI app, cboard's only client since 0.4.0. It runs the local server itself and,
+by default, keeps it running in the tray when its window is closed.
+_Avoid_: web app, web UI, primary client (there is no other).
 
 **Relay.** A small server that passes sync updates between the computers sharing a project. Anyone can
 host one.
@@ -55,7 +57,7 @@ _Avoid_: purge, hard delete.
 project; the project id, links and tokens stay the same.
 _Avoid_: retitle, move.
 
-**Theme.** The colour scheme of the web app on one device: light, dark or match system (follows the
+**Theme.** The colour scheme of the desktop app on one device: light, dark or match system (follows the
 operating system). It is not stored on the server and does not change board or graph content.
 _Avoid_: skin, appearance mode.
 
@@ -67,12 +69,13 @@ never public. _Avoid_: published node, shared node.
 
 ## Journal
 
-**Journal.** A project's dated research log, kept outside the graph. Each project has a human
-journal and an AI journal. _Avoid_: diary, notes (as a feature name).
+**Journal.** A project's dated research log, kept outside the graph: a human journal and an AI
+journal. Retired by the owner on 2026-12-12; only the MCP tools still reach it. _Avoid_: diary, notes (as a feature name).
 
-**Human journal.** The journal people write in the web app. Agents read it and never write it.
+**Human journal.** The journal people wrote in the web app up to v0.3.0. Agents read it and never write
+it.
 
-**AI journal.** The journal agents write through MCP. People read it and never edit it.
+**AI journal.** The journal agents write through MCP. People never edit it.
 
 **Journal entry.** One dated entry: title, Markdown body, kind (`did`, `plan`, `idea`, `note`),
 tags and author. A `plan` entry can be marked done.
