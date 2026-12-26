@@ -1,24 +1,38 @@
 //! Zero-token, active-project-scoped `/mcp` journal tool tests.
 
 mod common;
+use cboard_core::seams::{Clock, SystemIdGen};
+use cboard_storage::{access::Principal, journal};
 use common::{mcp::*, world::*, *};
 use serde_json::{json, Value};
 
 const NOW_PLUS: &str = "2999-01-01T00:00:00Z";
 
+/// An entry a person wrote, as older versions stored it.
+fn human_entry(app: &TestApp, project: &str, input: Value) -> String {
+    let who = Principal::Human {
+        id: app.user.clone(),
+    };
+    let entry = journal::create(
+        &app.db,
+        &SystemIdGen,
+        app.clock.now(),
+        &who,
+        project,
+        &input,
+    );
+    entry.unwrap()["id"].as_str().unwrap().to_owned()
+}
+
 async fn world() -> (World, String) {
     let mut w = World::new().await;
     let p = w.p.clone();
     set_active(&mut w.app, Some(&p)).await;
-    let r = w
-        .app
-        .post(
-            &format!("/v1/projects/{p}/journal"),
-            json!({"kind": "plan", "title": "A plan", "body_md": "- [ ] step"}),
-        )
-        .await;
-    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
-    let id = r.json()["id"].as_str().unwrap().to_owned();
+    let id = human_entry(
+        &w.app,
+        &p,
+        json!({"kind": "plan", "title": "A plan", "body_md": "- [ ] step"}),
+    );
     w.app.advance_secs(1);
     (w, id)
 }

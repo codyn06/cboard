@@ -1,5 +1,5 @@
-//! PDF import and page rendering over HTTP (#285). The `pdf` tests need the feature (on under
-//! `--workspace`, where cboard-desktop enables it); `cargo test -p cboard-server` runs the 501 path.
+//! PDF import and page rendering over HTTP (#285). The `pdf` tests need the feature:
+//! `cargo test -p cboard-server --features pdf`. Without it only the 501 path runs.
 
 mod common;
 use axum::{body::Body, http::header};

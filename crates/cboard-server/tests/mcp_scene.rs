@@ -221,7 +221,7 @@ async fn an_agent_may_delete_a_scene_node_a_person_made() {
     assert_eq!(code(&r), "NODE_NOT_FOUND");
 }
 
-/// #286: a frame drawn in /next stores `w`/`h` (S1) and frame-local child x/y; `inspect_ui_frame`
+/// #286: a frame drawn in the app stores `w`/`h` (S1) and frame-local child x/y; `inspect_ui_frame`
 /// reports that geometry.
 #[tokio::test]
 async fn inspect_ui_frame_reads_frames_made_over_http() {

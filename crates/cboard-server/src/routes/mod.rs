@@ -2,9 +2,7 @@
 //! did (id segments, then content type, then size, then JSON, then fields) and then call storage.
 
 mod account;
-pub(crate) mod boards;
 pub(crate) mod graph;
-mod journal;
 mod pdf;
 mod projects;
 mod scene;
@@ -36,11 +34,6 @@ pub enum Route<'a> {
     ProjectDelete(&'a str),
     NodeVisibility(&'a str, &'a str),
     Members(&'a str),
-    JournalList(&'a str),
-    JournalCreate(&'a str),
-    JournalUpdate(&'a str, &'a str),
-    JournalDelete(&'a str, &'a str),
-    JournalDone(&'a str, &'a str),
     SceneGet(&'a str),
     SceneOps(&'a str),
     PdfImport(&'a str),
@@ -77,11 +70,6 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("POST", ["v1", "projects", p, "visibility"]) => ProjectVisibility(p),
         ("PUT", ["v1", "projects", p, "nodes", n, "visibility"]) => NodeVisibility(p, n),
         ("GET", ["v1", "projects", p, "members"]) => Members(p),
-        ("GET", ["v1", "projects", p, "journal"]) => JournalList(p),
-        ("POST", ["v1", "projects", p, "journal"]) => JournalCreate(p),
-        ("PATCH", ["v1", "projects", p, "journal", e]) => JournalUpdate(p, e),
-        ("DELETE", ["v1", "projects", p, "journal", e]) => JournalDelete(p, e),
-        ("POST", ["v1", "projects", p, "journal", e, "done"]) => JournalDone(p, e),
         ("GET", ["v1", "projects", p, "scene"]) => SceneGet(p),
         ("POST", ["v1", "projects", p, "scene", "ops"]) => SceneOps(p),
         ("POST", ["v1", "projects", p, "pdf"]) => PdfImport(p),
@@ -118,11 +106,6 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         ProjectDelete(p) => projects::delete(call, p).await,
         NodeVisibility(p, n) => projects::node_visibility(call, p, n).await,
         Members(p) => account::members(call, p).await,
-        JournalList(p) => journal::list(call, p).await,
-        JournalCreate(p) => journal::create(call, p).await,
-        JournalUpdate(p, e) => journal::update(call, p, e).await,
-        JournalDelete(p, e) => journal::remove(call, p, e).await,
-        JournalDone(p, e) => journal::done(call, p, e).await,
         SceneGet(p) => scene::get(call, p).await,
         SceneOps(p) => scene::ops(call, p).await,
         PdfImport(p) => pdf::import(call, p).await,
@@ -154,7 +137,7 @@ pub(crate) fn str_field<'v>(body: &'v Value, key: &str) -> &'v str {
     body.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// `jsonObject`: journal and node-visibility bodies must be objects.
+/// `jsonObject`: node-visibility and sync bodies must be objects.
 pub(crate) fn json_object(v: Value) -> ApiResult<Map<String, Value>> {
     match v {
         Value::Object(m) => Ok(m),

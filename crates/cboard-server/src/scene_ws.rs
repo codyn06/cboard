@@ -1,11 +1,10 @@
-//! `/ws/scene/:project_id`: the `/next` shell's live channel (D3). Binary frames are ephemeral
+//! `/ws/scene/:project_id`: the desktop app's live channel (D3). Binary frames are ephemeral
 //! scene frames (`[tag][payload]`: presence, live strokes, asset notices) relayed both ways
-//! through the project's `SceneHub`, so other local tabs and the relay room loop see them. The
+//! through the project's `SceneHub`, so other local clients and the relay room loop see them. The
 //! server sends text frames: `{"type":"ready","mode":…}` once joined, `{"type":"perm","mode":…}`
 //! on a role change and `{"type":"changed"}` after every scene commit (the client refetches).
 //!
-//! Same rules as the board socket (`ws.rs`): the upgrade is always accepted and refusals close
-//! with a 44xx code; session plus membership; agents never get a socket; the permission poll
+//! The upgrade is always accepted and refusals close with a 44xx code; session plus membership; agents never get a socket; the permission poll
 //! closes revoked or expired sessions; unsent bytes over the limit close 1013. Viewers receive
 //! frames, and the frames they send are dropped.
 
@@ -13,12 +12,11 @@ use crate::{
     app::{blocking, AppState, Identity},
     csrf::same_site,
     errors::{map_access, ApiError, ApiResult},
-    ws::{lock, write_loop, Bucket, Out, Rate},
 };
 use axum::{
     body::{Body, Bytes},
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         FromRequestParts,
     },
     http::{header, request::Parts, HeaderMap, Response},
@@ -29,7 +27,10 @@ use cboard_core::{
 };
 use cboard_storage::access::{self, AccessError, Principal};
 use cboard_sync::hub::MAX_EPHEMERAL_BYTES;
-use futures_util::{stream::SplitStream, StreamExt};
+use futures_util::{
+    stream::{SplitSink, SplitStream},
+    SinkExt, StreamExt,
+};
 use serde_json::json;
 use std::{
     collections::HashMap,
@@ -57,6 +58,74 @@ pub const FRAME_RATE: Rate = Rate {
 };
 /// Dropped frames within one second that close the socket 4429 (persistent abuse).
 const MAX_DROPS_PER_SECOND: u32 = 120;
+
+/// A token bucket: `per_second` refill, at most `burst` tokens.
+#[derive(Debug, Clone, Copy)]
+pub struct Rate {
+    pub per_second: f64,
+    pub burst: f64,
+}
+
+/// Socket timers and limits; tests shorten the timers.
+#[derive(Debug, Clone)]
+pub struct SocketOptions {
+    /// Idle sockets re-read their permission this often (expired sessions close 4401).
+    pub permission_poll: Duration,
+    /// Protocol ping; a socket that missed the previous pong is dropped.
+    pub heartbeat: Duration,
+    /// Unsent bytes per socket; more close it 1013.
+    pub max_buffered_bytes: usize,
+}
+
+impl Default for SocketOptions {
+    fn default() -> Self {
+        Self {
+            permission_poll: Duration::from_secs(2),
+            heartbeat: Duration::from_secs(30),
+            max_buffered_bytes: 8 * 1024 * 1024,
+        }
+    }
+}
+
+struct Bucket {
+    rate: Rate,
+    tokens: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    fn new(rate: Rate) -> Self {
+        Self {
+            rate,
+            tokens: rate.burst,
+            last: Instant::now(),
+        }
+    }
+
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        let refill = now.duration_since(self.last).as_secs_f64() * self.rate.per_second;
+        self.tokens = (self.tokens + refill).min(self.rate.burst);
+        self.last = now;
+        if self.tokens < 1.0 {
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+enum Out {
+    Text(String),
+    /// One ephemeral frame.
+    Binary(Bytes),
+    Ping,
+    Close(u16, &'static str),
+}
 
 struct Room {
     changed: broadcast::Sender<&'static str>,
@@ -236,7 +305,7 @@ async fn admit(
 }
 
 async fn run(st: Arc<AppState>, socket: WebSocket, headers: HeaderMap, project: String) {
-    let opts = st.boards.opts.clone();
+    let opts = st.scene_sockets.clone();
     let (sink, mut stream) = socket.split();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let buffered = Arc::new(AtomicUsize::new(0));
@@ -257,7 +326,7 @@ async fn run(st: Arc<AppState>, socket: WebSocket, headers: HeaderMap, project: 
             }
         },
     }
-    // Like the board socket: after our close, read (and discard) until the peer answers or 2 s
+    // After our close, read (and discard) until the peer answers or 2 s
     // pass, so a client still sending gets the close frame instead of a reset.
     c.close(1000, "");
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
@@ -271,6 +340,41 @@ async fn run(st: Arc<AppState>, socket: WebSocket, headers: HeaderMap, project: 
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
 }
 
+async fn write_loop(
+    mut sink: SplitSink<WebSocket, Message>,
+    mut rx: mpsc::UnboundedReceiver<Out>,
+    buffered: Arc<AtomicUsize>,
+) {
+    while let Some(o) = rx.recv().await {
+        let sent = match o {
+            Out::Text(t) => {
+                let n = t.len();
+                let r = sink.send(Message::Text(t.into())).await;
+                buffered.fetch_sub(n, Ordering::SeqCst);
+                r
+            }
+            Out::Binary(b) => {
+                let n = b.len();
+                let r = sink.send(Message::Binary(b)).await;
+                buffered.fetch_sub(n, Ordering::SeqCst);
+                r
+            }
+            Out::Ping => sink.send(Message::Ping(Bytes::new())).await,
+            Out::Close(code, reason) => {
+                let frame = CloseFrame {
+                    code,
+                    reason: reason.into(),
+                };
+                let _ = sink.send(Message::Close(Some(frame))).await;
+                break;
+            }
+        };
+        if sent.is_err() {
+            break;
+        }
+    }
+}
+
 async fn serve(
     st: &Arc<AppState>,
     c: &Conn,
@@ -279,7 +383,7 @@ async fn serve(
     a: Admitted,
     mut changed: broadcast::Receiver<&'static str>,
 ) {
-    let opts = &st.boards.opts;
+    let opts = &st.scene_sockets;
     let hub = st.sync.scene_hub(project);
     let me = hub.participant_id();
     let mut frames = hub.subscribe();
@@ -437,5 +541,17 @@ mod tests {
             Ok(Out::Close(1013, "slow_consumer"))
         ));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn bucket_refills() {
+        let mut b = Bucket::new(Rate {
+            per_second: 1000.0,
+            burst: 2.0,
+        });
+        assert!(b.take() && b.take());
+        assert!(!b.take());
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(b.take(), "refilled");
     }
 }

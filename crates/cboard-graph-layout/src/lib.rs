@@ -1,7 +1,7 @@
-//! Pure-Rust logic for the `/next` read-only Knowledge Graph surface (#318, decision
+//! Pure-Rust logic for the read-only Knowledge Graph surface (#318, decision
 //! `01a276ae-3ec7-7746-83c0-75c613a84cb9`): 6-group kind taxonomy, filtering, provenance parsing,
 //! Barnes-Hut force-directed layout, neighborhood focus, and zoom-dependent label visibility.
-//! Everything here is DOM-free and native-tested; browser canvas/DOM lives in `graph_web`.
+//! Nothing here draws; the desktop app's `graph_view` does.
 
 use cboard_canvas::{Aabb, Point};
 use cboard_core::repo_path;

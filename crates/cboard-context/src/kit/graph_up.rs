@@ -46,7 +46,7 @@ pub async fn graph_mode(mode: &str, root: &Path) -> i32 {
             return 1;
         }
     };
-    // The hosted graph: nothing to start and no dev PAT to issue; tokens come from the web app.
+    // The hosted graph: nothing to start and no dev PAT to issue; tokens come from that server.
     if target.hosted {
         if mode == "headers" {
             // No network call here: Claude Code waits on this helper, and the service may be asleep.

@@ -4,14 +4,9 @@ mod common;
 use cboard_core::seams::Clock;
 use cboard_storage::boards;
 use common::{mcp::*, world::*, *};
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{client::IntoClientRequest, http::HeaderValue, Message},
-};
 
-/// A person's element on a board, written the way a socket would.
+/// A person's element on a board, written straight to storage.
 fn put_human(app: &TestApp, board: &str, element: Value) {
     let wire = cboard_core::board::wire_element(&element).expect("a wire element");
     let now = app.clock.now();
@@ -419,55 +414,4 @@ async fn mcp_board_ops_batch_of_200_and_listing_pagination() {
         .collect();
     assert!(all.windows(2).all(|w| w[0] < w[1]));
     assert!(all.contains(&human.as_str()));
-}
-
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-async fn next_frame(ws: &mut Socket) -> Value {
-    loop {
-        let m = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
-            .await
-            .expect("a frame within 5 s")
-            .unwrap()
-            .unwrap();
-        if let tokio_tungstenite::tungstenite::Message::Text(t) = m {
-            let v: Value = serde_json::from_str(t.as_str()).unwrap();
-            if !(v["type"] == "presence" && v["peers"] == json!([])) {
-                return v;
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn mcp_board_agent_writes_reach_open_sockets() {
-    let Scene { mut w, .. } = scene().await;
-    let board = new_board(&mut w).await;
-    let addr = w.app.serve().await;
-    let mut req = format!("ws://{addr}/ws/boards/{board}")
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("origin", HeaderValue::from_str(ORIGIN).unwrap());
-    req.headers_mut().insert(
-        "cookie",
-        HeaderValue::from_str(&format!("cboard_session={}", w.app.cookie.clone().unwrap()))
-            .unwrap(),
-    );
-    let (mut ws, _) = connect_async(req).await.unwrap();
-    ws.send(Message::Text(
-        json!({"type": "hello", "protocol": 1, "lastSeq": null})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
-    assert_eq!(next_frame(&mut ws).await["type"], "snapshot");
-    let d = data(&ops(&mut w, &board, json!([create(3)])).await);
-    let id = d["accepted"][0]["id"].as_str().unwrap().to_owned();
-    let delta = next_frame(&mut ws).await;
-    assert_eq!(delta["type"], "delta");
-    assert_eq!(delta["elements"][0]["id"], id.as_str());
-    assert_eq!(delta["meta"][&id]["authorKind"], "agent");
 }

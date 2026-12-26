@@ -695,7 +695,7 @@ pub fn node_json(doc: &LoroDoc, node: &str) -> Result<Value, SceneError> {
     }))
 }
 
-/// The rich-text delta of each live text node in `ids` (others are left out), for the `/next`
+/// The rich-text delta of each live text node in `ids` (others are left out), for the app's
 /// editor: the projection keeps plain text only.
 pub fn richtext_of(doc: &LoroDoc, ids: &[String]) -> HashMap<String, Value> {
     let tree = doc.get_tree(SCENE_TREE);

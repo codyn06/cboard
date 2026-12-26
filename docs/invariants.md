@@ -42,4 +42,4 @@ Source: `product-definition.md`, owner decisions in `decisions/product-redefinit
 - **INV-30 for views.** Document views and nodes never present structural checks as verification.
 - **Reviewer.** The Reviewer is a separate, deterministic (non-model) principal that applies graph contributions automatically unless they conflict (owner D-14). Its application is incorporation authority, never human review (INV-9, INV-18, INV-30).
 - **INV-16 and INV-26** apply to reviewer auto-apply: authority must be valid at commit time, and a validation or policy evaluation error must never apply a contribution; it rejects it back to the agent (no `NEEDS_REVIEW` queue for graph contributions; D-14).
-- **Human whiteboard.** Agents never write the older human whiteboards, at any layer: no MCP tool, a refusal in the access policy (`crates/cboard-core/src/policy.rs`), and a database trigger.
+- **Human whiteboard.** No client shows the older whiteboards since 0.4.0, but the rule stands: agents never write the human ones, at any layer: no MCP tool, a refusal in the access policy (`crates/cboard-core/src/policy.rs`), and a database trigger.

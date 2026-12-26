@@ -11,6 +11,7 @@ account, login or token.
 1. Install the desktop app, or put the `cboard` binary on your `PATH` (see the
    [README](../../README.md#quick-start)).
 2. Start it: open the desktop app, or run `cboard serve`. Both listen on `http://127.0.0.1:3847`.
+   `cboard serve` has no web page; people work in the desktop app.
 3. Once per computer, run `cboard setup`. Add `--dry-run` first to see what it will change.
 4. Once per repository, run `cboard init` in it. It uses the project named after the repository, or
    creates one, and writes `.cboard.json`.
@@ -47,7 +48,7 @@ Cursor, VS Code and other MCP clients can run the same stdio server:
 ```
 
 `cboard mcp` uses the project in the repository's `.cboard.json`. It forwards to the running app, and
-reads the database directly when the app is closed. An HTTP client can use
+reads the database directly when the app is not running. An HTTP client can use
 `http://127.0.0.1:3847/mcp/p/<project-id>`.
 
 ## Fill the graph
@@ -105,6 +106,24 @@ the project's content unencrypted, so use one you trust.
 Open **Settings** in the app to change the theme and your display name, and to rename, archive,
 restore or delete a project.
 
+### Closing the window
+
+Closing the window leaves cboard running in the system tray, so your agents stay connected. Click the
+tray icon, or start cboard again, to bring the window back. The tray menu also has **Copy MCP URL** and
+**Quit**. `Ctrl+Q` (`Cmd+Q` on macOS) quits too.
+
+Turn off **Keep running in the tray** in Settings to make closing the window quit. Some Linux desktops
+show no tray icons; there, closing the window always quits.
+
+## Moving from v0.3.0
+
+- The browser app is gone, and so are `cboard serve --open`, `--web-dir` and `--web-dist`.
+  `CBOARD_WEB_DIST` is ignored. Use the desktop app.
+- Your data stays. Whiteboards are copied into the project's canvases. Agents can still read the
+  original boards and the journals through MCP, but the app has no screen for them.
+- PDF import and viewing are not in the new app yet.
+- v0.3.0 does not offer the new version as an update. Download the installer and run it.
+
 ## Moving from the npm package or the hosted service
 
 Hosted mode and the `@codyn06/cboard` npm package are retired. To switch a repository:
@@ -118,8 +137,8 @@ older hosted server.
 
 ## Troubleshooting
 
-- **`graph unreachable`:** the app is not running. Open it, or run `cboard serve`.
-- **Port 3847 is in use:** another cboard is already running. Use that one, or run
+- **`graph unreachable`:** cboard is not running. Open it, or run `cboard serve`.
+- **Port 3847 is in use:** another cboard is already running, perhaps in the tray. Use that one, or run
   `cboard serve --port <n>` and set `server` in `.cboard.json` to match.
 - **The agent has no cboard tools:** rerun `cboard setup`, then restart the agent. In Claude Code,
   check `/mcp`.

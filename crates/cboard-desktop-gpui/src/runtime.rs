@@ -19,7 +19,7 @@ const DB_FILE: &str = "cboard.db";
 const SESSION_KEY_FILE: &str = "session.key";
 const SERVER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// Resolves the OS data directory using the same convention as `cboard-cli` and `cboard-desktop`.
+/// Resolves the OS data directory using the same convention as `cboard-cli`.
 pub fn resolve_data_dir() -> PathBuf {
     resolve_data_dir_with_env(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
 }
@@ -134,7 +134,7 @@ pub fn session_key(dir: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 
-fn write_secret_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_secret_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -225,7 +225,6 @@ impl EmbeddedServer {
 
         let mut server_cfg = ServerConfig::new(Arc::new(db), key, user);
         server_cfg.allowed_origins = ServerConfig::loopback_origins(actual_port);
-        server_cfg.embed_web = false;
         let _rt_guard = runtime.enter();
         let app = build_app(server_cfg).map_err(|e| e.to_string())?;
         drop(_rt_guard);

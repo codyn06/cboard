@@ -677,11 +677,35 @@ fn release_url(m: &Mock) -> String {
 }
 
 #[test]
+fn a_pre_release_is_older_than_its_release_only() {
+    let order = [
+        "0.3.0",
+        "0.4.0-beta.2",
+        "0.4.0-rc.1",
+        "0.4.0-rc.2",
+        "0.4.0-rc.10",
+        "0.4.0",
+        "0.4.1-rc.1",
+    ];
+    for (i, a) in order.iter().enumerate() {
+        for (j, b) in order.iter().enumerate() {
+            assert_eq!(is_older(a, b), i < j, "{a} older than {b}");
+        }
+    }
+    // Build metadata does not order versions.
+    assert!(!is_older("0.4.0+a", "0.4.0+b"));
+    let line = |latest| cboard_context::kit::drift::drift_line(Some("0.4.0-rc.1"), Some(latest));
+    assert!(line("0.4.0").contains("cboard 0.4.0-rc.1 is behind the latest release 0.4.0"));
+    assert_eq!(line("0.3.0"), "");
+}
+
+#[test]
 fn versions_compare_numerically() {
     assert!(is_older("0.9.0", "0.10.0"));
     assert!(!is_older("1.0.0", "1.0.0"));
     assert!(!is_older("2.0.0", "1.9.9"));
     assert!(!is_older("unknown", "1.0.0"));
+    assert!(!is_older("0.9.0", "unknown"));
     assert_eq!(
         cboard_context::kit::drift::drift_line(Some("0.1.0"), None),
         ""

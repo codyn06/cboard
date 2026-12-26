@@ -9,8 +9,7 @@ Requirements are in `product-definition.md`, terms in `../GLOSSARY.md`, and conv
 ## Requirements
 
 - **Rust**, stable toolchain. The workspace is `crates/`.
-- **Node.js 24+** and npm, for the React app in `apps/web` that the server embeds.
-- **Linux only:** the desktop libraries listed in `.github/workflows/checks.yml` (Tauri and GPUI).
+- **Linux only:** the desktop libraries listed in `.github/workflows/checks.yml`.
 
 There is no database to install. The server creates a SQLite file in its data directory and
 applies the migrations in `crates/cboard-storage/migrations` when it starts.
@@ -21,59 +20,44 @@ Always pass a throwaway `--data-dir` and `--port 0` in development. Without them
 your real database and takes port 3847, which the installed desktop app uses.
 
 ```sh
-npm install
-npm run build:web      # the React app that cboard-server embeds
-cargo run -p cboard-cli -- serve --data-dir /tmp/cboard-dev --port 0
+cargo run -p cboard-desktop-gpui -- --data-dir /tmp/cboard-dev --port 0   # the app
+cargo run -p cboard-cli -- serve --data-dir /tmp/cboard-dev --port 0      # only the server
 ```
 
-The server prints its address, for example `cboard listening on http://127.0.0.1:4100`. Open it in a
-browser. There is no login: the local server treats you as the owner. A new data directory has no
-projects, so create one in the app.
+There is no login: the local server treats you as the owner. A new data directory has no projects, so
+create one in the app. `cboard serve` prints its address, for example
+`cboard listening on http://127.0.0.1:4100`. It answers `/v1`, `/mcp`, `/ws/scene` and `/healthz`; `/`
+is only a short note, because there is no web app.
 
-Rerun `npm run build:web` after changing `apps/web`, or use the dev server below.
+## The desktop app
 
-## Clients
+`crates/cboard-desktop-gpui` is the only client. It runs the server inside its own process.
 
-| Client | Status | Run it |
-| --- | --- | --- |
-| GPUI desktop (`crates/cboard-desktop-gpui`) | Primary client, and the desktop app `release.yml` builds. See `../CONTRIBUTING.md` for local installers | `cargo run -p cboard-desktop-gpui -- --data-dir /tmp/cboard-dev --port 0` |
-| Tauri desktop (`crates/cboard-desktop`) | The desktop app up to v0.3.0. No longer released; CI still builds it until it is removed | Takes no `--data-dir` flag: it opens your real database. See `../CONTRIBUTING.md` for local builds |
-| React app (`apps/web`) | Served at `/`, and shown by the Tauri app | `cboard serve`, or the dev server below |
-| `/next` (`crates/cboard-web`) | Deprecated. No new features. It re-exports the shared notes code from `crates/cboard-notes` | `bash scripts/build-next.sh`, then `cboard serve` and open `/next` |
+- **Tray.** Closing the window keeps the process, the server and MCP running. The tray icon has Open,
+  Copy MCP URL and Quit. When the desktop has no tray (some Linux ones), or "Keep running in the tray"
+  is off in Settings, closing the window quits. `--server-url` and the benchmark flags never use the
+  tray.
+- **One app per data directory.** A second start with the same `--data-dir` shows the running app's
+  window and exits; its other flags are ignored. The lock is `desktop.lock` in the data directory, and
+  `desktop.instance` holds the running app's port and token.
+- **Unsaved edits.** Quitting and closing save first and ask if that fails. In a read-only project,
+  leaving the project or page asks before it drops edits that cannot be saved.
 
-### React dev server
-
-`vite` serves `apps/web` with hot reload and forwards `/v1`, `/mcp` and `/ws` to a running server. It
-refuses to start without `CBOARD_API_ORIGIN`, so it can never reach your real server by accident. Use
-the address `cboard serve` printed:
-
-```sh
-CBOARD_API_ORIGIN=http://127.0.0.1:4100 npm run dev -w @cboard/web
-```
-
-In PowerShell:
-
-```powershell
-$env:CBOARD_API_ORIGIN = 'http://127.0.0.1:4100'
-npm run dev -w @cboard/web
-```
-
-Open http://127.0.0.1:5393. `CBOARD_WEB_PORT` changes that port. `CBOARD_WEB_TLS_CERT` and
-`CBOARD_WEB_TLS_KEY` (file paths) serve it over HTTPS.
+`../CONTRIBUTING.md` says how to build installers.
 
 ## Checks
 
-Run these before opening a pull request. CI runs the same ones.
+Run these before opening a pull request. CI runs the same ones, with every
+test on Linux and a smaller set on Windows and macOS.
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-npm run format:check
-npm run typecheck
-npm run lint
-npm test
+# `pdf` is off by default, so the commands above skip its code
+cargo clippy -p cboard-server --all-targets --features pdf -- -D warnings
+cargo test -p cboard-server --features pdf
 ```
 
 Tests create their own temporary data directories. A new test must do the same and must never read
@@ -98,12 +82,10 @@ to the printed address, then follow [the user guide](guides/using-cboard.md).
 | --- | --- |
 | `crates/cboard-core` | Domain rules: graph, scene and policy |
 | `crates/cboard-storage` | SQLite storage, search and migrations |
-| `crates/cboard-server` | HTTP API, WebSockets, MCP, embedded web apps |
+| `crates/cboard-server` | HTTP API, the scene WebSocket and MCP |
 | `crates/cboard-sync`, `crates/cboard-relay` | Loro sync engine, and the relay that connects devices |
 | `crates/cboard-context` | Code, docs and issue sync, and agent setup |
 | `crates/cboard-cli` | The `cboard` binary |
-| `crates/cboard-canvas`, `crates/cboard-graph-layout` | Shared geometry, ink and graph layout |
-| `crates/cboard-notes` | Shared notebook, page and block rules, and the scene rows clients read |
-| `crates/cboard-desktop-gpui`, `crates/cboard-desktop`, `crates/cboard-web` | Clients, see [Clients](#clients) |
-| `apps/web` | React app |
-| `packages/board-protocol` | Board sync message types for `apps/web` |
+| `crates/cboard-canvas`, `crates/cboard-graph-layout` | Geometry, ink and graph layout, without UI code |
+| `crates/cboard-notes` | Notebook, page and block rules, and the scene rows the app reads |
+| `crates/cboard-desktop-gpui` | The desktop app |

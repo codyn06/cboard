@@ -8,7 +8,7 @@ use super::{
     tools_graph::{blocking, int, text, uuid, Args, Out},
     ToolFail,
 };
-use crate::{app::AppState, ws::notify_board_changed};
+use crate::app::AppState;
 use cboard_core::{
     policy::{Action, Surface},
     text::js_trim,
@@ -226,7 +226,6 @@ pub async fn apply_ai_board_ops(st: &Arc<AppState>, p: Principal, id: String, a:
     })
     .await?;
     if result["accepted"].as_array().is_some_and(|l| !l.is_empty()) {
-        notify_board_changed(st, &board_id).await;
         st.sync.notify_local_change(&notify_pid);
     }
     Ok(result)

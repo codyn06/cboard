@@ -11,6 +11,7 @@ use crate::{
     },
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
+    lifecycle::{self, Place},
     modal_view::{new_modal_input, render_modal, AppModal},
     model::{
         build_commands, filter_commands, is_refused_error, push_toast, remaining_spin_duration,
@@ -61,11 +62,12 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, quad, size, AnyElement, App, AppContext as _, BorderStyle, Bounds, Context, Entity,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
-    KeyUpEvent, MouseButton, MouseMoveEvent, ParentElement as _, PathBuilder, PathPromptOptions,
-    Pixels, PromptButton, PromptLevel, Render, ScrollHandle, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    px, quad, size, AnyElement, AnyWindowHandle, App, AppContext as _, BorderStyle, Bounds,
+    Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseMoveEvent, ParentElement as _, PathBuilder,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
+    WeakEntity, Window,
 };
 use gpui_kit::{canvas, fill, point};
 use serde_json::{json, Value};
@@ -101,12 +103,16 @@ actions!(
         NudgeLeftBig,
         NudgeRightBig,
         NudgeUpBig,
-        NudgeDownBig
+        NudgeDownBig,
+        Quit
     ]
 );
 
 pub fn register_keybindings(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.defer(lifecycle::quit));
     cx.bind_keys([
+        KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-k", TogglePalette, None),
         KeyBinding::new("cmd-k", TogglePalette, None),
         KeyBinding::new("ctrl-\\", ToggleSidebars, None),
@@ -252,6 +258,8 @@ pub struct LaunchConfig {
     pub initial_prefs: AppPrefs,
     pub initial_project: Option<String>,
     pub initial_surface: Option<Surface>,
+    /// The surface to show once the last active project is open again.
+    pub restore_surface: Option<Surface>,
     pub initial_theme_override: Option<ThemePreference>,
     pub bench_zoom_steps: Option<usize>,
     pub bench_out: Option<PathBuf>,
@@ -267,6 +275,7 @@ impl Default for LaunchConfig {
             initial_prefs: AppPrefs::default(),
             initial_project: None,
             initial_surface: None,
+            restore_surface: None,
             initial_theme_override: None,
             bench_zoom_steps: None,
             bench_out: None,
@@ -397,6 +406,15 @@ struct QueuedSceneWrite {
 /// How long a closing window waits for its last writes before it asks.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const CLOSE_POLL: Duration = Duration::from_millis(25);
+/// How long writes may take when the system ends the app; Windows allows it about five seconds.
+const EXIT_WAIT: Duration = Duration::from_secs(1);
+
+/// Where a switch that would drop typed text goes.
+enum LeaveTo {
+    Project(String),
+    Home,
+    Page(String),
+}
 
 pub struct CboardApp {
     focus_handle: FocusHandle,
@@ -439,6 +457,7 @@ pub struct CboardApp {
     open_doc_path: Option<String>,
     search_input: Entity<InputState>,
     pending_restore_project: Option<String>,
+    restore_surface: Option<Surface>,
 
     active_project_id: Option<String>,
     active_page_id: Option<String>,
@@ -513,6 +532,9 @@ pub struct CboardApp {
 
     /// The window was asked to close and waits for the last writes, or for the user's answer.
     closing: bool,
+    window: AnyWindowHandle,
+    /// The user is being asked whether to leave a project that does not take what they typed.
+    asking_to_leave: bool,
     /// How many failed writes the UI has dealt with; a closing window asks about any after these.
     failures_seen: usize,
 
@@ -774,6 +796,7 @@ impl CboardApp {
             open_doc_path: None,
             search_input,
             pending_restore_project,
+            restore_surface: config.restore_surface,
             active_project_id: initial_project.clone(),
             active_page_id: None,
             pages: Vec::new(),
@@ -842,6 +865,8 @@ impl CboardApp {
             edit_refused: false,
             left_rail_renders,
             closing: false,
+            window: window.window_handle(),
+            asking_to_leave: false,
             failures_seen: 0,
             _subscriptions: vec![
                 sub_search,
@@ -974,10 +999,12 @@ impl CboardApp {
                 };
                 answer.await == Ok(1)
             };
-            let _ = this.update_in(cx, |app, window, _| {
+            let _ = this.update_in(cx, |app, window, cx| {
                 app.closing = false;
                 if close {
                     window.remove_window();
+                } else {
+                    lifecycle::quit_cancelled(cx);
                 }
             });
         })
@@ -993,13 +1020,84 @@ impl CboardApp {
         {
             view.update(cx, |v, cx| v.commit_all(cx));
         }
-        if !self.canvas_edits_refused(cx) {
-            self.flush_pending_canvas_edits(cx);
+        self.flush_pending_canvas_edits(cx);
+    }
+
+    /// The system ends the app now: sends what is typed and gives the server a moment to take it.
+    pub fn save_before_exit(&mut self, cx: &mut Context<Self>) {
+        self.commit_unsaved(cx);
+        let deadline = Instant::now() + EXIT_WAIT;
+        while self.api.as_ref().is_some_and(|a| a.writes_in_flight() > 0)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
-    /// Typed on the canvas or in the inspector, in a project that does not take edits now:
-    /// submitting would drop it.
+    /// The window was asked to close and is still saving or asking.
+    pub fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    /// Where a window opened later should start.
+    pub fn place(&self) -> Place {
+        Place {
+            prefs: self.prefs.clone(),
+            project: self.active_project_id.clone(),
+            surface: self.surface,
+        }
+    }
+
+    pub fn set_close_to_tray(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.close_to_tray = on;
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Stops a switch that would drop text the project does not take now, and asks the user about
+    /// it. The switch happens after that if they want it.
+    fn ask_before_leaving(&mut self, refused: bool, to: LeaveTo, cx: &mut Context<Self>) -> bool {
+        if !refused || self.active_project_id.is_none() {
+            return false;
+        }
+        if self.asking_to_leave {
+            return true;
+        }
+        self.asking_to_leave = true;
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let answer = window.update(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    "Some changes are not saved",
+                    Some("This project takes no changes right now, so cboard cannot save what you typed. If you switch, it will be lost."),
+                    &[
+                        PromptButton::cancel("Stay"),
+                        PromptButton::new("Switch anyway"),
+                    ],
+                    cx,
+                )
+            });
+            let leave = match answer {
+                Ok(answer) => answer.await == Ok(1),
+                Err(_) => false,
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.asking_to_leave = false;
+                if leave {
+                    match to {
+                        LeaveTo::Project(id) => app.open_project_now(id, None, cx),
+                        LeaveTo::Home => app.switch_surface_now(Surface::Home, None, cx),
+                        LeaveTo::Page(id) => app.switch_page_now(id, cx),
+                    }
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// Typed on the canvas or in the inspector, in a project that does not take edits now.
     fn canvas_edits_refused(&self, cx: &App) -> bool {
         !self.is_canvas_editable()
             && (self.viewport.read(cx).has_unsaved_text(cx)
@@ -1312,6 +1410,9 @@ impl CboardApp {
                         .any(|p| p.id == restore_id && !p.archived)
                     {
                         self.open_project(restore_id, None, cx);
+                        if let Some(surface) = self.restore_surface.take() {
+                            self.switch_surface(surface, None, cx);
+                        }
                     } else {
                         self.prefs.last_active_project = None;
                         self.persist_prefs();
@@ -2499,6 +2600,18 @@ impl CboardApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        let refused = self.edits_refused(cx);
+        if !self.ask_before_leaving(refused, LeaveTo::Project(project_id.clone()), cx) {
+            self.open_project_now(project_id, window, cx);
+        }
+    }
+
+    fn open_project_now(
+        &mut self,
+        project_id: String,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(w) = window {
             self.focus_handle.focus(w, cx);
         } else if self.modal.is_none() && !self.palette_open {
@@ -2644,6 +2757,14 @@ impl CboardApp {
         if self.active_page_id.as_deref() == Some(page_id.as_str()) {
             return;
         }
+        // Notebooks and documents stay as they are when the canvas page changes.
+        let refused = self.canvas_edits_refused(cx);
+        if !self.ask_before_leaving(refused, LeaveTo::Page(page_id.clone()), cx) {
+            self.switch_page_now(page_id, cx);
+        }
+    }
+
+    fn switch_page_now(&mut self, page_id: String, cx: &mut Context<Self>) {
         self.reset_active_page_for_fetch(Some(page_id.clone()), cx);
         if let Some(pid) = self.active_project_id.clone() {
             self.fetch_scene_for(&pid, Some(page_id), true, cx);
@@ -2652,6 +2773,19 @@ impl CboardApp {
     }
 
     pub fn switch_surface(
+        &mut self,
+        surface: Surface,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        // Home closes the project; the other surfaces keep it open.
+        let refused = surface == Surface::Home && self.edits_refused(cx);
+        if !self.ask_before_leaving(refused, LeaveTo::Home, cx) {
+            self.switch_surface_now(surface, window, cx);
+        }
+    }
+
+    fn switch_surface_now(
         &mut self,
         surface: Surface,
         window: Option<&mut Window>,
@@ -3011,7 +3145,12 @@ impl CboardApp {
             .any(|item| matches(&item.project_id, &item.page_id))
     }
 
+    /// Submits what is typed on the canvas and in the inspector. Text the project does not take
+    /// now stays in its field: submitting would drop it.
     fn flush_pending_canvas_edits(&mut self, cx: &mut Context<Self>) {
+        if self.canvas_edits_refused(cx) {
+            return;
+        }
         let events = self.viewport.update(cx, |vp, cx| {
             if vp.is_editing_text() {
                 vp.finish_inline_text_edit(None, false, cx)
@@ -4404,6 +4543,7 @@ impl CboardApp {
             CommandKind::Undo => self.trigger_undo(cx),
             CommandKind::Redo => self.trigger_redo(cx),
             CommandKind::RefreshProjects => self.refresh_projects(cx),
+            CommandKind::Quit => cx.defer(lifecycle::quit),
         }
         if let Some(w) = window_opt {
             focus.focus(w, cx);
@@ -4999,6 +5139,8 @@ impl Render for CboardApp {
                     workspace_error: self.workspace_error.as_deref(),
                     workspace_input: &self.workspace_input,
                     is_loopback,
+                    close_to_tray: self.prefs.close_to_tray,
+                    tray_shown: lifecycle::tray_shown(cx),
                     mcp_copied: self.mcp_copied,
                     scroll_handle: &self.settings_scroll,
                 },
@@ -5994,7 +6136,7 @@ fn inspector_meta_unchanged(layer: &crate::scene::Layer, key: &str, value: &Valu
     cur.is_some_and(|c| (c - next).abs() < 1e-4)
 }
 
-/// Vector reproduction of `crates/cboard-web/src/icons.rs::brand_svg` (`#1d4ed8` rounded square,
+/// The brand mark (`#1d4ed8` rounded square,
 /// `#93c5fd` connectors, `#ffffff` three-node graph).
 fn render_brand_mark(size_px: f32) -> AnyElement {
     canvas(
@@ -6052,6 +6194,13 @@ mod tests {
     use super::*;
     use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
 
+    /// On macOS Ctrl+A moves to the start of the line.
+    const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+
     fn test_app(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Root>, Entity<CboardApp>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -6061,15 +6210,7 @@ mod tests {
         let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
             let cfg = LaunchConfig {
                 server_url: "http://127.0.0.1:1".into(),
-                embedded_server: false,
-                data_dir: None,
-                prefs_path: None,
-                initial_prefs: Default::default(),
-                initial_project: None,
-                initial_surface: None,
-                initial_theme_override: None,
-                bench_zoom_steps: None,
-                bench_out: None,
+                ..LaunchConfig::default()
             };
             let app = cx.new(|cx| CboardApp::new(cfg, false, window, cx));
             app.update(cx, |a, cx| {
@@ -6272,7 +6413,7 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.render_frame(cx);
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         })
         .unwrap();
@@ -6302,7 +6443,7 @@ mod tests {
             window.render_frame(cx);
             window.render_frame(cx);
             window.click("inspector-x", cx);
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("77", cx);
         })
         .unwrap();
@@ -6410,6 +6551,210 @@ mod tests {
         cx.read(|cx| assert!(saved_texts(app, cx).contains(&"Typed".to_owned())));
     }
 
+    fn add_project(cx: &mut TestAppContext, app: &Entity<CboardApp>, id: &str) {
+        app.update(cx, |a, _| {
+            a.projects.push(ProjectEntry {
+                id: id.into(),
+                title: id.into(),
+                ..ProjectEntry::default()
+            })
+        });
+    }
+
+    fn active_project(cx: &TestAppContext, app: &Entity<CboardApp>) -> Option<String> {
+        app.read_with(cx, |a, _| a.active_project_id.clone())
+    }
+
+    /// Every way out of a project that would drop the text typed in it.
+    fn ways_out() -> [(&'static str, CommandKind, Option<String>); 3] {
+        let p2 = || Some("p2".to_owned());
+        [
+            (
+                "another project",
+                CommandKind::OpenProject("p2".into()),
+                p2(),
+            ),
+            // Opening it again reloads it.
+            (
+                "the same project",
+                CommandKind::OpenProject("p1".into()),
+                Some("p1".to_owned()),
+            ),
+            ("Home", CommandKind::GoSurface(Surface::Home), None),
+        ]
+    }
+
+    fn go(cx: &mut TestAppContext, app: &Entity<CboardApp>, to: &CommandKind) {
+        app.update(cx, |a, cx| {
+            a.execute_command_with_window(to.clone(), None, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn leaving_a_read_only_project_asks_before_it_drops_notebook_text(cx: &mut TestAppContext) {
+        for (name, to, lands_on) in ways_out() {
+            let (window, app) = open_notes(cx, Surface::Notebooks);
+            add_project(cx, &app, "p2");
+            type_in_a_new_box(cx, window, "Typed");
+            set_conn(cx, &app, ConnState::ReadOnly);
+
+            go(cx, &app, &to);
+            assert!(cx.has_pending_prompt(), "{name}");
+            // Asking twice shows one question.
+            go(cx, &app, &to);
+            cx.simulate_prompt_answer("Stay");
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt(), "{name}");
+            assert_eq!(active_project(cx, &app).as_deref(), Some("p1"), "{name}");
+            frame(cx, window, |window, _| {
+                assert_eq!(window.find("nb-block-input").value(), Some("Typed"));
+            });
+
+            go(cx, &app, &to);
+            cx.simulate_prompt_answer("Switch anyway");
+            cx.run_until_parked();
+            assert_eq!(active_project(cx, &app), lands_on, "{name}");
+            // What was typed is gone, so it cannot end up in a project that takes edits.
+            set_conn(cx, &app, ConnState::Live);
+            app.read_with(cx, |a, cx| {
+                assert!(!a.edits_refused(cx) && !a.unsaved(cx), "{name}")
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn leaving_a_project_that_takes_edits_does_not_ask(cx: &mut TestAppContext) {
+        for (name, to, lands_on) in ways_out() {
+            let (window, app) = open_notes(cx, Surface::Notebooks);
+            add_project(cx, &app, "p2");
+            type_in_a_new_box(cx, window, "Typed");
+            go(cx, &app, &to);
+            assert!(!cx.has_pending_prompt(), "{name}");
+            assert_eq!(active_project(cx, &app), lands_on, "{name}");
+        }
+    }
+
+    /// The canvas of p1 with "Typed" in a text layer, in a project that became read-only.
+    fn typed_on_a_read_only_canvas(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<CboardApp>) {
+        let (window, app) = test_app(cx);
+        add_project(cx, &app, "p2");
+        app.update(cx, |a, cx| {
+            let page = |id: &str| DesignPage {
+                id: id.into(),
+                title: id.into(),
+            };
+            let resp = SceneResponse {
+                nodes: vec![crate::scene::SceneNode {
+                    id: "t1".into(),
+                    kind: "TextNode".into(),
+                    parent: Some("page-1".into()),
+                    position: 0,
+                    title: String::new(),
+                    text: "Old".into(),
+                    meta: serde_json::json!({"x": 24.0, "y": 10.0, "w": 100.0, "h": 80.0}),
+                }],
+                truncated: false,
+                canvases: vec!["page-1".into(), "page-2".into()],
+                designs: vec!["page-1".into(), "page-2".into()],
+                design_pages: vec![page("page-1"), page("page-2")],
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
+            a.viewport
+                .update(cx, |vp, cx| vp.request_inline_text_edit("t1".into(), cx));
+        });
+        frame(cx, window, |window, cx| {
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        });
+        set_conn(cx, &app, ConnState::ReadOnly);
+        (window, app)
+    }
+
+    fn canvas_text_is_kept(cx: &mut TestAppContext, window: gpui_kit::WindowHandle<Root>) {
+        frame(cx, window, |window, _| {
+            assert_eq!(window.find("inline-text-editor").value(), Some("Typed"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn leaving_a_read_only_canvas_asks_before_it_drops_text(cx: &mut TestAppContext) {
+        let (window, app) = typed_on_a_read_only_canvas(cx);
+        go(cx, &app, &CommandKind::OpenProject("p2".into()));
+        cx.simulate_prompt_answer("Stay");
+        cx.run_until_parked();
+        assert_eq!(active_project(cx, &app).as_deref(), Some("p1"));
+        canvas_text_is_kept(cx, window);
+
+        app.update(cx, |a, cx| a.switch_page_from_rail("page-2".into(), cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Stay");
+        cx.run_until_parked();
+        app.read_with(cx, |a, _| {
+            assert_eq!(a.active_page_id.as_deref(), Some("page-1"))
+        });
+        canvas_text_is_kept(cx, window);
+
+        app.update(cx, |a, cx| a.switch_page_from_rail("page-2".into(), cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Switch anyway");
+        cx.run_until_parked();
+        app.read_with(cx, |a, cx| {
+            assert_eq!(a.active_page_id.as_deref(), Some("page-2"));
+            assert!(!a.edits_refused(cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn canvas_text_given_up_does_not_reach_the_next_project(cx: &mut TestAppContext) {
+        let (window, app) = typed_on_a_read_only_canvas(cx);
+        go(cx, &app, &CommandKind::OpenProject("p2".into()));
+        cx.simulate_prompt_answer("Switch anyway");
+        cx.run_until_parked();
+        assert_eq!(active_project(cx, &app).as_deref(), Some("p2"));
+        set_conn(cx, &app, ConnState::Live);
+        frame(cx, window, |_, _| ());
+        app.read_with(cx, |a, cx| {
+            assert!(!a.viewport.read(cx).has_unsaved_text(cx));
+            assert!(!a.inspector.read(cx).has_unsaved_fields());
+        });
+        assert_eq!(ask_to_close(cx, window), (true, false));
+    }
+
+    #[gpui_kit::test]
+    fn another_surface_of_a_read_only_project_keeps_the_canvas_text(cx: &mut TestAppContext) {
+        let (window, app) = typed_on_a_read_only_canvas(cx);
+        for surface in [Surface::Notebooks, Surface::Canvas] {
+            go(cx, &app, &CommandKind::GoSurface(surface));
+            assert!(!cx.has_pending_prompt());
+            frame(cx, window, |_, _| ());
+        }
+        canvas_text_is_kept(cx, window);
+        // It is saved once the project takes edits again.
+        set_conn(cx, &app, ConnState::Live);
+        assert_eq!(ask_to_close(cx, window), (true, false));
+        app.read_with(cx, |a, _| {
+            assert_eq!(a.scene().unwrap().get("t1").unwrap().node.text, "Typed");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_settings_switch_turns_closing_to_the_tray_off(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        let (_tx, rx) = mpsc::unbounded_channel();
+        // Only for its tray: this test's own window is `window`.
+        cx.update(|cx| lifecycle::start(LaunchConfig::default(), false, || true, rx, cx));
+        app.update(cx, |a, cx| {
+            a.embedded_server = true;
+            a.switch_surface(Surface::Settings, None, cx);
+        });
+        assert!(app.read_with(cx, |a, _| a.prefs.close_to_tray));
+        frame(cx, window, |window, cx| window.click("settings-tray", cx));
+        assert!(!app.read_with(cx, |a, _| a.prefs.close_to_tray));
+    }
+
     #[gpui_kit::test]
     fn a_notebook_text_box_keeps_its_text_when_the_project_becomes_read_only(
         cx: &mut TestAppContext,
@@ -6433,7 +6778,7 @@ mod tests {
             window.click(format!("nb-block-{id}"), cx)
         });
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         assert_kept_and_saved_later(cx, window, &app, "nb-block-input", ConnState::Offline);
@@ -6448,7 +6793,7 @@ mod tests {
         });
         frame(cx, window, |window, cx| window.click("nb-ctx-rename", cx));
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         assert_kept_and_saved_later(cx, window, &app, "nb-rename-input", ConnState::ReadOnly);
@@ -6459,7 +6804,7 @@ mod tests {
         let (window, app) = open_notes(cx, Surface::Documents);
         frame(cx, window, |window, cx| window.click("nb-header-title", cx));
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         assert_kept_and_saved_later(cx, window, &app, "nb-header-rename", ConnState::ReadOnly);
@@ -6523,7 +6868,7 @@ mod tests {
         let (window, app) = open_notes(cx, Surface::Documents);
         frame(cx, window, |window, cx| window.click("nb-header-title", cx));
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         set_conn(cx, &app, ConnState::Offline);
@@ -6558,7 +6903,7 @@ mod tests {
         let other_title = title(cx, &other);
         frame(cx, window, |window, cx| window.click("nb-header-title", cx));
         frame(cx, window, |window, cx| {
-            window.press("ctrl-a", cx);
+            window.press(SELECT_ALL, cx);
             window.input("Typed", cx);
         });
         set_conn(cx, &app, ConnState::ReadOnly);

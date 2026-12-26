@@ -50,6 +50,9 @@ pub struct AppPrefs {
     pub left_sidebar_width: f32,
     #[serde(default = "default_right_width")]
     pub right_sidebar_width: f32,
+    /// Closing the window keeps cboard running in the tray.
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
     #[serde(default)]
     pub last_active_project: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_relay_url")]
@@ -107,6 +110,7 @@ impl Default for AppPrefs {
             right_sidebar_open: s.right_open,
             left_sidebar_width: s.left_width,
             right_sidebar_width: s.right_width,
+            close_to_tray: true,
             last_active_project: None,
             default_relay_url: None,
             window_width: None,
@@ -234,6 +238,7 @@ mod tests {
             right_sidebar_open: true,
             left_sidebar_width: 310.0,
             right_sidebar_width: 999.0,
+            close_to_tray: false,
             last_active_project: Some("019a4000-0000-7000-8000-000000000011".into()),
             default_relay_url: None,
             window_width: Some(1440.0),
@@ -245,6 +250,7 @@ mod tests {
         let loaded = load_prefs(&path);
         assert_eq!(loaded.theme, ThemePreference::System);
         assert!(!loaded.left_sidebar_open);
+        assert!(!loaded.close_to_tray);
         assert!(loaded.right_sidebar_open);
         assert_eq!(loaded.left_sidebar_width, 310.0);
         assert_eq!(loaded.right_sidebar_width, SidebarState::RIGHT_MAX);
@@ -309,6 +315,7 @@ mod tests {
     fn a_prefs_file_from_before_the_ink_presets_loads_with_the_defaults() {
         let p = load_with("");
         others_kept(&p, "old file");
+        assert!(p.close_to_tray);
         assert_eq!(p.ink_presets.pen, PEN);
         assert_eq!(p.ink_presets.highlighter, HIGHLIGHTER);
         assert_eq!(p.ink_presets.eraser, ERASER);

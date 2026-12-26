@@ -130,7 +130,7 @@ pub struct Block {
     pub pos: usize,
     /// Heading depth 1 to 3 (`meta.level`, #316); 1 when unset or out of range.
     pub level: u8,
-    /// How a `list` block is marked (`meta.list`); a bullet when unset (what /next draws).
+    /// How a `list` block is marked (`meta.list`); a bullet when unset.
     pub list: ListStyle,
     /// Whether a task item is ticked (`meta.checked`).
     pub checked: bool,
@@ -144,7 +144,7 @@ pub struct Block {
 }
 
 /// How a block of a document is laid out (`meta.align`, `indent`, `font`, `size`, `divider`).
-/// None is stored when it is the default, so older clients and /next see the block as before.
+/// None is stored when it is the default, so older clients see the block as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BlockLook {
     pub align: Align,

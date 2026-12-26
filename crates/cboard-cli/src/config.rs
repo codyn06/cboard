@@ -9,7 +9,7 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 3847;
 
 pub const USAGE: &str = "usage:
-  cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--project ID_OR_NAME] [--workspace PATH] [--open]
+  cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--project ID_OR_NAME] [--workspace PATH]
   cboard db migrate [--data-dir PATH]
   cboard db import <FILE> [--data-dir PATH]
   cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH] [--timeout SECONDS]
@@ -45,10 +45,8 @@ options:
   --data-dir PATH       database and session key directory (env CBOARD_DATA_DIR, else OS default)
   --port N              listen port (default 3847, as the desktop app)
   --host HOST           loopback bind host (default 127.0.0.1; non-loopback refused)
-  --web-dir PATH        override embedded web bundle with a directory (env CBOARD_WEB_DIST)
   --project ID_OR_NAME  pin the active open project for MCP clients at startup
   --workspace PATH      bind that project's Workspace Docs to this git checkout (needs --project)
-  --open                open the server URL in the default browser after startup
   -V, --version         print version and exit
   -h, --help            print help and exit";
 
@@ -117,11 +115,9 @@ pub struct ServeConfig {
     pub data_dir: PathBuf,
     pub host: String,
     pub port: u16,
-    pub web_dir: Option<PathBuf>,
     pub project: Option<String>,
     /// `--workspace`: repository root bound to `project` at startup.
     pub workspace: Option<PathBuf>,
-    pub open_browser: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,21 +217,14 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
     let mut data_dir_flag: Option<PathBuf> = None;
     let mut host = DEFAULT_HOST.to_owned();
     let mut port = DEFAULT_PORT;
-    let mut web_dir = env("CBOARD_WEB_DIST").map(PathBuf::from);
     let mut project: Option<String> = None;
     let mut workspace: Option<PathBuf> = None;
-    let mut open_browser = false;
 
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == "-h" || arg == "--help" {
             return Ok(Command::Help);
-        }
-        if arg == "--open" {
-            open_browser = true;
-            i += 1;
-            continue;
         }
         let (flag, inline_val) = split_flag(arg);
         let next_val = |idx: &mut usize| -> Result<String, String> {
@@ -262,9 +251,7 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
                 let v = next_val(&mut i)?;
                 port = v.parse::<u16>().map_err(|_| format!("bad port {v}"))?;
             }
-            "--web-dir" | "--web-dist" => {
-                web_dir = Some(PathBuf::from(next_val(&mut i)?));
-            }
+            "--open" | "--web-dir" | "--web-dist" => return Err(web_ui_removed(flag)),
             "--project" => {
                 let v = next_val(&mut i)?;
                 if v.trim().is_empty() {
@@ -292,11 +279,14 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
         data_dir: resolve_data_dir(data_dir_flag, env),
         host,
         port,
-        web_dir,
         project,
         workspace,
-        open_browser,
     }))
+}
+
+/// Scripts from before 0.4.0 may still pass these flags.
+fn web_ui_removed(flag: &str) -> String {
+    format!("{flag} was removed in cboard 0.4.0 with the web app; use the cboard desktop app")
 }
 
 /// Validates and normalizes a loopback bind host (`localhost`, `127.0.0.0/8`, or `::1`/`[::1]`)
@@ -714,7 +704,6 @@ mod tests {
     fn serve_flag_precedence_over_env_and_os_default() {
         let env = |k: &str| match k {
             "CBOARD_DATA_DIR" => Some("/env/data".into()),
-            "CBOARD_WEB_DIST" => Some("/env/web".into()),
             _ => None,
         };
         let cmd = parse_args_with_env(
@@ -725,9 +714,6 @@ mod tests {
                 "--port=8080",
                 "--host",
                 "::1",
-                "--web-dir",
-                "/flag/web",
-                "--open",
             ]),
             env,
         )
@@ -738,12 +724,30 @@ mod tests {
                 data_dir: PathBuf::from("/flag/data"),
                 host: "::1".into(),
                 port: 8080,
-                web_dir: Some(PathBuf::from("/flag/web")),
                 project: None,
                 workspace: None,
-                open_browser: true,
             })
         );
+    }
+
+    #[test]
+    fn serve_names_the_removed_web_flags() {
+        for args in [
+            &["serve", "--open"][..],
+            &["serve", "--web-dir", "/web"],
+            &["serve", "--web-dir=/web"],
+            &["serve", "--web-dist", "/web"],
+            &["serve", "--port", "0", "--open"],
+        ] {
+            let err = parse_args_with_env(&vec_s(args), |_| None).unwrap_err();
+            assert!(
+                err.contains("was removed in cboard 0.4.0") && err.contains("desktop app"),
+                "{args:?}: {err}"
+            );
+        }
+        for flag in ["--open", "--web-dir", "--web-dist"] {
+            assert!(!USAGE.contains(flag), "{flag} is still in the help text");
+        }
     }
 
     #[test]
@@ -827,17 +831,14 @@ mod tests {
     fn serve_falls_back_to_env_then_os_default() {
         let with_env = |k: &str| match k {
             "CBOARD_DATA_DIR" => Some("/env/data".into()),
-            "CBOARD_WEB_DIST" => Some("/env/web".into()),
             _ => None,
         };
         let Command::Serve(cfg) = parse_args_with_env(&vec_s(&["serve"]), with_env).unwrap() else {
             panic!("expected serve");
         };
         assert_eq!(cfg.data_dir, PathBuf::from("/env/data"));
-        assert_eq!(cfg.web_dir, Some(PathBuf::from("/env/web")));
         assert_eq!(cfg.host, DEFAULT_HOST);
         assert_eq!(cfg.port, DEFAULT_PORT);
-        assert!(!cfg.open_browser);
 
         let os_env = |k: &str| match k {
             "LOCALAPPDATA" => Some("C:\\Users\\test\\AppData\\Local".into()),
@@ -849,7 +850,6 @@ mod tests {
             panic!("expected serve");
         };
         assert!(cfg.data_dir.ends_with("cboard"));
-        assert_eq!(cfg.web_dir, None);
     }
 
     #[test]

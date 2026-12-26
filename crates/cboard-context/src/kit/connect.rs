@@ -1549,7 +1549,7 @@ pub fn connect(options: &ConnectOptions, deps: &ConnectDeps) -> Fail<ConnectResu
     });
     if !local && (deps.env)(&token_env).is_none_or(|v| v.is_empty()) && !token_path.exists() {
         lines.push(format!(
-            "No token yet. In the cboard web app press \"Agent tokens\" in the project header; members choose graph:read, graph:contribute, graph:context; viewers are read-only (graph:read only). Then save it to {token_rel} or export {token_env}."
+            "No token yet. On the hosted server press \"Agent tokens\" in the project header; members choose graph:read, graph:contribute, graph:context; viewers are read-only (graph:read only). Then save it to {token_rel} or export {token_env}."
         ));
     }
     for reference in &references {

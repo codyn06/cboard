@@ -450,6 +450,7 @@ pub enum CommandKind {
     Undo,
     Redo,
     RefreshProjects,
+    Quit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -606,6 +607,14 @@ pub fn build_commands(
             kind: CommandKind::OpenProject(p.id.clone()),
         });
     }
+    // Last, away from the commands used most.
+    cmds.push(PaletteCommand {
+        id: "action:quit".into(),
+        group: "Workspace",
+        title: "Quit cboard".into(),
+        hint: "Ctrl+Q",
+        kind: CommandKind::Quit,
+    });
 
     cmds
 }

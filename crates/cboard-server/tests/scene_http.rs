@@ -1,4 +1,4 @@
-//! Scene HTTP for the /next shell: viewport reads (bbox, root, cap flag) and op writes through
+//! Scene HTTP for the desktop app: viewport reads (bbox, root, cap flag) and op writes through
 //! SceneStore, with the session, CSRF, origin and role rules of the board routes.
 
 mod common;
@@ -138,7 +138,7 @@ async fn scene_get_reads_past_2000_rows_and_caps_at_max_read_rows() {
     let r = app.get(&format!("/v1/projects/{p}/scene")).await.json();
     assert_eq!(r["nodes"].as_array().unwrap().len(), 2500);
     assert_eq!(r["truncated"], false);
-    // A rooted read (the /next design canvas) is under the same cap.
+    // A rooted read (a design canvas frame) is under the same cap.
     let canvas = r["canvases"][0].as_str().unwrap().to_owned();
     let rooted = app
         .get(&format!("/v1/projects/{p}/scene?root={canvas}"))

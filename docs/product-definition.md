@@ -1,17 +1,18 @@
 # cboard product definition (canonical)
 
-Status: **canonical, owner-approved requirements as of 2026-11-02, amended 2026-12-24.** This document
+Status: **canonical, owner-approved requirements as of 2026-11-02, amended 2026-12-26.** This document
 supersedes conflicting statements in `cboard_prd.md`, `cboard.research.md`, the
 research-job plan and the Q&A-first Phase 2 plan (see `archive/README.md`). Where the PRD
 and this document disagree, this document wins. Owner answers: `decisions/product-redefinition-2026-11-02.md`.
 Research behind each choice: `research/*.md`. Delivery plan: `plans/local-milestone.md`.
 
-**Owner decisions of 2026-12-24.** Where an older statement or a linked research document disagrees,
+**Owner decisions of 2026-12-24 to 2026-12-26.** Where an older statement or a linked research document disagrees,
 these win. They are recorded in the cboard graph.
 
 | Decision | Effect here |
 | --- | --- |
 | The GPUI desktop app replaces `/next` as the primary client | Section 2 |
+| The cutover is complete: the GPUI app is the only client. The React app, `/next` and the Tauri app are removed in 0.4.0 (2026-12-26) | Sections 2, 3.2, 5A and 11 |
 | Humans and agents share the scene content. INV-2 does not block agent writes to it | Sections 3, 7 and 8 |
 | Hosted mode (Node, PostgreSQL, Supabase) is retired. Devices sync through a relay | Sections 2, 7, 8, 9 and 11 |
 
@@ -29,7 +30,7 @@ A local-first, human–AI collaborative workspace that runs on the user's own co
 
 1. one **scene** that people and agents edit together: notebooks, canvases, documents, PDF
    annotations and design frames,
-2. the older **human and AI whiteboards**, which `apps/web` still serves,
+2. the older **human and AI whiteboards**, which agents reach through MCP and no client shows,
 3. a shared **knowledge graph** that replaces research, planning and handoff documents
    (owner D-15) and is written only by agents (D-17),
 4. **documents**: agent-written, cited pages organised for people to read (#148, supersedes D-16),
@@ -43,12 +44,13 @@ reviewer** (applier). The read-only **answering assistant** is deferred (owner D
 
 | Concern | Requirement |
 | --- | --- |
-| Primary client | The GPUI desktop app (`crates/cboard-desktop-gpui`). New client work goes here. |
-| Shipped desktop app | From the first release after v0.3.0, `.github/workflows/release.yml` builds the GPUI app. It takes over the Tauri app's identity: the MSI UpgradeCode, the bundle ID `com.codyn06.cboard` and the download names. Tauri installs (`crates/cboard-desktop`, v0.3.0 and older) are not offered it as an update until the GPUI app can update itself (owner, 2026-12-25). |
-| `/next` (`crates/cboard-web`) | Deprecated: no parity goal, and its routes and schemas need not stay compatible. GPUI imports the shared notes and model code from `crates/cboard-notes`; `cboard-web` only re-exports it and is removed after the cutover to GPUI. |
-| React app (`apps/web`) | Still served at `/`, and shown by the Tauri app. Its retirement date is **[Open]**. Browser support targets: `research/canvas-and-collaboration.md` section 10. |
+| Client | The GPUI desktop app (`crates/cboard-desktop-gpui`) is the only client. [Impl] The React app, `/next` and the Tauri app are removed, with the HTTP and WebSocket routes only they used. |
+| Background running | Closing the window keeps the app, its server and the MCP endpoint running in the system tray, where the user can open the window again, copy the MCP URL or quit. A setting turns this off, and then closing quits. Where the desktop has no tray, closing quits. Starting cboard again shows the running window. (owner, 2026-12-26) [Impl] |
+| Unsaved edits | Closing, quitting, or leaving a read-only project or page never drops unsaved edits without asking. [Req] [Impl] |
+| Released app | `.github/workflows/release.yml` builds it since v0.4.0-rc.1. It takes over the Tauri app's identity: the MSI UpgradeCode, the bundle ID `com.codyn06.cboard` and the download names. Tauri installs (v0.3.0 and older) are not offered it as an update until the GPUI app can update itself (owner, 2026-12-25). |
 | Application hosting | The app, API and MCP endpoint run on the user's computer, bound to loopback, with one SQLite database. There is no account or login. |
 | Other devices | Local-first sync through a relay (`cboard-sync`, `cboard-relay`), which anyone can host. |
+| Known gaps from v0.3.0 | PDF import and viewing: the server code stays, behind the `pdf` feature that no release turns on. The app has no screen for marking a graph node public. The app does not update itself. |
 | Hosted mode | Retired. No new work targets the Node, PostgreSQL and Supabase service. |
 | Inference | None (owner D-13, D-14). If it is revisited, credentials never reach a client, and where it runs is **[Open]**. |
 
@@ -70,9 +72,12 @@ reviewer** (applier). The read-only **answering assistant** is deferred (owner D
 
 ### 3.2 Older whiteboards
 
-These rules cover only the Excalidraw boards that `apps/web` serves (the `whiteboards` tables). They
-do not apply to the scene. Existing boards are also imported into the scene, where section 3.1
-applies to the copy.
+These rules cover only the Excalidraw boards in the `whiteboards` tables. They do not apply to the
+scene. Existing boards are also imported into the scene, where section 3.1 applies to the copy.
+
+Since 0.4.0 no client shows these boards, and their HTTP and WebSocket routes are gone (owner,
+2026-12-26). The data stays, and agents still use the board tools over MCP. What people can do with a
+board below therefore describes v0.3.0 and older; the limits on agents still apply.
 
 - **Human whiteboard.** Excalidraw-like canvas (shapes, arrows, text, images, freehand).
   Editable by authorized humans. External agents can **read only**: scene JSON, a derived
@@ -109,10 +114,10 @@ applies to the copy.
 - **Collaboration** is real-time with presence, Google-Docs-like; no pull-request workflow;
   no user-facing version history (internal revisions allowed). Reconnect and resync on
   unreliable connections; full offline editing not required. [Req]
-- **Implementation:** Excalidraw 0.18.1 with custom WebSocket sync and server-authoritative element
-  rows in SQLite. New work uses the scene instead (section 3.1). [Choice, owner D-8, 2026-12-08]
-  Board sync acknowledges each ops batch (per element accepted/rejected with server seq) and clients
-  resend unacknowledged elements after reconnect. [Req, owner D-21] [Impl]
+- **Implementation:** server-authoritative element rows in SQLite. Up to v0.3.0, Excalidraw 0.18.1
+  with custom WebSocket sync. New work uses the scene instead (section 3.1). [Choice, owner D-8, 2026-12-08]
+  Each ops batch is acknowledged per element (accepted or rejected, with the server seq). [Req, owner
+  D-21] [Impl]
 
 ## 4. Knowledge graph (owner D-15..D-18)
 
@@ -233,7 +238,11 @@ code context, graph/document views, then board work. All of these are built.
   `render_view(project_id, view)` returns a document's pages as Markdown. The older generated node
   listing stays available as a "raw graph listing". [Choice]
 
-## 5A. Journal (owner 2026-11-22)
+## 5A. Journal (owner 2026-11-22, retired 2026-12-12)
+
+The owner retired both journals on 2026-12-12. Since 0.4.0 the app has no Journal view and its routes
+are gone. The entries stay in the database, and the MCP journal tools keep working until they are
+retired separately (owner, 2026-12-26). The rules below still bind those tools.
 
 - Each project has two journals, the **human journal** and the **AI journal**: dated research-log
   entries in which people and agents note what they did and what they plan to do. Journals have
@@ -242,7 +251,7 @@ code context, graph/document views, then board work. All of these are built.
 - An entry has a title (1-200 characters), a Markdown body (at most 20,000 characters), a kind
   (`did`, `plan`, `idea` or `note`), up to 10 tags, its author and timestamps. A `plan` entry can be
   marked done. [Req]
-- People (editor or above) write the human journal in the web app's Journal view. Agents write
+- People (editor or above) wrote the human journal, up to v0.3.0. Agents write
   only the AI journal, through MCP `add_journal_entry` and `update_journal_entry`; they read both
   journals with `list_journal_entries`. Only an entry's author edits, ticks done or removes it.
   Removing archives the entry; it is never shown again. [Req]
@@ -330,7 +339,7 @@ Rules:
 5. Revocation and permission changes take effect on the next request or sync message.
    Revoking an agent's token is the owner's tool against a misbehaving writer.
 6. Project lifecycle (owner, #92; ADR `docs/adr/0001-archive-is-the-undo-window-for-project-deletion.md`):
-   only the project owner archives, restores or deletes a project, through the web app; agents
+   only the project owner archives, restores or deletes a project, through the desktop app; agents
    never do. An archived project is read-only for every principal (agent tokens keep read access;
    contributions and board writes are refused) and hidden from the main project list and from
    anonymous readers; restoring brings back its previous visibility. Only an archived project can be
@@ -348,7 +357,7 @@ Rules:
    120.
 9. Public nodes (owner 2026-11-22, #192): on a public project, a hand-written graph node is shown
    to anonymous readers and non-member agents only when it is marked public. Editors, admins and
-   the owner mark or unmark nodes in the web app; an agent may ask for a node to be public in
+   the owner mark or unmark nodes (the desktop app has no screen for it yet); an agent may ask for a node to be public in
    `submit_contribution`, which is honored when the token's user is an editor or above. Marking a
    node public is not a graph write (D-17 holds). Repository-derived and Project context nodes can
    never be marked public. Members always see every node.
@@ -357,7 +366,7 @@ Rules:
    making it public is confirmed first. Neither works on an archived project. Each rename and
    visibility change is added to the lifecycle record with the old and new value. Each signed-in
    person changes their own display name. Agents do none of these. The colour theme (light, dark
-   or match the system) is a per-device preference stored in the browser, not on the server.
+   or match the system) is a per-device preference stored by the app, not on the server.
 
 ## 9. Sharing [Req]
 
@@ -410,6 +419,7 @@ later roadmap; none blocks the whiteboard/MCP vertical slice. [Deferred]
    by default. Owners ask agents and can revoke tokens.
 8. [Closed, owner 2026-12-24] Server-side GitHub connector: dropped with hosted mode.
 9. [Resolved, D-24] Node vocabulary and layers confirmed; see section 4.
-10. [Open] What completes the cutover to GPUI, and when `crates/cboard-web` and `apps/web` are removed.
+10. [Resolved, owner 2026-12-26] The cutover to GPUI is complete: the other clients are removed in 0.4.0.
+    Still open: when PDF support returns, and when the board and journal MCP tools are retired.
 11. [Open] When to shut down any hosted service that still runs, and what happens to its data and
     backups.

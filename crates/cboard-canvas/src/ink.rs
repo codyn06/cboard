@@ -1,5 +1,5 @@
-//! Pen strokes for `/next` notebooks (#284): smoothing, decimation, pressure widths, hit tests,
-//! paragraph anchors and live-frame pacing. Pure, so it builds for wasm32 and is tested natively.
+//! Pen strokes for notebooks (#284): smoothing, decimation, pressure widths, hit tests,
+//! paragraph anchors and live-frame pacing. Pure: no UI and no storage.
 //! Coordinates are page-local world px (1 world px = 1 CSS px at zoom 1).
 
 use crate::{Aabb, Point};

@@ -8012,7 +8012,7 @@ fn relay_share_modal_lifecycle_and_shortcut_isolation(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_ne!(app.read(cx).share_state().unwrap().public, pub_before);
 
-        // No link to the deprecated /next client, which this app's server may not carry.
+        // There is no web page to link to.
         assert!(window.try_find("share-copy-link").is_none());
 
         // Empty relay URL validation -> error state while keeping modal open.

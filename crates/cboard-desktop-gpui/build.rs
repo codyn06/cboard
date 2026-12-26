@@ -2,10 +2,10 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=../cboard-desktop/icons/icon.ico");
+    println!("cargo:rerun-if-changed=packaging/icons/icon.ico");
     #[cfg(windows)]
     winresource::WindowsResource::new()
-        .set_icon("../cboard-desktop/icons/icon.ico")
+        .set_icon("packaging/icons/icon.ico")
         .set("ProductName", "cboard")
         .set("FileDescription", "cboard")
         .set("InternalName", "cboard")

@@ -1,4 +1,4 @@
-//! Scene HTTP for the `/next` shell (D3, thin client): viewport reads from the `scene_nodes`
+//! Scene HTTP for the desktop app (D3, thin client): viewport reads from the `scene_nodes`
 //! projection and writes through `SceneStore::write_ops`. The scene is the human layer, so reads
 //! need membership and writes a writer role on the human surface (the journal rules).
 
@@ -81,7 +81,7 @@ fn parse_query(raw: Option<&str>) -> ApiResult<Query> {
 /// the projection does not keep, so the editor can split and merge blocks without losing marks.
 /// `canvases` lists root canvases that were not imported from legacy whiteboards (S7); `designs`
 /// lists those with meta `surface: "design"` (#286), and `design_pages` the same canvases with
-/// their titles for the /next Pages list (#315).
+/// their titles for the Pages list (#315).
 pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
     let q = parse_query(call.query.as_deref())?;

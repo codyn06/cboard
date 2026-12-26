@@ -2,9 +2,7 @@
 node_modules/
 dist/
 build/
-.next/
 coverage/
-*.tsbuildinfo
 /target
 
 # Local environment and secrets
