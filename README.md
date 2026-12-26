@@ -15,8 +15,8 @@ Local-first whiteboards, knowledge graphs, and docs—built in Rust and SQLite f
 
 ### Desktop App
 
-1. Download the native installer for Windows (`.msi`), macOS (`.dmg`), or Linux (`.AppImage`) from [codyn06.github.io/cboard](https://codyn06.github.io/cboard/) or [GitHub Releases](https://github.com/codyn06/cboard/releases/latest).
-2. Install and launch **cboard**, then open a project. Closing the window minimizes it to the system tray so the built-in MCP server stays available at `http://127.0.0.1:3847/mcp`.
+1. Download the native installer for Windows (`.msi`), macOS (`.dmg`), or Linux (`.AppImage`; also `.deb` after v0.3.0) from [codyn06.github.io/cboard](https://codyn06.github.io/cboard/) or [GitHub Releases](https://github.com/codyn06/cboard/releases/latest).
+2. Install and launch **cboard**, then open a project. While it runs, its built-in MCP server is at `http://127.0.0.1:3847/mcp`. Up to v0.3.0, closing the window keeps the app and that server in the system tray. In later versions it quits both; use `cboard serve` (below) for a server that runs on its own.
 3. Run `cboard setup` once (Claude Code, Antigravity and Codex get a global `cboard mcp` server and the `cboard-graph` skill; Claude Code and Antigravity also get a `SessionStart` brief hook—Codex hooks are untouched, so Codex startup orientation relies on `~/.codex/AGENTS.md` calling `whoami` / `query_graph` when `.cboard.json` is present), then `cboard init` in each repository to bind it to a project. Zero-token localhost access, scoped to the repository's project. Or copy `.mcp.json.example` to `.mcp.json` (gitignored) to use `cboard mcp` in one repository only.
 
 ### Headless CLI + MCP
@@ -71,7 +71,7 @@ cboard sync status
   - `CBOARD_WEB_DIST` — serve the web UI from a local directory instead of the embedded bundle.
   - `CBOARD_RELAY_BIND`, `CBOARD_RELAY_DATA_DIR`, `CBOARD_RELAY_ADMIN_KEY` — bind address, storage path, and admin key for `cboard-relay` (and `cboard sync share`).
   - `CBOARD_WEB_PORT`, `CBOARD_API_ORIGIN`, `CBOARD_WEB_TLS_CERT`, `CBOARD_WEB_TLS_KEY` — optional Vite dev-server overrides in `apps/web/vite.config.ts`.
-- **Desktop builds & forks:** `crates/cboard-desktop/tauri.conf.json` enables signed updater artifacts pointing at upstream releases. For unsigned local builds without `TAURI_SIGNING_PRIVATE_KEY`, disable updater artifacts:
+- **Desktop builds & forks:** `scripts/package-desktop.sh` builds the installers; see [CONTRIBUTING.md](CONTRIBUTING.md). For the older Tauri app, `crates/cboard-desktop/tauri.conf.json` enables signed updater artifacts pointing at upstream releases. For unsigned local builds without `TAURI_SIGNING_PRIVATE_KEY`, disable updater artifacts:
   ```sh
   cd crates/cboard-desktop
   npx --yes @tauri-apps/cli@2 build --config '{"bundle":{"createUpdaterArtifacts":false}}'

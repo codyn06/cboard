@@ -32,7 +32,8 @@ No `.env` file is needed or loaded by any Rust binary. Optional process environm
 - `crates/cboard-storage/` — SQLite storage, FTS5 search, migrations
 - `crates/cboard-server/` — HTTP API, WebSocket sync, and local Streamable HTTP MCP (`/mcp`)
 - `crates/cboard-cli/` — `cboard` CLI binary (`serve`, `db`, `sync`)
-- `crates/cboard-desktop/` — Tauri v2 desktop wrapper embedding the web app and local server
+- `crates/cboard-desktop-gpui/` — the native desktop app (GPUI) with the local server inside; the one we release
+- `crates/cboard-desktop/` — the Tauri v2 desktop app released up to v0.3.0; kept building until it is removed
 - `crates/cboard-sync/` & `crates/cboard-relay/` — Loro CRDT sync engine and relay binary
 - `apps/web/` — React + TypeScript + Vite web interface (embedded into `cboard` / desktop builds)
 - `crates/cboard-context/` — code-layer indexing, docs/issues import and the connect kit (`cboard sync`, `cboard connect`, ...)
@@ -48,6 +49,20 @@ cargo run -p cboard-cli -- serve --open
 Because `cboard-server` and `cboard-desktop` embed `apps/web/dist/site`, re-run `npm run build:web` whenever you change frontend files before running Rust binaries or tests that check the embedded bundle.
 
 ### Building the Desktop App Locally (or in a Fork)
+
+`scripts/package-desktop.sh` builds the GPUI app and its installers, as `.github/workflows/release.yml` does. It needs [`cargo-packager`](https://github.com/crabnebula-dev/cargo-packager) 0.11.8 and Node.js; the script says how to install the packager. On Windows, run it in Git Bash with the MSVC toolchain:
+
+```sh
+RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc bash scripts/package-desktop.sh x86_64-pc-windows-msvc wix
+bash scripts/package-desktop.sh aarch64-apple-darwin app,dmg
+bash scripts/package-desktop.sh x86_64-unknown-linux-gnu deb,appimage
+```
+
+Installing the result replaces an installed cboard and opens your real data. To try a Windows build without installing it, unpack it with `msiexec /a <file>.msi /qn TARGETDIR=<empty folder>` and run `cboard.exe --data-dir <temp folder> --port 0`.
+
+The installers are not signed. A fork that publishes its own needs its own `identifier` in `crates/cboard-desktop-gpui/packaging/packager.json` and its own `UpgradeCode` in `packaging/main.wxs`.
+
+#### The Tauri app
 
 `crates/cboard-desktop/tauri.conf.json` has `bundle.createUpdaterArtifacts: true` and points `plugins.updater.pubkey` / `endpoints` at upstream releases. To build an unsigned desktop bundle locally without `TAURI_SIGNING_PRIVATE_KEY`:
 

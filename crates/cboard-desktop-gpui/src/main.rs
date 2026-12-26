@@ -169,6 +169,8 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
             let mut opts = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Linux finds the window's icon by this: the installer's desktop file is cboard.desktop.
+                app_id: Some("cboard".to_owned()),
                 ..TitleBar::window_options()
             };
 

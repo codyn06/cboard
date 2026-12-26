@@ -44,7 +44,7 @@ reviewer** (applier). The read-only **answering assistant** is deferred (owner D
 | Concern | Requirement |
 | --- | --- |
 | Primary client | The GPUI desktop app (`crates/cboard-desktop-gpui`). New client work goes here. |
-| Shipped desktop app | The Tauri app (`crates/cboard-desktop`) stays the released app until GPUI is built by `.github/workflows/release.yml`. |
+| Shipped desktop app | From the first release after v0.3.0, `.github/workflows/release.yml` builds the GPUI app. It takes over the Tauri app's identity: the MSI UpgradeCode, the bundle ID `com.codyn06.cboard` and the download names. Tauri installs (`crates/cboard-desktop`, v0.3.0 and older) are not offered it as an update until the GPUI app can update itself (owner, 2026-12-25). |
 | `/next` (`crates/cboard-web`) | Deprecated: no parity goal, and its routes and schemas need not stay compatible. GPUI imports the shared notes and model code from `crates/cboard-notes`; `cboard-web` only re-exports it and is removed after the cutover to GPUI. |
 | React app (`apps/web`) | Still served at `/`, and shown by the Tauri app. Its retirement date is **[Open]**. Browser support targets: `research/canvas-and-collaboration.md` section 10. |
 | Application hosting | The app, API and MCP endpoint run on the user's computer, bound to loopback, with one SQLite database. There is no account or login. |
