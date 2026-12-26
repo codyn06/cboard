@@ -6,7 +6,7 @@
 #
 # Formats are cargo-packager's, comma-separated: wix (Windows); app,dmg (macOS); deb,appimage
 # (Linux). Installers land in out-dir, by default target/<target-triple>/release/bundle.
-# Needs: cargo-packager (the version below) and node. WiX, linuxdeploy and create-dmg are downloaded
+# Needs: cargo-packager (the version below), node, and curl for appimage. WiX, linuxdeploy and create-dmg are downloaded
 # by cargo-packager.
 set -euo pipefail
 
@@ -61,6 +61,21 @@ case ",$formats," in
     depends="$(cd "$stage" && dpkg-shlibdeps -O ./cboard | sed -n 's/^shlibs:Depends=//p')"
     test -n "$depends"
     depends="$depends, libvulkan1"
+    ;;
+esac
+case ",$formats," in
+  *,appimage,*)
+    # cargo-packager downloads AppRun without execute permission for other users, and appimagetool
+    # refuses that. It keeps a file that is already in its cache, so put one there that all can run.
+    tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+    apprun="AppRun-${target%%-*}"
+    mkdir -p "$tools"
+    if [ ! -f "$tools/$apprun" ]; then
+      curl -fsSL --retry 3 -o "$stage/$apprun" \
+        "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/$apprun"
+      mv "$stage/$apprun" "$tools/$apprun"
+    fi
+    chmod 755 "$tools/$apprun"
     ;;
 esac
 
