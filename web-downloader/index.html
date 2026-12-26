@@ -1319,7 +1319,7 @@
                   <h3>Download</h3>
                   <p>
                     Grab the native installer for Windows (<code>.msi</code>), macOS
-                    (<code>.dmg</code>), or Linux (<code>.AppImage</code>).
+                    (<code>.dmg</code>), or Linux (<code>.AppImage</code>, <code>.deb</code>).
                   </p>
                 </li>
                 <li class="step-item">
@@ -1454,7 +1454,7 @@
             <div class="dl-group">
               <div class="dl-group-head">
                 <h3>Desktop App</h3>
-                <span>Native Tauri app with system tray &amp; embedded UI</span>
+                <span>Native Rust app with system tray &amp; built-in MCP server</span>
               </div>
               <ul id="dl-desktop" class="dl-rows"></ul>
             </div>
@@ -1543,10 +1543,20 @@
               filename: "cboard-macos-aarch64.dmg",
             },
             {
+              os: "macos",
+              label: "macOS Installer (Intel)",
+              filename: "cboard-macos-x86_64.dmg",
+            },
+            {
               os: "linux",
               label: "Linux AppImage (x86_64)",
               ctaLabel: "Download for Linux",
               filename: "cboard-linux-x86_64.AppImage",
+            },
+            {
+              os: "linux",
+              label: "Linux Debian package (x86_64)",
+              filename: "cboard-linux-x86_64.deb",
             },
           ],
           cli: [
@@ -1628,7 +1638,8 @@
             const matched = assetMap[entry.filename];
             const href = (matched && matched.url) || fallbackAssetUrl(entry.filename);
             const sizeLabel = matched && matched.size ? " · " + formatBytes(matched.size) : "";
-            const isRec = Boolean(highlightDetected && detectedOS && entry.os === detectedOS);
+            // Only the entry the hero button uses (it has a ctaLabel) is recommended.
+            const isRec = Boolean(highlightDetected && entry.ctaLabel && entry.os === detectedOS);
 
             const li = document.createElement("li");
             li.className = isRec ? "dl-row is-recommended" : "dl-row";

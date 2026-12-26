@@ -191,7 +191,7 @@ async fn picker_reads_the_existing_graph_query_route_with_the_session_cookie() {
     assert_eq!(r.status, 400);
 }
 
-/// Hand-built stroke meta (Decision 1) with `n` points; decimation is unit-tested in
+/// Hand-built stroke meta (ADR 0004) with `n` points; decimation is unit-tested in
 /// `cboard-canvas`, so the server only has to keep what it is given.
 fn stroke_meta(n: usize) -> Value {
     let points: Vec<Value> = (0..n)

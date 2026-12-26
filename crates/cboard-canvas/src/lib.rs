@@ -1,5 +1,5 @@
-//! Camera, culling and hit testing for the canvas (D6). Geometry comes from scene meta
-//! `x`, `y`, `w`, `h` in world pixels (S1). Rendering and hit testing both query the grid
+//! Camera, culling and hit testing for the canvas. Geometry comes from scene meta
+//! `x`, `y`, `w`, `h` in world pixels (ADR 0004). Rendering and hit testing both query the grid
 //! index by viewport or probe box, so work is bounded by what is on screen.
 
 use cboard_core::scene::SceneNodeKind;
@@ -303,7 +303,7 @@ impl SceneIndex {
     }
 }
 
-/// Vertical gap between notebook pages, in world px (S2).
+/// Vertical gap between notebook pages, in world px.
 pub const PAGE_GAP: f64 = 32.0;
 /// Line spacing of a `ruled` page and cell size of a `grid` page, in world px.
 pub const RULE_SPACING: f64 = 32.0;

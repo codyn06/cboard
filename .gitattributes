@@ -6,6 +6,3 @@
 *.jpg binary
 *.pdf binary
 *.parquet binary
-
-# Run evidence retains its original bytes, including log line endings.
-docs/decisions/evidence/** -text

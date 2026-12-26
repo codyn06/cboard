@@ -22,7 +22,7 @@ impl Sample {
     }
 }
 
-/// Most points one saved stroke keeps (Decision 1).
+/// Most points one saved stroke keeps (ADR 0004).
 pub const MAX_STROKE_POINTS: usize = 4096;
 /// Most points in one live frame (the `LiveStrokeChunk` limit).
 pub const MAX_LIVE_POINTS: usize = cboard_core::presence::MAX_LIVE_POINTS;
@@ -240,7 +240,7 @@ pub fn place_anchored(block_top_left: Point, ax: f64, ay: f64) -> Point {
     Point::new(block_top_left.x + ax, block_top_left.y + ay)
 }
 
-/// Paces live frames (Decision 3): at most one per [`LIVE_EVERY_MS`], each with at most
+/// Paces live frames (ADR 0004): at most one per [`LIVE_EVERY_MS`], each with at most
 /// [`MAX_LIVE_POINTS`]; points beyond that wait for the next frame. `seq` counts from 0.
 #[derive(Debug, Default)]
 pub struct LiveSender {

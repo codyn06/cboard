@@ -1,4 +1,4 @@
-//! Deterministic context packing for `graph_pack` (D-13: no inference). Pure: callers read the graph.
+//! Deterministic context packing for `graph_pack` (no inference). Pure: callers read the graph.
 
 use super::dead_end::DeadEnd;
 use serde::Serialize;

@@ -52,7 +52,7 @@ async fn mcp_scene_write_query_read_and_resources() {
     };
     let (nb, block, frame) = (id_of("nb"), id_of("b"), id_of("f"));
 
-    // D-17: scene writes never touch the agent graph.
+    // Scene writes never touch the agent graph.
     assert_eq!(count(&w, "SELECT count(*) FROM graph_nodes"), graph_before);
 
     let r = tool(&mut w, "query_scene", json!({"text": "Research"})).await;
@@ -200,7 +200,7 @@ async fn mcp_scene_rejections_are_atomic() {
     assert_eq!(code(&r), "NO_ACTIVE_PROJECT");
 }
 
-/// INV-2 does not cover the scene (owner 2026-12-24): an agent may delete what a person made.
+/// People and agents share the scene: an agent may delete what a person made.
 #[tokio::test]
 async fn an_agent_may_delete_a_scene_node_a_person_made() {
     let mut w = world().await;
@@ -221,7 +221,7 @@ async fn an_agent_may_delete_a_scene_node_a_person_made() {
     assert_eq!(code(&r), "NODE_NOT_FOUND");
 }
 
-/// #286: a frame drawn in the app stores `w`/`h` (S1) and frame-local child x/y; `inspect_ui_frame`
+/// #286: a frame drawn in the app stores `w`/`h` and frame-local child x/y; `inspect_ui_frame`
 /// reports that geometry.
 #[tokio::test]
 async fn inspect_ui_frame_reads_frames_made_over_http() {

@@ -1,4 +1,4 @@
-//! Deterministic changed-file to test mapping for `impacted_tests` (D-13). Pure.
+//! Deterministic changed-file to test mapping for `impacted_tests`. Pure.
 
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
