@@ -68,7 +68,7 @@ jobs:
 
       # scripts/build-next.sh refuses a CLI whose version differs from Cargo.lock.
       - name: Install wasm-bindgen-cli
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
 
