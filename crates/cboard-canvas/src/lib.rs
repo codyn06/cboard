@@ -1,4 +1,4 @@
-//! Camera, culling and hit testing for the `/next` canvas (D6). Geometry comes from scene meta
+//! Camera, culling and hit testing for the canvas (D6). Geometry comes from scene meta
 //! `x`, `y`, `w`, `h` in world pixels (S1). Rendering and hit testing both query the grid
 //! index by viewport or probe box, so work is bounded by what is on screen.
 

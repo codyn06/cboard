@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Builds the GPUI desktop app and its installers. The app inside is called `cboard`, as in the Tauri
-# releases it replaces. Nothing is installed or signed.
+# Builds the desktop app and its installers. The app inside is called `cboard`. Nothing is installed
+# or signed.
 #
 #   scripts/package-desktop.sh <target-triple> <formats> [out-dir]
 #
 # Formats are cargo-packager's, comma-separated: wix (Windows); app,dmg (macOS); deb,appimage
 # (Linux). Installers land in out-dir, by default target/<target-triple>/release/bundle.
-# Needs: cargo-packager (the version below), node, and curl for appimage. WiX, linuxdeploy and create-dmg are downloaded
-# by cargo-packager.
+# Needs: cargo-packager (the version below), and curl for appimage. WiX, linuxdeploy and create-dmg
+# are downloaded by cargo-packager.
 set -euo pipefail
 
 want=0.11.8
@@ -31,25 +31,20 @@ if [ "$have" != "$want" ]; then
   exit 1
 fi
 
-# cboard-server embeds this folder at compile time and does not build without it. The GPUI app never
-# serves it, so an empty one is enough.
-mkdir -p apps/web/dist/site
 # A clean Windows has no Visual C++ runtime, so it goes into the exe.
 export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
-cargo build --release -p cboard-desktop-gpui --target "$target"
-target_dir="$(cargo metadata --format-version 1 --no-deps |
-  node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory')"
+cargo build --release -p cboard-desktop-gpui --target "$target" --target-dir "$root/target"
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 exe=""
 case "$target" in *windows*) exe=".exe" ;; esac
-cp "$target_dir/$target/release/cboard-desktop-gpui$exe" "$stage/cboard$exe"
+cp "$root/target/$target/release/cboard-desktop-gpui$exe" "$stage/cboard$exe"
 if [ -n "$exe" ] && grep -qai 'vcruntime140.*\.dll' "$stage/cboard.exe"; then
   echo "error: cboard.exe needs the Visual C++ runtime, which a clean Windows does not have" >&2
   exit 1
 fi
-cp crates/cboard-desktop-gpui/packaging/* crates/cboard-desktop/icons/* "$stage/"
+cp crates/cboard-desktop-gpui/packaging/main.wxs crates/cboard-desktop-gpui/packaging/icons/* "$stage/"
 
 depends=""
 case ",$formats," in
@@ -87,18 +82,15 @@ case "$target" in
   # dpkg sorts 0.4.0-rc.1 after 0.4.0, but 0.4.0~rc.1 before it.
   *linux*) version="$(sed 's/-/~/' <<<"$version")" ;;
 esac
+config="$(cat crates/cboard-desktop-gpui/packaging/packager.json)"
+config="${config//@VERSION@/$version}"
+config="${config//@TARGET@/$target}"
+# `a (>= 1), b` becomes `"a (>= 1)", "b"`.
+depends="$(sed 's/, */", "/g; s/^./"&/; s/.$/&"/' <<<"$depends")"
+config="${config//@DEPENDS@/$depends}"
+printf '%s\n' "$config" >"$stage/packager.json"
 (
   cd "$stage"
-  VERSION="$version" TARGET="$target" DEPENDS="$depends" node <<'EOF'
-const fs = require("fs");
-const config = JSON.parse(fs.readFileSync("packager.json", "utf8"));
-config.version = process.env.VERSION;
-config.targetTriple = process.env.TARGET;
-config.binariesDir = ".";
-config.outDir = "out";
-if (process.env.DEPENDS) config.deb = { depends: process.env.DEPENDS.split(", ") };
-fs.writeFileSync("packager.json", JSON.stringify(config, null, 2));
-EOF
   cargo packager --config packager.json --formats "$formats"
 )
 find "$stage/out" -maxdepth 1 -mindepth 1 ! -name '.*' -exec cp -R {} "$out/" \;

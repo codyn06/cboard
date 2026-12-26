@@ -1,5 +1,9 @@
 {
   "name": "cboard",
+  "version": "@VERSION@",
+  "targetTriple": "@TARGET@",
+  "binariesDir": ".",
+  "outDir": "out",
   "productName": "cboard",
   "identifier": "com.codyn06.cboard",
   "publisher": "codyn06",
@@ -9,6 +13,7 @@
   "binaries": [{ "path": "cboard", "main": true }],
   "icons": ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico"],
   "windows": { "digestAlgorithm": "sha256" },
+  "deb": { "depends": [@DEPENDS@] },
   "wix": { "template": "main.wxs" },
   "macos": { "minimumSystemVersion": "10.15.7" }
 }

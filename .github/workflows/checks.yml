@@ -1,5 +1,6 @@
-# Reusable checks. `fast` runs TypeScript formatting, typechecking, linting, unit tests, and
-# production audit; `secrets` scans history; `rust` builds and tests the Rust workspace.
+# Reusable checks. `fast` checks formatting; `secrets` scans history; `rust` lints the workspace;
+# `rust-platforms` builds it on every release platform and runs all tests on Linux. The "Protect
+# Main" ruleset requires these jobs by name.
 name: checks
 
 on:
@@ -10,10 +11,6 @@ on:
         type: boolean
         default: false
 
-# Type-checked ESLint over the whole workspace needs more than the ~2 GB default heap.
-env:
-  NODE_OPTIONS: --max-old-space-size=6144
-
 permissions:
   contents: read
 
@@ -21,7 +18,10 @@ jobs:
   fast:
     name: fast check
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
+    env:
+      # Override local Windows GNU rust-toolchain.toml so the runner uses native stable Linux.
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Forced failure (dry run)
         if: inputs.force_failure
@@ -31,14 +31,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
-      - run: npm run format:check
-      # typecheck runs tsc -b first: lint resolves workspace packages through their dist/ types.
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm test
-      # Production dependencies only: dev tooling advisories do not reach the shipped bundle.
-      - run: npm audit --audit-level=high --omit=dev
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
 
   secrets:
     name: secret scan
@@ -74,47 +71,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history: the cboard-context golden tests read pinned commits (83fe83d).
-          fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/setup
-      - name: Build web bundle for rust-embed
-        run: npm run build:web
-      - name: Install Linux desktop dependencies (Tauri + GPUI)
+      - name: Install Linux desktop dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libasound2-dev libzstd-dev libssl-dev
+          sudo apt-get install -yq libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libasound2-dev libzstd-dev libssl-dev
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          components: clippy, rustfmt
-          targets: wasm32-unknown-unknown
+          components: clippy
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
-      - name: Read the wasm-bindgen version from Cargo.lock
-        id: wasm-bindgen
-        shell: bash
-        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
-      # scripts/build-next.sh refuses a CLI whose version differs from Cargo.lock.
-      - name: Install wasm-bindgen-cli
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
-        with:
-          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
-      - name: Build the /next wasm bundle
-        shell: bash
-        run: bash scripts/build-next.sh
-      - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # Features off (next-ui, pdf): lints the 501 and "not built" paths the workspace build unifies away.
-      - run: cargo clippy -p cboard-server --all-targets -- -D warnings
-      - run: cargo clippy -p cboard-web --target wasm32-unknown-unknown -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo test -p cboard-server
-      - name: The embedded /next index is the real bundle
-        run: cargo test -p cboard-server --features next-ui --test http_next -- --ignored
+      # `pdf` is off by default, so the workspace build leaves its code out.
+      - run: cargo clippy -p cboard-server --all-targets --features pdf -- -D warnings
 
   # Build and test the Rust crates on every release platform. The 16 native tree-sitter grammars
-  # in cboard-context compile with each platform's C compiler (MSVC, Apple clang, gcc).
+  # in cboard-context compile with each platform's C compiler (MSVC, Apple clang, gcc). The Linux job
+  # is the one that runs every test.
   rust-platforms:
     name: rust (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -145,14 +119,11 @@ jobs:
           # Full history: the cboard-context golden tests read pinned commits (83fe83d).
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/setup
-      - name: Build web bundle for rust-embed
-        run: npm run build:web
-      - name: Install Linux desktop dependencies (Tauri + GPUI)
+      - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libasound2-dev libzstd-dev libssl-dev
+          sudo apt-get install -yq libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libasound2-dev libzstd-dev libssl-dev
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -166,5 +137,15 @@ jobs:
         run: |
           rustc -vV
           uname -m
-      - run: cargo check --workspace --all-targets --target ${{ matrix.target }}
-      - run: cargo test -p cboard-context -p cboard-cli --target ${{ matrix.target }}
+      - name: Run all tests
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --workspace --target ${{ matrix.target }}
+          cargo test -p cboard-server --features pdf --target ${{ matrix.target }}
+      - name: Build everything and run the platform-dependent tests
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          cargo check --workspace --all-targets --target ${{ matrix.target }}
+          cargo test -p cboard-context -p cboard-cli --target ${{ matrix.target }}
+          cargo test -p cboard-desktop-gpui --lib --target ${{ matrix.target }}

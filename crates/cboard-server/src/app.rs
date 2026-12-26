@@ -6,9 +6,8 @@ use crate::{
     csrf::same_site,
     errors::{json_response, ApiError, ApiResult},
     routes::{self, match_route},
+    scene_ws,
     session::{self, Claims, SessionKey, CSRF_HEADER},
-    static_files::{is_reserved, NextUi, WebRoot},
-    ws,
 };
 use axum::{
     body::{Body, Bytes},
@@ -37,19 +36,13 @@ pub struct ServerConfig {
     pub local_user: String,
     /// Exact `Origin` values accepted on mutating requests, for example `http://127.0.0.1:5393`.
     pub allowed_origins: Vec<String>,
-    /// Optional filesystem override for the built web bundle.
-    pub web_dist: Option<PathBuf>,
-    /// When `web_dist` is `None`, serve the compiled-in embedded web bundle instead of API-only.
-    pub embed_web: bool,
-    /// Optional filesystem override for the `/next` wasm bundle (else the embedded one).
-    pub next_dist: Option<PathBuf>,
     pub session_ttl_secs: i64,
     /// Add `Secure` to the session cookie (the server itself speaks plain HTTP).
     pub secure_cookies: bool,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
-    /// Board WebSocket timers and limits.
-    pub board_sync: ws::SyncOptions,
+    /// Scene WebSocket timers and limits.
+    pub scene_sockets: scene_ws::SocketOptions,
     /// How long a `/mcp` body may take to arrive (then 408).
     pub mcp_body_timeout: Duration,
     /// Optional project pinned at startup (`cboard serve --project`).
@@ -69,14 +62,11 @@ impl ServerConfig {
             session_key,
             local_user,
             allowed_origins: Vec::new(),
-            web_dist: None,
-            embed_web: false,
-            next_dist: None,
             session_ttl_secs: session::DEFAULT_TTL_SECS,
             secure_cookies: false,
             clock: Arc::new(SystemClock),
             ids: Arc::new(SystemIdGen),
-            board_sync: ws::SyncOptions::default(),
+            scene_sockets: scene_ws::SocketOptions::default(),
             mcp_body_timeout: crate::mcp::transport::BODY_TIMEOUT,
             initial_active_project: None,
             initial_workspace: None,
@@ -109,15 +99,13 @@ pub struct AppState {
     pub key: SessionKey,
     pub local_user: String,
     pub allowed_origins: Vec<String>,
-    web: Option<WebRoot>,
-    next: NextUi,
     ttl_secs: i64,
     secure: bool,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
-    pub(crate) boards: ws::Hub,
+    pub(crate) scene_sockets: scene_ws::SocketOptions,
     /// `/ws/scene/:project` sockets and their "changed" hints.
-    pub(crate) scene_rooms: Arc<crate::scene_ws::Rooms>,
+    pub(crate) scene_rooms: Arc<scene_ws::Rooms>,
     /// Legacy and scene relay room loops, plus each project's ephemeral frame hub
     /// (`sync.scene_hub(project)`).
     pub sync: Arc<cboard_sync::SyncManager>,
@@ -347,7 +335,7 @@ pub fn build_app(cfg: ServerConfig) -> Result<Router, StartupError> {
     Ok(build_app_with_state(cfg)?.0)
 }
 
-/// The router and its state (for callers outside HTTP, such as `ws::notify_board_changed`).
+/// The router and its state (for callers outside HTTP).
 pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>), StartupError> {
     let key = SessionKey::new(cfg.session_key).map_err(StartupError)?;
     if !(1..=session::MAX_TTL_SECS).contains(&cfg.session_ttl_secs) {
@@ -356,28 +344,13 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             session::MAX_TTL_SECS
         )));
     }
-    let web = match cfg.web_dist {
-        Some(dir) => Some(WebRoot::open(dir).map_err(StartupError)?),
-        None if cfg.embed_web => Some(WebRoot::embedded().map_err(StartupError)?),
-        None => None,
-    };
-    let next = NextUi::open(cfg.next_dist).map_err(StartupError)?;
     let start_background = cfg.start_background;
     let initial_active = cfg.initial_active_project.map(|s| s.to_ascii_lowercase());
     if let Some(ws) = &cfg.initial_workspace {
         bind_initial_workspace(&cfg.db, initial_active.as_deref(), ws, cfg.clock.now())?;
     }
-    let state = Arc::new_cyclic(|weak: &std::sync::Weak<AppState>| {
-        let weak_cb = weak.clone();
-        let on_board_changed: cboard_sync::BoardChangedFn = Arc::new(move |board_id: String| {
-            let weak_cb = weak_cb.clone();
-            Box::pin(async move {
-                if let Some(st) = weak_cb.upgrade() {
-                    ws::notify_board_changed(&st, &board_id).await;
-                }
-            })
-        });
-        let scene_rooms = Arc::new(crate::scene_ws::Rooms::default());
+    let state = {
+        let scene_rooms = Arc::new(scene_ws::Rooms::default());
         // Only the hint: pushing the imported update back to the relay would echo it.
         let hint_rooms = Arc::clone(&scene_rooms);
         let on_scene_changed: cboard_sync::scene_room::SceneChangedFn =
@@ -388,26 +361,20 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
         // Scene room loops sync this same SceneStore, so remote imports and local writes share
         // one lock per project.
         let sync = Arc::new(
-            cboard_sync::SyncManager::new(
-                Arc::clone(&cfg.db),
-                cfg.local_user.clone(),
-                Some(on_board_changed),
-            )
-            .with_scene(Arc::clone(&scene))
-            .with_scene_changed(on_scene_changed),
+            cboard_sync::SyncManager::new(Arc::clone(&cfg.db), cfg.local_user.clone(), None)
+                .with_scene(Arc::clone(&scene))
+                .with_scene_changed(on_scene_changed),
         );
-        AppState {
+        Arc::new(AppState {
             db: cfg.db,
             key,
             local_user: cfg.local_user,
             allowed_origins: cfg.allowed_origins,
-            web,
-            next,
             ttl_secs: cfg.session_ttl_secs,
             secure: cfg.secure_cookies,
             clock: cfg.clock,
             ids: cfg.ids,
-            boards: ws::Hub::new(cfg.board_sync),
+            scene_sockets: cfg.scene_sockets,
             scene_rooms,
             sync,
             scene,
@@ -415,12 +382,12 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             active_project_id: Arc::new(RwLock::new(initial_active)),
             #[cfg(feature = "pdf")]
             pdf: crate::pdf::PdfService::default(),
-        }
-    });
+        })
+    };
     if start_background && tokio::runtime::Handle::try_current().is_ok() {
         state.sync.start_all();
-        // Phase B of the scene migration: legacy rows written since the last start (the legacy
-        // whiteboard and journal UI still writes them) are added to each project's scene.
+        // Phase B of the scene migration: legacy rows written since the last start (the board
+        // and journal MCP tools still write them) are added to each project's scene.
         let st = Arc::clone(&state);
         tokio::spawn(async move {
             let projects: Vec<String> = {
@@ -522,7 +489,7 @@ fn under(path: &str, prefix: &str) -> bool {
             .is_some_and(|r| r.starts_with('/'))
 }
 
-/// Top-level split: Host guard, then health, the API, WebSockets, MCP, reserved prefixes, and web.
+/// Top-level split: Host guard, then the API, the scene WebSocket, MCP, health and the root note.
 pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<Body> {
     if let Some(refusal) = routes::graph::guard_host(&parts.headers, &st.allowed_origins) {
         return refusal;
@@ -531,11 +498,8 @@ pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<B
     if under(&path, "/v1") {
         return api(st, parts, body).await;
     }
-    if path.starts_with(cboard_core::board::WS_PATH_PREFIX) {
-        return ws::upgrade(st, parts).await;
-    }
-    if path.starts_with(crate::scene_ws::PATH_PREFIX) {
-        return crate::scene_ws::upgrade(st, parts).await;
+    if path.starts_with(scene_ws::PATH_PREFIX) {
+        return scene_ws::upgrade(st, parts).await;
     }
     if crate::mcp::route(&path) {
         return crate::mcp::respond(st, &parts, body).await;
@@ -546,30 +510,29 @@ pub async fn respond(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<B
     if path == "/healthz" {
         return healthz(&parts.method);
     }
-    // The rest of /mcp and /ws is reserved so the SPA fallback never answers it.
-    if is_reserved(&path) {
-        return ApiError::not_found("no such route").into_response();
+    if path == "/" && matches!(parts.method, Method::GET | Method::HEAD) {
+        return root_note();
     }
-    let served = if under(&path, "/next") {
-        st.next.serve(&parts.method, &path, parts.uri.query()).await
-    } else if let Some(web) = st.web.as_ref() {
-        web.serve(&parts.method, &path).await
-    } else {
-        return ApiError::not_found("no such route").into_response();
-    };
-    match served {
-        Ok((mut res, is_index)) => {
-            // Spec 8.1 item 1: the first page load already carries a session.
-            if is_index && st.claims_from(&parts.headers).is_none() {
-                match st.mint() {
-                    Ok((_, cookie)) => add_cookie(&mut res, &cookie),
-                    Err(e) => return e.into_response(),
-                }
-            }
-            res
-        }
-        Err(e) => e.into_response(),
-    }
+    ApiError::not_found("no such route").into_response()
+}
+
+/// What a browser opening the server's address sees.
+const ROOT_NOTE: &str = "The cboard server is running. There is no web app: open the cboard \
+desktop app, or connect an agent to /mcp.\n";
+
+fn root_note() -> Response<Body> {
+    let mut res = Response::new(Body::from(ROOT_NOTE));
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res
 }
 
 fn healthz(method: &Method) -> Response<Body> {
@@ -598,10 +561,9 @@ pub(crate) fn add_cookie(res: &mut Response<Body>, cookie: &str) {
     }
 }
 
-/// The Node method gate: PUT, DELETE and PATCH exist for a few route shapes only.
+/// The Node method gate: PUT and DELETE exist for a few route shapes only.
 fn method_allowed(method: &Method, segs: &[&str]) -> bool {
     let projects = segs.first() == Some(&"v1") && segs.get(1) == Some(&"projects");
-    let journal = projects && segs.get(3) == Some(&"journal");
     match *method {
         Method::GET | Method::POST => true,
         Method::PUT => {
@@ -613,21 +575,16 @@ fn method_allowed(method: &Method, segs: &[&str]) -> bool {
             projects && (visibility || workspace)
         }
         Method::DELETE => {
-            (projects
+            projects
                 && (segs.len() == 3
-                    || (segs.len() == 4 && matches!(segs.get(3), Some(&"workspace" | &"sync")))))
-                || (journal && segs.len() == 5)
+                    || (segs.len() == 4 && matches!(segs.get(3), Some(&"workspace" | &"sync"))))
         }
-        Method::PATCH => journal && segs.len() == 5,
         _ => false,
     }
 }
 
 async fn api(st: &Arc<AppState>, parts: Parts, body: Body) -> Response<Body> {
-    // Board HTTP and the graph REST set answer before the session API, as in the Node server.
-    if let Some(route) = routes::boards::board_route(parts.uri.path()) {
-        return routes::boards::respond(st, &parts, body, route).await;
-    }
+    // The graph REST set answers before the session API, as in the Node server.
     if parts.uri.path().starts_with("/v1/graph/") {
         return routes::graph::respond(st, &parts, body).await;
     }

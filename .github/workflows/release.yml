@@ -42,45 +42,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Build web bundle for embedding
-        run: |
-          npm ci
-          npm run build:web
-
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }},wasm32-unknown-unknown
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Read the wasm-bindgen version from Cargo.lock
-        id: wasm-bindgen
-        shell: bash
-        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
-
-      # scripts/build-next.sh refuses a CLI whose version differs from Cargo.lock.
-      - name: Install wasm-bindgen-cli
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
-        with:
-          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
-
-      - name: Build the /next wasm bundle
-        shell: bash
-        run: bash scripts/build-next.sh
-
       - name: Build release binary
         run: cargo build --release -p cboard-cli --target ${{ matrix.target }}
 
-      # Fails a binary that shipped the "not built" page instead of the /next bundle.
-      - name: Smoke test /next in the built binary
+      - name: Smoke test the built binary
         shell: bash
         run: |
           bin="target/${{ matrix.target }}/release/cboard"
@@ -91,16 +64,13 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for _ in $(seq 1 60); do
-            curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && break
+            if curl -fsS "http://127.0.0.1:$port/healthz" 2>/dev/null; then
+              exit 0
+            fi
             sleep 1
           done
-          body="$(curl -fsS "http://127.0.0.1:$port/next/")"
-          if grep -q cboard-next-not-built <<<"$body" || ! grep -q '<script' <<<"$body"; then
-            echo "::error::/next/ is not the built wasm bundle"
-            echo "$body"
-            exit 1
-          fi
-          echo "/next/ serves the wasm bundle"
+          echo "::error::cboard serve did not answer /healthz within a minute"
+          exit 1
 
       - name: Package Windows archive
         if: matrix.ext == 'zip'
@@ -123,7 +93,6 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
-  # The GPUI app. The Tauri app (crates/cboard-desktop) is no longer released; ci.yml still builds it.
   build-desktop:
     name: Build Desktop (${{ matrix.asset }})
     runs-on: ${{ matrix.os }}

@@ -216,7 +216,7 @@ pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, id: String, a: A
                 }
                 let j = node_json(d, &n)?;
                 let meta = resolve_tokens(&j["meta"], &tokens, &mode);
-                // The /next shell writes `w`/`h` (S1); older writers used `width`/`height`.
+                // The app writes `w`/`h` (S1); older writers used `width`/`height`.
                 let geometry = json!({
                     "x": meta.get("x"), "y": meta.get("y"),
                     "width": meta.get("width").or_else(|| meta.get("w")),

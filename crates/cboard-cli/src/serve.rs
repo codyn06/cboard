@@ -1,5 +1,5 @@
 //! `cboard serve`: initializes the data directory, runs migrations, ensures the single local user
-//! and persistent session secret, starts the HTTP/WS/MCP server, and optionally opens a browser.
+//! and persistent session secret, and starts the HTTP/WS/MCP server.
 
 use crate::{config::ServeConfig, migrate::DB_FILE};
 use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
@@ -76,27 +76,6 @@ fn allowed_origins(host: &str, port: u16) -> Vec<String> {
         origins.push(url);
     }
     origins
-}
-
-/// Opt-in browser launch (only called when `--open` is passed).
-fn open_browser(url: &str) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()?;
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(url).spawn()?;
-        Ok(())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open").arg(url).spawn()?;
-        Ok(())
-    }
 }
 
 async fn shutdown_signal() {
@@ -212,8 +191,6 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
 
     let mut server_cfg = ServerConfig::new(Arc::new(db), key, user);
     server_cfg.allowed_origins = allowed_origins(&host, actual_port);
-    server_cfg.web_dist = cfg.web_dir;
-    server_cfg.embed_web = true;
     server_cfg.initial_active_project = initial_active_project;
     // A relative --workspace is taken from the current directory.
     server_cfg.initial_workspace = match cfg.workspace {
@@ -226,12 +203,6 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
     let elapsed_ms = started.elapsed().as_millis();
     println!("cboard listening on {url} (ready in {elapsed_ms}ms)");
     let _ = std::io::stdout().flush();
-
-    if cfg.open_browser {
-        if let Err(e) = open_browser(&url) {
-            eprintln!("cboard: could not open browser: {e}");
-        }
-    }
 
     serve(listener, app, shutdown_signal())
         .await

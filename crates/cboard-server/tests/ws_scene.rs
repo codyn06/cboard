@@ -6,7 +6,7 @@ mod common;
 
 use cboard_core::ink::InkPoint;
 use cboard_core::presence::{CursorState, Ephemeral, LiveStrokeChunk, SelectionState};
-use cboard_server::ws::SyncOptions;
+use cboard_server::scene_ws::SocketOptions;
 use cboard_sync::client::TAG_EPHEMERAL;
 use common::{TestApp, ORIGIN};
 use futures_util::{SinkExt, StreamExt};
@@ -119,9 +119,9 @@ fn cursor(peer: u64, x: f32) -> Vec<u8> {
 
 async fn app() -> (TestApp, SocketAddr) {
     let mut app = TestApp::with_config(|c| {
-        c.board_sync = SyncOptions {
+        c.scene_sockets = SocketOptions {
             permission_poll: Duration::from_millis(50),
-            ..SyncOptions::default()
+            ..SocketOptions::default()
         }
     });
     app.login().await;

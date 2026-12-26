@@ -22,15 +22,6 @@ impl Drop for ChildGuard {
     }
 }
 
-fn make_web_dir(dir: &Path) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(
-        dir.join("index.html"),
-        "<!doctype html><html><body>cboard</body></html>",
-    )
-    .unwrap();
-}
-
 /// Minimal HTTP/1.1 GET over loopback TCP so tests need no extra HTTP client dependency.
 fn http_get(host_port: &str, path: &str, cookie: Option<&str>) -> (u16, String, String) {
     let mut stream = TcpStream::connect(host_port).expect("connect to server");
@@ -67,7 +58,7 @@ fn extract_session_cookie(headers: &str) -> Option<String> {
     })
 }
 
-fn spawn_and_wait_url(data_dir: &Path, web_dir: &Path) -> (ChildGuard, String, u128) {
+fn spawn_and_wait_url(data_dir: &Path) -> (ChildGuard, String, u128) {
     let mut child = Command::new(bin())
         .args([
             "serve",
@@ -77,8 +68,6 @@ fn spawn_and_wait_url(data_dir: &Path, web_dir: &Path) -> (ChildGuard, String, u
             "127.0.0.1",
             "--port",
             "0",
-            "--web-dir",
-            web_dir.to_str().unwrap(),
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -161,16 +150,14 @@ fn db_migrate_is_idempotent_and_respects_env() {
 fn serve_cold_start_under_one_second_and_persists_session_secret() {
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().join("fresh-data");
-    let web_dir = tmp.path().join("web");
-    make_web_dir(&web_dir);
 
-    let (guard1, host_port1, ready_ms) = spawn_and_wait_url(&data_dir, &web_dir);
+    let (guard1, host_port1, ready_ms) = spawn_and_wait_url(&data_dir);
     assert!(
         ready_ms < 1000,
         "cold startup took {ready_ms}ms, expected < 1000ms"
     );
 
-    // Health, session minting, and static index all work.
+    // Health, session minting and the note at the root all work.
     let (status, _, body) = http_get(&host_port1, "/healthz", None);
     assert_eq!(status, 200);
     assert_eq!(body, r#"{"ok":true}"#);
@@ -185,7 +172,7 @@ fn serve_cold_start_under_one_second_and_persists_session_secret() {
 
     let (status, _, index_body) = http_get(&host_port1, "/", Some(&cookie));
     assert_eq!(status, 200);
-    assert!(index_body.contains("cboard"));
+    assert!(index_body.contains("desktop app"), "{index_body}");
 
     // Key file persisted on disk.
     let key_path = data_dir.join("session.key");
@@ -201,7 +188,7 @@ fn serve_cold_start_under_one_second_and_persists_session_secret() {
     drop(guard1);
 
     // Restart with the same data dir: key is unchanged and previous cookie still validates.
-    let (_guard2, host_port2, _) = spawn_and_wait_url(&data_dir, &web_dir);
+    let (_guard2, host_port2, _) = spawn_and_wait_url(&data_dir);
     let key2 = std::fs::read_to_string(&key_path).unwrap();
     assert_eq!(key1, key2);
 
@@ -215,83 +202,21 @@ fn serve_cold_start_under_one_second_and_persists_session_secret() {
 }
 
 #[test]
-fn serve_uses_embedded_web_bundle_by_default_from_any_cwd() {
-    let tmp = tempfile::tempdir().unwrap();
-    let data_dir = tmp.path().join("standalone-data");
-
-    let mut child = Command::new(bin())
-        .current_dir(tmp.path())
-        .env_remove("CBOARD_WEB_DIST")
-        .args([
-            "serve",
-            "--data-dir",
-            data_dir.to_str().unwrap(),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "0",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn cboard serve with embedded web bundle");
-
-    let stdout = child.stdout.take().expect("stdout piped");
-    let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
-    reader.read_line(&mut line).expect("read startup line");
-    let _guard = ChildGuard(child);
-
-    let host_port = line
-        .strip_prefix("cboard listening on http://")
-        .unwrap_or_else(|| panic!("unexpected startup line: {line:?}"))
-        .split_whitespace()
-        .next()
-        .expect("host:port in startup line")
-        .to_owned();
-
-    let (status, _, health_body) = http_get(&host_port, "/healthz", None);
-    assert_eq!(status, 200);
-    assert_eq!(health_body, r#"{"ok":true}"#);
-
-    let (status, headers, index_body) = http_get(&host_port, "/", None);
-    assert_eq!(status, 200);
-    assert!(
-        headers
-            .to_ascii_lowercase()
-            .contains("content-type: text/html; charset=utf-8"),
-        "headers: {headers}"
-    );
-    assert!(
-        index_body.to_ascii_lowercase().contains("<!doctype html>"),
-        "expected embedded index.html"
-    );
-}
-
-#[test]
-fn serve_fails_clearly_when_web_dir_missing() {
+fn serve_refuses_the_removed_web_flags_before_touching_data() {
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().join("data");
-    let missing_web = tmp.path().join("does-not-exist");
-
     let out = Command::new(bin())
-        .args([
-            "serve",
-            "--data-dir",
-            data_dir.to_str().unwrap(),
-            "--port",
-            "0",
-            "--web-dir",
-            missing_web.to_str().unwrap(),
-        ])
+        .args(["serve", "--port", "0", "--open", "--data-dir"])
+        .arg(&data_dir)
         .output()
         .unwrap();
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("CBOARD_WEB_DIST") || stderr.contains("index.html"),
-        "stderr: {stderr}"
+        stderr.contains("--open was removed in cboard 0.4.0"),
+        "{stderr}"
     );
+    assert!(!data_dir.exists());
 }
 
 #[test]

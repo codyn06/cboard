@@ -1,7 +1,6 @@
 //! Local-user undo/redo over scene operations (#337).
 //!
-//! Headless and storage-free: no Loro, no DOM, so the desktop (GPUI), web (WASM) and mobile
-//! clients share it. Clients never hold the Loro document: they send [`SceneOp`]s to the
+//! Headless and storage-free: no Loro and no UI. Clients never hold the Loro document: they send [`SceneOp`]s to the
 //! server, which applies them to a fork of its document under one peer id for every local and
 //! agent write. A Loro `UndoManager` cannot tell those writers apart there, so undo works one
 //! layer up: this history stores, for every batch the local user sent, the inverse operations and

@@ -138,7 +138,6 @@ async fn http_projects_archive_restore_and_the_guard() {
     assert_eq!(list["projects"][0]["archived"], true);
     app.play_ok("projects/rename-archived").await;
     app.play_ok("projects/visibility-archived").await;
-    app.play_ok("projects/journal-create-archived").await;
     app.play_ok("projects/restore").await;
     let r = app
         .post(&format!("/v1/projects/{id}/restore"), json!({}))
@@ -178,11 +177,18 @@ async fn http_projects_delete_needs_an_archived_project_and_its_name() {
     let id = r.json()["id"].as_str().unwrap().to_owned();
     app.bind("delete-project", &id);
     // Children exist: boards, a token, a journal entry.
-    app.post(
-        &format!("/v1/projects/{id}/journal"),
-        json!({"kind": "note", "title": "n"}),
+    let who = cboard_storage::access::Principal::Human {
+        id: app.user.clone(),
+    };
+    cboard_storage::journal::create(
+        &app.db,
+        &cboard_core::seams::SystemIdGen,
+        app.clock.now(),
+        &who,
+        &id,
+        &json!({"kind": "note", "title": "n"}),
     )
-    .await;
+    .unwrap();
     cboard_storage::tokens::issue(
         &app.db,
         &cboard_core::seams::SystemIdGen,

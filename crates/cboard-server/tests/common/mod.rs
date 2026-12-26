@@ -97,14 +97,10 @@ pub struct TestApp {
 
 impl TestApp {
     pub fn new() -> Self {
-        Self::with_web(None)
+        Self::with_config(|_| ())
     }
 
-    pub fn with_web(web: Option<PathBuf>) -> Self {
-        Self::with_config(|cfg| cfg.web_dist = web)
-    }
-
-    /// An app whose server config `f` adjusts (board sync timers, web root).
+    /// An app whose server config `f` adjusts (socket timers).
     pub fn with_config(f: impl FnOnce(&mut ServerConfig)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path().join("t.db")).unwrap();
