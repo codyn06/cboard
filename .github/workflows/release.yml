@@ -308,3 +308,6 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+          # A tag such as v0.4.0-rc.1. GitHub never makes a pre-release the latest release, which is
+          # what the download page, the Tauri updater and `cboard brief` read.
+          prerelease: ${{ contains(github.ref_name, '-') }}
