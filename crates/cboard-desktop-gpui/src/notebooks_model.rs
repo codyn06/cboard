@@ -110,6 +110,7 @@ impl NotebookState {
         if self.selection.notebook.as_deref() != Some(notebook) {
             return false;
         }
+        let open_ix = self.selected_page_index();
         self.pages = notes::pages_of(resp, notebook);
         self.block_colors = resp
             .nodes
@@ -127,7 +128,9 @@ impl NotebookState {
             .as_ref()
             .is_some_and(|id| self.pages.iter().any(|p| &p.id == id));
         if !keep {
-            self.selection.page = self.pages.first().map(|p| p.id.clone());
+            // The page that took the place of a deleted one is the page on screen.
+            let ix = open_ix.unwrap_or(0).min(self.pages.len().saturating_sub(1));
+            self.selection.page = self.pages.get(ix).map(|p| p.id.clone());
         }
         true
     }
@@ -1884,6 +1887,27 @@ mod tests {
         st.apply_list(&gone);
         assert_eq!(st.selection.notebook.as_deref(), Some("1@1"));
         assert!(st.pages.is_empty());
+    }
+
+    #[test]
+    fn deleting_the_open_page_opens_the_one_that_takes_its_place() {
+        let mut r = two_notebooks();
+        r.nodes.push(
+            serde_json::from_value(json!({"id": "7@1", "kind": "SpatialCanvas", "parent": "2@1", "position": 2, "title": "", "text": "", "meta": {}}))
+                .unwrap(),
+        );
+        for (open, next) in [("4@1", "5@1"), ("5@1", "7@1"), ("7@1", "5@1")] {
+            let mut st = NotebookState::with_selection(NotebookSelection {
+                notebook: Some("2@1".into()),
+                page: Some(open.into()),
+            });
+            st.apply_pages("2@1", &r);
+            assert_eq!(st.selection.page.as_deref(), Some(open));
+            let mut gone = r.clone();
+            gone.nodes.retain(|n| n.id != open);
+            st.apply_pages("2@1", &gone);
+            assert_eq!(st.selection.page.as_deref(), Some(next), "after {open}");
+        }
     }
 
     #[test]

@@ -123,145 +123,92 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
+  # The GPUI app. The Tauri app (crates/cboard-desktop) is no longer released; ci.yml still builds it.
   build-desktop:
     name: Build Desktop (${{ matrix.asset }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        # formats: what cargo-packager builds. files: the extensions to publish.
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            bundle: msi
-            asset: cboard-windows-x86_64.msi
+            asset: cboard-windows-x86_64
+            formats: wix
+            files: msi
           - os: macos-latest
             target: aarch64-apple-darwin
-            bundle: app,dmg
-            asset: cboard-macos-aarch64.dmg
+            asset: cboard-macos-aarch64
+            formats: app,dmg
+            files: dmg
           # Cross-compiled on the arm64 runner; the target comes from rustup via the toolchain step.
           - os: macos-latest
             target: x86_64-apple-darwin
-            bundle: app,dmg
-            asset: cboard-macos-x86_64.dmg
+            asset: cboard-macos-x86_64
+            formats: app,dmg
+            files: dmg
+          # The oldest supported image: its glibc is the oldest the app then runs on.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            bundle: appimage
-            asset: cboard-linux-x86_64.AppImage
+            asset: cboard-linux-x86_64
+            formats: deb,appimage
+            files: deb AppImage
 
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Linux desktop dependencies
-        if: matrix.bundle == 'appimage'
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Build web bundle for embedding
-        run: |
-          npm ci
-          npm run build:web
+          sudo apt-get update -q
+          sudo apt-get install -yq dpkg-dev patchelf libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libasound2-dev libzstd-dev libssl-dev
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }},wasm32-unknown-unknown
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Read the wasm-bindgen version from Cargo.lock
-        id: wasm-bindgen
-        shell: bash
-        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
-
-      # scripts/build-next.sh refuses a CLI whose version differs from Cargo.lock.
-      - name: Install wasm-bindgen-cli
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+          key: ${{ matrix.target }}
 
-      - name: Build the /next wasm bundle
+      # scripts/package-desktop.sh refuses any other version.
+      - name: Install cargo-packager
         shell: bash
-        run: bash scripts/build-next.sh
+        run: |
+          if [ "$(cargo packager --version 2>/dev/null)" != "cargo-packager 0.11.8" ]; then
+            cargo install cargo-packager --locked --force --version 0.11.8
+          fi
 
-      - name: Build Tauri desktop bundle
-        working-directory: crates/cboard-desktop
+      - name: Build the app and its installers
         shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          extra_args=()
-          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > ./.tauri-no-updater.json
-            trap 'rm -f ./.tauri-no-updater.json' EXIT
-            extra_args+=(--config ./.tauri-no-updater.json)
-          fi
-          npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundle }}" "${extra_args[@]}"
+        run: bash scripts/package-desktop.sh "${{ matrix.target }}" "${{ matrix.formats }}" out
 
-      - name: Collect Windows MSI installer
-        if: matrix.bundle == 'msi'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          $msi = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/msi/*.msi" | Select-Object -First 1
-          if (-not $msi) { throw "No MSI installer found" }
-          Copy-Item -Path $msi.FullName -Destination "dist/${{ matrix.asset }}" -Force
-          $sig = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/msi/*.msi.sig" | Select-Object -First 1
-          if ($sig) {
-            Copy-Item -Path $sig.FullName -Destination "dist/${{ matrix.asset }}.sig" -Force
-          }
-
-      - name: Collect macOS DMG and updater bundle
-        if: contains(matrix.bundle, 'dmg')
+      - name: Collect installers
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
+          FILES: ${{ matrix.files }}
         run: |
           mkdir -p dist
-          dmg=$(find "target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -print -quit)
-          test -n "$dmg"
-          cp "$dmg" "dist/${{ matrix.asset }}"
-          arch="${TARGET%%-*}"
-          tar_gz=$(find "target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz' -print -quit 2>/dev/null || true)
-          sig=$(find "target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz.sig' -print -quit 2>/dev/null || true)
-          if [ -n "$tar_gz" ] && [ -n "$sig" ]; then
-            cp "$tar_gz" "dist/cboard-macos-$arch.app.tar.gz"
-            cp "$sig" "dist/cboard-macos-$arch.app.tar.gz.sig"
-          elif [ "$TARGET" = "x86_64-apple-darwin" ]; then
-            # The Intel updater row must not silently disappear from latest.json.
-            echo "::error::Missing .app.tar.gz or .sig for $TARGET (tar_gz='$tar_gz' sig='$sig')"
-            exit 1
-          else
-            echo "::warning::Missing .app.tar.gz or .sig for $TARGET; skipping its updater artifacts (tar_gz='$tar_gz' sig='$sig')"
-          fi
-
-      - name: Collect Linux AppImage
-        if: matrix.bundle == 'appimage'
-        shell: bash
-        run: |
-          mkdir -p dist
-          appimage=$(find "target/${{ matrix.target }}/release/bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)
-          test -n "$appimage"
-          cp "$appimage" "dist/${{ matrix.asset }}"
-          sig=$(find "target/${{ matrix.target }}/release/bundle/appimage" -maxdepth 1 -name '*.AppImage.sig' -print -quit 2>/dev/null || true)
-          if [ -n "$sig" ]; then
-            cp "$sig" "dist/${{ matrix.asset }}.sig"
-          fi
+          for ext in $FILES; do
+            file="$(find out -maxdepth 1 -name "*.$ext" -print -quit)"
+            if [ -z "$file" ]; then
+              echo "::error::No .$ext was built"
+              exit 1
+            fi
+            cp "$file" "dist/${{ matrix.asset }}.$ext"
+          done
+          ls -l dist
 
       - name: Upload desktop artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.asset }}
+          name: desktop-${{ matrix.asset }}
           path: dist/*
           if-no-files-found: error
 
@@ -336,52 +283,17 @@ jobs:
           sha256sum cboard-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Generate latest.json for desktop updater
-        if: startsWith(github.ref, 'refs/tags/v')
+      # The Tauri app (v0.3.0 and older) updates to whatever the newest release's latest.json names.
+      # The GPUI app has no updater, so an install that took it would never update again. Publishing
+      # v0.3.0's own file keeps those installs where they are, without a failed check. Name this
+      # release here instead once the GPUI app can update itself.
+      - name: Keep the Tauri app's update file at v0.3.0
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node <<'EOF'
-          const fs = require("fs");
-          const path = require("path");
-          const tag = process.env.RELEASE_TAG;
-          const version = tag.replace(/^v/, "");
-          const repo = process.env.REPO;
-          const base = `https://github.com/${repo}/releases/download/${tag}`;
-          const candidates = [
-            ["windows-x86_64", "cboard-windows-x86_64.msi", "cboard-windows-x86_64.msi.sig"],
-            ["darwin-aarch64", "cboard-macos-aarch64.app.tar.gz", "cboard-macos-aarch64.app.tar.gz.sig"],
-            ["darwin-x86_64", "cboard-macos-x86_64.app.tar.gz", "cboard-macos-x86_64.app.tar.gz.sig"],
-            ["linux-x86_64", "cboard-linux-x86_64.AppImage", "cboard-linux-x86_64.AppImage.sig"],
-          ];
-          const platforms = {};
-          for (const [key, file, sigFile] of candidates) {
-            const filePath = path.join("dist", file);
-            const sigPath = path.join("dist", sigFile);
-            if (fs.existsSync(filePath) && fs.existsSync(sigPath)) {
-              platforms[key] = {
-                signature: fs.readFileSync(sigPath, "utf8").trim(),
-                url: `${base}/${file}`,
-              };
-            } else {
-              console.log(`Skipping ${key}: missing ${file} or ${sigFile}`);
-            }
-          }
-          if (Object.keys(platforms).length === 0) {
-            console.log("No signed updater artifacts found; skipping latest.json");
-            process.exit(0);
-          }
-          const manifest = {
-            version,
-            notes: `cboard ${tag}`,
-            pub_date: new Date().toISOString(),
-            platforms,
-          };
-          fs.writeFileSync(path.join("dist", "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
-          console.log(fs.readFileSync(path.join("dist", "latest.json"), "utf8"));
-          EOF
+          gh release download v0.3.0 --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir dist
+          jq -e '.version == "0.3.0"' dist/latest.json
 
       - name: Upload combined dry-run bundle
         if: github.event_name == 'workflow_dispatch'

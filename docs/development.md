@@ -36,8 +36,8 @@ Rerun `npm run build:web` after changing `apps/web`, or use the dev server below
 
 | Client | Status | Run it |
 | --- | --- | --- |
-| GPUI desktop (`crates/cboard-desktop-gpui`) | Primary client. Not in `release.yml` yet | `cargo run -p cboard-desktop-gpui -- --data-dir /tmp/cboard-dev --port 0` |
-| Tauri desktop (`crates/cboard-desktop`) | The shipped app until GPUI is in `release.yml` | Takes no `--data-dir` flag: it opens your real database. See `../CONTRIBUTING.md` for local builds |
+| GPUI desktop (`crates/cboard-desktop-gpui`) | Primary client, and the desktop app `release.yml` builds. See `../CONTRIBUTING.md` for local installers | `cargo run -p cboard-desktop-gpui -- --data-dir /tmp/cboard-dev --port 0` |
+| Tauri desktop (`crates/cboard-desktop`) | The desktop app up to v0.3.0. No longer released; CI still builds it until it is removed | Takes no `--data-dir` flag: it opens your real database. See `../CONTRIBUTING.md` for local builds |
 | React app (`apps/web`) | Served at `/`, and shown by the Tauri app | `cboard serve`, or the dev server below |
 | `/next` (`crates/cboard-web`) | Deprecated. No new features. It re-exports the shared notes code from `crates/cboard-notes` | `bash scripts/build-next.sh`, then `cboard serve` and open `/next` |
 

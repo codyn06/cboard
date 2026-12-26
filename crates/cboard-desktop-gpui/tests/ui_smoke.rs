@@ -1853,7 +1853,8 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         window.click(format!("nb-page-delete-confirm-{page}"), cx);
         window.render_frame(cx);
         assert!(window.try_find(format!("nb-page-row-{page}")).is_none());
-        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+        // The deleted page was the last one, so the page before it opens.
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
     });
 
     // Rename, create and delete notebooks.
