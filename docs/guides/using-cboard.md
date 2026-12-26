@@ -8,8 +8,8 @@ account, login or token.
 
 ## Quick start
 
-1. Install the desktop app, or put the `cboard` binary on your `PATH` (see the
-   [README](../../README.md#quick-start)).
+1. Install the desktop app, and put the `cboard` command on your `PATH`. They are separate downloads:
+   the installers do not include the command (see the [README](../../README.md#quick-start)).
 2. Start it: open the desktop app, or run `cboard serve`. Both listen on `http://127.0.0.1:3847`.
    `cboard serve` has no web page; people work in the desktop app.
 3. Once per computer, run `cboard setup`. Add `--dry-run` first to see what it will change.
