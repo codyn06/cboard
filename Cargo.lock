@@ -1145,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-canvas"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "cboard-core",
  "serde",
@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-cli"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "cboard-context",
  "cboard-core",
@@ -1169,7 +1169,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-context"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-core"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-desktop-gpui"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "cboard-canvas",
  "cboard-core",
@@ -1257,7 +1257,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-graph-layout"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "cboard-canvas",
  "cboard-core",
@@ -1267,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-notes"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "cboard-canvas",
  "cboard-core",
@@ -1277,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-relay"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "axum",
  "cboard-core",
@@ -1296,7 +1296,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-server"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1322,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-storage"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "cboard-core",
@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "cboard-sync"
-version = "0.4.0-rc.1"
+version = "0.4.0"
 dependencies = [
  "cboard-core",
  "cboard-relay",
