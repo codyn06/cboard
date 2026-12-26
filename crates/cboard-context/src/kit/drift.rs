@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use regex::Regex;
+use semver::Version;
 use serde_json::Value;
 
 use super::mcp::http_client;
@@ -17,28 +18,13 @@ pub const CACHE_FILE: &str = "latest-version.json";
 const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 const FETCH_TIMEOUT: Duration = Duration::from_millis(1500);
 
-fn parse(version: &str) -> Vec<f64> {
-    Regex::new(r"^\d+\.\d+\.\d+")
-        .ok()
-        .and_then(|re| re.find(version).map(|m| m.as_str().to_string()))
-        .unwrap_or_default()
-        .split('.')
-        .map(|part| part.parse::<f64>().unwrap_or(0.0))
-        .collect()
-}
-
-/// True when version `a` is older than `b` (plain major.minor.patch comparison).
+/// True when version `a` comes before `b`. A pre-release comes before its release, so `0.4.0-rc.1`
+/// is behind `0.4.0` but ahead of `0.3.0`. Never true when either is not a version.
 pub fn is_older(a: &str, b: &str) -> bool {
-    let (x, y) = (parse(a), parse(b));
-    if x.len() != 3 || y.len() != 3 {
-        return false;
+    match (Version::parse(a), Version::parse(b)) {
+        (Ok(a), Ok(b)) => a.cmp_precedence(&b).is_lt(),
+        _ => false,
     }
-    for i in 0..3 {
-        if x[i] != y[i] {
-            return x[i] < y[i];
-        }
-    }
-    false
 }
 
 fn now_ms() -> f64 {
@@ -48,7 +34,7 @@ fn now_ms() -> f64 {
 }
 
 /// The version of a Rust release tag (`v1.2.3`) only. Legacy `cboard-v*` npm-era tags, `desktop-v1`
-/// and pre-release suffixes are not comparable, so they yield None.
+/// and pre-releases are not offered as an update, so they yield None.
 fn release_version(tag: &str) -> Option<&str> {
     let version = tag.strip_prefix('v')?;
     let re = Regex::new(r"^\d+\.\d+\.\d+$").ok()?;
