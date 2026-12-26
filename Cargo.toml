@@ -19,6 +19,13 @@ version = "0.4.0-rc.1"
 edition = "2021"
 publish = false
 
+# Line numbers in backtraces, without the size of full debug info. Tests inherit this.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [workspace.dependencies]
 cboard-core = { path = "crates/cboard-core" }
 cboard-canvas = { path = "crates/cboard-canvas" }
