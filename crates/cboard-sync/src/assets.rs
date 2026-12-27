@@ -17,10 +17,7 @@ use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use tokio::{sync::Notify, time::Instant};
@@ -28,10 +25,18 @@ use tokio::{sync::Notify, time::Instant};
 const FIRST_RETRY: Duration = Duration::from_secs(5);
 const MAX_RETRY: Duration = Duration::from_secs(300);
 
+/// What makes failed transfers worth another try before their time.
+#[derive(Default)]
+struct News {
+    reconnected: bool,
+    /// Files the relay just got.
+    announced: HashSet<String>,
+}
+
 #[derive(Default)]
 struct Signal {
     wake: Notify,
-    retry_now: AtomicBool,
+    news: Mutex<News>,
 }
 
 /// The running task; it stops when this is dropped.
@@ -58,30 +63,24 @@ impl AssetSync {
             db,
             hub_id: hub.participant_id(),
             hub,
-            // Bounds a stalled transfer without limiting how long a large file may take.
-            http: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .read_timeout(Duration::from_secs(60))
-                .build()
-                .unwrap_or_default(),
+            http: reqwest::Client::new(),
             room,
             on_stored,
             settled: HashSet::new(),
-            later: HashMap::new(),
+            retries: Retries::default(),
         };
         let seen = Arc::clone(&signal);
         let task = tokio::spawn(async move {
             loop {
-                match worker.later.values().map(|l| l.at).min() {
+                match worker.retries.next() {
                     Some(at) => tokio::select! {
                         () = seen.wake.notified() => {}
                         () = tokio::time::sleep_until(at) => {}
                     },
                     None => seen.wake.notified().await,
                 }
-                if seen.retry_now.swap(false, Ordering::AcqRel) {
-                    worker.later.clear();
-                }
+                let news = std::mem::take(&mut *lock(&seen.news));
+                worker.retries.apply(news);
                 worker.pass().await;
             }
         });
@@ -93,16 +92,63 @@ impl AssetSync {
         self.signal.wake.notify_one();
     }
 
-    /// The relay is reachable again or has a new file: failed transfers are worth another try.
-    pub(crate) fn relay_changed(&self) {
-        self.signal.retry_now.store(true, Ordering::Release);
+    /// The relay is reachable again.
+    pub(crate) fn reconnected(&self) {
+        lock(&self.signal.news).reconnected = true;
+        self.signal.wake.notify_one();
+    }
+
+    /// The relay has a new file.
+    pub(crate) fn announced(&self, notice: &AssetNotify) {
+        let mut news = lock(&self.signal.news);
+        // Anyone in the room can announce; more than this is no real batch of files.
+        if news.announced.len() < 1_000 {
+            news.announced.insert(notice.hash_hex());
+        }
+        drop(news);
         self.signal.wake.notify_one();
     }
 }
 
+fn lock(news: &Mutex<News>) -> MutexGuard<'_, News> {
+    news.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Files whose transfer failed, and when to try them again.
+#[derive(Default)]
+struct Retries(HashMap<String, Later>);
+
 struct Later {
     at: Instant,
     wait: Duration,
+}
+
+impl Retries {
+    fn is_due(&self, hash: &str) -> bool {
+        self.0.get(hash).is_none_or(|l| l.at <= Instant::now())
+    }
+
+    fn next(&self) -> Option<Instant> {
+        self.0.values().map(|l| l.at).min()
+    }
+
+    fn failed(&mut self, hash: &str) {
+        let wait = self
+            .0
+            .get(hash)
+            .map_or(FIRST_RETRY, |l| (l.wait * 2).min(MAX_RETRY));
+        let at = Instant::now() + wait;
+        self.0.insert(hash.to_owned(), Later { at, wait });
+    }
+
+    fn apply(&mut self, news: News) {
+        if news.reconnected {
+            self.0.clear();
+        }
+        for hash in &news.announced {
+            self.0.remove(hash);
+        }
+    }
 }
 
 struct Worker {
@@ -114,7 +160,7 @@ struct Worker {
     on_stored: Option<SceneChangedFn>,
     /// Files that need no more work in this run: both sides have them, or one will never take them.
     settled: HashSet<String>,
-    later: HashMap<String, Later>,
+    retries: Retries,
 }
 
 impl Worker {
@@ -129,12 +175,10 @@ impl Worker {
                 return;
             }
         };
-        self.later.retain(|hash, _| used.contains_key(hash));
+        self.retries.0.retain(|hash, _| used.contains_key(hash));
         let mut stored = false;
         for (hash, here) in used {
-            if self.settled.contains(&hash)
-                || self.later.get(&hash).is_some_and(|l| l.at > Instant::now())
-            {
+            if self.settled.contains(&hash) || !self.retries.is_due(&hash) {
                 continue;
             }
             let done = if here {
@@ -146,17 +190,10 @@ impl Worker {
             };
             match done {
                 Ok(()) => {
-                    self.settled.insert(hash.clone());
-                    self.later.remove(&hash);
+                    self.retries.0.remove(&hash);
+                    self.settled.insert(hash);
                 }
-                Err(_) => {
-                    let wait = self
-                        .later
-                        .get(&hash)
-                        .map_or(FIRST_RETRY, |l| (l.wait * 2).min(MAX_RETRY));
-                    let at = Instant::now() + wait;
-                    self.later.insert(hash, Later { at, wait });
-                }
+                Err(_) => self.retries.failed(&hash),
             }
         }
         if let (true, Some(cb)) = (stored, &self.on_stored) {
@@ -260,12 +297,9 @@ impl Worker {
         let r = &self.room;
         let data =
             download_blob(&self.http, &r.relay_url, &r.room_id, &r.share_token, hash).await?;
-        let Some((mime, kind)) = file_type(&data) else {
+        let Some((mime, kind)) = check(&data, hash)? else {
             return Ok(false);
         };
-        if format!("{:x}", Sha256::digest(&data)) != hash {
-            return Err(SyncError::Protocol(format!("file {hash} arrived damaged")));
-        }
         let (project, hash) = (r.project_id.clone(), hash.to_owned());
         self.blocking(move |db| {
             db.write(|c| {
@@ -282,6 +316,14 @@ impl Worker {
     }
 }
 
+/// The type of a downloaded file; None when it is the right one but nothing a scene may use.
+fn check(data: &[u8], hash: &str) -> Result<Option<(&'static str, &'static str)>, SyncError> {
+    if format!("{:x}", Sha256::digest(data)) != hash {
+        return Err(SyncError::Protocol(format!("file {hash} arrived damaged")));
+    }
+    Ok(file_type(data))
+}
+
 /// The type of a file by its first bytes, as (mime, asset kind).
 fn file_type(data: &[u8]) -> Option<(&'static str, &'static str)> {
     Some(match data {
@@ -292,4 +334,59 @@ fn file_type(data: &[u8]) -> Option<(&'static str, &'static str)> {
         [b'%', b'P', b'D', b'F', b'-', ..] => ("application/pdf", "pdf"),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_announced_file_is_retried_alone() {
+        let mut retries = Retries::default();
+        for hash in ["a", "b", "c"] {
+            assert!(retries.is_due(hash));
+            retries.failed(hash);
+            assert!(!retries.is_due(hash));
+        }
+        retries.apply(News {
+            reconnected: false,
+            announced: HashSet::from(["b".to_owned()]),
+        });
+        assert_eq!(
+            ["a", "b", "c"].map(|h| retries.is_due(h)),
+            [false, true, false]
+        );
+        retries.apply(News {
+            reconnected: true,
+            announced: HashSet::new(),
+        });
+        assert_eq!(["a", "b", "c"].map(|h| retries.is_due(h)), [true; 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_that_keeps_failing_is_asked_for_less_and_less() {
+        let mut retries = Retries::default();
+        let mut waits = Vec::new();
+        for _ in 0..9 {
+            retries.failed("a");
+            let start = Instant::now();
+            tokio::time::sleep_until(retries.next().unwrap()).await;
+            assert!(retries.is_due("a"));
+            waits.push(start.elapsed().as_secs());
+        }
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+    }
+
+    #[test]
+    fn a_page_of_a_proxy_is_damage_and_not_a_file_to_give_up_on() {
+        let png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let page = b"<html>please sign in</html>".to_vec();
+        let hash = |d: &[u8]| format!("{:x}", Sha256::digest(d));
+        assert!(matches!(
+            check(&png, &hash(&png)),
+            Ok(Some(("image/png", "image")))
+        ));
+        assert!(matches!(check(&page, &hash(&page)), Ok(None)));
+        assert!(check(&page, &hash(&png)).is_err());
+    }
 }

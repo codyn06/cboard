@@ -17,7 +17,10 @@ use crate::{
     scene_store::SceneStore,
     SyncError,
 };
-use cboard_core::seams::{Clock, SystemClock};
+use cboard_core::{
+    presence::AssetNotify,
+    seams::{Clock, SystemClock},
+};
 use cboard_storage::Db;
 use futures_util::{Sink, SinkExt, StreamExt};
 use loro::{LoroDoc, VersionVector};
@@ -304,7 +307,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                             match data[0] {
                                 TAG_VV => {
                                     backoff = Duration::from_millis(250);
-                                    assets.relay_changed();
+                                    assets.reconnected();
                                     let vv = relay_vv.insert(VersionVector::decode(payload).unwrap_or_default());
                                     match push_local(&mut ws, &scene, project, vv).await {
                                         PushResult::Ok => {
@@ -345,7 +348,9 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                                 }
                                 TAG_EPHEMERAL | TAG_ASSET_NOTIFY => {
                                     if data[0] == TAG_ASSET_NOTIFY {
-                                        assets.relay_changed();
+                                        if let Ok(notice) = AssetNotify::decode(payload) {
+                                            assets.announced(&notice);
+                                        }
                                     }
                                     hub.publish(hub_id, &data);
                                 }

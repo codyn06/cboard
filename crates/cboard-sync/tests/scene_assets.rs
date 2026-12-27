@@ -172,3 +172,29 @@ async fn a_file_that_is_no_image_or_pdf_is_not_kept() {
     .await;
     assert_eq!(stored(&b, &pid, &odd_hash), None);
 }
+
+#[tokio::test]
+async fn a_relay_that_never_stops_sending_cannot_fill_the_memory() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = socket.read(&mut [0; 4096]).await;
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+        let junk = vec![0u8; 1024 * 1024];
+        let mut sent = 0usize;
+        while sent < 500 && socket.write_all(&junk).await.is_ok() {
+            sent += 1;
+        }
+        sent
+    });
+    let http = reqwest::Client::new();
+    let got = cboard_sync::client::download_blob(&http, &url, "r", "t", &"0".repeat(64)).await;
+    assert!(matches!(
+        got,
+        Err(cboard_sync::SyncError::PayloadTooLarge(_))
+    ));
+    drop(http);
+    assert!(server.await.unwrap() < 100);
+}
