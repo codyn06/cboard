@@ -10,6 +10,7 @@ use cboard_core::{
     },
 };
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 
 /// What the inspector asks of the style in one slot of a layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,8 +186,8 @@ fn drop_stale(nodes: &mut [SceneNode], name: &str, style: &Value) {
     }
 }
 
-/// The local effect of an operation on the styles and on the links of `nodes`; [`show`] then
-/// carries a changed value into the linked layers.
+/// The local effect of an operation on the styles and on the links of `nodes`; [`shown`]
+/// then carries a changed value into the linked layers.
 pub(super) fn apply_local(op: &SceneOp, nodes: &mut [SceneNode], styles: &mut Styles) {
     match op {
         SceneOp::SetStyle { name, value } => {
@@ -229,14 +230,18 @@ pub(super) fn apply_local(op: &SceneOp, nodes: &mut [SceneNode], styles: &mut St
     }
 }
 
-/// Writes into `meta` the current values of the styles it is linked to.
-pub(super) fn show(meta: &mut Value, styles: &Styles) {
-    let Some(map) = meta.as_object_mut() else {
-        return;
-    };
-    for (key, value) in resolve(map, styles) {
-        map.insert(key.to_owned(), value);
+/// `nodes` with the current values of the styles their layers are linked to.
+pub(super) fn shown<'a>(nodes: &'a [SceneNode], styles: &Styles) -> Cow<'a, [SceneNode]> {
+    if styles.is_empty() {
+        return Cow::Borrowed(nodes);
     }
+    let mut nodes = nodes.to_vec();
+    for meta in nodes.iter_mut().filter_map(meta_of) {
+        for (key, value) in resolve(meta, styles) {
+            meta.insert(key.to_owned(), value);
+        }
+    }
+    Cow::Owned(nodes)
 }
 
 #[cfg(test)]

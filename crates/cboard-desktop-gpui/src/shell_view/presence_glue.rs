@@ -126,7 +126,12 @@ impl CboardApp {
             center: (middle.x as f32, middle.y as f32),
             zoom: camera.zoom() as f32,
             cursor: viewport.pointer().map(|p| (p.x as f32, p.y as f32)),
-            selection: self.selected_layers.clone(),
+            // Others are shown the copy, not a layer inside it.
+            selection: self
+                .selected_layers
+                .iter()
+                .map(|id| id.split('/').next().unwrap_or(id).to_owned())
+                .collect(),
             following,
         }
     }

@@ -6,6 +6,7 @@ use crate::{
     theme::Palette,
 };
 use cboard_canvas::flags::is_set;
+use cboard_core::component::is_virtual;
 use gpui_kit::{
     assets::IconName, div, px, svg, AnyElement, Context, InteractiveElement as _, IntoElement as _,
     MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -34,6 +35,8 @@ pub(super) fn row_buttons(
         (Flag::Locked, "lock", layer.locked),
     ]
     .into_iter()
+    // Only visibility can be changed on a layer inside a copy.
+    .filter(|(flag, ..)| *flag == Flag::Hidden || !is_virtual(&layer.node.id))
     .map(|(flag, name, covered)| {
         let own = is_set(&layer.node.meta, flag.key());
         let icon = match (flag, covered) {
@@ -85,6 +88,7 @@ pub(super) fn menu_items(
         (Flag::Locked, "rail-ctx-lock"),
     ]
     .into_iter()
+    .filter(|(flag, _)| *flag == Flag::Hidden || !is_virtual(&layer.node.id))
     .map(|(flag, id)| {
         let (label, icon) = action(layer, flag);
         div()

@@ -62,6 +62,10 @@ itself never calls an AI model.
 - **Canvas layers.** Layers can be grouped, hidden and locked, and frames can show a grid. A project has
   named colour and text styles; a layer linked to a style follows its changes, and setting the value
   directly detaches it.
+- **Components.** A component is a main layer and copies that follow it. A copy may override the text,
+  fill, stroke and visibility of single layers, and can be reset or detached. A component cannot contain
+  itself. Deleting a main leaves its copies working. People and agents can also place components from a
+  built-in UI kit.
 - **Prototypes.** A layer can link to a frame on its page. Presenting shows one frame at a time and
   follows these links. It changes nothing, so it works in read-only projects.
 - **Export.** Typed documents export to Word and Markdown, canvas pages and frames to SVG, PNG and PDF,

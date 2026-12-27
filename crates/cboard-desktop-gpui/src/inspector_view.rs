@@ -1,5 +1,6 @@
 //! Cached right-hand `PROPERTIES` inspector for the GPUI Canvas workspace.
 
+mod component;
 mod frame;
 mod links;
 mod styles;
@@ -120,6 +121,10 @@ pub enum InspectorEvent {
     ShowFrame {
         id: String,
     },
+    ToggleHidden {
+        node_id: String,
+    },
+    Component(crate::canvas_view::ComponentAction),
 }
 
 pub struct InspectorView {
@@ -641,6 +646,7 @@ impl InspectorView {
                         .into_any_element(),
                 ))
             })
+            .child(self.component_section(p, layer, cx))
             .when(placeable, |this| {
                 this.child(
                     div()
@@ -927,6 +933,10 @@ impl Render for InspectorView {
                                 ),
                         )
                         .into_any_element(),
+                    Some(layer) if Self::is_inside_copy(&layer) => {
+                        self.render_inner_layer(p, &layer, cx)
+                    }
+                    Some(layer) if layer.copy.is_some() => self.render_copy(p, &layer, cx),
                     Some(layer) => self.render_single_layer(p, &layer, cx),
                 }
             })

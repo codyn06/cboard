@@ -353,6 +353,26 @@ fn paint_layer(layer: &Layer, world: Aabb, in_frame: bool, titled: bool, out: &m
         Shape::Frame | Shape::Rect | Shape::Other => shape(fill, radius),
     }
 
+    if let Some(words) = super::components::broken(layer) {
+        out.push(Item::Rect {
+            rect,
+            radius: 4.0,
+            fill: Some(color(light.surface_2)),
+            border: Some((1.0, color(light.border_strong))),
+        });
+        out.push(Item::Text(Text {
+            x: x + 8.0,
+            y: y + 8.0,
+            text: words.to_owned(),
+            size: 12.0,
+            line_height: 15.0,
+            color: color(light.text_2),
+            bold: false,
+            wrap: None,
+            clip: Some(rect),
+        }));
+    }
+
     if layer.kind == Some(SceneNodeKind::ImageNode) {
         if let Some(asset) = layer.node.meta.get("asset").and_then(Value::as_str) {
             out.push(Item::Image {

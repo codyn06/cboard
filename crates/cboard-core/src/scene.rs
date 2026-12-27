@@ -380,6 +380,8 @@ pub enum SceneError {
     InvalidStyle(String),
     #[error("style not found: {0}")]
     StyleNotFound(String),
+    #[error("a component cannot contain itself")]
+    ComponentLoop,
     #[error("scene storage error: {0}")]
     Storage(String),
 }
@@ -401,6 +403,7 @@ impl SceneError {
             Self::ServerManaged(_) => "SERVER_MANAGED",
             Self::InvalidStyle(_) => "INVALID_STYLE",
             Self::StyleNotFound(_) => "STYLE_NOT_FOUND",
+            Self::ComponentLoop => "COMPONENT_LOOP",
             Self::Storage(_) => "INTERNAL",
         }
     }

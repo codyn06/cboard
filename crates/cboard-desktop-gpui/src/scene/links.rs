@@ -1,11 +1,11 @@
 //! Click-through links between layers and frames. A link is the layer meta `link_to`.
 //!
 //! A *screen* is a shown frame with no frame around it (a group around it is fine). Only screens
-//! can be linked to and presented.
+//! can be linked to and presented. A frame inside a copy of a component is not one.
 
 use super::{DesignScene, Layer, Shape};
 use cboard_canvas::{Aabb, Camera, Point, MAX_ZOOM};
-use cboard_core::scene::SceneOp;
+use cboard_core::{component::is_virtual, scene::SceneOp};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -108,6 +108,7 @@ impl DesignScene {
     pub fn is_screen(&self, id: &str) -> bool {
         let frame = |id: &str| self.get(id).is_some_and(|l| l.shape == Shape::Frame);
         frame(id)
+            && !is_virtual(id)
             && self.get(id).is_some_and(|l| !l.hidden)
             && !self.ancestors(id).iter().any(|a| frame(a))
     }
