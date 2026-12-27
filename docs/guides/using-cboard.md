@@ -8,8 +8,9 @@ account, login or token.
 
 ## Quick start
 
-1. Install the desktop app, and put the `cboard` command on your `PATH`. They are separate downloads:
-   the installers do not include the command (see the [README](../../README.md#quick-start)).
+1. Install the desktop app. To get the `cboard` command, turn on **Settings > General > Keep the cboard
+   command up to date** in it. Without the app, the command is a separate download (see the
+   [README](../../README.md#quick-start)).
 2. Start it: open the desktop app, or run `cboard serve`. Both listen on `http://127.0.0.1:3847`.
    `cboard serve` has no web page; people work in the desktop app.
 3. Once per computer, run `cboard setup`. Add `--dry-run` first to see what it will change.
@@ -313,7 +314,7 @@ carries the signature of the release key.
 | Windows `.msi` | Downloads and installs. Windows asks for administrator approval. |
 | macOS app | Replaces the app, if its folder can be written to. Move it out of the disk image first, to Applications. |
 | Linux `.AppImage` | Replaces the `.AppImage` file, if its folder can be written to. |
-| Anything else (`.deb`, a build of your own) | Opens the [download page](https://codyn06.github.io/cboard/). |
+| Anything else (`.deb`, a build of your own) | Opens the [download page](https://codyn06.github.io/cboard/). A `.deb` belongs to the package manager: install the new one yourself. |
 
 The button also opens the download page for a release that has no signed update file. If an update
 fails, the version you have keeps working: the button says **Retry update**, its tooltip and
@@ -322,6 +323,23 @@ fails, the version you have keeps working: the button says **Retry update**, its
 **Settings > General** shows the installed version and links to the release notes. **Check now** asks
 right away. Turn off **Check for updates automatically** to stop the automatic requests; **Check now**
 still works.
+
+### The `cboard` command
+
+The app comes with the `cboard` command of its own version. **Settings > General > Keep the cboard command
+up to date** is off at first, and shows which copy a terminal finds. Turn it on to:
+
+- **replace that copy** with the app's, if it is older. It stays where it is, for example in
+  `~/.cargo/bin`.
+- **install one**, if there is none: in `%LOCALAPPDATA%\Programs\cboard\bin` on Windows, which is added to
+  your `PATH`, and in `~/.cboard/bin` on macOS and Linux, where Settings shows the line to add to your
+  shell's settings.
+
+From then on the app replaces an older copy each time it starts, so **Restart to update** updates both. It
+needs no administrator approval. Agent sessions that are running keep the old version until they restart.
+
+cboard never replaces a newer copy, a link, or one in a protected folder. If you delete the copy, it does
+not come back by itself. Other copies are listed, and left alone.
 
 ## Moving from v0.3.0
 
