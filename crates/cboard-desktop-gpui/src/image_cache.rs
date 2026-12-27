@@ -57,11 +57,14 @@ impl<V: Clone> ImageCache<V> {
         }
     }
 
-    /// Starts a frame: what was wanted before is not wanted until asked for again.
-    pub fn begin(&mut self) {
+    /// Starts a frame: what was wanted before is not wanted until asked for again. Returns the images
+    /// let go to stay within the budget.
+    pub fn begin(&mut self) -> Vec<V> {
+        let out = self.evict(None);
         self.frame += 1;
         self.first.clear();
         self.then.clear();
+        out
     }
 
     /// Marks `key` as on screen, to be loaded from `path`. `first` goes ahead of the others.
@@ -129,18 +132,18 @@ impl<V: Clone> ImageCache<V> {
             }
             Err(error) => e.error = Some(error),
         }
-        self.evict(key)
+        self.evict(Some(key))
     }
 
-    /// Lets go of the images unused longest, keeping the one that just arrived and what the
-    /// current frame shows.
-    fn evict(&mut self, keep: &ImageKey) -> Vec<V> {
+    /// Lets go of the images unused longest, keeping what the current frame shows and `keep`, the
+    /// one that just arrived.
+    fn evict(&mut self, keep: Option<&ImageKey>) -> Vec<V> {
         let mut out = Vec::new();
         while self.used > self.budget {
             let oldest = self
                 .entries
                 .iter()
-                .filter(|(k, e)| e.image.is_some() && e.used < self.frame && *k != keep)
+                .filter(|(k, e)| e.image.is_some() && e.used < self.frame && Some(*k) != keep)
                 .min_by_key(|(_, e)| e.used)
                 .map(|(k, _)| k.clone());
             let Some((value, bytes)) = oldest
@@ -289,6 +292,20 @@ mod tests {
         assert!(c.finish(&key("a", 1), Ok((1, 10))).is_empty());
         assert!(c.finish(&key("b", 1), Ok((2, 10))).is_empty());
         assert_eq!(c.bytes(), 20);
+    }
+
+    /// Nothing new may arrive for a long time.
+    #[test]
+    fn what_left_the_screen_goes_without_waiting_for_the_next_image() {
+        let mut c = ImageCache::new(10, 2);
+        frame(&mut c, &["a", "b"]);
+        c.finish(&key("a", 1), Ok((1, 10)));
+        c.finish(&key("b", 1), Ok((2, 10)));
+        // Both are still on screen in this frame, and "a" is not in the next.
+        assert!(c.begin().is_empty());
+        c.want(key("b", 1), "/b".into(), false);
+        assert_eq!(c.begin(), [1]);
+        assert_eq!((c.bytes(), c.best(&key("b", 1))), (10, Some(2)));
     }
 
     #[test]

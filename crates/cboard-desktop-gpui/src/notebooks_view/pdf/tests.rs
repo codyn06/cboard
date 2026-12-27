@@ -406,11 +406,10 @@ fn a_long_pdf_renders_only_near_the_view_and_within_its_budget(cx: &mut TestAppC
         // The scroll animation runs on the test clock.
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));
-        open.until(cx, "the page renders", |window, v| {
-            Open::shows(window, v, ix)
+        // The pages passed on the way may be over it until they are off the screen.
+        open.until(cx, "the page renders within the budget", |window, v| {
+            Open::shows(window, v, ix) && v.pdf.cache.bytes() <= BUDGET
         });
-        let held = cx.update(|cx| open.view.read(cx).pdf.cache.bytes());
-        assert!(held <= BUDGET, "{held} bytes at page {ix}");
     }
     // The first page was let go: far from the view it is an empty sheet, and only its thumbnail,
     // still on screen in the page strip, may be left in the cache.

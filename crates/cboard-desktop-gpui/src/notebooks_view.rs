@@ -3052,7 +3052,9 @@ impl Render for NotebooksView {
             target.update(cx, |input, cx| input.focus(window, cx));
         }
         self.run_pending_export(cx);
-        self.pdf.cache.begin();
+        for old in self.pdf.cache.begin() {
+            cx.drop_image(old, Some(window));
+        }
         self.want_pictures();
         self.follow_narrow(window);
         self.touch.big = crate::touch_input::last_input_was_touch(cx);
