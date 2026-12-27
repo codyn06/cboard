@@ -1,5 +1,6 @@
 //! Local-first Loro CRDT sync engine for cboard projects.
 
+mod assets;
 pub mod chunk;
 pub mod client;
 pub mod doc;

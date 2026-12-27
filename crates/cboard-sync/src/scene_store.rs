@@ -290,6 +290,10 @@ fn write_rows(
 }
 
 impl SceneStore {
+    pub(crate) fn db(&self) -> &Arc<Db> {
+        &self.db
+    }
+
     pub fn new(db: Arc<Db>) -> Self {
         Self {
             db,

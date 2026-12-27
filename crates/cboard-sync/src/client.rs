@@ -246,6 +246,40 @@ pub async fn delete_room(
     }
 }
 
+/// How long one file may take: slow connections need minutes for the largest.
+fn blob_timeout(bytes: usize) -> Duration {
+    Duration::from_secs(10 + (bytes / (64 * 1024)) as u64)
+}
+
+/// Whether the room already has this file.
+pub(crate) async fn has_blob(
+    http: &reqwest::Client,
+    relay_url: &str,
+    room_id: &str,
+    share_token: &str,
+    sha256: &str,
+) -> Result<bool, SyncError> {
+    let url = format!(
+        "{}/rooms/{room_id}/blobs/{sha256}",
+        relay_url.trim_end_matches('/')
+    );
+    let status = http
+        .head(&url)
+        .timeout(Duration::from_secs(10))
+        .header("Authorization", format!("Bearer {share_token}"))
+        .send()
+        .await
+        .map_err(|e| SyncError::Http(e.to_string()))?
+        .status();
+    match status {
+        reqwest::StatusCode::NOT_FOUND => Ok(false),
+        s if s.is_success() => Ok(true),
+        s => Err(SyncError::Http(format!(
+            "HEAD blob {sha256} failed with HTTP {s}"
+        ))),
+    }
+}
+
 pub async fn upload_blob(
     http: &reqwest::Client,
     relay_url: &str,
@@ -261,13 +295,18 @@ pub async fn upload_blob(
     );
     let res = http
         .put(&url)
-        .timeout(Duration::from_secs(10))
+        .timeout(blob_timeout(data.len()))
         .header("Authorization", format!("Bearer {share_token}"))
         .header("Content-Type", mime)
         .body(data)
         .send()
         .await
         .map_err(|e| SyncError::Http(e.to_string()))?;
+    if res.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+        return Err(SyncError::PayloadTooLarge(format!(
+            "the relay's storage limit refused file {sha256}"
+        )));
+    }
     if !res.status().is_success() {
         return Err(SyncError::Http(format!(
             "PUT blob {sha256} failed with HTTP {}",
