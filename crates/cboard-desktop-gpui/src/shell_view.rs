@@ -37,7 +37,7 @@ use crate::{
         color_meta_ops, create_node_ops, create_page_ops, created_nodes_from_reply,
         created_page_id, delete_page_ops, field_ops, next_page_after_delete, next_page_title,
         parse_paint_str, rename_layer_ops, rename_page_ops, root_created_ids, text_edit_ops,
-        CanvasTool, DesignPage, DesignScene, SceneOpsReply, SceneResponse,
+        CanvasTool, DesignPage, DesignScene, SceneClip, SceneOpsReply, SceneResponse,
     },
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
     share_view::{
@@ -49,7 +49,7 @@ use crate::{
 use cboard_canvas::design::to_local;
 use cboard_canvas::{Aabb, Camera};
 use cboard_core::{
-    scene::SceneOp,
+    scene::{SceneOp, MAX_OPS_PER_CALL},
     undo::{CreatedNode, Pending, Replay, UndoHistory},
 };
 use gpui_kit::{
@@ -105,9 +105,23 @@ actions!(
         NudgeRightBig,
         NudgeUpBig,
         NudgeDownBig,
+        CanvasSelectAll,
+        CanvasCopy,
+        CanvasPaste,
+        CanvasDuplicate,
         Quit
     ]
 );
+
+/// How far each paste or duplicate lands from what it was copied from.
+const PASTE_OFFSET: f64 = 16.0;
+
+/// Shapes copied on the canvas. They stay in the app: the system clipboard never sees them.
+struct CanvasClipboard {
+    project_id: String,
+    clip: SceneClip,
+    pastes: u32,
+}
 
 pub fn register_keybindings(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.defer(lifecycle::quit));
@@ -237,6 +251,14 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-r", AlignRight, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("ctrl-shift-j", AlignJustify, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("cmd-shift-j", AlignJustify, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-a", CanvasSelectAll, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-a", CanvasSelectAll, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-c", CanvasCopy, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-c", CanvasCopy, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-v", CanvasPaste, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-v", CanvasPaste, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-d", CanvasDuplicate, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-d", CanvasDuplicate, Some("CanvasWorkspace")),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -479,9 +501,12 @@ pub struct CboardApp {
     write_queue: VecDeque<QueuedSceneWrite>,
     in_flight_write: Option<u64>,
     in_flight_write_target: Option<(String, String)>,
+    /// Whether the write in flight creates layers. Those are not on the canvas until it is saved.
+    in_flight_creates: bool,
     next_write_id: u64,
     pending_ws_refetch: bool,
     next_client_seq: u64,
+    canvas_clipboard: Option<CanvasClipboard>,
     conn: ConnState,
     ws_generation: u64,
     scene_generation: u64,
@@ -817,9 +842,11 @@ impl CboardApp {
             write_queue: VecDeque::new(),
             in_flight_write: None,
             in_flight_write_target: None,
+            in_flight_creates: false,
             next_write_id: 0,
             pending_ws_refetch: false,
             next_client_seq: 0,
+            canvas_clipboard: None,
             conn: if connect_live {
                 ConnState::Connecting
             } else {
@@ -3131,6 +3158,11 @@ impl CboardApp {
         }
     }
 
+    fn is_create_pending(&self) -> bool {
+        (self.in_flight_write.is_some() && self.in_flight_creates)
+            || self.write_queue.iter().any(|w| !w.optimistically_applied)
+    }
+
     fn has_pending_write_for(&self, project_id: &str, page_id: Option<&str>) -> bool {
         let matches =
             |p: &str, pg: &str| p == project_id && page_id.is_none_or(|target| target == pg);
@@ -3363,6 +3395,89 @@ impl CboardApp {
         self.selected_layers.clear();
         self.close_color_picker(None, cx);
         self.submit_scene_ops(ops, false, false, false, cx);
+    }
+
+    /// Everything a marquee around the whole page would take.
+    fn canvas_select_all(&mut self, cx: &mut Context<Self>) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let ids = scene
+            .layers()
+            .iter()
+            .filter(|l| l.world.is_some())
+            .map(|l| l.node.id.clone())
+            .collect();
+        self.select_layers(ids, false, cx);
+    }
+
+    fn canvas_copy(&mut self, cx: &mut Context<Self>) {
+        let (Some(project_id), Some(scene)) = (self.active_project_id.clone(), self.scene.as_ref())
+        else {
+            return;
+        };
+        let clip = scene.copy_layers(&self.selected_layers);
+        if !clip.is_empty() {
+            self.canvas_clipboard = Some(CanvasClipboard {
+                project_id,
+                clip,
+                pastes: 0,
+            });
+            cx.notify();
+        }
+    }
+
+    fn canvas_paste(&mut self, cx: &mut Context<Self>) {
+        let Some(board) = self.canvas_clipboard.as_ref() else {
+            return;
+        };
+        // Another project may not have what the copies refer to.
+        if self.active_project_id.as_deref() != Some(board.project_id.as_str()) {
+            return;
+        }
+        let (clip, nth) = (board.clip.clone(), board.pastes + 1);
+        if self.create_copies(&clip, PASTE_OFFSET * f64::from(nth), cx) {
+            if let Some(board) = self.canvas_clipboard.as_mut() {
+                board.pastes = nth;
+            }
+        }
+    }
+
+    fn canvas_duplicate(&mut self, cx: &mut Context<Self>) {
+        // Until the last copies arrive they are not selected, and these would land on them.
+        if self.is_create_pending() {
+            return;
+        }
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let clip = scene.copy_layers(&self.selected_layers);
+        self.create_copies(&clip, PASTE_OFFSET, cx);
+    }
+
+    /// One write, so one undo step. The copies become the selection.
+    fn create_copies(&mut self, clip: &SceneClip, offset: f64, cx: &mut Context<Self>) -> bool {
+        if clip.is_empty()
+            || !self.is_canvas_editable()
+            || self.viewport.read(cx).is_dragging()
+            || self.active_page_id.is_none()
+        {
+            return false;
+        }
+        let Some(scene) = self.scene.clone().filter(|s| s.can_restructure()) else {
+            return false;
+        };
+        if clip.len() > MAX_OPS_PER_CALL {
+            self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to copy at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            );
+            return false;
+        }
+        let ops = scene.paste_ops(clip, offset, || self.next_client_id());
+        self.submit_scene_ops(ops, false, true, false, cx);
+        true
     }
 
     fn delete_layer_by_id(&mut self, id: String, cx: &mut Context<Self>) {
@@ -3623,6 +3738,7 @@ impl CboardApp {
             let write_id = self.next_write_id;
             self.in_flight_write = Some(write_id);
             self.in_flight_write_target = Some((item.project_id.clone(), item.page_id.clone()));
+            self.in_flight_creates = !item.optimistically_applied;
             let tx = self.event_tx.clone();
             let api_call = Arc::clone(&api);
             api.spawn_write(async move {
@@ -5382,6 +5498,34 @@ impl Render for CboardApp {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(|this, _: &CanvasSelectAll, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_select_all(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasCopy, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_copy(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasPaste, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_paste(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasDuplicate, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_duplicate(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &NudgeLeft, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.nudge_selection(-1.0, 0.0, cx);
@@ -6459,6 +6603,99 @@ mod tests {
         conn(cx, ConnState::Offline);
         blur(cx);
         assert_eq!(ask_to_close(cx, window), (false, true), "inspector field");
+    }
+
+    #[gpui_kit::test]
+    fn a_read_only_project_takes_select_all_and_copy_but_no_paste(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        let node = crate::scene::SceneNode {
+            id: "1@1".into(),
+            kind: "VectorPath".into(),
+            parent: Some("page-1".into()),
+            position: 0,
+            title: String::new(),
+            text: String::new(),
+            meta: serde_json::json!({"x": 10.0, "y": 10.0, "w": 80.0, "h": 40.0}),
+        };
+        app.update(cx, |a, cx| {
+            let scene = SceneResponse {
+                nodes: vec![node],
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                ..SceneResponse::default()
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(scene), cx);
+        });
+        set_conn(cx, &app, ConnState::ReadOnly);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app.read(cx).focus_handle.clone().focus(window, cx);
+            window.render_frame(cx);
+            for key in ["ctrl-a", "ctrl-c", "ctrl-v", "ctrl-d"] {
+                window.press(key, cx);
+            }
+            let app = app.read(cx);
+            assert_eq!(app.selected_layer_ids(), ["1@1"]);
+            assert_eq!(app.scene().unwrap().layers().len(), 1);
+            assert!(app.canvas_clipboard.is_some());
+            assert!(!app.can_undo());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn duplicate_waits_only_for_layers_that_are_still_being_created(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        let node = crate::scene::SceneNode {
+            id: "1@1".into(),
+            kind: "VectorPath".into(),
+            parent: Some("page-1".into()),
+            position: 0,
+            title: String::new(),
+            text: String::new(),
+            meta: serde_json::json!({"x": 10.0, "y": 10.0, "w": 80.0, "h": 40.0}),
+        };
+        app.update(cx, |a, cx| {
+            let scene = SceneResponse {
+                nodes: vec![node],
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                ..SceneResponse::default()
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(scene), cx);
+            a.api = Some(Arc::new(ApiClient::unanswered()));
+        });
+        set_conn(cx, &app, ConnState::Live);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app.read(cx).focus_handle.clone().focus(window, cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.press("right", cx);
+            assert!(
+                app.read(cx).in_flight_write.is_some(),
+                "the nudge is saving"
+            );
+            window.press("ctrl-d", cx);
+            let creates = |app: &CboardApp| {
+                let queued = app.write_queue.iter().flat_map(|w| &w.ops);
+                queued
+                    .filter_map(|op| match op {
+                        SceneOp::Create { meta, .. } => meta["x"].as_f64(),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                creates(app.read(cx)),
+                [27.0],
+                "copied where the nudge put it"
+            );
+            // These copies are not here yet, so a second set would land on them.
+            window.press("ctrl-d", cx);
+            assert_eq!(creates(app.read(cx)), [27.0]);
+        })
+        .unwrap();
     }
 
     fn set_conn(cx: &mut TestAppContext, app: &Entity<CboardApp>, state: ConnState) {

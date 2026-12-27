@@ -2,7 +2,7 @@ pub use crate::color_picker::{parse_css_color, parse_css_color_or_none, ParsedCs
 use cboard_canvas::design::{world_boxes, LocalNode};
 use cboard_canvas::{bounds_from_meta, Aabb, Camera, Item, Point, SceneIndex, MAX_ZOOM, MIN_ZOOM};
 use cboard_core::{
-    scene::{SceneNodeKind, SceneOp},
+    scene::{SceneNodeKind, SceneOp, PROTECTED_META},
     undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
 };
 #[cfg(test)]
@@ -385,6 +385,38 @@ fn shape_of(kind: Option<SceneNodeKind>, meta: &Value) -> Shape {
     }
 }
 
+/// Layers as they were when copied, parents before children and siblings bottom to top.
+#[derive(Debug, Clone, Default)]
+pub struct SceneClip {
+    items: Vec<ClipItem>,
+}
+
+#[derive(Debug, Clone)]
+struct ClipItem {
+    kind: SceneNodeKind,
+    meta: Map<String, Value>,
+    text: Option<String>,
+    parent: ClipParent,
+}
+
+#[derive(Debug, Clone)]
+enum ClipParent {
+    /// An earlier item of the same clip.
+    Copied(usize),
+    /// Where a copied root lived, and that parent's world origin then.
+    Outside { id: String, origin: Point },
+}
+
+impl SceneClip {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DesignScene {
     pub root: String,
@@ -747,6 +779,90 @@ impl DesignScene {
         self.effective_roots(ids)
             .into_iter()
             .map(|node| SceneOp::Delete { node })
+            .collect()
+    }
+
+    /// Snapshots `ids` with everything inside them.
+    pub fn copy_layers(&self, ids: &[String]) -> SceneClip {
+        let roots: HashSet<String> = self.effective_roots(ids).into_iter().collect();
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        let mut items = Vec::new();
+        for layer in &self.layers {
+            let Some(kind) = layer.kind else { continue };
+            let id = layer.node.id.as_str();
+            let parent = if roots.contains(id) {
+                ClipParent::Outside {
+                    id: layer.parent().to_owned(),
+                    origin: self.parent_origin(id).unwrap_or(Point::new(0.0, 0.0)),
+                }
+            } else if let Some(&i) = at.get(layer.parent()) {
+                ClipParent::Copied(i)
+            } else {
+                continue;
+            };
+            let mut meta = layer.node.meta.as_object().cloned().unwrap_or_default();
+            meta.retain(|k, _| !PROTECTED_META.contains(&k.as_str()));
+            if !kind.has_text() && !layer.node.title.is_empty() {
+                meta.entry("title")
+                    .or_insert_with(|| json!(layer.node.title));
+            }
+            at.insert(id, items.len());
+            items.push(ClipItem {
+                kind,
+                meta,
+                text: kind.has_text().then(|| layer.node.text.clone()),
+                parent,
+            });
+        }
+        SceneClip { items }
+    }
+
+    /// Creates `clip` on top of this page, `offset` down and right of where it was copied. A root
+    /// goes back into its parent only while that parent is here and has not moved; otherwise it
+    /// goes on the page at the place it was copied from.
+    pub fn paste_ops(
+        &self,
+        clip: &SceneClip,
+        offset: f64,
+        mut client_id: impl FnMut() -> String,
+    ) -> Vec<SceneOp> {
+        let ids: Vec<String> = clip.items.iter().map(|_| client_id()).collect();
+        clip.items
+            .iter()
+            .zip(&ids)
+            .map(|(item, cid)| {
+                let mut meta = item.meta.clone();
+                let parent = match &item.parent {
+                    ClipParent::Copied(i) => format!("${}", ids[*i]),
+                    ClipParent::Outside { id, origin } => {
+                        let now = if *id == self.root {
+                            Some(Point::new(0.0, 0.0))
+                        } else {
+                            self.get(id).and_then(|l| l.world).map(|b| b.min)
+                        };
+                        let kept = now == Some(*origin);
+                        for (key, base) in [("x", origin.x), ("y", origin.y)] {
+                            if let Some(v) = meta.get(key).and_then(Value::as_f64) {
+                                let shift = if kept { offset } else { base + offset };
+                                meta.insert(key.to_owned(), json!(round_clean(v + shift)));
+                            }
+                        }
+                        if kept {
+                            id.clone()
+                        } else {
+                            self.root.clone()
+                        }
+                    }
+                };
+                SceneOp::Create {
+                    kind: item.kind,
+                    parent: Some(parent),
+                    index: None,
+                    client_id: Some(cid.clone()),
+                    meta,
+                    text: item.text.clone(),
+                }
+            })
             .collect()
     }
 
@@ -1687,6 +1803,58 @@ mod tests {
                 assert_eq!(value, "Renamed Heading");
             }
             other => panic!("unexpected op {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pasting_keeps_the_tree_and_leaves_a_moved_or_missing_parent() {
+        let node = |id: &str, kind: &str, parent: &str, x: f64| SceneNode {
+            id: id.into(),
+            kind: kind.into(),
+            parent: Some(parent.into()),
+            position: 0,
+            title: String::new(),
+            text: String::new(),
+            meta: json!({"x": x, "y": 10.0, "w": 50.0, "h": 50.0, "kind": "legacy"}),
+        };
+        let frame = node("f", "Frame", "page-1", 100.0);
+        let rect = node("r", "VectorPath", "f", 5.0);
+        let scene = DesignScene::from_nodes("page-1", false, &[frame, rect]);
+        let mut n = 0;
+        let mut next = || {
+            n += 1;
+            format!("c{n}")
+        };
+
+        let tree = scene.paste_ops(
+            &scene.copy_layers(&["r".into(), "f".into()]),
+            16.0,
+            &mut next,
+        );
+        let parents: Vec<_> = tree
+            .iter()
+            .map(|op| match op {
+                SceneOp::Create { parent, meta, .. } => {
+                    assert!(!meta.contains_key("kind"));
+                    (parent.clone().unwrap(), meta["x"].as_f64().unwrap())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(parents, [("page-1".into(), 116.0), ("$c1".into(), 5.0)]);
+
+        let child = scene.copy_layers(&["r".into()]);
+        let moved =
+            DesignScene::from_nodes("page-1", false, &[node("f", "Frame", "page-1", 300.0)]);
+        let other_page = DesignScene::from_nodes("page-2", false, &[]);
+        for (target, root) in [(moved, "page-1"), (other_page, "page-2")] {
+            let ops = target.paste_ops(&child, 16.0, &mut next);
+            let [SceneOp::Create { parent, meta, .. }] = ops.as_slice() else {
+                panic!("{ops:?}");
+            };
+            assert_eq!(parent.as_deref(), Some(root));
+            assert_eq!(meta["x"], json!(121.0));
+            assert_eq!(meta["y"], json!(36.0));
         }
     }
 }

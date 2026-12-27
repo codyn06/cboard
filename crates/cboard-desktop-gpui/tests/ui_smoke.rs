@@ -8973,3 +8973,269 @@ fn a_notebook_created_from_another_surface_waits_for_the_list_to_name_it(cx: &mu
     assert_eq!(titles(cx), ["Notebook 1", "Notebook 2"]);
     live.server.shutdown();
 }
+
+fn layer_ids(app: &Entity<CboardApp>, cx: &gpui_kit::App) -> Vec<String> {
+    let scene = app.read(cx).scene().unwrap().clone();
+    scene.layers().iter().map(|l| l.node.id.clone()).collect()
+}
+
+fn world_of(app: &Entity<CboardApp>, cx: &gpui_kit::App, id: &str) -> Aabb {
+    app.read(cx)
+        .scene()
+        .unwrap()
+        .get(id)
+        .unwrap()
+        .world
+        .unwrap()
+}
+
+fn select(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    app: &Entity<CboardApp>,
+    ids: &[&str],
+) {
+    step(cx, window, |window, cx| {
+        let ids = ids.iter().map(|s| (*s).to_owned()).collect();
+        app.update(cx, |app, cx| app.select_layers(ids, false, cx));
+        window.render_frame(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_select_all_duplicate_copy_and_paste(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+    });
+    let before = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        let before = layer_ids(&app, cx);
+        assert_eq!(app.read(cx).selected_layer_ids(), before.as_slice());
+
+        // A frame and its child both selected: the child goes with the frame, once.
+        window.press("ctrl-d", cx);
+        window.render_frame(cx);
+        let after = layer_ids(&app, cx);
+        assert_eq!(after.len(), before.len() * 2);
+        let copies = app.read(cx).selected_layer_ids().to_vec();
+        assert_eq!(copies.len(), 1);
+        assert!(!before.contains(&copies[0]));
+        assert_eq!(
+            world_of(&app, cx, &copies[0]),
+            Aabb::from_xywh(56.0, 56.0, 420.0, 280.0)
+        );
+        let scene = app.read(cx).scene().unwrap().clone();
+        let children = scene.descendants(&copies[0]);
+        assert_eq!(children.len(), 3);
+        let shapes: Vec<_> = after
+            .iter()
+            .filter(|id| children.contains(id))
+            .map(|id| scene.get(id).unwrap().node.clone())
+            .collect();
+        for (copy, original) in shapes.iter().zip(&before[1..]) {
+            let original = &scene.get(original).unwrap().node;
+            for (key, value) in original.meta.as_object().unwrap() {
+                assert_eq!(copy.meta.get(key), Some(value), "{key}");
+            }
+            assert_eq!(copy.text, original.text);
+        }
+        before
+    });
+
+    step(cx, window, |window, cx| {
+        // One undo step removes exactly the copies.
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert!(!app.read(cx).can_undo());
+    });
+
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        window.press("cmd-c", cx);
+        // The originals change after the copy: the paste is what was copied.
+        window.press("shift-right", cx);
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), 2);
+
+        window.press("ctrl-v", cx);
+        window.render_frame(cx);
+        let first = app.read(cx).selected_layer_ids().to_vec();
+        assert_eq!(first.len(), 2);
+        // The frame has not moved, so the copies stay inside it.
+        let scene = app.read(cx).scene().unwrap().clone();
+        assert!(first
+            .iter()
+            .all(|id| scene.get(id).unwrap().parent() == "frame-hero"));
+        assert_eq!(
+            world_of(&app, cx, &first[0]),
+            Aabb::from_xywh(80.0, 80.0, 180.0, 110.0)
+        );
+        assert_eq!(
+            world_of(&app, cx, &first[1]),
+            Aabb::from_xywh(296.0, 88.0, 80.0, 80.0)
+        );
+
+        window.press("cmd-v", cx);
+        window.render_frame(cx);
+        let second = app.read(cx).selected_layer_ids().to_vec();
+        assert_eq!(
+            world_of(&app, cx, &second[0]),
+            Aabb::from_xywh(96.0, 96.0, 180.0, 110.0)
+        );
+        assert_eq!(layer_ids(&app, cx).len(), 6);
+
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), 4);
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_copy_keys_stay_with_text_fields_and_paste_stays_in_its_project(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card"]);
+    step(cx, window, |window, cx| {
+        window.press("ctrl-c", cx);
+        window.render_frame(cx);
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        for key in ["ctrl-a", "ctrl-c", "ctrl-v", "ctrl-d"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert_eq!(app.read(cx).selected_layer_ids(), ["rect-card"]);
+        window.press("escape", cx);
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).is_palette_open());
+        for key in ["ctrl-a", "ctrl-v", "ctrl-d"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert_eq!(app.read(cx).selected_layer_ids(), ["rect-card"]);
+    });
+
+    // Another project of the same session: nothing is pasted.
+    seed_canvas(cx, window, &app, "019a4000-0000-7000-8000-0000000000aa");
+    step(cx, window, |window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let before = layer_ids(&app, cx);
+        window.press("ctrl-v", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert!(!app.read(cx).can_undo());
+    });
+}
+
+/// The page of a live project as the server has it: `(parent title, kind, title, text, meta)`.
+fn saved_layers(
+    live: &Live,
+    page: &str,
+) -> Vec<(String, String, String, String, serde_json::Value)> {
+    let scene = live
+        .rt
+        .block_on(live.api.fetch_scene(&live.project, Some(page)))
+        .unwrap();
+    let title_of = |id: &Option<String>| {
+        let parent = scene.nodes.iter().find(|n| Some(&n.id) == id.as_ref());
+        parent.map(|n| n.title.clone()).unwrap_or_default()
+    };
+    scene
+        .nodes
+        .iter()
+        .filter(|n| n.id != page)
+        .map(|n| {
+            (
+                title_of(&n.parent),
+                n.kind.clone(),
+                n.title.clone(),
+                n.text.clone(),
+                n.meta.clone(),
+            )
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn the_server_takes_a_duplicated_frame_whole_and_undo_removes_it(cx: &mut TestAppContext) {
+    let page = std::cell::RefCell::new(String::new());
+    let mut live = mount_live(cx, |api, rt, project| {
+        rt.block_on(async {
+            let ops = cboard_desktop_gpui::scene::create_page_ops("Page");
+            let reply = api.write_scene_ops(project, ops).await.unwrap();
+            let id = cboard_desktop_gpui::scene::created_page_id(&reply).unwrap();
+            let ops = json!([
+                {"op": "create", "kind": "Frame", "parent": id, "client_id": "f",
+                 "meta": {"title": "Hero", "x": 40.0, "y": 40.0, "w": 400.0, "h": 280.0, "fill": "#ffffff"}},
+                {"op": "create", "kind": "VectorPath", "parent": "$f", "client_id": "r",
+                 "meta": {"title": "Card", "shape": "rect", "x": 20.0, "y": 20.0, "w": 120.0, "h": 80.0, "fill": "#2563eb"}},
+                {"op": "create", "kind": "TextNode", "parent": "$f", "client_id": "t",
+                 "meta": {"x": 20.0, "y": 120.0, "w": 160.0, "h": 24.0}, "text": "Trail map"},
+            ]);
+            api.write_scene_ops(project, ops).await.unwrap();
+            *page.borrow_mut() = id;
+        });
+    });
+    let page = page.into_inner();
+    let (window, app) = (live.window, live.app.clone());
+    let layers = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, _| a.scene().map_or(0, |s| s.layers().len()))
+    };
+    run_until(cx, "the page opens", |cx| {
+        step(cx, window, |window, cx| window.render_frame(cx));
+        layers(cx) == 3
+    });
+    let before = saved_layers(&live, &page);
+    assert_eq!(before.len(), 3);
+
+    step(cx, window, |window, cx| {
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.press("ctrl-d", cx);
+    });
+    run_until(cx, "the copies are saved", |cx| {
+        layers(cx) == 6 && saved_layers(&live, &page).len() == 6
+    });
+    let mut after = saved_layers(&live, &page);
+    assert_eq!(after.len(), 6);
+    for layer in &before {
+        let at = after.iter().position(|l| l == layer).expect("an original");
+        after.remove(at);
+    }
+    // What is left are the copies: the same layers, the frame 16 px further.
+    let mut expected = before.clone();
+    for layer in expected.iter_mut().filter(|l| l.1 == "Frame") {
+        layer.4["x"] = json!(56.0);
+        layer.4["y"] = json!(56.0);
+    }
+    let sorted = |mut l: Vec<(String, String, String, String, serde_json::Value)>| {
+        l.sort_by(|a, b| a.1.cmp(&b.1));
+        l
+    };
+    assert_eq!(sorted(after), sorted(expected));
+
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    run_until(cx, "the copies are gone", |cx| {
+        layers(cx) == 3 && saved_layers(&live, &page).len() == 3
+    });
+    assert_eq!(saved_layers(&live, &page), before);
+    live.server.shutdown();
+}

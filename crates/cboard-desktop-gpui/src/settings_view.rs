@@ -785,31 +785,56 @@ fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
     )
 }
 
-fn render_shortcuts_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
-    let shortcuts = [
-        ("Ctrl+K", "Open command palette"),
-        ("Ctrl+\\", "Toggle left & right sidebars"),
-        (
-            "V / H / F / R / O / T",
-            "Select, Hand, Frame, Rect, Ellipse, Text",
-        ),
-        ("Space + Drag", "Pan Canvas temporarily"),
-        ("Ctrl+Z / Ctrl+Shift+Z", "Undo / Redo local edits"),
-        ("Arrow / Shift+Arrow", "Nudge selection 1px / 10px"),
-        ("Delete / Backspace", "Delete selected layers"),
-        ("Alt (hold while drag)", "Bypass snapping & smart guides"),
-        ("Esc", "Close modal, palette, or clear selection"),
-        ("Ctrl++ / Ctrl+-", "Zoom in / out on Canvas"),
-        ("Ctrl+0", "Reset Canvas zoom to 100%"),
-        ("Shift+1", "Zoom Canvas to fit scene"),
-        ("Ctrl+Q", "Quit cboard"),
-    ];
+/// (keys, what they do), as bound in `register_keybindings` and the views' key handlers.
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl+K", "Open command palette"),
+    ("Ctrl+\\", "Toggle left & right sidebars"),
+    (
+        "Ctrl+1 / 2 / 3 / 4",
+        "Canvas, Notebooks, Documents, Graph tab",
+    ),
+    ("Ctrl+Alt+N", "New notebook"),
+    ("Esc", "Close modal, palette, or clear selection"),
+    ("Ctrl+Q", "Quit cboard"),
+    (
+        "V / H / F / R / O / T",
+        "Canvas: Select, Hand, Frame, Rect, Ellipse, Text",
+    ),
+    ("I", "Canvas: eyedropper (one layer selected)"),
+    ("Space + Drag", "Pan Canvas or Notebooks temporarily"),
+    ("Ctrl+A", "Canvas: select all layers"),
+    ("Ctrl+C / Ctrl+V", "Canvas: copy / paste layers"),
+    ("Ctrl+D", "Canvas: duplicate selection"),
+    ("Arrow / Shift+Arrow", "Nudge selection 1px / 10px"),
+    ("Delete / Backspace", "Delete selected layers"),
+    ("Alt (hold while drag)", "Bypass snapping & smart guides"),
+    ("Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y", "Undo / Redo local edits"),
+    ("Ctrl++ / Ctrl+-", "Zoom in / out on Canvas or Notebooks"),
+    ("Ctrl+0", "Reset Canvas or Notebooks zoom to 100%"),
+    ("Shift+1", "Zoom to fit on Canvas or Graph"),
+    ("/", "Graph: search"),
+    (
+        "P / H / E / L / T",
+        "Notebooks: Pen, Highlighter, Eraser, Select, Text",
+    ),
+    ("Ctrl+B / I / U", "Documents: bold, italic, underline"),
+    ("Ctrl+Shift+X / Ctrl+E", "Documents: strikethrough, code"),
+    ("Ctrl+K (in a block)", "Documents: link"),
+    ("Ctrl+\\ (in a block)", "Documents: clear formatting"),
+    (
+        "Ctrl+Shift+L / E / R / J",
+        "Documents: align left, center, right, justify",
+    ),
+    ("Ctrl+F / Ctrl+H", "Documents: find / replace"),
+    ("Ctrl+Shift+C", "Documents: word count and stats"),
+];
 
+fn render_shortcuts_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
     let body = div()
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .children(shortcuts.into_iter().map(|(keys, desc)| {
+        .children(SHORTCUTS.iter().map(|&(keys, desc)| {
             div()
                 .flex()
                 .items_center()
@@ -817,9 +842,17 @@ fn render_shortcuts_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElemen
                 .py(px(4.0))
                 .border_b_1()
                 .border_color(p.border)
-                .child(div().text_size(px(12.5)).text_color(p.text_2).child(desc))
+                .gap(px(10.0))
                 .child(
                     div()
+                        .min_w(px(0.0))
+                        .text_size(px(12.5))
+                        .text_color(p.text_2)
+                        .child(desc),
+                )
+                .child(
+                    div()
+                        .flex_none()
                         .px(px(8.0))
                         .py(px(2.0))
                         .rounded(px(5.0))
