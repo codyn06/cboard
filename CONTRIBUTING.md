@@ -58,7 +58,7 @@ Installing the result replaces an installed cboard and opens your real data. To 
 The installers are not signed. A fork that publishes its own needs its own `identifier` in `crates/cboard-desktop-gpui/packaging/packager.json` and its own `UpgradeCode` in `packaging/main.wxs`.
 
 The app updates itself only from releases signed with the key built into it. A fork needs its own key and
-its own releases: make a key pair with `cargo packager signer generate --path <file>`, put the private
+its own releases: make a key pair with `npx @tauri-apps/cli@2.9.0 signer generate --write-keys <file>`, put the private
 key and its password in the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and
 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and replace `PUBLIC_KEY` (the content of `<file>.pub`) and
 `DOWNLOAD_BASE` in `crates/cboard-release/src/update.rs`, and `RELEASE_URL` in
