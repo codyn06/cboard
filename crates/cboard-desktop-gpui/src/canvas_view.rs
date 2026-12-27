@@ -11,7 +11,7 @@ use crate::{
     shell_view::{CboardApp, ResizeSide},
     theme::{hex, palette, AppThemeMode, Palette},
 };
-use cboard_canvas::design::{handle_at, handle_point, resize, Handle, HANDLES};
+use cboard_canvas::design::{handle_at, handle_point, resize, to_local, Handle, HANDLES};
 use cboard_canvas::snap::{
     snap_move, snap_resize, snap_scope, visible_targets, Axis, SnapConfig, SnapGuide, SnapKind,
     DEFAULT_SCREEN_THRESHOLD,
@@ -1564,10 +1564,26 @@ impl CanvasViewportView {
             return;
         };
 
+        if click_count >= 2 {
+            // The first press took the group; this one goes a level in.
+            let deeper = scene.hit_test(world).and_then(|hit| {
+                let target = scene.selection_target(&hit.node.id, &self.selected_layers);
+                scene.enter_group(&target, &hit.node.id)
+            });
+            if let Some(id) = deeper {
+                self.selected_layers = vec![id];
+                cx.emit(CanvasViewportEvent::SelectionChanged(
+                    self.selected_layers.clone(),
+                ));
+                cx.notify();
+                return;
+            }
+        }
         // Double-click on a Text node enters inline text editing.
         if click_count >= 2 && self.editable {
             if let Some(hit) = scene.hit_test(world) {
-                if hit.shape == Shape::Text {
+                let target = scene.selection_target(&hit.node.id, &self.selected_layers);
+                if hit.shape == Shape::Text && target == hit.node.id {
                     let layer = hit.clone();
                     if self.selected_layers.as_slice() != [layer.node.id.as_str()] {
                         self.selected_layers = vec![layer.node.id.clone()];
@@ -1590,7 +1606,9 @@ impl CanvasViewportView {
                         if handle != Handle::Body {
                             let local_nodes = scene.local_nodes();
                             let parent = layer.node.parent.as_deref();
-                            let scope = snap_scope(&[sel_id.as_str()], &local_nodes, parent);
+                            let mut scope = snap_scope(&[sel_id.as_str()], &local_nodes, parent);
+                            // Its box follows this layer, so it is nothing to snap to.
+                            scope.retain(|id| !scene.is_group(id) || parent != Some(id));
                             self.drag = CanvasDrag::Resize {
                                 id: sel_id,
                                 handle,
@@ -1610,7 +1628,7 @@ impl CanvasViewportView {
 
         // Hit-test topmost layer under pointer.
         if let Some(hit) = scene.hit_test(world) {
-            let hit_id = hit.node.id.clone();
+            let hit_id = scene.selection_target(&hit.node.id, &self.selected_layers);
             if modifiers.shift {
                 if let Some(pos_idx) = self.selected_layers.iter().position(|id| id == &hit_id) {
                     self.selected_layers.remove(pos_idx);
@@ -1776,7 +1794,8 @@ impl CanvasViewportView {
         let local_nodes = scene.local_nodes();
         let sel_refs: Vec<&str> = root_ids.iter().map(String::as_str).collect();
         let scope_parent = common_parent.flatten();
-        let scope = snap_scope(&sel_refs, &local_nodes, scope_parent.as_deref());
+        let mut scope = snap_scope(&sel_refs, &local_nodes, scope_parent.as_deref());
+        scope.retain(|id| !scene.is_group(id) || scope_parent.as_ref() != Some(id));
 
         self.drag = CanvasDrag::Move {
             roots,
@@ -1878,6 +1897,11 @@ impl CanvasViewportView {
                 self.active_guides = res.guides;
                 self.preview_boxes.clear();
                 self.preview_boxes.insert(id.clone(), res.rect);
+                if let Some(origin) = scene.parent_origin(id).filter(|_| scene.is_group(id)) {
+                    let inside = scene.scaled_group(id, &to_local(res.rect, origin));
+                    self.preview_boxes
+                        .extend(inside.into_iter().map(|(id, _, world)| (id, world)));
+                }
                 cx.notify();
             }
             _ => {}
@@ -2027,7 +2051,7 @@ impl CanvasViewportView {
                     let hits = self
                         .scene
                         .as_ref()
-                        .map(|s| s.layers_in_rect(&rect))
+                        .map(|s| s.at_selection_level(s.layers_in_rect(&rect), &base_selection))
                         .unwrap_or_default();
                     if additive || modifiers.shift {
                         let mut merged = base_selection;
@@ -3217,7 +3241,7 @@ fn paint_scene_canvas(
                 origin_x,
                 origin_y,
                 camera,
-                layer.parent() != scene.root,
+                scene.on_a_surface(&layer.node.id),
                 is_dark,
                 palette,
                 scene_gen,
@@ -3408,7 +3432,7 @@ pub fn sample_visible_color(
     };
     let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
     for layer in scene.hits_at(world) {
-        let in_frame = layer.parent() != scene.root;
+        let in_frame = scene.on_a_surface(&layer.node.id);
         let Some(c) = layer_color_at(layer, world, zoom, in_frame, is_dark, palette) else {
             continue;
         };

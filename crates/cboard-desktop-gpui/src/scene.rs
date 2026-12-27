@@ -12,6 +12,9 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
+mod groups;
+pub use groups::GroupRefusal;
+
 pub const ZOOM_STEP: f64 = 1.25;
 pub const FIT_PAD: f64 = 48.0;
 pub const ZOOM_TO_FRAME_PAD: f64 = 72.0;
@@ -404,7 +407,11 @@ enum ClipParent {
     /// An earlier item of the same clip.
     Copied(usize),
     /// Where a copied root lived, and that parent's world origin then.
-    Outside { id: String, origin: Point },
+    Outside {
+        id: String,
+        origin: Option<Point>,
+        group: bool,
+    },
 }
 
 impl SceneClip {
@@ -424,6 +431,8 @@ pub struct DesignScene {
     layers: Vec<Layer>,
     by_id: HashMap<String, usize>,
     children: HashMap<String, Vec<usize>>,
+    /// Where the children of each placed layer are measured from.
+    origins: HashMap<String, Point>,
     pub index: SceneIndex,
 }
 
@@ -448,10 +457,18 @@ impl DesignScene {
             .map(|n| LocalNode {
                 id: &n.id,
                 parent: n.parent.as_deref(),
-                local: bounds_from_meta(&n.meta),
+                local: if n.kind == SceneNodeKind::Group.as_str() {
+                    Some(group_placement(&n.meta))
+                } else {
+                    bounds_from_meta(&n.meta)
+                },
             })
             .collect();
         let world = world_boxes(root, &locals);
+        let origins = world
+            .iter()
+            .map(|(id, b)| ((*id).to_owned(), b.min))
+            .collect();
 
         let mut layers = Vec::new();
         let mut seen = HashSet::new();
@@ -480,6 +497,8 @@ impl DesignScene {
                 stack.extend(l.iter().rev().map(|c| (*c, depth + 1)));
             }
         }
+
+        groups::measure(&mut layers, &origins, root);
 
         let by_id: HashMap<String, usize> = layers
             .iter()
@@ -510,6 +529,7 @@ impl DesignScene {
             layers,
             by_id,
             children,
+            origins,
             index: SceneIndex::new(GRID_CELL, items),
         }
     }
@@ -610,11 +630,15 @@ impl DesignScene {
     }
 
     pub fn parent_origin(&self, id: &str) -> Option<Point> {
-        let parent = self.get(id)?.parent();
-        if parent == self.root {
+        self.origin(self.get(id)?.parent())
+    }
+
+    /// Where the children of `id` are measured from.
+    fn origin(&self, id: &str) -> Option<Point> {
+        if id == self.root {
             return Some(Point::new(0.0, 0.0));
         }
-        self.get(parent)?.world.map(|b| b.min)
+        self.origins.get(id).copied()
     }
 
     pub fn parent_at(&self, p: Point) -> (String, Point) {
@@ -679,7 +703,10 @@ impl DesignScene {
             .visible(&probe)
             .into_iter()
             .rev()
-            .filter(move |item| item.bounds.contains(world_point))
+            // A group draws nothing itself, so only its contents are hit.
+            .filter(move |item| {
+                item.kind != Some(SceneNodeKind::Group) && item.bounds.contains(world_point)
+            })
             .filter_map(|item| self.get(&item.id))
     }
 
@@ -699,6 +726,9 @@ impl DesignScene {
         .all(|v| v.is_finite())
         {
             return None;
+        }
+        if self.get(id)?.kind == Some(SceneNodeKind::Group) {
+            return self.group_resize_ops(id, new_local);
         }
         let rx = round_clean(new_local.min.x);
         let ry = round_clean(new_local.min.y);
@@ -724,7 +754,7 @@ impl DesignScene {
         if resized && (dx.abs() > 1e-9 || dy.abs() > 1e-9) {
             for &i in self.children.get(id).into_iter().flatten() {
                 let child = &self.layers[i];
-                let Some(c) = child.local else { continue };
+                let Some(c) = placement(child) else { continue };
                 let cid = child.node.id.clone();
                 let cx = round_clean(c.min.x - dx);
                 let cy = round_clean(c.min.y - dy);
@@ -747,6 +777,32 @@ impl DesignScene {
         (!ops.is_empty()).then_some(ops)
     }
 
+    /// [`field_ops`], minding that a group's `x`, `y` place its contents and `w`, `h` scale them.
+    pub fn field_ops(&self, layer: &Layer, key: &str, raw: &str) -> Option<Vec<SceneOp>> {
+        let ops = field_ops(layer, key, raw)?;
+        if layer.kind != Some(SceneNodeKind::Group) {
+            return Some(ops);
+        }
+        let [SceneOp::SetMeta { value, .. }] = ops.as_slice() else {
+            return Some(ops);
+        };
+        let (id, old) = (layer.node.id.as_str(), layer.local?);
+        let next = value.as_f64();
+        match key {
+            "x" => Some(self.move_selection_ops(&[id.to_owned()], next? - old.min.x, 0.0)),
+            "y" => Some(self.move_selection_ops(&[id.to_owned()], 0.0, next? - old.min.y)),
+            "w" => self.group_resize_ops(
+                id,
+                &Aabb::from_xywh(old.min.x, old.min.y, next?, old.height()),
+            ),
+            "h" => self.group_resize_ops(
+                id,
+                &Aabb::from_xywh(old.min.x, old.min.y, old.width(), next?),
+            ),
+            _ => Some(ops),
+        }
+    }
+
     pub fn move_selection_ops(&self, ids: &[String], world_dx: f64, world_dy: f64) -> Vec<SceneOp> {
         if !world_dx.is_finite() || !world_dy.is_finite() {
             return Vec::new();
@@ -754,7 +810,9 @@ impl DesignScene {
         let mut ops = Vec::new();
         for id in self.effective_roots(ids) {
             let Some(layer) = self.get(&id) else { continue };
-            let Some(local) = layer.local else { continue };
+            let Some(local) = placement(layer) else {
+                continue;
+            };
             let nx = round_clean(local.min.x + world_dx);
             let ny = round_clean(local.min.y + world_dy);
             if (nx - local.min.x).abs() > 1e-9 {
@@ -793,7 +851,8 @@ impl DesignScene {
             let parent = if roots.contains(id) {
                 ClipParent::Outside {
                     id: layer.parent().to_owned(),
-                    origin: self.parent_origin(id).unwrap_or(Point::new(0.0, 0.0)),
+                    origin: self.parent_origin(id),
+                    group: self.is_group(layer.parent()),
                 }
             } else if let Some(&i) = at.get(layer.parent()) {
                 ClipParent::Copied(i)
@@ -802,6 +861,11 @@ impl DesignScene {
             };
             let mut meta = layer.node.meta.as_object().cloned().unwrap_or_default();
             meta.retain(|k, _| !PROTECTED_META.contains(&k.as_str()));
+            if kind == SceneNodeKind::Group {
+                for key in ["x", "y"] {
+                    meta.entry(key).or_insert_with(|| json!(0.0));
+                }
+            }
             if !kind.has_text() && !layer.node.title.is_empty() {
                 meta.entry("title")
                     .or_insert_with(|| json!(layer.node.title));
@@ -818,8 +882,9 @@ impl DesignScene {
     }
 
     /// Creates `clip` on top of this page, `offset` down and right of where it was copied. A root
-    /// goes back into its parent only while that parent is here and has not moved; otherwise it
-    /// goes on the page at the place it was copied from.
+    /// goes back into its parent only while that parent is here and has not moved (a group may
+    /// have: its box follows its children); otherwise it goes on the page at the place it was
+    /// copied from.
     pub fn paste_ops(
         &self,
         clip: &SceneClip,
@@ -834,17 +899,18 @@ impl DesignScene {
                 let mut meta = item.meta.clone();
                 let parent = match &item.parent {
                     ClipParent::Copied(i) => format!("${}", ids[*i]),
-                    ClipParent::Outside { id, origin } => {
-                        let now = if *id == self.root {
-                            Some(Point::new(0.0, 0.0))
-                        } else {
-                            self.get(id).and_then(|l| l.world).map(|b| b.min)
-                        };
-                        let kept = now == Some(*origin);
-                        for (key, base) in [("x", origin.x), ("y", origin.y)] {
+                    ClipParent::Outside { id, origin, group } => {
+                        let here = *id == self.root || self.get(id).is_some();
+                        let now = self.origin(id);
+                        let regrouped =
+                            *group && self.is_group(id) && now.is_some() && origin.is_some();
+                        let kept = here && (now == *origin || regrouped);
+                        let zero = Point::new(0.0, 0.0);
+                        let from = origin.unwrap_or(zero);
+                        let to = if kept { now.unwrap_or(zero) } else { zero };
+                        for (key, delta) in [("x", from.x - to.x), ("y", from.y - to.y)] {
                             if let Some(v) = meta.get(key).and_then(Value::as_f64) {
-                                let shift = if kept { offset } else { base + offset };
-                                meta.insert(key.to_owned(), json!(round_clean(v + shift)));
+                                meta.insert(key.to_owned(), json!(round_clean(v + delta + offset)));
                             }
                         }
                         if kept {
@@ -1056,6 +1122,27 @@ pub fn created_nodes_from_reply(reply: &SceneOpsReply) -> Vec<CreatedNode> {
             node_id: c.node_id.clone(),
         })
         .collect()
+}
+
+/// A group is placed by the point its children are measured from, whatever size it stores.
+fn group_placement(meta: &Value) -> Aabb {
+    let at = |key| meta_num(meta, key).unwrap_or(0.0);
+    Aabb::from_xywh(at("x"), at("y"), 0.0, 0.0)
+}
+
+/// Where `layer` stores itself in its parent, which is what moving it changes.
+fn placement(layer: &Layer) -> Option<Aabb> {
+    if layer.kind == Some(SceneNodeKind::Group) {
+        Some(group_placement(&layer.node.meta))
+    } else {
+        layer.local
+    }
+}
+
+fn meta_num(meta: &Value, key: &str) -> Option<f64> {
+    meta.get(key)
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
 }
 
 pub fn aabb_union(boxes: impl IntoIterator<Item = Aabb>) -> Option<Aabb> {

@@ -135,6 +135,9 @@ pub fn render_palette(
                                         | CommandKind::ZoomIn
                                         | CommandKind::ZoomOut => IconName::Maximize,
                                         CommandKind::Undo | CommandKind::Redo => IconName::Redo2,
+                                        CommandKind::Group | CommandKind::Ungroup => {
+                                            IconName::Frame
+                                        }
                                         CommandKind::RefreshProjects => IconName::RefreshCw,
                                         CommandKind::Quit => IconName::Close,
                                     };

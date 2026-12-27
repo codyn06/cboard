@@ -9239,3 +9239,254 @@ fn the_server_takes_a_duplicated_frame_whole_and_undo_removes_it(cx: &mut TestAp
     assert_eq!(saved_layers(&live, &page), before);
     live.server.shutdown();
 }
+
+/// The window point at the middle of `id`, a little up and left so no handle is under it.
+fn point_on(
+    window: &gpui_kit::Window,
+    app: &Entity<CboardApp>,
+    cx: &gpui_kit::App,
+    id: &str,
+) -> gpui_kit::Point<gpui_kit::Pixels> {
+    let b = world_of(app, cx, id);
+    let middle = Point::new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0);
+    let at = world_to_window_pt(window, app, cx, middle);
+    let origin = window.find("canvas-viewport").bounds().origin;
+    point(at.x - origin.x, at.y - origin.y)
+}
+
+#[gpui_kit::test]
+fn canvas_group_and_ungroup_by_keyboard_are_one_undo_step_each(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        let boxes: Vec<_> = before.iter().map(|id| world_of(&app, cx, id)).collect();
+        let places = |cx: &gpui_kit::App| -> Vec<_> {
+            before.iter().map(|id| world_of(&app, cx, id)).collect()
+        };
+
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), before.len() + 1);
+        let group = app.read(cx).selected_layer_ids().to_vec();
+        assert_eq!(group.len(), 1);
+        let scene = app.read(cx).scene().unwrap().clone();
+        assert_eq!(scene.get(&group[0]).unwrap().node.kind, "Group");
+        assert_eq!(scene.get(&group[0]).unwrap().parent(), "frame-hero");
+        assert_eq!(places(cx), boxes);
+
+        window.press("ctrl-shift-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert_eq!(
+            app.read(cx).selected_layer_ids(),
+            ["rect-card", "ellipse-badge"]
+        );
+        assert_eq!(places(cx), boxes);
+
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), before.len() + 1);
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert!(!app.read(cx).can_undo());
+    });
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        window.press("cmd-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), before.len() + 1);
+        window.press("cmd-shift-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_group_keys_stay_with_text_fields_and_the_palette_groups(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card"]);
+    step(cx, window, |window, cx| {
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        for key in ["ctrl-g", "ctrl-shift-g"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        window.press("escape", cx);
+    });
+    select(cx, window, &app, &["rect-card"]);
+    // Enter reaches the palette after the step it is pressed in.
+    for (typed, layers) in [("Group selection", 5), ("Ungroup", 4)] {
+        step(cx, window, |window, cx| {
+            window.press("ctrl-k", cx);
+            window.render_frame(cx);
+            window.input(typed, cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+        });
+        step(cx, window, |window, cx| {
+            window.render_frame(cx);
+            assert_eq!(layer_ids(&app, cx).len(), layers, "{typed}");
+        });
+    }
+    step(cx, window, |_, cx| {
+        assert_eq!(app.read(cx).selected_layer_ids(), ["rect-card"]);
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_takes_the_group_and_a_double_click_goes_in(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    let group = step(cx, window, |window, cx| {
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        app.read(cx).selected_layer_ids()[0].clone()
+    });
+    select(cx, window, &app, &[]);
+
+    let click = |cx: &mut TestAppContext, id: &str, clicks: usize| {
+        let at = step(cx, window, |window, cx| point_on(window, &app, cx, id));
+        let vp = app.read_with(cx, |a, _| a.viewport().clone());
+        step(cx, window, |window, cx| {
+            let origin = window.find("canvas-viewport").bounds().origin;
+            let at = point(origin.x + at.x, origin.y + at.y);
+            vp.update(cx, |vp, cx| {
+                vp.on_mouse_down(
+                    MouseButton::Left,
+                    at,
+                    Modifiers::default(),
+                    clicks,
+                    window,
+                    cx,
+                );
+                vp.handle_mouse_up(MouseButton::Left, at, Modifiers::default(), cx);
+            });
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |a, _| a.selected_layer_ids().to_vec())
+    };
+    assert_eq!(click(cx, "rect-card", 1), std::slice::from_ref(&group));
+    assert_eq!(click(cx, "rect-card", 2), ["rect-card"]);
+    assert_eq!(click(cx, "ellipse-badge", 1), ["ellipse-badge"], "inside");
+
+    // The inspector moves a group with what is in it.
+    select(cx, window, &app, &[group.as_str()]);
+    let card = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let card = world_of(&app, cx, "rect-card");
+        window.click("inspector-x", cx);
+        window.press("ctrl-a", cx);
+        window.input("100", cx);
+        window.press("enter", cx);
+        card
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let moved = world_of(&app, cx, "rect-card");
+        // The group started at 24 in the frame.
+        assert_eq!(moved.min.x, card.min.x + 76.0);
+        assert_eq!(moved.min.y, card.min.y);
+    });
+
+    // Deleting what a group holds takes the group too, in one step.
+    step(cx, window, |window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+    });
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), ["frame-hero", "text-title"]);
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), 5);
+    });
+}
+
+#[gpui_kit::test]
+fn the_server_takes_a_group_and_an_ungroup_and_each_undoes_in_one_step(cx: &mut TestAppContext) {
+    let page = std::cell::RefCell::new(String::new());
+    let mut live = mount_live(cx, |api, rt, project| {
+        rt.block_on(async {
+            let ops = cboard_desktop_gpui::scene::create_page_ops("Page");
+            let reply = api.write_scene_ops(project, ops).await.unwrap();
+            let id = cboard_desktop_gpui::scene::created_page_id(&reply).unwrap();
+            let ops = json!([
+                {"op": "create", "kind": "Frame", "parent": id, "client_id": "f",
+                 "meta": {"title": "Hero", "x": 40.0, "y": 40.0, "w": 400.0, "h": 280.0}},
+                {"op": "create", "kind": "VectorPath", "parent": "$f",
+                 "meta": {"title": "Card", "shape": "rect", "x": 20.0, "y": 20.0, "w": 120.0, "h": 80.0}},
+                {"op": "create", "kind": "VectorPath", "parent": id,
+                 "meta": {"title": "Loose", "shape": "rect", "x": 500.0, "y": 60.0, "w": 50.0, "h": 50.0}},
+            ]);
+            api.write_scene_ops(project, ops).await.unwrap();
+            *page.borrow_mut() = id;
+        });
+    });
+    let page = page.into_inner();
+    let (window, app) = (live.window, live.app.clone());
+    let layers = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, _| a.scene().map_or(0, |s| s.layers().len()))
+    };
+    run_until(cx, "the page opens", |cx| {
+        step(cx, window, |window, cx| window.render_frame(cx));
+        layers(cx) == 3
+    });
+    // The page lists layers by parent and place, so this also compares the order.
+    let before = saved_layers(&live, &page);
+    let idle = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, _| !a.status_pill_label().contains("queued"))
+    };
+    let settle = |cx: &mut TestAppContext, what: &str, live: &Live, count: usize| {
+        run_until(cx, what, |cx| {
+            idle(cx) && layers(cx) == count && saved_layers(live, &page).len() == count
+        });
+    };
+
+    step(cx, window, |window, cx| {
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.press("ctrl-g", cx);
+    });
+    settle(cx, "the group is saved", &live, 4);
+    let grouped = saved_layers(&live, &page);
+    let group = grouped.iter().find(|l| l.1 == "Group").unwrap();
+    for (key, value) in [("x", 40.0), ("y", 40.0), ("w", 510.0), ("h", 280.0)] {
+        assert_eq!(group.4[key], json!(value), "{key}");
+    }
+
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, "the group is undone", &live, 3);
+    assert_eq!(saved_layers(&live, &page), before);
+    step(cx, window, |window, cx| window.press("ctrl-y", cx));
+    settle(cx, "the group is redone", &live, 4);
+    assert_eq!(saved_layers(&live, &page), grouped);
+
+    step(cx, window, |window, cx| {
+        let scene = app.read(cx).scene().unwrap().clone();
+        let group = scene.layers().iter().find(|l| l.node.kind == "Group");
+        let group = group.unwrap().node.id.clone();
+        app.update(cx, |a, cx| a.select_layers(vec![group], false, cx));
+        window.render_frame(cx);
+        window.press("ctrl-shift-g", cx);
+    });
+    settle(cx, "the ungroup is saved", &live, 3);
+    assert_eq!(saved_layers(&live, &page), before);
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, "the ungroup is undone", &live, 4);
+    assert_eq!(saved_layers(&live, &page), grouped);
+    live.server.shutdown();
+}

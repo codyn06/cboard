@@ -449,6 +449,8 @@ pub enum CommandKind {
     ZoomOut,
     Undo,
     Redo,
+    Group,
+    Ungroup,
     RefreshProjects,
     Quit,
 }
@@ -567,6 +569,20 @@ pub fn build_commands(
             title: "Redo".into(),
             hint: "Ctrl+Shift+Z",
             kind: CommandKind::Redo,
+        });
+        cmds.push(PaletteCommand {
+            id: "edit:group".into(),
+            group: "Canvas",
+            title: "Group Selection".into(),
+            hint: "Ctrl+G",
+            kind: CommandKind::Group,
+        });
+        cmds.push(PaletteCommand {
+            id: "edit:ungroup".into(),
+            group: "Canvas",
+            title: "Ungroup Selection".into(),
+            hint: "Ctrl+Shift+G",
+            kind: CommandKind::Ungroup,
         });
         cmds.push(PaletteCommand {
             id: "view:zoom-fit".into(),
