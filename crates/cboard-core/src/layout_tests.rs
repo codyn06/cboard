@@ -177,8 +177,21 @@ fn hidden_and_absolute_children_take_no_room_and_a_group_is_one_box() {
 
 #[test]
 fn text_is_estimated_from_its_characters() {
-    assert_eq!(text_size("abcde", &json!({})), (48, 20));
-    assert_eq!(text_size("abcde\nab", &json!({"font_size": 32})), (96, 80));
+    assert_eq!(text_size("abcde", &json!({})), (45, 20));
+    assert_eq!(text_size("abcde\nab", &json!({"font_size": 32})), (90, 80));
+    // Widths measured at 16 px: the wider of Segoe UI and Arial.
+    for (label, drawn) in [
+        ("Continue", 64.1),
+        ("Continue with something longer", 228.0),
+        ("Welcome back", 104.9),
+        ("Supporting text for this card.", 202.2),
+        ("WWW MMM 1234", 131.2),
+        ("Search components", 142.3),
+        ("illicit fill", 53.2),
+    ] {
+        let width = text_size(label, &json!({})).0 as f64;
+        assert!(width >= drawn && width <= drawn * 1.06, "{label}: {width}");
+    }
     let mut spec = vec![
         frame(json!({"layout": "column", "layout_w": "fit", "layout_h": "fit"})),
         (
@@ -188,7 +201,7 @@ fn text_is_estimated_from_its_characters() {
             "abcde",
         ),
     ];
-    assert_eq!(solve(&mut spec)[1], [0.0, 0.0, 48.0, 20.0]);
+    assert_eq!(solve(&mut spec)[1], [0.0, 0.0, 45.0, 20.0]);
 }
 
 #[test]

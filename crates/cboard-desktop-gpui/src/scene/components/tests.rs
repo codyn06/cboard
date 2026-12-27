@@ -437,7 +437,7 @@ fn x_of(ops: &[SceneOp], id: &str) -> Option<f64> {
 fn a_stack_on_the_page_follows_the_copies_in_it() {
     let scene = DesignScene::from_nodes("page", false, &stacks());
     let wide = scene.get("5@1").unwrap().local.unwrap().width();
-    assert_eq!(wide, 52.0);
+    assert_eq!(wide, 48.0);
     let insert = |node: &str| {
         scene.with_layout(scene.component_ops(vec![SceneOp::EditText {
             node: node.into(),
@@ -447,9 +447,9 @@ fn a_stack_on_the_page_follows_the_copies_in_it() {
         }]))
     };
     // The main's text, then only this copy's.
-    assert_eq!(x_of(&insert("3@1"), "6@1"), Some(93.0));
+    assert_eq!(x_of(&insert("3@1"), "6@1"), Some(86.0));
     let own = insert("5@1/3@1");
-    assert_eq!(x_of(&own, "6@1"), Some(93.0));
+    assert_eq!(x_of(&own, "6@1"), Some(86.0));
     assert!(own.iter().all(|op| match op {
         SceneOp::SetMeta { node, .. } => !is_virtual(node) && node != "1@1" && node != "3@1",
         _ => false,
@@ -516,4 +516,19 @@ fn a_component_made_from_a_stack_hugs_it_and_a_detached_copy_stays_a_stack() {
     let set = ["layout", "layout_w", "layout_h"].map(|k| meta[k].as_str());
     assert_eq!(set, [Some("row"), Some("fit"), Some("fit")]);
     assert_eq!(meta["layout_padding"], json!(10));
+}
+
+#[test]
+fn a_detached_copy_keeps_its_link_and_its_styles() {
+    let mut all = nodes();
+    all[3].meta["link_to"] = json!("9@1");
+    all[3].meta["fill"] = json!("#0000ff");
+    all[3].meta["fill_style"] = json!({"name": "Sky", "value": "#0000ff"});
+    let scene = DesignScene::from_nodes("page", false, &all);
+    let ops = scene.detach_ops(&["5@1".into()], || "d".into());
+    let SceneOp::Create { meta, .. } = &ops[0] else {
+        panic!("{ops:?}");
+    };
+    assert_eq!(meta["link_to"], json!("9@1"));
+    assert_eq!(meta["fill_style"], all[3].meta["fill_style"]);
 }

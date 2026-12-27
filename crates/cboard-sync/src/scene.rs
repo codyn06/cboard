@@ -491,7 +491,7 @@ pub fn apply_ops_projected(
         }
     });
     touched.extend(made.chain(named).filter_map(|r| cx.resolve(r).ok()));
-    layout::apply(&cx.tree, &touched)?;
+    layout::apply(doc, &touched)?;
     let projected = sync_backlinks(doc)?;
     doc.commit();
     Ok((created, projected))

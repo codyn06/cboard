@@ -18,6 +18,15 @@ const MAX_SPACE: i64 = 10_000;
 const MAX_SIZE: i64 = 1_000_000;
 const MAX_POS: i64 = 10_000_000;
 
+/// Widths of the characters from space to `~`, in hundredths of the font size: for each the wider
+/// one of Segoe UI and Arial, so a line comes out a little longer than the app draws it.
+const ADVANCE: [u8; 95] = [
+    28, 29, 40, 60, 56, 89, 80, 23, 34, 34, 42, 69, 28, 40, 28, 39, 56, 56, 56, 56, 56, 56, 56, 56,
+    56, 56, 28, 28, 69, 69, 69, 56, 102, 67, 67, 73, 73, 67, 62, 78, 73, 28, 50, 67, 56, 90, 75,
+    78, 67, 78, 73, 67, 62, 73, 67, 95, 67, 67, 62, 31, 38, 31, 69, 56, 34, 56, 59, 50, 59, 56, 32,
+    59, 57, 25, 25, 50, 25, 87, 57, 59, 59, 59, 35, 50, 34, 57, 50, 73, 50, 50, 50, 34, 26, 34, 69,
+];
+
 /// One scene node. Siblings are laid out in the order they appear in the slice.
 pub struct Node<'a> {
     pub kind: Option<SceneNodeKind>,
@@ -128,16 +137,14 @@ pub fn text_size(text: &str, meta: &Value) -> (i64, i64) {
         .filter(|v| v.is_finite())
         .unwrap_or(16.0)
         .clamp(6.0, 256.0);
-    // Hundredths of the font size.
     let advance = |c: char| -> u64 {
         match c {
-            'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' | ' ' => 34,
-            'm' | 'w' | 'M' | 'W' | '@' | '%' => 98,
-            'A'..='Z' => 74,
+            ' '..='~' => u64::from(ADVANCE[c as usize - 32]),
             '\t' => 136,
             '\r' => 0,
-            c if (c as u32) >= 0x1100 => 110,
-            _ => 60,
+            c if (c as u32) >= 0x1f000 => 137,
+            c if (c as u32) >= 0x1100 => 100,
+            _ => 62,
         }
     };
     let (mut widest, mut lines) = (0u64, 0u64);

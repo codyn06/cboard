@@ -3,7 +3,8 @@
 //! one become overrides on the copy.
 
 use super::{
-    is_resize, meta_num, DesignPage, DesignScene, GroupRefusal, SceneNode, DEFAULT_SIZE, MIN_SIZE,
+    is_resize, meta_num, DesignPage, DesignScene, GroupRefusal, SceneNode, DEFAULT_SIZE, LINK_TO,
+    MIN_SIZE,
 };
 use cboard_canvas::flags::{HIDDEN, LOCKED};
 use cboard_canvas::{Aabb, Point};
@@ -245,6 +246,7 @@ impl DesignScene {
             let mut meta = Map::new();
             let mut keep = vec!["x", "y", "w", "h", "opacity", HIDDEN, LOCKED];
             keep.extend([layout::WIDTH_MODE, layout::HEIGHT_MODE, layout::ABSOLUTE]);
+            keep.extend([LINK_TO, "fill_style", "stroke_style"]);
             let stack = shown.get(layout::LAYOUT).is_some();
             if stack {
                 keep.extend(STACK);

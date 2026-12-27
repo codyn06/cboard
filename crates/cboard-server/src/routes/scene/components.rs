@@ -31,6 +31,9 @@ pub(super) fn add(
     let rows: Vec<Value> = stmt
         .query_map([project], row_json)?
         .collect::<Result<_, _>>()?;
+    if rows.len() >= MAX_READ_ROWS {
+        body["truncated"] = Value::Bool(true);
+    }
     let by_id: HashMap<&str, &Value> = rows
         .iter()
         .filter_map(|r| Some((r["id"].as_str()?, r)))

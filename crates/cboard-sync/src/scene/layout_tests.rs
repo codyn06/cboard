@@ -188,10 +188,11 @@ fn an_update_of_derived_values_alone_is_not_answered() {
     crate::scene::prepare_doc(&doc);
     let made = apply_ops(&doc, &ops(row())).unwrap();
     let tree = doc.get_tree(crate::scene::SCENE_TREE);
-    let before = super::plan(&tree);
+    doc.commit();
+    let before = doc.state_frontiers();
     let id = loro::TreeID::try_from(made[2].node_id.as_str()).unwrap();
     tree.get_meta(id).unwrap().insert("x", 3).unwrap();
-    super::settle(&tree, &before).unwrap();
+    super::settle(&doc, &before).unwrap();
     assert_eq!(box_of(&doc, &made[2].node_id)[0], Some(3.0));
 }
 
@@ -226,20 +227,99 @@ fn a_stack_holding_a_copy_follows_its_main_its_overrides_and_text_styles() {
     let doc = LoroDoc::new();
     let [_, main, label, _, copy, rect] = copy_in_a_row(&doc);
     let run = |v: Value| apply_ops(&doc, &ops(v)).unwrap();
-    // Two "m" at 16 px are 32 wide, with padding 52.
-    assert_eq!(box_of(&doc, &main), b(0.0, 300.0, 52.0, 40.0));
-    assert_eq!(box_of(&doc, &rect)[0], Some(62.0));
+    // Two "m" at 16 px are 28 wide, with padding 48.
+    assert_eq!(box_of(&doc, &main), b(0.0, 300.0, 48.0, 40.0));
+    assert_eq!(box_of(&doc, &rect)[0], Some(58.0));
     assert_eq!(box_of(&doc, &copy), [Some(0.0), Some(0.0), None, None]);
 
     run(json!([{"op":"edit_text","node":label,"pos":0,"insert":"mm"}]));
-    assert_eq!(box_of(&doc, &rect)[0], Some(93.0), "the main grew");
+    assert_eq!(box_of(&doc, &rect)[0], Some(86.0), "the main grew");
     run(json!([{"op":"set_meta","node":copy,"key":format!("override:{label}:text"),"value":"m"}]));
-    assert_eq!(box_of(&doc, &rect)[0], Some(46.0), "only this copy's text");
+    assert_eq!(box_of(&doc, &rect)[0], Some(44.0), "only this copy's text");
 
     run(json!([
         {"op":"set_style","name":"Body","value":{"font_size":16}},
         {"op":"apply_style","node":label,"slot":"text","name":"Body"},
     ]));
     run(json!([{"op":"set_style","name":"Body","value":{"font_size":32}}]));
-    assert_eq!(box_of(&doc, &rect)[0], Some(62.0), "a larger style");
+    assert_eq!(box_of(&doc, &rect)[0], Some(58.0), "a larger style");
+}
+
+/// Sends `doc` what `from` has and it lacks, as a remote update; true when it answered.
+fn deliver(doc: &LoroDoc, from: &LoroDoc) -> bool {
+    let update = from
+        .export(loro::ExportMode::updates(&doc.oplog_vv()))
+        .unwrap();
+    let before = doc.state_frontiers();
+    doc.import(&update).unwrap();
+    let merged = doc.oplog_vv();
+    super::settle(doc, &before).unwrap();
+    doc.commit();
+    doc.oplog_vv() != merged
+}
+
+#[test]
+fn components_put_into_each_other_at_once_stop_growing_and_stop_answering() {
+    let a = LoroDoc::new();
+    crate::scene::prepare_doc(&a);
+    let hug = json!({"layout":"row","layout_padding":10,"layout_w":"fit","layout_h":"fit"});
+    let made = apply_ops(
+        &a,
+        &ops(json!([
+            {"op":"create","kind":"SpatialCanvas","client_id":"p"},
+            {"op":"create","kind":"ComponentMaster","parent":"$p","meta":hug},
+            {"op":"create","kind":"ComponentMaster","parent":"$p","meta":hug},
+        ])),
+    )
+    .unwrap();
+    let (m, n) = (made[1].node_id.clone(), made[2].node_id.clone());
+    let b = a.fork();
+    let put = |doc: &LoroDoc, into: &str, of: &str| {
+        apply_ops(
+            doc,
+            &ops(
+                json!([{"op":"create","kind":"ComponentInstance","parent":into,
+                "meta":{"component":of}}]),
+            ),
+        )
+        .unwrap();
+    };
+    put(&a, &m, &n);
+    put(&b, &n, &m);
+    let mut rounds = 0;
+    while deliver(&a, &b) | deliver(&b, &a) {
+        rounds += 1;
+        assert!(rounds < 4, "they go on answering each other");
+    }
+    assert_eq!(boxes(&a), boxes(&b));
+    assert!(box_of(&a, &m)[2].unwrap() < 400.0);
+}
+
+#[test]
+fn a_text_style_changed_while_a_layer_was_linked_to_it_sizes_the_layer() {
+    let a = LoroDoc::new();
+    let [_, _, label, _, _, rect] = copy_in_a_row(&a);
+    let run = |doc: &LoroDoc, v: Value| {
+        apply_ops(doc, &ops(v)).unwrap();
+    };
+    run(
+        &a,
+        json!([{"op":"set_style","name":"Body","value":{"font_size":16}}]),
+    );
+    let b = a.fork();
+    run(
+        &a,
+        json!([{"op":"set_style","name":"Body","value":{"font_size":32}}]),
+    );
+    run(
+        &b,
+        json!([{"op":"apply_style","node":label,"slot":"text","name":"Body"}]),
+    );
+    let small = box_of(&b, &rect)[0].unwrap();
+    while deliver(&a, &b) | deliver(&b, &a) {}
+    assert_eq!(boxes(&a), boxes(&b));
+    assert!(
+        box_of(&a, &rect)[0].unwrap() > small,
+        "drawn larger, so laid out larger"
+    );
 }

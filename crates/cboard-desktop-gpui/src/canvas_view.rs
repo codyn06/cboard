@@ -2738,11 +2738,23 @@ impl Render for CanvasViewportView {
                                 .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(p.border))
                                 .child(self.export_button(p, cx))
                                 .child(
-                                    Button::new("toolbar-present")
-                                        .ghost()
-                                        .small()
-                                        .label("Present")
-                                        .tooltip("Present the frames (Ctrl+Alt+Enter)")
+                                    div()
+                                        .id("toolbar-present")
+                                        .test_support()
+                                        .h(px(28.0))
+                                        .px(px(8.0))
+                                        .rounded(px(6.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .text_color(p.text_2)
+                                        .hover(|st| st.bg(p.surface_2))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new("Present the frames (Ctrl+Alt+Enter)")
+                                                .build(window, cx)
+                                        })
+                                        .child("Present")
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.emit(CanvasViewportEvent::RequestPresent);
                                         })),

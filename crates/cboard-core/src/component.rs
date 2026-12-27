@@ -23,6 +23,8 @@ const MAX_OVERRIDE_PAINT: usize = 64;
 pub const MAX_DEPTH: usize = 8;
 /// Virtual layers one read makes at most.
 pub const MAX_COPIED_LAYERS: usize = 20_000;
+/// Layers inside layers, all components on the way included; expanding goes one call deeper each.
+const MAX_NESTING: usize = 128;
 /// The size of a copy when neither it nor its main has one.
 pub const DEFAULT_SIZE: (f64, f64) = (160.0, 100.0);
 const MIN_SIZE: f64 = 4.0;
@@ -147,7 +149,7 @@ pub enum CopyState {
     Missing,
     /// The main holds itself, directly or through others, or is nested too deeply.
     Loop,
-    /// The layer limit was reached.
+    /// The layer or nesting limit was reached.
     TooLarge,
 }
 
@@ -217,13 +219,22 @@ struct Expander<'a> {
     out: Expansion,
     /// Whether anything in the copy being expanded is a stack.
     stacks: bool,
+    nesting: usize,
 }
+
+/// A copy's overrides by the first node of their path, with the rest of the path.
+type Overrides<'m> = HashMap<&'m str, Vec<(&'m str, Prop, &'m Value)>>;
 
 impl<'a> Expander<'a> {
     fn copy(&mut self, id: &str, meta: &Value) {
         let main_id = meta.get(COMPONENT).and_then(Value::as_str).unwrap_or("");
         let main = self.index.main(main_id);
-        let own = main.map_or(DEFAULT_SIZE, |m| size_of(m.meta));
+        let looped =
+            main.is_some_and(|m| self.open.contains(&m.id) || self.open.len() >= MAX_DEPTH);
+        // The size of a main that holds this very copy may come from it, and would never settle.
+        let own = main
+            .filter(|_| !looped)
+            .map_or(DEFAULT_SIZE, |m| size_of(m.meta));
         let size = (
             num(meta, "w").filter(|v| *v >= 0.0).unwrap_or(own.0),
             num(meta, "h").filter(|v| *v >= 0.0).unwrap_or(own.1),
@@ -261,7 +272,7 @@ impl<'a> Expander<'a> {
         }
         let state = match main {
             None => CopyState::Missing,
-            Some(m) if self.open.contains(&m.id) || self.open.len() >= MAX_DEPTH => CopyState::Loop,
+            Some(_) if looped => CopyState::Loop,
             Some(_) => CopyState::Ready,
         };
         self.out.copies.insert(
@@ -286,14 +297,16 @@ impl<'a> Expander<'a> {
         } else {
             (ratio(size.0, own.0), ratio(size.1, own.1))
         };
-        let overrides: Vec<(&str, Prop, &Value)> = meta
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| {
-                parse_override_key(key).map(|(path, prop)| (path, prop, value))
-            })
-            .collect();
+        let mut overrides = Overrides::new();
+        for (key, value) in meta.as_object().into_iter().flatten() {
+            if let Some((path, prop)) = parse_override_key(key) {
+                let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+                overrides
+                    .entry(first)
+                    .or_default()
+                    .push((rest, prop, value));
+            }
+        }
         self.open.push(main.id);
         self.children(id, main.id, id, scale, &overrides);
         self.open.pop();
@@ -356,8 +369,15 @@ impl<'a> Expander<'a> {
         from: &str,
         parent: &str,
         scale: (f64, f64),
-        overrides: &[(&str, Prop, &Value)],
+        overrides: &Overrides,
     ) {
+        if self.nesting >= MAX_NESTING {
+            if let Some(info) = self.out.copies.get_mut(copy) {
+                info.state = CopyState::TooLarge;
+            }
+            return;
+        }
+        self.nesting += 1;
         let list = self.index.children.get(from).cloned().unwrap_or_default();
         for node in list {
             let Some(kind) = node.kind else { continue };
@@ -366,7 +386,7 @@ impl<'a> Expander<'a> {
                 if let Some(info) = self.out.copies.get_mut(copy) {
                     info.state = CopyState::TooLarge;
                 }
-                return;
+                break;
             }
             let mut meta = node.meta.as_object().cloned().unwrap_or_default();
             meta.remove("locked");
@@ -392,8 +412,8 @@ impl<'a> Expander<'a> {
                     }
                 }
             }
-            for (path, prop, value) in overrides {
-                if *path == node.id {
+            for (rest, prop, value) in overrides.get(node.id).into_iter().flatten() {
+                if rest.is_empty() {
                     match prop {
                         Prop::Text => {
                             if let Some(s) = value.as_str().filter(|_| kind.has_text()) {
@@ -411,10 +431,7 @@ impl<'a> Expander<'a> {
                         }
                     }
                 } else if kind == SceneNodeKind::ComponentInstance {
-                    if let Some(rest) = path.strip_prefix(node.id).and_then(|r| r.strip_prefix('/'))
-                    {
-                        meta.insert(override_key(rest, *prop), (*value).clone());
-                    }
+                    meta.insert(override_key(rest, *prop), (*value).clone());
                 }
             }
             let id = format!("{copy}/{}", node.id);
@@ -438,28 +455,76 @@ impl<'a> Expander<'a> {
                 self.children(copy, node.id, &id, inner, overrides);
             }
         }
+        self.nesting -= 1;
+    }
+
+    fn whole(&mut self, node: Source<'a>) {
+        let from = self.out.layers.len();
+        self.stacks = false;
+        self.copy(node.id, node.meta);
+        if self.stacks {
+            self.lay_out(node.id, from);
+        }
+    }
+}
+
+fn expander<'a>(nodes: &[Source<'a>]) -> Expander<'a> {
+    Expander {
+        index: Index::new(nodes),
+        open: Vec::new(),
+        out: Expansion::default(),
+        stacks: false,
+        nesting: 0,
     }
 }
 
 /// Expands the copies `copies` among `nodes`, which also hold the mains and their layers.
 pub fn expand(nodes: &[Source<'_>], copies: &[&str]) -> Expansion {
-    let mut expander = Expander {
-        index: Index::new(nodes),
-        open: Vec::new(),
-        out: Expansion::default(),
-        stacks: false,
-    };
+    let mut expander = expander(nodes);
     for id in copies {
         if let Some(node) = expander.index.nodes.get(id).copied() {
-            let from = expander.out.layers.len();
-            expander.stacks = false;
-            expander.copy(node.id, node.meta);
-            if expander.stacks {
-                expander.lay_out(node.id, from);
-            }
+            expander.whole(node);
         }
     }
     expander.out
+}
+
+/// The size each of `copies` shows, without keeping their layers. Copies that differ in nothing
+/// that sizes them are worked out once.
+pub fn measure<'a>(nodes: &[Source<'a>], copies: &[&'a str]) -> HashMap<&'a str, (f64, f64)> {
+    let mut expander = expander(nodes);
+    let mut known: HashMap<String, (f64, f64)> = HashMap::new();
+    let mut sizes = HashMap::with_capacity(copies.len());
+    for &id in copies {
+        let Some(node) = expander.index.nodes.get(id).copied() else {
+            continue;
+        };
+        let sizing: Vec<(&String, &Value)> = node
+            .meta
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| {
+                [COMPONENT, "w", "h", layout::WIDTH_MODE, layout::HEIGHT_MODE]
+                    .contains(&key.as_str())
+                    || is_override_key(key)
+            })
+            .collect();
+        let key = json!(sizing).to_string();
+        let size = match known.get(&key) {
+            Some(size) => *size,
+            None => {
+                expander.out = Expansion::default();
+                expander.whole(node);
+                let shown = expander.out.copies.get(id).map(|c| size_of(&c.shown));
+                let size = shown.unwrap_or(DEFAULT_SIZE);
+                known.insert(key, size);
+                size
+            }
+        };
+        sizes.insert(id, size);
+    }
+    sizes
 }
 
 /// Whether main `from` is, or holds a copy that leads to, main `to`. `uses` lists the mains

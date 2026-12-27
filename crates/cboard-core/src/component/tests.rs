@@ -254,13 +254,13 @@ fn a_copy_of_a_stack_grows_with_its_own_text() {
     nodes.push(copy_of("8@1", "1@1", json!({})));
     nodes.push(copy_of("9@1", "1@1", json!({"override:3@1:text": "mmmm"})));
     let e = expand_all(&nodes, &["8@1", "9@1"]);
-    // "m" is 0.98 em wide at 16 px: 32 for two and 63 for four, one line is 20 high.
-    assert_eq!(wh(&e.copies["8@1"].shown), (72.0, 40.0));
-    assert_eq!(wh(&e.copies["9@1"].shown), (103.0, 40.0));
+    // "m" is 0.87 em wide at 16 px: 28 for two and 56 for four, one line is 20 high.
+    assert_eq!(wh(&e.copies["8@1"].shown), (68.0, 40.0));
+    assert_eq!(wh(&e.copies["9@1"].shown), (96.0, 40.0));
     let label = &layer(&e, "9@1/3@1").meta;
     assert_eq!(
         (label["x"].as_f64(), label["w"].as_f64()),
-        (Some(30.0), Some(63.0))
+        (Some(30.0), Some(56.0))
     );
 }
 
@@ -273,7 +273,7 @@ fn a_resized_copy_of_a_stack_lays_out_again_instead_of_scaling() {
     assert_eq!(wh(&e.copies["8@1"].shown), (200.0, 80.0));
     let icon = &layer(&e, "8@1/2@1").meta;
     assert_eq!(wh(icon), (20.0, 20.0), "a layer in a stack keeps its size");
-    assert_eq!(icon["x"].as_f64(), Some(200.0 - 10.0 - 32.0 - 20.0));
+    assert_eq!(icon["x"].as_f64(), Some(200.0 - 10.0 - 28.0 - 20.0));
 }
 
 #[test]
@@ -298,7 +298,66 @@ fn a_copy_inside_a_stack_component_is_placed_by_its_real_size() {
         json!({"override:6@1/3@1:text": "mmmm"}),
     ));
     let e = expand_all(&nodes, &["9@1"]);
-    assert_eq!(wh(&e.copies["9@1/6@1"].shown), (103.0, 40.0));
-    assert_eq!(layer(&e, "9@1/7@1").meta["x"].as_f64(), Some(108.0));
-    assert_eq!(wh(&e.copies["9@1"].shown), (118.0, 40.0));
+    assert_eq!(wh(&e.copies["9@1/6@1"].shown), (96.0, 40.0));
+    assert_eq!(layer(&e, "9@1/7@1").meta["x"].as_f64(), Some(101.0));
+    assert_eq!(wh(&e.copies["9@1"].shown), (111.0, 40.0));
+}
+
+#[test]
+fn copies_that_hold_each_other_have_a_size_that_does_not_feed_on_itself() {
+    let hug = |id: &str, w: f64| {
+        node(
+            id,
+            "ComponentMaster",
+            "",
+            0,
+            json!({"w": w, "h": w, "layout": "row", "layout_padding": 10,
+                "layout_w": "fit", "layout_h": "fit"}),
+        )
+    };
+    let inside = |id: &str, parent: &str, of: &str| {
+        let mut n = copy_of(id, of, json!({}));
+        n.2 = Some(parent.into());
+        n
+    };
+    let width = |stored: f64| {
+        let nodes = [
+            hug("1@1", stored),
+            hug("2@1", stored),
+            inside("3@1", "1@1", "2@1"),
+            inside("4@1", "2@1", "1@1"),
+        ];
+        wh(&expand_all(&nodes, &["3@1"]).copies["3@1"].shown).0
+    };
+    assert_eq!(width(50.0), width(5000.0));
+}
+
+#[test]
+fn a_very_deep_main_is_cut_off_and_marked() {
+    let mut nodes = vec![node(
+        "1@1",
+        "ComponentMaster",
+        "",
+        0,
+        at(0.0, 0.0, 9.0, 9.0),
+    )];
+    for i in 2..20_000 {
+        nodes.push(node(
+            &format!("{i}@1"),
+            "Frame",
+            &format!("{}@1", i - 1),
+            0,
+            at(0.0, 0.0, 9.0, 9.0),
+        ));
+    }
+    nodes.push(copy_of("9@9", "1@1", json!({})));
+    // Half of what the main thread has on Windows.
+    let e = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || expand_all(&nodes, &["9@9"]))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(e.copies["9@9"].state, CopyState::TooLarge);
+    assert!(e.layers.len() < 1000);
 }

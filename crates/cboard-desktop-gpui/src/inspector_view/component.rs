@@ -294,6 +294,7 @@ impl InspectorView {
             .child(prop_section(p, "POSITION", position.into_any_element()))
             .child(prop_section(p, "SIZE", size.into_any_element()))
             .children(self.layout_sections(p, layer, placeable, cx))
+            .children(self.link_section(p, layer, cx))
             .child(self.component_section(p, layer, cx))
             .into_any_element()
     }
