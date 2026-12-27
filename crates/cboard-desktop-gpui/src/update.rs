@@ -525,12 +525,22 @@ impl Updater {
         cx.defer(lifecycle::quit);
     }
 
+    /// True when the top bar has the update button.
+    pub(crate) fn offers_update(&self) -> bool {
+        matches!(self.state, UpdateState::Available { .. })
+    }
+
     /// The top bar's button, when there is a newer release.
-    pub(crate) fn button(&self, narrow: bool) -> Option<AnyElement> {
+    /// `tight` leaves the icon alone, with the version in its tooltip and accessible name.
+    pub(crate) fn button(&self, narrow: bool, tight: bool) -> Option<AnyElement> {
         let UpdateState::Available { version } = &self.state else {
             return None;
         };
-        let label = |wide: String, short: &str| if narrow { short.to_owned() } else { wide };
+        let label = |wide: String, short: &str| match (tight, narrow) {
+            (true, _) => String::new(),
+            (false, true) => short.to_owned(),
+            (false, false) => wide,
+        };
         let base = Button::new("update-btn")
             .small()
             .icon(Icon::new(AssetIcon::Download));
@@ -912,6 +922,91 @@ mod tests {
                         button.left() >= before && button.right() <= tabs,
                         "{width} {surface:?}: {button:?} between {before:?} and {tabs:?}"
                     );
+                })
+                .unwrap();
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn everything_in_the_top_bar_stays_in_reach_down_to_the_smallest_window(
+        cx: &mut TestAppContext,
+    ) {
+        use cboard_core::presence::{Ephemeral, ViewState};
+        let releases = Releases::serving("v999.0.0");
+        let (window, app) = mount(cx, &releases.url);
+        answered(cx, &updater(cx, &app), &releases, 1);
+        app.update(cx, |app, cx| {
+            let project = ProjectEntry {
+                id: "p1".into(),
+                title: "A project with a name far too long for the bar".into(),
+                synced: true,
+                ..ProjectEntry::default()
+            };
+            let scene = crate::scene::SceneResponse {
+                nodes: Vec::new(),
+                truncated: false,
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                design_pages: Vec::new(),
+            };
+            app.seed_for_test(vec![project], Some("p1".into()), Some(scene), cx);
+            for peer in 1..=9 {
+                app.receive_presence(
+                    Ephemeral::View(ViewState {
+                        peer,
+                        page_id: "page-1".into(),
+                        x: 0.0,
+                        y: 0.0,
+                        zoom: 1.0,
+                        following: 0,
+                    }),
+                    cx,
+                );
+            }
+        });
+        for width in [1400.0, 960.0, 959.0, 800.0, 780.0, 779.0, 640.0] {
+            cx.simulate_window_resize(window.into(), size(px(width), px(700.0)));
+            for surface in [
+                Surface::Canvas,
+                Surface::Notebooks,
+                Surface::Documents,
+                Surface::Graph,
+                Surface::Settings,
+            ] {
+                cx.update_window(window.into(), |_, window, cx| {
+                    app.update(cx, |app, cx| app.switch_surface(surface, Some(window), cx));
+                    window.render_frame(cx);
+                    window.render_frame(cx);
+                    let mut right = px(0.0);
+                    for id in [
+                        "brand-home-btn",
+                        "toggle-left-sidebar-btn",
+                        "update-btn",
+                        "nav-tab-Canvas",
+                        "nav-tab-Notebooks",
+                        "nav-tab-Documents",
+                        "nav-tab-Graph",
+                        "toggle-right-sidebar-btn",
+                        "palette-trigger",
+                        "presence-bar",
+                        "share-btn",
+                        "live-status-pill",
+                        "settings-btn",
+                        "theme-toggle-btn",
+                    ] {
+                        // A toggle is only on the surfaces that have its panel.
+                        let Some(found) = window.try_find(id) else {
+                            assert!(id.starts_with("toggle-"), "{width} {surface:?}: no {id}");
+                            continue;
+                        };
+                        let b = found.bounds();
+                        assert!(
+                            b.left() >= right && b.right() <= px(width) && b.size.width > px(0.0),
+                            "{width} {surface:?}: {id} at {b:?}, after {right:?}"
+                        );
+                        right = b.right();
+                    }
                 })
                 .unwrap();
             }

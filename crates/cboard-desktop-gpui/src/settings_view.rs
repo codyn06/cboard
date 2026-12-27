@@ -47,6 +47,7 @@ pub struct SettingsViewProps<'a> {
     pub update_line: String,
     pub update_checking: bool,
     pub check_for_updates: bool,
+    pub draw_with_finger: bool,
     pub scroll_handle: &'a ScrollHandle,
 }
 
@@ -70,6 +71,7 @@ pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>
                 .id("settings-body")
                 .test_support()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
                 .h_full()
                 .overflow_y_scroll()
@@ -368,6 +370,9 @@ fn render_general_card(
             this.child(render_tray_row(p, props, cx))
         })
         .child(render_update_row(p, props, cx))
+        .when(crate::touch_input::REPORTED, |this| {
+            this.child(render_finger_row(p, props, cx))
+        })
         .child(render_auto_update_row(p, props, cx));
 
     section_card(
@@ -684,6 +689,34 @@ fn render_auto_update_row(
                     .checked(props.check_for_updates)
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.set_check_for_updates(*on, cx);
+                    })),
+            ),
+        )
+        .into_any_element()
+}
+
+fn render_finger_row(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(setting_text(
+            p,
+            "Draw with a finger",
+            "For people without a pen. Off, a finger moves the page.",
+        ))
+        .child(
+            div().flex_none().child(
+                Switch::new("settings-finger-draws-switch")
+                    .accessibility_label("Draw with a finger")
+                    .checked(props.draw_with_finger)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.set_draw_with_finger(*on, cx);
                     })),
             ),
         )

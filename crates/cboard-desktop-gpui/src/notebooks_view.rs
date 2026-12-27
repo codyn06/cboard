@@ -7,8 +7,10 @@
 mod doc_edit;
 mod export;
 mod images;
+mod narrow;
 mod pdf;
 mod pictures;
+mod touch;
 pub use export::NotesExport;
 
 use crate::context_menu::{self, PendingPress};
@@ -470,6 +472,8 @@ pub struct NotebooksView {
     thumb_cache: HashMap<String, (u64, Arc<PagePaint>)>,
     /// Whether the page thumbnail strip is open (the « toggle collapses it).
     strip_open: bool,
+    narrow_strip: crate::narrow::Parked,
+    touch: touch::Touch,
     eraser: Eraser,
     /// Undo and redo per notebook, over the last read of its tree.
     histories: HashMap<String, UndoHistory>,
@@ -752,6 +756,8 @@ impl NotebooksView {
             paint_cache: HashMap::new(),
             thumb_cache: HashMap::new(),
             strip_open: true,
+            narrow_strip: Default::default(),
+            touch: Default::default(),
             eraser: Eraser::default(),
             histories: HashMap::new(),
             writes_in_flight: 0,
@@ -2148,7 +2154,7 @@ impl NotebooksView {
 
     fn ink_down(&mut self, page: &str, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let tool = self.active_tool();
-        if !self.editable || !tool.inks() {
+        if !self.editable || !tool.inks() || self.touch.ignores_press(cx) {
             return;
         }
         if self.space_down {
@@ -3048,6 +3054,8 @@ impl Render for NotebooksView {
         self.run_pending_export(cx);
         self.pdf.cache.begin();
         self.want_pictures();
+        self.follow_narrow(window);
+        self.touch.big = crate::touch_input::last_input_was_touch(cx);
         let sidebar = self.render_sidebar(p, cx);
         let strip = if self.documents {
             None
@@ -3063,6 +3071,7 @@ impl Render for NotebooksView {
         }
         let ink_picker = self.render_ink_picker(cx);
         self.load_images(cx);
+        let (sidebar, strip, over_page) = self.narrow_layers(p, sidebar, strip, window, cx);
         div()
             .id("notebooks-surface")
             .test_support()
@@ -3160,7 +3169,8 @@ impl Render for NotebooksView {
                 MouseButton::Middle,
                 cx.listener(|view, ev: &MouseUpEvent, _, cx| view.pointer_up(ev.position, cx)),
             )
-            .when(self.sidebar_open, |this| {
+            .relative()
+            .when_some(sidebar, |this, sidebar| {
                 this.child(sidebar).child(
                     div()
                         .id("resize-notebooks-rail")
@@ -3181,6 +3191,7 @@ impl Render for NotebooksView {
             })
             .when_some(strip, |this, strip| this.child(strip))
             .child(main)
+            .children(over_page)
             .when_some(menu, |this, menu| this.child(menu))
             .when_some(bar_menu, |this, menu| this.child(menu))
             .when_some(width_popover, |this, popover| this.child(popover))
@@ -3229,7 +3240,7 @@ impl NotebooksView {
                 div()
                     .id("nb-strip")
                     .test_support()
-                    .w(px(STRIP_COLLAPSED_W))
+                    .w(px(self.strip_rail_width()))
                     .h_full()
                     .flex_none()
                     .flex()
@@ -3465,6 +3476,7 @@ impl NotebooksView {
         div()
             .id(id)
             .test_support()
+            .map(|d| crate::touch_input::sized(d, self.touch.big))
             .size(px(22.0))
             .flex_none()
             .rounded(px(5.0))
@@ -3496,6 +3508,7 @@ impl NotebooksView {
         div()
             .id(id)
             .test_support()
+            .map(|d| crate::touch_input::sized(d, self.touch.big))
             .h(px(28.0))
             .min_w(px(28.0))
             .px(px(7.0))
@@ -6179,6 +6192,7 @@ impl NotebooksView {
                     .absolute()
                     .size_full()
                     .cursor_crosshair()
+                    .child(self.finger_layer(page.id.clone(), cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
@@ -7045,6 +7059,7 @@ impl NotebooksView {
                     let page = page_id.clone();
                     this.occlude()
                         .cursor_crosshair()
+                        .child(self.finger_layer(page_id.clone(), cx))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |view, ev: &MouseDownEvent, _, cx| {

@@ -86,6 +86,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+mod narrow_glue;
 mod presence_glue;
 
 actions!(
@@ -553,6 +554,7 @@ pub struct CboardApp {
     sidebar: SidebarState,
     sidebar_drag: Option<SidebarDrag>,
     presenting: Option<present::Presentation>,
+    narrow: crate::narrow::Panels,
 
     palette_open: bool,
     palette_input: Entity<InputState>,
@@ -743,6 +745,8 @@ impl CboardApp {
             cx,
         );
         let sub_updater = cx.observe(&updater, |_, _, cx| cx.notify());
+
+        crate::touch_input::set_draw_with_finger(cx, prefs.draw_with_finger);
 
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let api = if connect_live {
@@ -940,6 +944,7 @@ impl CboardApp {
             sidebar,
             sidebar_drag: None,
             presenting: None,
+            narrow: Default::default(),
             palette_open: false,
             palette_input,
             palette_scroll: ScrollHandle::new(),
@@ -1165,6 +1170,13 @@ impl CboardApp {
         self.prefs.check_for_updates = on;
         self.persist_prefs();
         self.updater.update(cx, |u, cx| u.set_auto(on, cx));
+        cx.notify();
+    }
+
+    pub fn set_draw_with_finger(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.draw_with_finger = on;
+        crate::touch_input::set_draw_with_finger(cx, on);
+        self.persist_prefs();
         cx.notify();
     }
 
@@ -2930,6 +2942,9 @@ impl CboardApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if surface != self.surface {
+            self.narrow.close();
+        }
         if self.surface == Surface::Canvas && surface != Surface::Canvas {
             self.flush_pending_canvas_edits(cx);
         }
@@ -3004,7 +3019,10 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn toggle_sidebars(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub fn toggle_sidebars(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.toggle_narrow_panels(window.as_deref_mut(), cx) {
+            return;
+        }
         match self.surface {
             Surface::Canvas => self.sidebar.toggle_both(),
             Surface::Notebooks | Surface::Documents => self.sidebar.toggle_left(),
@@ -3029,7 +3047,10 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn toggle_left_sidebar(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub fn toggle_left_sidebar(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.toggle_narrow_panel(ResizeSide::Left, window.as_deref_mut(), cx) {
+            return;
+        }
         self.sidebar.toggle_left();
         if !self.sidebar.left_open && self.modal.is_none() && !self.palette_open {
             if let Some(w) = window {
@@ -3044,7 +3065,14 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn toggle_right_sidebar(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub fn toggle_right_sidebar(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.toggle_narrow_panel(ResizeSide::Right, window.as_deref_mut(), cx) {
+            return;
+        }
         self.sidebar.toggle_right();
         if !self.sidebar.right_open {
             if self.surface == Surface::Canvas {
@@ -3065,24 +3093,25 @@ impl CboardApp {
     }
 
     fn sync_sidebar_entities(&self, cx: &mut Context<Self>) {
+        let shown = self.shown_sidebar();
         if let Some(notebooks) = &self.notebooks {
             notebooks.update(cx, |n, cx| {
-                n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                n.set_sidebar(shown.left_open, shown.left_width, cx);
             });
         }
         if let Some(docs) = &self.docs {
             docs.update(cx, |d, cx| {
-                d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                d.set_sidebar(shown.left_open, shown.left_width, cx);
             });
         }
         if let Some(mine) = &self.user_docs {
             mine.update(cx, |n, cx| {
-                n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                n.set_sidebar(shown.left_open, shown.left_width, cx);
             });
         }
         if let Some(graph) = &self.graph {
             graph.update(cx, |g, cx| {
-                g.set_inspector_sidebar(self.sidebar.right_open, self.sidebar.right_width, cx);
+                g.set_inspector_sidebar(shown.right_open, shown.right_width, cx);
             });
         }
     }
@@ -5195,6 +5224,8 @@ impl CboardApp {
 impl Render for CboardApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.note_failures(cx);
+        self.follow_window_width(window, cx);
+        crate::touch_input::follow_last_input(window, cx);
         if let Some(initial_val) = self.pending_modal_input_init.take() {
             self.modal_input.update(cx, |input, cx| {
                 input.set_value(initial_val, window, cx);
@@ -5285,7 +5316,11 @@ impl Render for CboardApp {
                 if let Some(mine) = self.user_docs.as_ref() {
                     let editable = self.is_canvas_editable();
                     mine.update(cx, |n, cx| {
-                        n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                        n.set_sidebar(
+                            self.shown_sidebar().left_open,
+                            self.shown_sidebar().left_width,
+                            cx,
+                        );
                         n.set_editable(editable, cx);
                     });
                 }
@@ -5333,7 +5368,11 @@ impl Render for CboardApp {
             if let Some(notebooks) = self.notebooks.as_ref() {
                 let editable = self.is_canvas_editable();
                 notebooks.update(cx, |n, cx| {
-                    n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                    n.set_sidebar(
+                        self.shown_sidebar().left_open,
+                        self.shown_sidebar().left_width,
+                        cx,
+                    );
                     n.set_editable(editable, cx);
                 });
             }
@@ -5341,11 +5380,15 @@ impl Render for CboardApp {
         if let (Some(api), Some(project)) = (self.api.clone(), self.active_project_id.clone()) {
             match self.surface {
                 Surface::Graph => {
-                    if self.jump.is_some() && !self.sidebar.right_open {
+                    if self.jump.is_some()
+                        && !self.reveal_right_panel_if_narrow()
+                        && !self.sidebar.right_open
+                    {
                         self.sidebar.right_open = true;
                         self.prefs.apply_sidebar(self.sidebar);
                         self.persist_prefs();
                     }
+                    let shown = self.shown_sidebar();
                     let graph = self.graph.get_or_insert_with(|| {
                         let saved = self.saved_graph_state.take();
                         let display = self.prefs.graph_display;
@@ -5381,11 +5424,7 @@ impl Render for CboardApp {
                     });
                     graph.update(cx, |g, cx| {
                         g.set_mode(self.theme_mode, cx);
-                        g.set_inspector_sidebar(
-                            self.sidebar.right_open,
-                            self.sidebar.right_width,
-                            cx,
-                        );
+                        g.set_inspector_sidebar(shown.right_open, shown.right_width, cx);
                         if let Some(id) = self.jump.take() {
                             g.jump(id, cx);
                         }
@@ -5407,9 +5446,10 @@ impl Render for CboardApp {
                         .detach();
                         self.docs = Some(docs);
                     }
+                    let shown = self.shown_sidebar();
                     if let Some(docs) = self.docs.as_ref() {
                         docs.update(cx, |d, cx| {
-                            d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                            d.set_sidebar(shown.left_open, shown.left_width, cx);
                             if let Some(path) = self.open_doc_path.take() {
                                 d.open_path(path, cx);
                             }
@@ -5448,14 +5488,14 @@ impl Render for CboardApp {
             ),
             Surface::Canvas => render_canvas_surface(
                 p,
-                self.sidebar,
+                self.inline_sidebar(),
                 f32::from(window.viewport_size().width),
                 &self.left_rail,
                 &self.viewport,
                 &self.inspector,
-                self.color_picker_target
-                    .is_some()
-                    .then_some(&self.color_picker),
+                (self.color_picker_target.is_some()
+                    && self.narrow.open() != Some(ResizeSide::Right))
+                .then_some(&self.color_picker),
                 &self.presence.overlay,
                 cx,
             ),
@@ -5485,6 +5525,7 @@ impl Render for CboardApp {
                     update_line: self.updater.read(cx).status_line(),
                     update_checking: self.updater.read(cx).status() == CheckStatus::Checking,
                     check_for_updates: self.prefs.check_for_updates,
+                    draw_with_finger: self.prefs.draw_with_finger,
                     scroll_handle: &self.settings_scroll,
                 },
                 cx,
@@ -5663,6 +5704,8 @@ impl Render for CboardApp {
                         .is_some_and(|n| n.update(cx, |n, cx| n.close_context_menu(cx)))
                 {
                     // Closed a Notebooks or Documents row menu.
+                } else if this.close_narrow_overlay(window, cx) {
+                    // Closed a panel lying over the page.
                 } else if this.surface == Surface::Graph {
                     if let Some(graph) = &this.graph {
                         if !graph.update(cx, |g, cx| g.clear_selection(cx)) {
@@ -6002,7 +6045,7 @@ impl Render for CboardApp {
                     )
                 },
             )
-            .child(body)
+            .child(self.narrow_body(body, p, f32::from(window.viewport_size().width), cx))
             .when_some(self.share.clone(), |this, st| {
                 this.child(render_share(
                     p,
@@ -6175,8 +6218,7 @@ impl CboardApp {
         viewport_w: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let narrow = viewport_w > 0.0 && viewport_w < 960.0;
-        let very_narrow = viewport_w > 0.0 && viewport_w < 780.0;
+        let (narrow, very_narrow) = self.top_bar_fit(viewport_w, cx);
         let (pill_label, tone) = status_pill(
             self.conn,
             self.active_project_id.is_some(),
@@ -6193,6 +6235,9 @@ impl CboardApp {
         div()
             .id("topbar")
             .h(px(44.0))
+            .when(crate::touch_input::last_input_was_touch(cx), |d| {
+                d.h(px(48.0))
+            })
             .w_full()
             .flex_none()
             .overflow_hidden()
@@ -6215,6 +6260,7 @@ impl CboardApp {
                         div()
                             .id("brand-home-btn")
                             .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .flex_none()
                             .px(px(8.0))
                             .py(px(5.0))
@@ -6259,11 +6305,12 @@ impl CboardApp {
                         })
                     })
                     .when(self.surface.has_left_sidebar(), |this| {
-                        let open = self.sidebar.left_open;
+                        let open = self.shown_sidebar().left_open;
                         this.child(
                             div()
                                 .id("toggle-left-sidebar-btn")
                                 .test_support()
+                                .map(|d| crate::touch_input::target(d, cx))
                                 .flex_none()
                                 .size(px(28.0))
                                 .rounded(px(6.0))
@@ -6304,7 +6351,7 @@ impl CboardApp {
                         this.child(div().size(px(28.0)).flex_none())
                     })
                     // Last here: the project name truncates to make room, and the tabs stay put.
-                    .children(self.updater.read(cx).button(narrow)),
+                    .children(self.updater.read(cx).button(narrow, very_narrow)),
             )
             .child(
                 div()
@@ -6324,6 +6371,7 @@ impl CboardApp {
                         div()
                             .id(format!("nav-tab-{}", label))
                             .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .flex_none()
                             .px(px(if narrow { 7.0 } else { 10.0 }))
                             .py(px(5.0))
@@ -6342,33 +6390,36 @@ impl CboardApp {
                             } else {
                                 p.text_2
                             }))
-                            .child(
-                                div()
-                                    .text_size(px(if narrow { 12.0 } else { 13.0 }))
-                                    .font_weight(if active {
-                                        gpui_kit::FontWeight::MEDIUM
-                                    } else {
-                                        gpui_kit::FontWeight::NORMAL
-                                    })
-                                    .text_color(if active { p.accent_text } else { p.text_2 })
-                                    .child(label),
-                            )
+                            .when(!very_narrow || active, |this| {
+                                this.child(
+                                    div()
+                                        .text_size(px(if narrow { 12.0 } else { 13.0 }))
+                                        .font_weight(if active {
+                                            gpui_kit::FontWeight::MEDIUM
+                                        } else {
+                                            gpui_kit::FontWeight::NORMAL
+                                        })
+                                        .text_color(if active { p.accent_text } else { p.text_2 })
+                                        .child(label),
+                                )
+                            })
                     })),
             )
             .child(
+                // No `min_w_0`: when room runs out the left side gives way, not these buttons.
                 div()
                     .flex_1()
-                    .min_w_0()
                     .flex()
                     .items_center()
                     .justify_end()
                     .gap(px(if narrow { 4.0 } else { 6.0 }))
                     .when(self.surface.has_right_sidebar(), |this| {
-                        let open = self.sidebar.right_open;
+                        let open = self.shown_sidebar().right_open;
                         this.child(
                             div()
                                 .id("toggle-right-sidebar-btn")
                                 .test_support()
+                                .map(|d| crate::touch_input::target(d, cx))
                                 .flex_none()
                                 .size(px(28.0))
                                 .rounded(px(6.0))
@@ -6412,6 +6463,7 @@ impl CboardApp {
                         div()
                             .id("palette-trigger")
                             .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .flex_none()
                             .h(px(28.0))
                             .px(px(if narrow { 7.0 } else { 9.0 }))
@@ -6442,13 +6494,14 @@ impl CboardApp {
                                 )
                             }),
                     )
-                    .children(self.render_presence_bar(p, narrow, cx))
+                    .children(self.render_presence_bar(p, viewport_w, cx))
                     .child({
                         // Present on every surface so the bar keeps its width; inert without a project.
                         let can_share = self.active_project_id.is_some();
                         div()
                             .id("share-btn")
                             .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .flex_none()
                             .px(px(if narrow { 7.0 } else { 10.0 }))
                             .py(px(4.0))
@@ -6504,6 +6557,7 @@ impl CboardApp {
                     .child(
                         Button::new("settings-btn")
                             .ghost()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .small()
                             .selected(settings_active)
                             .icon(Icon::new(AssetIcon::Settings))
@@ -6515,6 +6569,7 @@ impl CboardApp {
                     .child(
                         Button::new("theme-toggle-btn")
                             .ghost()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .small()
                             .icon(if self.theme_mode.is_dark() {
                                 IconName::Sun

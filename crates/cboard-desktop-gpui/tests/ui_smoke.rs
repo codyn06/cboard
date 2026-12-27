@@ -7324,8 +7324,11 @@ fn shell_narrow_window_keeps_canvas_inspector_unclipped_and_topbar_clean(cx: &mu
     cx.simulate_window_resize(window.into(), size(px(640.0), px(640.0)));
     step(cx, window, |window, cx| {
         window.render_frame(cx);
+        // A narrow window keeps the inspector over the page, opened by its button.
+        window.click("toggle-right-sidebar-btn", cx);
+        window.render_frame(cx);
         let vp_w = window.viewport_size().width;
-        let rail_right = window.find("resize-right-rail").bounds().right();
+        let rail_right = window.find("narrow-panel").bounds().right();
         let insp_right = window.find("inspector-w").bounds().right();
         assert!(
             rail_right <= vp_w && insp_right <= vp_w,

@@ -6,6 +6,7 @@ pub(crate) mod present;
 mod presets;
 mod spacing;
 pub(crate) use presets::row as preset_row;
+mod touch;
 
 use crate::context_menu::PendingPress;
 use crate::presence_view::PresenceOverlay;
@@ -1029,6 +1030,8 @@ pub struct CanvasViewportView {
     zoom_anim_gen: u64,
     export_menu: bool,
     export_notice: Option<String>,
+    /// Where the finger that moves the canvas was last.
+    finger_at: Option<gpui_kit::Point<Pixels>>,
     viewport_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     text_cache: Rc<RefCell<TextShapeCache>>,
     bench: Option<Rc<RefCell<ZoomBenchState>>>,
@@ -1101,6 +1104,7 @@ impl CanvasViewportView {
             zoom_anim_gen: 0,
             export_menu: false,
             export_notice: None,
+            finger_at: None,
             viewport_bounds: Rc::new(Cell::new(None)),
             text_cache: Rc::new(RefCell::new(TextShapeCache::default())),
             bench,
@@ -2370,6 +2374,11 @@ impl Render for CanvasViewportView {
             .when((create_cursor && !hand_cursor) || eyedropper, |this| {
                 this.cursor_crosshair()
             })
+            .child(crate::touch_input::layer(
+                cx,
+                Self::finger_drag,
+                |_, _| {},
+            ))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 this.on_wheel(ev, cx);
             }))
@@ -2643,6 +2652,7 @@ impl Render for CanvasViewportView {
                                 .child(
                                     Button::new("toolbar-undo")
                                         .ghost()
+                                        .map(|d| crate::touch_input::target(d, cx))
                                         .small()
                                         .disabled(!editable || !can_undo)
                                         .icon(Icon::new(ExtraIcon::Undo2))
@@ -2654,6 +2664,7 @@ impl Render for CanvasViewportView {
                                 .child(
                                     Button::new("toolbar-redo")
                                         .ghost()
+                                        .map(|d| crate::touch_input::target(d, cx))
                                         .small()
                                         .disabled(!editable || !can_redo)
                                         .icon(Icon::new(ExtraIcon::Redo2))
@@ -2868,6 +2879,7 @@ impl Render for CanvasViewportView {
                     .child(
                         Button::new("zoom-out")
                             .ghost()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .small()
                             .icon(IconName::Minus)
                             .tooltip("Zoom out")
@@ -2878,6 +2890,7 @@ impl Render for CanvasViewportView {
                     .child(
                         Button::new("zoom-reset")
                             .ghost()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .small()
                             .label(format!("{pct}%"))
                             .tooltip("Reset zoom to 100%")
@@ -2888,6 +2901,7 @@ impl Render for CanvasViewportView {
                     .child(
                         Button::new("zoom-in")
                             .ghost()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .small()
                             .icon(IconName::Plus)
                             .tooltip("Zoom in")
@@ -2899,6 +2913,7 @@ impl Render for CanvasViewportView {
                     .child(
                         Button::new("zoom-fit")
                             .ghost()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .small()
                             .label("Fit")
                             .tooltip("Zoom to fit")
@@ -3008,6 +3023,7 @@ impl CanvasViewportView {
         div()
             .id(id)
             .test_support()
+            .map(|d| crate::touch_input::target(d, cx))
             .h(px(28.0))
             .px(px(7.0))
             .gap(px(4.0))

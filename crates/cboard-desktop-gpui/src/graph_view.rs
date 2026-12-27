@@ -85,6 +85,7 @@ pub(crate) struct GraphView {
     kind_counts: [usize; 6],
     drawer_open: bool,
     drawer_collapsed: bool,
+    narrow_drawer: crate::narrow::Parked,
     sec_filters_open: bool,
     sec_groups_open: bool,
     sec_display_open: bool,
@@ -265,6 +266,7 @@ impl GraphView {
             // Open at once when the window is wide enough to leave the graph room.
             drawer_open: window.viewport_size().width >= px(1280.0),
             drawer_collapsed: false,
+            narrow_drawer: Default::default(),
             sec_filters_open: true,
             sec_groups_open: true,
             sec_display_open: true,
@@ -408,13 +410,23 @@ impl GraphView {
         cx.notify();
     }
 
+    /// True when the settings drawer was lying over a narrow window.
+    pub fn close_narrow_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.narrow_drawer.active() && self.drawer_open;
+        if open {
+            self.drawer_open = false;
+            cx.notify();
+        }
+        open
+    }
+
     pub fn save_state(&self, cx: &gpui_kit::App) -> SavedGraphState {
         SavedGraphState {
             snapshot: self.snapshot.clone(),
             loaded: self.loaded,
             filters: self.filters.clone(),
             selected: self.selected.clone(),
-            drawer_open: self.drawer_open,
+            drawer_open: self.narrow_drawer.wide(self.drawer_open),
             drawer_collapsed: self.drawer_collapsed,
             sec_filters_open: self.sec_filters_open,
             sec_groups_open: self.sec_groups_open,
@@ -1446,6 +1458,7 @@ impl GraphView {
             .id("graph-inspector")
             .test_support()
             .w(px(self.inspector_width))
+            .max_w_full()
             .h_full()
             .flex_shrink_0()
             .bg(p.surface);
@@ -2196,9 +2209,18 @@ impl GraphView {
 }
 
 impl Render for GraphView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.plot.read(cx).mode;
         let p = palette(mode);
+        let width = f32::from(window.viewport_size().width);
+        let narrow = crate::narrow::is_narrow(width);
+        self.narrow_drawer.apply(narrow, &mut self.drawer_open);
+        let drawer_shade = (narrow && self.drawer_open).then(|| {
+            let close = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.close_narrow_overlay(cx);
+            });
+            crate::narrow::backdrop("graph-drawer-backdrop", 0.0, 0.0, close)
+        });
         let stage_overlay = self.render_stage_overlay(p, cx);
         div()
             .size_full()
@@ -2208,6 +2230,8 @@ impl Render for GraphView {
             .bg(p.bg_app)
             .child(
                 div()
+                    .id("graph-stage")
+                    .test_support()
                     .relative()
                     .flex_1()
                     .min_w_0()
@@ -2216,9 +2240,10 @@ impl Render for GraphView {
                     .child(self.plot.clone())
                     .when_some(stage_overlay, |this, overlay| this.child(overlay))
                     .child(self.render_rev_pill(p, cx))
+                    .children(drawer_shade)
                     .child(self.render_settings_drawer(mode, p, cx)),
             )
-            .when(self.inspector_open, |this| {
+            .when(self.inspector_open && !narrow, |this| {
                 this.child(
                     div()
                         .id("resize-right-rail")
@@ -2237,6 +2262,12 @@ impl Render for GraphView {
                         ),
                 )
                 .child(self.inspector(mode, cx))
+            })
+            .when(self.inspector_open && narrow, |this| {
+                let w = crate::narrow::panel_width(self.inspector_width, width);
+                let side = crate::shell_view::ResizeSide::Right;
+                this.relative()
+                    .child(crate::narrow::panel(side, w, p, self.inspector(mode, cx)))
             })
     }
 }

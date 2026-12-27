@@ -124,10 +124,10 @@ under **Device**, with **Swap W / H**.
 
 **Hide and lock.** Use the eye and lock on a row of the layer list, the row's right-click menu, or
 `Ctrl+Shift+H` and `Ctrl+Shift+L`. On a frame or group they cover everything inside. A hidden layer is
-not drawn or exported, and nothing snaps to it. A locked layer is drawn, but the canvas does not select, move,
-resize or delete it. Both stay in the layer list, where you can select them, undo the setting, or
-delete them from the right-click menu. Deleting or moving a frame or group takes its locked contents
-with it.
+not drawn or exported, and nothing snaps to it. A locked layer is drawn, but the canvas does not
+select, move, resize or delete it. Both stay in the layer list, where you can select them, undo the
+setting, or delete them from the right-click menu. Deleting or moving a frame or group takes its
+locked contents with it.
 
 **Equal spacing.** While you move or resize, a layer snaps to the gap its neighbours already have, and
 marks show the equal gaps. Hold `Alt` to place it freely.
@@ -148,6 +148,22 @@ one frame at a time, starting at the selected frame. Click a linked layer to ope
 elsewhere outlines the linked layers for a moment. `Left` or `Backspace` goes back, `Right` forward,
 `Home` to the first frame you saw, and `Esc` leaves. Presenting changes nothing, so it also works in a
 read-only project.
+
+## Narrow windows
+
+The window can be made as small as 640 by 480. Below 960 wide, the side panels (layers and
+inspector, notebook list, page thumbnails, graph panels) stay closed and open over the page. Open one
+with its button in the top bar (the thumbnails with their own arrow, or `Ctrl+\` for the panel), and
+close it with `Escape`, a click beside it or the same button. A wider window brings your own layout
+back; a narrow one changes no saved setting.
+
+## Touch and pen
+
+This has not been tried on a touch screen or with a pen.
+
+Windows, macOS and Linux pass a touch or a pen to cboard as a mouse, so both draw and click like one.
+There is no pen pressure, no palm rejection and no two-finger gesture on a touch screen. Touchpad pinch
+and scroll work as before.
 
 ## Export
 
