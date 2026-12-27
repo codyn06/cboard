@@ -442,3 +442,13 @@ fn group_then_ungroup_keeps_every_place_and_the_order_on_random_trees() {
         }
     }
 }
+
+#[test]
+fn a_page_that_is_not_loaded_in_full_keeps_its_groups_as_stored() {
+    let mut s = nested();
+    let ops = s.delete_selection_ops(&ids(&["a"]));
+    assert!(s.tidy_groups(ops.clone()).len() > ops.len());
+    // The children that were not loaded would be deleted or moved along.
+    s.truncated = true;
+    assert_eq!(s.tidy_groups(ops.clone()).len(), ops.len());
+}

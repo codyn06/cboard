@@ -520,6 +520,8 @@ pub struct CboardApp {
     in_flight_write_target: Option<(String, String)>,
     /// Whether the write in flight creates layers. Those are not on the canvas until it is saved.
     in_flight_creates: bool,
+    /// Whether it also puts existing layers in a new one, which changes what their x and y mean.
+    in_flight_regroups: bool,
     next_write_id: u64,
     pending_ws_refetch: bool,
     next_client_seq: u64,
@@ -587,6 +589,20 @@ pub struct CboardApp {
 impl Focusable for CboardApp {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// Whether a write puts existing layers in one that it creates.
+fn regroups(ops: &[SceneOp]) -> bool {
+    ops.iter().any(|op| matches!(op, SceneOp::Create { .. }))
+        && ops.iter().any(|op| matches!(op, SceneOp::Move { .. }))
+}
+
+fn places_layers(op: &SceneOp) -> bool {
+    match op {
+        SceneOp::Move { .. } => true,
+        SceneOp::SetMeta { key, .. } => ["x", "y", "w", "h"].contains(&key.as_str()),
+        _ => false,
     }
 }
 
@@ -867,6 +883,7 @@ impl CboardApp {
             in_flight_write: None,
             in_flight_write_target: None,
             in_flight_creates: false,
+            in_flight_regroups: false,
             next_write_id: 0,
             pending_ws_refetch: false,
             next_client_seq: 0,
@@ -3207,6 +3224,11 @@ impl CboardApp {
             || self.write_queue.iter().any(|w| !w.optimistically_applied)
     }
 
+    fn is_regroup_pending(&self) -> bool {
+        (self.in_flight_write.is_some() && self.in_flight_regroups)
+            || self.write_queue.iter().any(|w| regroups(&w.ops))
+    }
+
     fn has_pending_write_for(&self, project_id: &str, page_id: Option<&str>) -> bool {
         let matches =
             |p: &str, pg: &str| p == project_id && page_id.is_none_or(|target| target == pg);
@@ -3639,7 +3661,18 @@ impl CboardApp {
         ) else {
             return;
         };
+        if self.is_regroup_pending() && ops.iter().any(places_layers) {
+            return;
+        }
         let ops = scene.tidy_groups(ops);
+        if ops.len() > MAX_OPS_PER_CALL {
+            self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to change at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            );
+            return;
+        }
         if !is_nudge {
             self.close_nudge_group();
         }
@@ -3833,6 +3866,7 @@ impl CboardApp {
             self.in_flight_write = Some(write_id);
             self.in_flight_write_target = Some((item.project_id.clone(), item.page_id.clone()));
             self.in_flight_creates = !item.optimistically_applied;
+            self.in_flight_regroups = regroups(&item.ops);
             let tx = self.event_tx.clone();
             let api_call = Arc::clone(&api);
             api.spawn_write(async move {
@@ -6836,21 +6870,26 @@ mod tests {
         .unwrap();
     }
 
-    #[gpui_kit::test]
-    fn a_group_too_large_for_one_write_is_not_made_in_part(cx: &mut TestAppContext) {
-        let (window, app) = test_app(cx);
-        // A create, then a move and two positions each: 601 operations.
-        let nodes = (0..200)
+    /// `n` paths under `parent`, 80 by 40.
+    fn paths(n: i64, parent: &str) -> Vec<crate::scene::SceneNode> {
+        (0..n)
             .map(|i| crate::scene::SceneNode {
                 id: format!("{i}@1"),
                 kind: "VectorPath".into(),
-                parent: Some("page-1".into()),
+                parent: Some(parent.into()),
                 position: i,
                 title: String::new(),
                 text: String::new(),
                 meta: serde_json::json!({"x": 10 + i, "y": 10 + i, "w": 80.0, "h": 40.0}),
             })
-            .collect();
+            .collect()
+    }
+
+    fn open_scene(
+        cx: &mut TestAppContext,
+        app: &Entity<CboardApp>,
+        nodes: Vec<crate::scene::SceneNode>,
+    ) {
         app.update(cx, |a, cx| {
             let scene = SceneResponse {
                 nodes,
@@ -6860,7 +6899,14 @@ mod tests {
             };
             a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(scene), cx);
         });
-        set_conn(cx, &app, ConnState::Live);
+        set_conn(cx, app, ConnState::Live);
+    }
+
+    #[gpui_kit::test]
+    fn a_group_too_large_for_one_write_is_not_made_in_part(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        // A create, then a move and two positions each: 601 operations.
+        open_scene(cx, &app, paths(200, "page-1"));
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             app.read(cx).focus_handle.clone().focus(window, cx);
@@ -6872,6 +6918,59 @@ mod tests {
             assert!(!app.can_undo());
             let toast = &app.toasts.last().expect("a warning").message;
             assert!(toast.contains("limit 500"), "{toast}");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_group_too_large_to_resize_in_one_write_says_so(cx: &mut TestAppContext) {
+        let (_window, app) = test_app(cx);
+        let mut nodes = paths(200, "g");
+        nodes.insert(
+            0,
+            crate::scene::SceneNode {
+                id: "g".into(),
+                kind: "Group".into(),
+                parent: Some("page-1".into()),
+                position: 0,
+                title: String::new(),
+                text: String::new(),
+                meta: serde_json::json!({"x": 0.0, "y": 0.0}),
+            },
+        );
+        open_scene(cx, &app, nodes);
+        app.update(cx, |a, cx| {
+            let before = a.scene().unwrap().get("0@1").unwrap().world;
+            a.commit_canvas_resize("g", Aabb::from_xywh(0.0, 0.0, 900.0, 900.0), cx);
+            assert_eq!(a.scene().unwrap().get("0@1").unwrap().world, before);
+            assert!(!a.can_undo());
+            assert_eq!(a.toasts.len(), 1);
+            let toast = &a.toasts[0].message;
+            assert!(toast.contains("limit 500"), "{toast}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn layers_on_their_way_into_a_group_are_not_moved_from_their_old_place(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, app) = test_app(cx);
+        open_scene(cx, &app, paths(2, "page-1"));
+        app.update(cx, |a, _| {
+            a.api = Some(Arc::new(ApiClient::unanswered()));
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app.read(cx).focus_handle.clone().focus(window, cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.press("ctrl-g", cx);
+            assert!(app.read(cx).is_create_pending(), "the group is saving");
+            window.press("right", cx);
+            app.update(cx, |a, cx| {
+                a.commit_canvas_move(&["0@1".to_owned()], 5.0, 5.0, cx);
+                assert!(a.write_queue.is_empty());
+            });
         })
         .unwrap();
     }

@@ -183,6 +183,10 @@ impl DesignScene {
     /// `ops` plus what keeps groups right, in the same write: a group they leave empty goes, and
     /// the stored box of a group follows its children.
     pub fn tidy_groups(&self, mut ops: Vec<SceneOp>) -> Vec<SceneOp> {
+        // Children that are not loaded would be taken for none.
+        if self.truncated {
+            return ops;
+        }
         let mut touched: Vec<&str> = Vec::new();
         for op in &ops {
             match op {
