@@ -119,11 +119,14 @@ actions!(
         CanvasUngroup,
         CanvasToggleHidden,
         CanvasToggleLocked,
+        PresentFrames,
         Quit
     ]
 );
 
 mod canvas_features;
+mod present;
+pub use present::Presented;
 
 /// How far each paste or duplicate lands from what it was copied from.
 const PASTE_OFFSET: f64 = 16.0;
@@ -279,6 +282,8 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-h", CanvasToggleHidden, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-shift-l", CanvasToggleLocked, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-shift-l", CanvasToggleLocked, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-alt-enter", PresentFrames, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-alt-enter", PresentFrames, Some("CanvasWorkspace")),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -547,6 +552,7 @@ pub struct CboardApp {
 
     sidebar: SidebarState,
     sidebar_drag: Option<SidebarDrag>,
+    presenting: Option<present::Presentation>,
 
     palette_open: bool,
     palette_input: Entity<InputState>,
@@ -837,6 +843,12 @@ impl CboardApp {
             InspectorEvent::DeleteSelection => {
                 this.delete_selected_layers(cx);
             }
+            InspectorEvent::SetLink { node_id, target } => {
+                this.set_layer_link(node_id, target.as_deref(), cx);
+            }
+            InspectorEvent::ShowFrame { id } => {
+                this.zoom_to_layer_from_rail(id, cx);
+            }
         });
 
         let sub_picker = cx.subscribe(&color_picker, |this, _, ev: &ColorPickerEvent, cx| {
@@ -927,6 +939,7 @@ impl CboardApp {
             scene_generation: 0,
             sidebar,
             sidebar_drag: None,
+            presenting: None,
             palette_open: false,
             palette_input,
             palette_scroll: ScrollHandle::new(),
@@ -4828,6 +4841,7 @@ impl CboardApp {
                 self.set_theme_preference(next, window_opt.as_deref_mut(), cx);
             }
             CommandKind::ToggleSidebars => self.toggle_sidebars(window_opt.as_deref_mut(), cx),
+            CommandKind::Present => self.present(cx),
             CommandKind::ZoomFit => self.viewport.update(cx, |vp, cx| vp.zoom_fit(cx)),
             CommandKind::ZoomReset => self.viewport.update(cx, |vp, cx| vp.zoom_reset(cx)),
             CommandKind::ZoomIn => self.viewport.update(cx, |vp, cx| vp.zoom_by_step(true, cx)),
@@ -4993,6 +5007,7 @@ impl CboardApp {
             CanvasViewportEvent::RequestRedo => {
                 self.trigger_redo(cx);
             }
+            CanvasViewportEvent::RequestPresent => self.present(cx),
             CanvasViewportEvent::EyedropperPick(hex) => {
                 self.apply_eyedropper_pick(&hex, cx);
             }
@@ -5188,6 +5203,14 @@ impl Render for CboardApp {
         } else if self.pending_root_focus {
             self.pending_root_focus = false;
             self.focus_handle.focus(window, cx);
+        }
+        self.sync_presentation(cx);
+        // A presentation that just ended asks for the focus back.
+        if std::mem::take(&mut self.pending_root_focus) {
+            self.focus_handle.focus(window, cx);
+        }
+        if let Some(presentation) = self.render_presentation(cx) {
+            return presentation;
         }
         if let Some(initial_url) = self.pending_share_relay_url_init.take() {
             self.share_relay_url_input.update(cx, |input, cx| {
@@ -5689,6 +5712,17 @@ impl Render for CboardApp {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(|this, _: &PresentFrames, _, cx| {
+                if this.surface == Surface::Canvas
+                    && !this.palette_open
+                    && this.modal.is_none()
+                    && this.share.is_none()
+                {
+                    this.present(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.delete_selected_layers(cx);
@@ -6003,6 +6037,7 @@ impl Render for CboardApp {
                     cx,
                 ))
             })
+            .into_any_element()
     }
 }
 

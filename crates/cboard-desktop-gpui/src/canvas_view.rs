@@ -1,6 +1,8 @@
 pub(crate) mod export;
 mod grid;
 mod layer_flags;
+mod links;
+pub(crate) mod present;
 mod presets;
 mod spacing;
 pub(crate) use presets::row as preset_row;
@@ -928,6 +930,7 @@ pub enum CanvasViewportEvent {
     DragEnded,
     RequestUndo,
     RequestRedo,
+    RequestPresent,
     /// Eyedropper click: the visible colour under the pointer as `#rrggbb`.
     EyedropperPick(String),
     /// The user panned or zoomed.
@@ -2660,7 +2663,17 @@ impl Render for CanvasViewportView {
                                         })),
                                 )
                                 .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(p.border))
-                                .child(self.export_button(p, cx)),
+                                .child(self.export_button(p, cx))
+                                .child(
+                                    Button::new("toolbar-present")
+                                        .ghost()
+                                        .small()
+                                        .label("Present")
+                                        .tooltip("Present the frames (Ctrl+Alt+Enter)")
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(CanvasViewportEvent::RequestPresent);
+                                        })),
+                                ),
                         ),
                 )
             })
@@ -3454,6 +3467,17 @@ fn paint_scene_canvas(
                 paint_selection_box(ub, origin_x, origin_y, camera, palette, false, window);
             }
         }
+
+        links::paint(
+            scene,
+            selected_ids,
+            preview_boxes,
+            origin_x,
+            origin_y,
+            camera,
+            palette,
+            window,
+        );
 
         if let Some(overlay) = drag_overlay {
             paint_drag_overlay(overlay, origin_x, origin_y, camera, palette, window);
