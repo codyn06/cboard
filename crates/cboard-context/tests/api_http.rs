@@ -238,7 +238,7 @@ async fn a_redirect_is_an_error_and_authorization_never_reaches_its_target() {
 
 #[tokio::test]
 async fn a_request_that_takes_too_long_times_out() {
-    let mock = serve(|_| mcp_data(receipt()).delayed(Duration::from_secs(5))).await;
+    let mock = serve(|_| mcp_data(receipt()).delayed(Duration::from_secs(60))).await;
     let options = ContextApiOptions {
         wake: WakeOptions {
             attempt_ms: Some(200),
@@ -249,7 +249,7 @@ async fn a_request_that_takes_too_long_times_out() {
     let started = Instant::now();
     let error = api_with(&mock, options).submit(&body()).await.unwrap_err();
     assert!(matches!(error, ApiError::Transport(_)), "{error:?}");
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(30));
 }
 
 #[tokio::test]

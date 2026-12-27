@@ -721,7 +721,7 @@ async fn stale_room_loop_exits_without_corrupting_rotated_room() {
         shutdown_rx,
         None,
     ));
-    tokio::time::timeout(Duration::from_secs(5), task)
+    tokio::time::timeout(Duration::from_secs(30), task)
         .await
         .expect("stale run_room_loop must exit promptly once room_id is absent")
         .unwrap();

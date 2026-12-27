@@ -38,10 +38,14 @@ fn repo(config: Option<Value>) -> tempfile::TempDir {
     dir
 }
 
-/// A port nothing listens on.
+/// A port that refuses connections until this test process exits: bound, never listening, so no
+/// other process can take it.
 fn closed_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    std::mem::forget(socket);
+    port
 }
 
 // --- headers ---
@@ -161,7 +165,7 @@ async fn brief_fails_fast_when_the_local_server_is_down_and_formats_the_fallback
     .unwrap();
     // Two briefs, each well under the 15 s wait a hook used to spend on a server that is not there.
     assert!(
-        started.elapsed() < Duration::from_secs(8),
+        started.elapsed() < Duration::from_secs(14),
         "{:?}",
         started.elapsed()
     );

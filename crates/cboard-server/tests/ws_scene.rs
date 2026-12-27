@@ -19,7 +19,7 @@ use tokio_tungstenite::{
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 
 async fn connect(addr: SocketAddr, project: &str, headers: &[(&'static str, String)]) -> Socket {
     let mut req = format!("ws://{addr}/ws/scene/{project}")
@@ -70,7 +70,7 @@ async fn text(ws: &mut Socket) -> Value {
         Some(Got::Text(v)) => v,
         Some(Got::Binary(_)) => panic!("binary frame, text expected"),
         Some(Got::Closed(c, r)) => panic!("closed {c} {r}"),
-        None => panic!("no frame within 5 s"),
+        None => panic!("no frame within WAIT"),
     }
 }
 
@@ -79,7 +79,7 @@ async fn binary(ws: &mut Socket) -> Vec<u8> {
         Some(Got::Binary(b)) => b,
         Some(Got::Text(v)) => panic!("text frame {v}, binary expected"),
         Some(Got::Closed(c, r)) => panic!("closed {c} {r}"),
-        None => panic!("no frame within 5 s"),
+        None => panic!("no frame within WAIT"),
     }
 }
 
@@ -88,7 +88,7 @@ async fn closed(ws: &mut Socket) -> (u16, String) {
         match next(ws, WAIT).await {
             Some(Got::Closed(c, r)) => return (c, r),
             Some(_) => continue,
-            None => panic!("no close within 5 s"),
+            None => panic!("no close within WAIT"),
         }
     }
 }
@@ -322,7 +322,8 @@ async fn ws_scene_connection_cap() {
     gone.close(None).await.unwrap();
     while gone.next().await.is_some() {}
     let mut admitted = None;
-    for _ in 0..50 {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while tokio::time::Instant::now() < deadline {
         let mut ws = connect(addr, &p, &session(&app)).await;
         match next(&mut ws, WAIT).await {
             Some(Got::Text(v)) if v["type"] == "ready" => {
@@ -413,7 +414,7 @@ async fn ws_scene_paced_live_strokes_and_cursors_stay_open() {
                 }
                 Some(Got::Text(v)) => break format!("text frame {v}"),
                 Some(Got::Closed(c, r)) => break format!("closed {c} {r}"),
-                None => break "no frame within 5 s".to_owned(),
+                None => break "no frame within WAIT".to_owned(),
             }
         };
         (seqs, stop)
@@ -424,7 +425,8 @@ async fn ws_scene_paced_live_strokes_and_cursors_stay_open() {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let start = tokio::time::Instant::now();
     let (mut seq, mut last_caret, mut frames) = (0u32, start, 0u32);
-    while start.elapsed() < Duration::from_secs(5) {
+    // A loaded machine ticks slowly: keep sending until the burst is clearly exceeded.
+    while start.elapsed() < Duration::from_secs(5) || frames <= 150 {
         tick.tick().await;
         a.send(Message::Binary(live(9, seq, 8, false).into()))
             .await

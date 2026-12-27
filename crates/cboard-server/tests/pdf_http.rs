@@ -325,13 +325,18 @@ mod with_pdf {
         assert_eq!((r.status, r.error().0.as_str()), (422, "PDF_INVALID"));
         assert_eq!(svc(&app).available_permits(), srv::MAX_CONCURRENT);
 
-        svc(&app).set_hook(Some(Hook::Sleep(Duration::from_millis(600))));
+        svc(&app).set_hook(Some(Hook::Sleep(Duration::from_secs(3))));
         svc(&app).set_timeout(Duration::from_millis(100));
         let r = app.get(&format!("{url}?scale=2")).await;
         assert_eq!((r.status, r.error().0.as_str()), (503, "PDF_BUSY"));
         // The stuck thread still holds its permit.
         assert_eq!(svc(&app).available_permits(), srv::MAX_CONCURRENT - 1);
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while svc(&app).available_permits() < srv::MAX_CONCURRENT
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(svc(&app).available_permits(), srv::MAX_CONCURRENT);
 
         svc(&app).set_hook(None);

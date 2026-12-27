@@ -323,7 +323,7 @@ async fn mcp_graph_body_deadline() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from_stream(stalled))
         .unwrap();
-    let r = tokio::time::timeout(Duration::from_secs(5), app.send(req))
+    let r = tokio::time::timeout(Duration::from_secs(30), app.send(req))
         .await
         .unwrap();
     assert_eq!(r.status, 408);

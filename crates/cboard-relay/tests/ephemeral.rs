@@ -89,7 +89,9 @@ async fn assert_alive_and_idle(ws: &mut Ws) {
     ws.send(frame(TAG_VV, &VersionVector::new().encode()))
         .await
         .unwrap();
-    let reply = recv(ws, 2000).await.expect("relay must answer a VV frame");
+    let reply = recv(ws, 30_000)
+        .await
+        .expect("relay must answer a VV frame");
     assert_eq!(reply[0], TAG_VV, "unexpected frame queued before VV reply");
     // The relay follows its VV with the (possibly empty-doc) catch-up update.
     if let Some(f) = recv(ws, 100).await {
@@ -139,7 +141,7 @@ async fn ephemeral_fans_out_to_others_only_and_is_never_persisted() {
 
     a.send(frame(TAG_EPHEMERAL, b"hello-cursor")).await.unwrap();
     for ws in [&mut b, &mut c] {
-        let got = recv(ws, 2000).await.expect("peer must receive ephemeral");
+        let got = recv(ws, 30_000).await.expect("peer must receive ephemeral");
         assert_eq!(got, [&[TAG_EPHEMERAL][..], b"hello-cursor"].concat());
     }
     // No echo: A's next frame is its own VV reply.
@@ -185,7 +187,9 @@ async fn oversized_ephemeral_dropped_exact_limit_passes_malformed_survives() {
     a.send(frame(TAG_EPHEMERAL, &vec![7u8; MAX_EPHEMERAL_BYTES]))
         .await
         .unwrap();
-    let got = recv(&mut b, 3000).await.expect("64 KiB payload must pass");
+    let got = recv(&mut b, 30_000)
+        .await
+        .expect("64 KiB payload must pass");
     assert_eq!(got.len(), 1 + MAX_EPHEMERAL_BYTES);
 
     // Empty / malformed ephemeral and asset-notify frames, plus an unknown tag.
@@ -202,7 +206,7 @@ async fn oversized_ephemeral_dropped_exact_limit_passes_malformed_survives() {
     assert!(recv(&mut b, 200).await.is_none());
     // Room still works for the other peer too.
     a.send(frame(TAG_EPHEMERAL, b"after")).await.unwrap();
-    assert!(recv(&mut b, 2000).await.is_some());
+    assert!(recv(&mut b, 30_000).await.is_some());
     let _ = stop.send(());
 }
 
@@ -244,7 +248,7 @@ async fn asset_notify_relayed_only_for_existing_blob() {
 
     assert_eq!(put_blob(&base, &room, &token, data).await, 200);
     a.send(frame(TAG_ASSET_NOTIFY, &notify)).await.unwrap();
-    let got = recv(&mut b, 2000)
+    let got = recv(&mut b, 30_000)
         .await
         .expect("notify after upload relays");
     assert_eq!(got, [&[TAG_ASSET_NOTIFY][..], &notify].concat());

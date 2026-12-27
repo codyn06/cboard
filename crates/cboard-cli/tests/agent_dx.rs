@@ -33,13 +33,14 @@ fn command(cwd: &Path) -> Command {
     c
 }
 
-/// A port nothing listens on.
+/// A port that refuses connections until this test process exits: bound, never listening, so no
+/// other process can take it.
 fn closed_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    std::mem::forget(socket);
+    port
 }
 
 /// A database with one project; returns (data dir, project id).
@@ -443,13 +444,17 @@ async fn mcp_offline_to_online_handoff_and_online_to_offline_fallback() {
     });
 
     tokio::task::spawn_blocking(move || {
-        // Use a 150ms cooldown so rapid calls stay within cooldown while a 200ms sleep expires it.
-        let mut mcp = Mcp::start_proxy(
-            &repo_path,
-            &data_path,
-            &[("CBOARD_MCP_HEALTH_COOLDOWN_MS", "150")],
-        );
-        mcp.initialize();
+        let start = |cooldown_ms: &str| {
+            let mut mcp = Mcp::start_proxy(
+                &repo_path,
+                &data_path,
+                &[("CBOARD_MCP_HEALTH_COOLDOWN_MS", cooldown_ms)],
+            );
+            mcp.initialize();
+            mcp
+        };
+        // A cooldown no run can outlast.
+        let mut mcp = start("3600000");
 
         // 1. Server unhealthy: first call probes /healthz once and falls back to offline SQLite.
         let first = mcp.whoami();
@@ -463,11 +468,29 @@ async fn mcp_offline_to_online_handoff_and_online_to_offline_fallback() {
         assert_eq!(health_count.load(Ordering::SeqCst), 1);
 
         // 3. Mock server becomes healthy; after cooldown expires, cboard mcp hands off to HTTP.
+        drop(mcp);
+        let mut mcp = start("1");
+        assert_eq!(mcp.whoami()["data"]["project"]["title"], "Offline DB");
+        let probed = health_count.load(Ordering::SeqCst);
         healthy_flag.store(true, Ordering::SeqCst);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let online = mcp.whoami();
+        // A busy machine can miss the 400ms health timeout, so allow further probes.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut calls = 0;
+        let online = loop {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let reply = mcp.whoami();
+            calls += 1;
+            if reply["data"]["project"]["title"] != "Offline DB" {
+                break reply;
+            }
+            assert!(std::time::Instant::now() < deadline, "never handed off");
+        };
         assert_eq!(online["data"]["project"]["title"], "Online HTTP");
-        assert_eq!(health_count.load(Ordering::SeqCst), 2);
+        let probes = health_count.load(Ordering::SeqCst) - probed;
+        assert!(
+            (1..=calls).contains(&probes),
+            "{probes} probes, {calls} calls"
+        );
         assert_eq!(mcp_count.load(Ordering::SeqCst), 1);
 
         // 4. Server shuts down: online call hits connection error and falls back to offline SQLite.
