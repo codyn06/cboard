@@ -3393,7 +3393,7 @@ impl CboardApp {
         if ops.is_empty() {
             return;
         }
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let reuse = self.nudge_group.as_ref().is_some_and(|(pid, sel, at, _)| {
             pid == &page_id
                 && sel == &self.selected_layers

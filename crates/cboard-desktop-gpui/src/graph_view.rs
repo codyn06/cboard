@@ -2190,7 +2190,7 @@ mod tests {
         let mut graph = None;
         let window = cx.open_window(size(px(1080.), px(700.)), |window, cx| {
             let view = cx.new(|cx| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
             });
             view.update(cx, |v, cx| {
@@ -2244,7 +2244,7 @@ mod tests {
         let mut graph = None;
         let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
             let view = cx.new(|cx| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
             });
             view.update(cx, |v, cx| {
@@ -2399,7 +2399,7 @@ mod tests {
         let mut graph = None;
         let window = cx.open_window(size(px(900.), px(700.)), |window, cx| {
             let view = cx.new(|cx| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
             });
             graph = Some(view.clone());
@@ -2435,7 +2435,7 @@ mod tests {
         let mut graph = None;
         let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
             let view = cx.new(|cx| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
             });
             view.update(cx, |v, cx| {
@@ -2488,7 +2488,7 @@ mod tests {
         let mut graph = None;
         let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
             let view = cx.new(|cx| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
             });
             view.update(cx, |v, cx| {
@@ -2527,7 +2527,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let window = cx.open_window(size(px(640.), px(260.)), |window, cx| {
             let view = cx.new(|cx| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 let mut g = GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx);
                 g.drawer_open = true;
                 g.inspector_open = true;
@@ -2568,7 +2568,7 @@ mod tests {
         let nav_copy = std::rc::Rc::clone(&navigated);
         let window = cx.open_window(size(px(1080.), px(700.)), |window, cx| {
             let view = cx.new(|cx| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
             });
             cx.subscribe(&view, move |_, _, ev: &OpenBoardElement, _| {

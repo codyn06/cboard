@@ -759,7 +759,7 @@ impl NotebooksView {
             return false;
         };
         // A key that goes into the step already open needs no copy of the document.
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let before = (!self.ed.history.continues(kind, new_word, now)).then(|| Snapshot {
             blocks: page.blocks.clone(),
             sel: self.ed.sel,
